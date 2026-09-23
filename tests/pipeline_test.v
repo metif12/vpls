@@ -2,8 +2,9 @@ module main
 
 import io { Reader, Writer }
 import modules.rpc { Codec, Id, Payload, RemoteError, Response }
-import modules.server { Server }
+import modules.server { Server, Session }
 import modules.transport
+import modules.vfs { Store }
 import tests.support { Buffer }
 
 fn test_pipeline_recovers_after_invalid_json() {
@@ -29,7 +30,9 @@ fn test_pipeline_recovers_after_invalid_json() {
 	output := Writer(buffer)
 	config := transport.Config{ input: input, output: output }
 	connection := transport.Stream.new(config)!
-	mut app := Server.new(connection, Codec{})
+	store := Store.new()
+	session := Session.new(store)
+	mut app := Server.new(connection, Codec{}, session)
 	assert app.run()! == 0
 	responses := &Buffer{ input: buffer.output }
 	reader := Reader(responses)

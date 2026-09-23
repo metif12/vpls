@@ -9,11 +9,13 @@ import modules.rpc {
 	Request,
 	Response,
 }
-import json2
+import modules.lsp { ClientCapabilities, InitializeParams, InitializeResult }
+import modules.vfs { Store }
 
 fn test_lifecycle_and_id_preservation() {
 	codec := Codec{}
-	mut session := Session{}
+	store := Store.new()
+	mut session := Session.new(store)
 	init := '{"jsonrpc":"2.0","id":"","method":"initialize",' +
 		'"params":{"capabilities":{},"future":true}}'
 	response := session.handle(codec.decode(init)!) as Response
@@ -35,7 +37,8 @@ fn test_lifecycle_and_id_preservation() {
 }
 
 fn test_failed_initialize_can_be_retried() {
-	mut session := Session{}
+	store := Store.new()
+	mut session := Session.new(store)
 	for params in ['{}', '{"capabilities":null}', '{"capabilities":[]}'] {
 		text := '{"jsonrpc":"2.0","id":7,"method":"initialize",' +
 			'"params":${params}}'
@@ -45,7 +48,7 @@ fn test_failed_initialize_can_be_retried() {
 		assert failure.code == int(rpc.Code.invalid_params)
 		assert session.state == .uninitialized
 	}
-	init_params := InitializeParams{ capabilities: map[string]json2.Any{} }
+	init_params := InitializeParams{ capabilities: ClientCapabilities{} }
 	params := Payload.from(init_params)
 	request := Request{Id(i32(1)), 'initialize', params}
 	response := session.handle(request) as Response
@@ -53,7 +56,8 @@ fn test_failed_initialize_can_be_retried() {
 }
 
 fn test_requests_follow_state_and_notifications_are_silent() {
-	mut session := Session{}
+	store := Store.new()
+	mut session := Session.new(store)
 	request := Request{Id('x'), 'unknown', none}
 	for state in [State.uninitialized, .initializing, .running, .shutdown] {
 		session.state = state
@@ -72,7 +76,9 @@ fn test_requests_follow_state_and_notifications_are_silent() {
 }
 
 fn test_duplicate_initialize_and_early_exit() {
-	mut session := Session{ state: .running }
+	store := Store.new()
+	mut session := Session.new(store)
+	session.state = .running
 	request := Request{Id('x'), 'initialize', none}
 	response := session.handle(request) as Response
 	failure := response.outcome as RemoteError
@@ -82,7 +88,9 @@ fn test_duplicate_initialize_and_early_exit() {
 }
 
 fn test_invalid_shutdown_does_not_change_state() {
-	mut session := Session{ state: .running }
+	store := Store.new()
+	mut session := Session.new(store)
+	session.state = .running
 	params := Payload.from([]int{})
 	request := Request{Id(i32(1)), 'shutdown', params}
 	response := session.handle(request) as Response

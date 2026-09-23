@@ -1,7 +1,9 @@
 module server
 
 import json2
+import modules.lsp
 import modules.rpc { Fault, Message, Notification, Request, Response }
+import modules.vfs { View }
 
 enum State {
 	uninitialized
@@ -10,9 +12,16 @@ enum State {
 	shutdown
 }
 
+@[heap; noinit]
 pub struct Session {
 mut:
-	state State
+	state     State
+	documents Documents
+}
+
+pub fn Session.new(documents &vfs.Store) &Session {
+	synchronization := Documents{ store: documents }
+	return &Session{ documents: synchronization }
 }
 
 pub struct Silent {}
@@ -22,21 +31,7 @@ pub:
 	code int
 }
 
-pub type Action = Exit | Silent | rpc.Response
-
-struct InitializeParams {
-	capabilities map[string]json2.Any @[required]
-}
-
-struct ServerInfo {
-	name    string = 'vpl'
-	version string = '0.1.0'
-}
-
-struct InitializeResult {
-	capabilities map[string]json2.Any
-	server_info  ServerInfo @[json: 'serverInfo']
-}
+pub type Action = Exit | Silent | rpc.Notification | rpc.Response
 
 pub fn (mut s Session) handle(message Message) Action {
 	return match message {
@@ -79,11 +74,15 @@ fn (mut s Session) initialize(request Request) Response {
 	params := request.params or {
 		return Response.failure(request.id, fault)
 	}
-	params.decode[InitializeParams]() or {
+	initialized := params.decode[lsp.InitializeParams]() or {
 		return Response.failure(request.id, fault)
 	}
+	s.documents.encoding = initialized.capabilities.encoding()
+	capabilities := lsp.ServerCapabilities.for_encoding(s.documents.encoding)
+	info := lsp.ServerInfo{'vpl', '0.1.0'}
+	result := lsp.InitializeResult{capabilities, info}
 	s.state = .initializing
-	return Response.success(request.id, InitializeResult{})
+	return Response.success(request.id, result)
 }
 
 fn (mut s Session) notification(note Notification) Action {
@@ -92,6 +91,17 @@ fn (mut s Session) notification(note Notification) Action {
 	}
 	if note.method == 'initialized' && s.state == .initializing {
 		s.state = .running
+		return Silent{}
+	}
+	if s.state == .running {
+		s.documents.synchronize(note) or {
+			message := lsp.LogMessage{ message: '${note.method}: ${err.msg()}' }
+			return Notification{'window/logMessage', rpc.Payload.from(message)}
+		}
 	}
 	return Silent{}
+}
+
+pub fn (s &Session) document(uri string) !View {
+	return s.documents.view(uri)
 }

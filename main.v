@@ -3,9 +3,10 @@ module main
 import os
 import io { Reader, Writer }
 import modules.rpc { Codec }
-import modules.server { Server }
+import modules.server { Server, Session }
 import modules.stdio
 import modules.transport
+import modules.vfs { Store }
 
 fn main() {
 	unbuffer_stdout()
@@ -16,7 +17,9 @@ fn main() {
 		eprintln(err)
 		exit(1)
 	}
-	mut app := Server.new(stream, Codec{})
+	store := Store.new()
+	session := Session.new(store)
+	mut app := Server.new(stream, Codec{}, session)
 	code := app.run() or {
 		eprintln(err)
 		exit(1)

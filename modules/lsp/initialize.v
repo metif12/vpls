@@ -1,0 +1,65 @@
+module lsp
+
+import modules.text { Encoding }
+
+pub struct InitializeParams {
+pub:
+	capabilities ClientCapabilities @[required]
+}
+
+pub struct ClientCapabilities {
+pub:
+	general ?GeneralCapabilities
+}
+
+pub struct GeneralCapabilities {
+pub:
+	position_encodings ?[]string @[json: 'positionEncodings']
+}
+
+pub fn (c ClientCapabilities) encoding() Encoding {
+	general := c.general or { return .utf16 }
+	encodings := general.position_encodings or { return .utf16 }
+	for encoding in encodings {
+		match encoding {
+			'utf-8' { return .utf8 }
+			'utf-16' { return .utf16 }
+			'utf-32' { return .utf32 }
+			else {}
+		}
+	}
+	return .utf16
+}
+
+pub struct ServerInfo {
+pub:
+	name    string
+	version string
+}
+
+pub struct InitializeResult {
+pub:
+	capabilities ServerCapabilities
+	server_info  ServerInfo @[json: 'serverInfo']
+}
+
+pub struct ServerCapabilities {
+pub:
+	position_encoding  string      @[json: 'positionEncoding']
+	text_document_sync SyncOptions @[json: 'textDocumentSync']
+}
+
+pub fn ServerCapabilities.for_encoding(encoding Encoding) ServerCapabilities {
+	name := match encoding {
+		.utf8 { 'utf-8' }
+		.utf16 { 'utf-16' }
+		.utf32 { 'utf-32' }
+	}
+	return ServerCapabilities{ position_encoding: name }
+}
+
+pub struct SyncOptions {
+pub:
+	open_close bool = true @[json: 'openClose']
+	change     i32  = 2
+}

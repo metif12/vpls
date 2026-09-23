@@ -47,8 +47,10 @@ fn main() {
 	campaign := Campaign{}
 	for _ in 0 .. iterations {
 		campaign.generate() or { panic(err) }
+		Campaign.text_edits() or { panic(err) }
 	}
-	println('${iterations} generated and mutated cases passed; seed=${seed}')
+	println('${iterations} protocol cases passed; seed=${seed}')
+	println('${iterations * text_edit_steps} text edits passed')
 }
 
 fn (c Campaign) generate() ! {

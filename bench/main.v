@@ -21,6 +21,7 @@ fn main() {
 	assert iterations > 0
 	benchmark := Benchmark{iterations}
 	benchmark.run() or { panic(err) }
+	benchmark.run_text() or { panic(err) }
 }
 
 fn (b Benchmark) run() ! {

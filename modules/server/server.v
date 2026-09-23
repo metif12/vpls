@@ -1,7 +1,7 @@
 module server
 
 import io
-import modules.rpc { Codec, Fault, Response }
+import modules.rpc { Codec, Fault, Notification, Response }
 
 pub interface Connection {
 mut:
@@ -14,13 +14,14 @@ pub struct Server {
 	codec Codec
 mut:
 	connection Connection
-	session    Session
+	session    &Session
 }
 
-pub fn Server.new(connection Connection, codec Codec) &Server {
+pub fn Server.new(connection Connection, codec Codec, session &Session) &Server {
 	return &Server{
 		connection: connection
 		codec:      codec
+		session:    session
 	}
 }
 
@@ -44,6 +45,7 @@ pub fn (mut s Server) run() !int {
 		}
 		action := s.session.handle(message)
 		match action {
+			Notification { s.connection.send(action.encode())! }
 			Response { s.connection.send(action.encode())! }
 			Exit { return action.code }
 			Silent {}

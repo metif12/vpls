@@ -1,7 +1,6 @@
 module rpc
 
 import json2
-import strconv
 
 pub struct Codec {
 pub:
@@ -90,10 +89,7 @@ fn Codec.id(text string) !Id {
 }
 
 fn Codec.integer(text string) !i32 {
-	if text.len == 0 || text.contains_any('.eE') {
-		return Fault{.invalid_request, 'expected a 32-bit integer'}
-	}
-	number := strconv.common_parse_int(text, 10, 32, true, true) or {
+	number := Integer.parse(text) or {
 		return Fault{.invalid_request, 'expected a 32-bit integer'}
 	}
 	return i32(number)

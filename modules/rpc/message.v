@@ -56,6 +56,17 @@ pub:
 	params ?Payload
 }
 
+struct NotificationPacket {
+	jsonrpc string = '2.0'
+	method  string
+	params  ?Payload
+}
+
+pub fn (n Notification) encode() string {
+	packet := NotificationPacket{ method: n.method, params: n.params }
+	return json2.encode(packet)
+}
+
 pub struct Response {
 pub:
 	id      ?Id

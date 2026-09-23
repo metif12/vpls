@@ -51,23 +51,10 @@ fn (mut d Document) container(depth int) ! {
 		return
 	}
 	for {
-		mut key := ''
 		if object {
-			start := d.position
-			d.string()!
-			if depth == 0 {
-				key = json2.decode[string](d.text[start..d.position])!
-			}
-			d.expect(`:`)!
-		}
-		d.whitespace()
-		start := d.position
-		d.value(depth + 1)!
-		if object && depth == 0 {
-			if key in d.fields {
-				return error('duplicate message field')
-			}
-			d.fields[key] = d.text[start..d.position]
+			d.member(depth)!
+		} else {
+			d.value(depth + 1)!
 		}
 		d.whitespace()
 		if d.peek() == end {
@@ -76,6 +63,27 @@ fn (mut d Document) container(depth int) ! {
 		}
 		d.expect(`,`)!
 	}
+}
+
+fn (mut d Document) member(depth int) ! {
+	start := d.position
+	d.string()!
+	key := if depth == 0 {
+		json2.decode[string](d.text[start..d.position])!
+	} else {
+		''
+	}
+	d.expect(`:`)!
+	d.whitespace()
+	value_start := d.position
+	d.value(depth + 1)!
+	if depth != 0 {
+		return
+	}
+	if key in d.fields {
+		return error('duplicate message field')
+	}
+	d.fields[key] = d.text[value_start..d.position]
 }
 
 fn (mut d Document) string() ! {

@@ -8,33 +8,37 @@ fn (h Header) content_length(limit int) !int {
 	mut length := ?int(none)
 	mut content_type := false
 	for line in h.text.split('\r\n') {
-		colon := line.index(':') or { return error('invalid header field') }
-		name := line[..colon]
-		if !Header.is_token(name) {
-			return error('invalid header name')
-		}
-		value := line[colon + 1..].trim(' \t')
-		if value.contains('\r') || value.contains('\n') {
-			return error('invalid header line ending')
-		}
-		match name.to_lower() {
-			'content-length' {
-				if length != none {
-					return error('duplicate Content-Length')
-				}
-				length = Header.decimal(value, limit)!
+		name, value := Header.field(line)!
+		if name == 'content-length' {
+			if length != none {
+				return error('duplicate Content-Length')
 			}
-			'content-type' {
-				if content_type {
-					return error('duplicate Content-Type')
-				}
-				Header.encoding(value)!
-				content_type = true
-			}
-			else {}
+			length = Header.decimal(value, limit)!
+			continue
 		}
+		if name != 'content-type' {
+			continue
+		}
+		if content_type {
+			return error('duplicate Content-Type')
+		}
+		Header.encoding(value)!
+		content_type = true
 	}
 	return length or { return error('missing Content-Length') }
+}
+
+fn Header.field(line string) !(string, string) {
+	colon := line.index(':') or { return error('invalid header field') }
+	name := line[..colon]
+	if !Header.is_token(name) {
+		return error('invalid header name')
+	}
+	value := line[colon + 1..].trim(' \t')
+	if value.contains('\r') || value.contains('\n') {
+		return error('invalid header line ending')
+	}
+	return name.to_lower(), value
 }
 
 fn Header.decimal(text string, limit int) !int {
@@ -85,6 +89,5 @@ fn Header.encoding(text string) ! {
 
 fn Header.is_token(text string) bool {
 	punctuation := "!#$%&'*+-.^_`|~"
-	return text.len > 0
-		&& text.bytes().all(it.is_alnum() || punctuation.contains_u8(it))
+	return text.len > 0 && text.bytes().all(it.is_alnum() || punctuation.contains_u8(it))
 }

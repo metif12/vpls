@@ -93,11 +93,12 @@ fn (mut s Session) notification(note Notification) Action {
 		s.state = .running
 		return Silent{}
 	}
-	if s.state == .running {
-		s.documents.synchronize(note) or {
-			message := lsp.LogMessage{ message: '${note.method}: ${err.msg()}' }
-			return Notification{'window/logMessage', rpc.Payload.from(message)}
-		}
+	if s.state != .running {
+		return Silent{}
+	}
+	s.documents.synchronize(note) or {
+		message := lsp.LogMessage{ message: '${note.method}: ${err.msg()}' }
+		return Notification{'window/logMessage', rpc.Payload.from(message)}
 	}
 	return Silent{}
 }

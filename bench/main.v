@@ -22,6 +22,7 @@ fn main() {
 	benchmark := Benchmark{iterations}
 	benchmark.run() or { panic(err) }
 	benchmark.run_text() or { panic(err) }
+	benchmark.run_lexer()
 }
 
 fn (b Benchmark) run() ! {

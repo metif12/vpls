@@ -26,6 +26,15 @@ struct Campaign {
 }
 
 fn main() {
+	if os.args.len == 3 && os.args[1] == '--lex-corpus' {
+		Campaign.lex_corpus(os.args[2]) or { panic(err) }
+		return
+	}
+	if os.args.len == 3 && os.args[1] == '--replay-source' {
+		source := os.read_file(os.args[2]) or { panic(err) }
+		Campaign.inspect_source(source)
+		return
+	}
 	if os.args.len == 3 && os.args[1] == '--replay' {
 		rand.seed([u32(0), 0])
 		bytes := os.read_bytes(os.args[2]) or { panic(err) }
@@ -45,12 +54,15 @@ fn main() {
 	assert iterations > 0
 	rand.seed([u32(seed), u32(seed >> 16)])
 	campaign := Campaign{}
+	println('iterations=${iterations}; seed=${seed}')
 	for _ in 0 .. iterations {
 		campaign.generate() or { panic(err) }
 		Campaign.text_edits() or { panic(err) }
+		Campaign.lex_source() or { panic(err) }
 	}
 	println('${iterations} protocol cases passed; seed=${seed}')
 	println('${iterations * text_edit_steps} text edits passed')
+	println('${iterations * 3} lexer cases passed')
 }
 
 fn (c Campaign) generate() ! {

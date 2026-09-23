@@ -1,0 +1,92 @@
+module server
+
+import modules.rpc {
+	Codec,
+	Id,
+	Notification,
+	Payload,
+	RemoteError,
+	Request,
+	Response,
+}
+import json2
+
+fn test_lifecycle_and_id_preservation() {
+	codec := Codec{}
+	mut session := Session{}
+	init := '{"jsonrpc":"2.0","id":"","method":"initialize",' +
+		'"params":{"capabilities":{},"future":true}}'
+	response := session.handle(codec.decode(init)!) as Response
+	assert response.id? == Id('')
+	assert response.outcome is Payload
+	result := response.outcome as Payload
+	assert result.decode[InitializeResult]()!.server_info.name == 'vpl'
+	assert session.state == .initializing
+	note := '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+	assert session.handle(codec.decode(note)!) is Silent
+	assert session.state == .running
+	shutdown := '{"jsonrpc":"2.0","id":0,"method":"shutdown"}'
+	closed := session.handle(codec.decode(shutdown)!) as Response
+	assert closed.id? == Id(i32(0))
+	assert session.state == .shutdown
+	exit := '{"jsonrpc":"2.0","method":"exit"}'
+	action := session.handle(codec.decode(exit)!) as Exit
+	assert action.code == 0
+}
+
+fn test_failed_initialize_can_be_retried() {
+	mut session := Session{}
+	for params in ['{}', '{"capabilities":null}', '{"capabilities":[]}'] {
+		text := '{"jsonrpc":"2.0","id":7,"method":"initialize",' +
+			'"params":${params}}'
+		message := Codec{}.decode(text)!
+		response := session.handle(message) as Response
+		failure := response.outcome as RemoteError
+		assert failure.code == int(rpc.Code.invalid_params)
+		assert session.state == .uninitialized
+	}
+	init_params := InitializeParams{ capabilities: map[string]json2.Any{} }
+	params := Payload.from(init_params)
+	request := Request{Id(i32(1)), 'initialize', params}
+	response := session.handle(request) as Response
+	assert response.outcome is Payload
+}
+
+fn test_requests_follow_state_and_notifications_are_silent() {
+	mut session := Session{}
+	request := Request{Id('x'), 'unknown', none}
+	for state in [State.uninitialized, .initializing, .running, .shutdown] {
+		session.state = state
+		response := session.handle(request) as Response
+		failure := response.outcome as RemoteError
+		expected := match state {
+			.uninitialized, .initializing { rpc.Code.not_initialized }
+			.running { rpc.Code.method_not_found }
+			.shutdown { rpc.Code.invalid_request }
+		}
+		assert failure.code == int(expected)
+		note := Notification{'unknown', none}
+		assert session.handle(note) is Silent
+		assert session.state == state
+	}
+}
+
+fn test_duplicate_initialize_and_early_exit() {
+	mut session := Session{ state: .running }
+	request := Request{Id('x'), 'initialize', none}
+	response := session.handle(request) as Response
+	failure := response.outcome as RemoteError
+	assert failure.code == int(rpc.Code.invalid_request)
+	action := session.handle(Notification{'exit', none}) as Exit
+	assert action.code == 1
+}
+
+fn test_invalid_shutdown_does_not_change_state() {
+	mut session := Session{ state: .running }
+	params := Payload.from([]int{})
+	request := Request{Id(i32(1)), 'shutdown', params}
+	response := session.handle(request) as Response
+	failure := response.outcome as RemoteError
+	assert failure.code == int(rpc.Code.invalid_params)
+	assert session.state == .running
+}

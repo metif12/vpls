@@ -99,16 +99,7 @@ fn (mut p Parser) for_update(marker int) {
 
 fn (mut p Parser) for_range(marker int) {
 	p.tasks << Task{ step: .complete, marker: marker, kind: .iterator_clause }
-	if p.line_break || p.current() !in [.range, .ellipsis] {
-		return
-	}
-	if p.current() == .ellipsis {
-		p.report(.unexpected_token, .range)
-	}
-	range := p.precede()
-	p.bump()
-	p.tasks << Task{ step: .complete, marker: range, kind: .range_expression }
-	p.tasks << Task{ step: .expression, context: .line }
+	p.range_expression(.range)
 }
 
 fn (mut p Parser) jump_statement(marker int, kind Kind) {

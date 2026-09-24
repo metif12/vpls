@@ -28,6 +28,13 @@ fn (b Benchmark) run_parser() ! {
 		' for i := 0; i < 100; i++ { consume(i) }\n' +
 		'}\n'
 	b.parse_sample(control.repeat(1000), .file)!
+	matching := 'fn classify(value int) int {\n' +
+		' return match value {\n' +
+		'  0, 1 { 10 }\n' +
+		'  2 ... 9 { 20 }\n' +
+		'  else { 30 }\n' +
+		' }\n}\n'
+	b.parse_sample(matching.repeat(1000), .file)!
 }
 
 fn (b Benchmark) parse_sample(source string, entry EntryPoint) ! {

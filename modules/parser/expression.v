@@ -1,6 +1,7 @@
 module parser
 
 import modules.syntax
+import modules.lexer
 
 enum Power as u8 {
 	lowest
@@ -28,6 +29,12 @@ fn (mut p Parser) expression(task Task) {
 	}
 	if p.current() == .kw_if {
 		p.if_expression(marker)
+		return
+	}
+	if p.current() == .kw_match {
+		p.bump()
+		p.tasks << Task{ step: .match_body, marker: marker }
+		p.tasks << Task{ step: .expression, context: .line }
 		return
 	}
 	kind := match p.current() {
@@ -140,6 +147,20 @@ fn (mut p Parser) member(marker int) {
 		p.expect(.identifier)
 	}
 	p.complete(marker, .member_expression)
+}
+
+fn (mut p Parser) range_expression(expected lexer.Kind) {
+	kind := p.current()
+	if p.line_break || kind !in [.range, .ellipsis] {
+		return
+	}
+	if kind != expected {
+		p.report(.unexpected_token, expected)
+	}
+	marker := p.precede()
+	p.bump()
+	p.tasks << Task{ step: .complete, marker: marker, kind: .range_expression }
+	p.tasks << Task{ step: .expression, context: .line }
 }
 
 fn (p &Parser) binary_binding() ?Binding {

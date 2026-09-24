@@ -6,6 +6,11 @@ enum Step as u8 {
 	file_items
 	if_condition
 	if_else
+	match_body
+	match_branches
+	match_patterns
+	match_separator
+	match_range
 	for_head
 	for_condition
 	for_update
@@ -80,6 +85,10 @@ fn (mut p Parser) run(task Task) {
 		.expression { p.expression(task) }
 		.if_condition { p.if_condition(task.marker) }
 		.if_else { p.if_else(task.marker) }
+		.match_body, .match_branches, .match_patterns,
+		.match_separator, .match_range {
+			p.matching(task)
+		}
 		.for_head { p.for_head(task) }
 		.for_condition { p.for_condition(task.marker) }
 		.for_update { p.for_update(task.marker) }

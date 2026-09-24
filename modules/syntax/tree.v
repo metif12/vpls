@@ -48,6 +48,11 @@ pub enum Kind as u8 {
 	for_clause
 	range_expression
 	if_expression
+	match_expression
+	match_body
+	match_branch
+	match_patterns
+	match_pattern
 	guard_expression
 	expression_statement
 	expression_list

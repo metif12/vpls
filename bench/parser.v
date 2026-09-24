@@ -35,6 +35,13 @@ fn (b Benchmark) run_parser() ! {
 		'  else { 30 }\n' +
 		' }\n}\n'
 	b.parse_sample(matching.repeat(1000), .file)!
+	effects := 'fn work() {\n' +
+		' defer { release() }\n' +
+		' defer(fn) { finish() }\n' +
+		' value := unsafe { fetch() }\n' +
+		' assert value > 0, describe(value)\n' +
+		'}\n'
+	b.parse_sample(effects.repeat(1000), .file)!
 }
 
 fn (b Benchmark) parse_sample(source string, entry EntryPoint) ! {

@@ -44,16 +44,27 @@ fn (mut p Parser) block_items(marker int) {
 }
 
 fn (mut p Parser) statement() {
-	if p.current() == .left_brace {
+	current := p.current()
+	if current == .left_brace {
 		p.block()
 		return
 	}
 	marker := p.start()
-	if p.current() == .kw_for {
+	if current == .kw_for {
 		p.for_statement(marker)
 		return
 	}
-	if p.current() == .identifier && p.peek() == .colon {
+	if current == .kw_defer {
+		p.defer_statement(marker)
+		return
+	}
+	if current == .kw_assert {
+		p.bump()
+		p.tasks << Task{ step: .assert_message, marker: marker }
+		p.tasks << Task{ step: .expression, context: .line }
+		return
+	}
+	if current == .identifier && p.peek() == .colon {
 		p.bump()
 		p.bump()
 		finish := Task{
@@ -65,7 +76,7 @@ fn (mut p Parser) statement() {
 		p.tasks << Task{ step: .statement }
 		return
 	}
-	kind := match p.current() {
+	kind := match current {
 		.kw_return { Kind.return_statement }
 		.kw_break { Kind.break_statement }
 		.kw_continue { Kind.continue_statement }

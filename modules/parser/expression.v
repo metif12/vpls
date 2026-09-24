@@ -27,17 +27,18 @@ fn (mut p Parser) expression(task Task) {
 		p.complete(marker, .missing)
 		return
 	}
-	if p.current() == .kw_if {
+	current := p.current()
+	if current == .kw_if {
 		p.if_expression(marker)
 		return
 	}
-	if p.current() == .kw_match {
+	if current == .kw_match {
 		p.bump()
 		p.tasks << Task{ step: .match_body, marker: marker }
 		p.tasks << Task{ step: .expression, context: .line }
 		return
 	}
-	kind := match p.current() {
+	kind := match current {
 		.identifier { syntax.Kind.name }
 		.number, .character, .raw_string { syntax.Kind.literal }
 		.kw_true, .kw_false, .kw_none, .kw_nil { syntax.Kind.literal }
@@ -45,6 +46,7 @@ fn (mut p Parser) expression(task Task) {
 		.logical_and, .bang, .bit_not, .arrow { syntax.Kind.prefix_expression }
 		.left_paren { syntax.Kind.group_expression }
 		.string_start { syntax.Kind.string_expression }
+		.kw_unsafe { syntax.Kind.unsafe_expression }
 		.dot { syntax.Kind.member_expression }
 		.eof, .right_paren, .right_bracket, .right_brace { syntax.Kind.missing }
 		.left_brace, .kw_else { syntax.Kind.missing }
@@ -79,6 +81,9 @@ fn (mut p Parser) expression(task Task) {
 	}
 	if kind == .group_expression {
 		p.tasks << Task{ step: .expression }
+	}
+	if kind == .unsafe_expression {
+		p.block()
 	}
 }
 

@@ -14,6 +14,20 @@ fn Campaign.parse_source(input &Lexed) ! {
 	}
 }
 
+fn Campaign.product(mut parts []string) !i64 {
+	count := 1 + rand.intn(4)!
+	first := rand.intn(10)!
+	parts << first.str()
+	mut product := i64(first)
+	for _ in 1 .. count {
+		parts << ' /* product */ * '
+		value := rand.intn(10)!
+		parts << value.str()
+		product *= value
+	}
+	return product
+}
+
 fn Campaign.expression() ! {
 	count := 1 + rand.intn(6)!
 	mut parts := []string{}
@@ -31,16 +45,3 @@ fn Campaign.expression() ! {
 	SyntaxModel{ input: input }.verify(parsed)
 }
 
-fn Campaign.product(mut parts []string) !i64 {
-	count := 1 + rand.intn(4)!
-	first := rand.intn(10)!
-	parts << first.str()
-	mut product := i64(first)
-	for _ in 1 .. count {
-		parts << ' /* product */ * '
-		value := rand.intn(10)!
-		parts << value.str()
-		product *= value
-	}
-	return product
-}

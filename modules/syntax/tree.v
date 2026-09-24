@@ -38,6 +38,10 @@ pub enum Kind as u8 {
 	local_declaration
 	assignment_statement
 	return_statement
+	defer_statement
+	defer_mode
+	assert_statement
+	unsafe_expression
 	break_statement
 	continue_statement
 	labeled_statement

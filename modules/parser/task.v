@@ -33,6 +33,7 @@ enum Step as u8 {
 	statement
 	statement_end
 	statement_value
+	assert_message
 	values
 	value_end
 	expression
@@ -82,6 +83,7 @@ fn (mut p Parser) run(task Task) {
 		.values, .value_end {
 			p.body(task)
 		}
+		.assert_message { p.assert_message(task.marker) }
 		.expression { p.expression(task) }
 		.if_condition { p.if_condition(task.marker) }
 		.if_else { p.if_else(task.marker) }

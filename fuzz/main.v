@@ -48,6 +48,7 @@ fn main() {
 		Campaign.source_file() or { panic(err) }
 		Campaign.control_flow() or { panic(err) }
 		Campaign.match_expression() or { panic(err) }
+		Campaign.effect_statements() or { panic(err) }
 	}
 	println('${iterations} protocol cases passed; seed=${seed}')
 	println('${iterations * text_edit_steps} text edits passed')
@@ -57,4 +58,5 @@ fn main() {
 	println('${iterations} generated files and their mutations passed')
 	println('${iterations} control flow cases and their mutations passed')
 	println('${iterations} match expressions and their mutations passed')
+	println('${iterations} effect statements and their mutations passed')
 }

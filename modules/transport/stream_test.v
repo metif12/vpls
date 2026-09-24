@@ -1,7 +1,7 @@
 module transport
 
 import io { Reader, Writer }
-import tests.support { Buffer }
+import tests.support.streams { Buffer }
 
 fn test_fragmentation_and_coalescing() {
 	bodies := ['{}', '', '中文😀', 'x'.repeat(20000)]
@@ -67,8 +67,10 @@ fn test_invalid_headers() {
 		'Content-Length: 1\nX: y',
 		'Content-Length: 1\r\nContent-Type: text/plain; charset=utf-16',
 		'Content-Length: 1\r\nContent-Type: x; charset=utf8; charset=utf8',
-		'Content-Length: 1\r\nContent-Type: application/vscode-jsonrpc; charset="',
-		'Content-Length: 1\r\nContent-Type: application/vscode-jsonrpc; charset="utf-8',
+		'Content-Length: 1\r\nContent-Type: application/vscode-jsonrpc;' +
+			' charset="',
+		'Content-Length: 1\r\nContent-Type: application/vscode-jsonrpc;' +
+			' charset="utf-8',
 		'Content-Length: 1\r\nContent-Type: application/',
 		'Content-Length: 1\r\nContent-Type: application/a/b',
 		'Content-Length: 1\r\nContent-Type: application/vscode-jsonrpc;' +
@@ -96,7 +98,8 @@ fn test_header_case_whitespace_and_extensions() {
 	buffer := &Buffer{ input: wire.bytes() }
 	input := Reader(buffer)
 	output := Writer(buffer)
-	config := Config{ input: input, output: output, limits: Limits{ buffer_bytes: 1 } }
+	limits := Limits{ buffer_bytes: 1 }
+	config := Config{ input: input, output: output, limits: limits }
 	mut stream := Stream.new(config)!
 	assert stream.receive()! == '{}'
 }

@@ -145,15 +145,6 @@ fn test_error_response_round_trip_and_null_id() {
 	assert failure.message == fault.message
 }
 
-fn test_unknown_fields_and_scalar_results() {
-	for result in ['null', 'false', '0', '""', '[]', '{}'] {
-		text := '{"jsonrpc":"2.0","id":0,"result":${result},"extra":42}'
-		response := Codec{}.decode(text)! as Response
-		payload := response.outcome as Payload
-		assert payload.text == result
-	}
-}
-
 fn test_depth_limit_and_invalid_utf8() {
 	codec := Codec{ max_depth: 2 }
 	text := '{"jsonrpc":"2.0","method":"x","params":[]}'
@@ -165,5 +156,14 @@ fn test_depth_limit_and_invalid_utf8() {
 	invalid := [u8(0xff)].bytestr()
 	if _ := codec.decode(invalid) {
 		assert false
+	}
+}
+
+fn test_unknown_fields_and_scalar_results() {
+	for result in ['null', 'false', '0', '""', '[]', '{}'] {
+		text := '{"jsonrpc":"2.0","id":0,"result":${result},"extra":42}'
+		response := Codec{}.decode(text)! as Response
+		payload := response.outcome as Payload
+		assert payload.text == result
 	}
 }

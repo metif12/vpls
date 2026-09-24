@@ -1,4 +1,4 @@
-module support
+module textmodel
 
 import modules.text { Encoding, Position, Snapshot }
 

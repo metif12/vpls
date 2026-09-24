@@ -10,57 +10,90 @@ struct Fragment {
 	kinds  []Kind
 }
 
+const lexical_fragments = [
+	Fragment{
+		source: 'module main'
+		kinds:  [.kw_module, .whitespace, .identifier]
+	},
+	Fragment{
+		source: '/* a /* b */ c */'
+		kinds:  [.block_comment]
+	},
+	Fragment{
+		source: '// line\n'
+		kinds:  [.line_comment, .whitespace]
+	},
+	Fragment{
+		source: '0xff + .2e-3'
+		kinds:  [.number, .whitespace, .plus, .whitespace, .number]
+	},
+	Fragment{
+		source: "'中\${x}😀'"
+		kinds:  [
+			.string_start,
+			.string_text,
+			.interpolation_start,
+			.identifier,
+			.interpolation_end,
+			.string_text,
+			.string_end,
+		]
+	},
+	Fragment{
+		source: "'\${'\${x}'}'"
+		kinds:  [
+			.string_start,
+			.interpolation_start,
+			.string_start,
+			.interpolation_start,
+			.identifier,
+			.interpolation_end,
+			.string_end,
+			.interpolation_end,
+			.string_end,
+		]
+	},
+	Fragment{
+		source: '@[heap] struct X {}'
+		kinds:  [
+			.attribute_start,
+			.identifier,
+			.right_bracket,
+			.whitespace,
+			.kw_struct,
+			.whitespace,
+			.identifier,
+			.whitespace,
+			.left_brace,
+			.right_brace,
+		]
+	},
+	Fragment{
+		source: 'a#[..]>>>=1'
+		kinds:  [
+			.identifier,
+			.gated_left_bracket,
+			.range,
+			.right_bracket,
+			.unsigned_shift_assign,
+			.number,
+		]
+	},
+	Fragment{
+		source: "r'\${x}\\'"
+		kinds:  [.raw_string]
+	},
+	Fragment{
+		source: '`😀`'
+		kinds:  [.character]
+	},
+]
+
 fn Campaign.lex_source() ! {
-	fragments := [
-		Fragment{
-			source: 'module main'
-			kinds:  [.kw_module, .whitespace, .identifier]
-		},
-		Fragment{
-			source: '/* a /* b */ c */'
-			kinds:  [.block_comment]
-		},
-		Fragment{
-			source: '// line\n'
-			kinds:  [.line_comment, .whitespace]
-		},
-		Fragment{
-			source: '0xff + .2e-3'
-			kinds:  [.number, .whitespace, .plus, .whitespace, .number]
-		},
-		Fragment{
-			source: "'中\${x}😀'"
-			kinds:  [.string_start, .string_text, .interpolation_start, .identifier,
-				.interpolation_end, .string_text, .string_end]
-		},
-		Fragment{
-			source: "'\${'\${x}'}'"
-			kinds:  [.string_start, .interpolation_start, .string_start, .interpolation_start,
-				.identifier, .interpolation_end, .string_end, .interpolation_end, .string_end]
-		},
-		Fragment{
-			source: '@[heap] struct X {}'
-			kinds:  [.attribute_start, .identifier, .right_bracket, .whitespace, .kw_struct,
-				.whitespace, .identifier, .whitespace, .left_brace, .right_brace]
-		},
-		Fragment{
-			source: 'a#[..]>>>=1'
-			kinds:  [.identifier, .gated_left_bracket, .range, .right_bracket, .unsigned_shift_assign,
-				.number]
-		},
-		Fragment{
-			source: "r'\${x}\\'"
-			kinds:  [.raw_string]
-		},
-		Fragment{
-			source: '`😀`'
-			kinds:  [.character]
-		},
-	]
 	mut parts := []string{}
 	mut expected := []Kind{}
 	for _ in 0 .. 1 + rand.intn(12)! {
-		fragment := fragments[rand.intn(fragments.len)!]
+		fragment := lexical_fragments[rand.intn(lexical_fragments.len)!]
 		parts << fragment.source
 		parts << '\x00'
 		expected << fragment.kinds
@@ -85,7 +118,8 @@ fn Campaign.inspect_source(source string) &Lexed {
 	assert lexed.source == source
 	assert lexed.kinds.len > 0
 	assert lexed.kinds.len <= source.len + 1
-	assert lexed.token(lexed.kinds.len - 1) == Token{.eof, source.len, source.len}
+	eof := Token{.eof, source.len, source.len}
+	assert lexed.token(lexed.kinds.len - 1) == eof
 	valid_utf8 := utf8.validate_str(source)
 	mut end := 0
 	for index in 0 .. lexed.kinds.len - 1 {
@@ -111,10 +145,11 @@ fn Campaign.inspect_source(source string) &Lexed {
 	for index in 0 .. lexed.kinds.len {
 		assert repeated.token(index) == lexed.token(index)
 	}
+	Campaign.parse_source(lexed) or { panic(err) }
 	return lexed
 }
 
-fn Campaign.lex_corpus(directory string) ! {
+fn Campaign.source_corpus(directory string) ! {
 	paths := os.walk_ext(directory, '.v').sorted()
 	if paths.len == 0 {
 		return error('corpus contains no V files')
@@ -127,6 +162,6 @@ fn Campaign.lex_corpus(directory string) ! {
 		bytes += source.len
 		diagnostics += lexed.diagnostics.len
 	}
-	println('${paths.len} source files passed; bytes=${bytes}')
+	println('${paths.len} source invariant cases passed; bytes=${bytes}')
 	println('lexical diagnostics=${diagnostics}')
 }

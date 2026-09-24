@@ -1,0 +1,109 @@
+module syntax
+
+import modules.lexer
+
+pub enum Kind as u8 {
+	token
+	root
+	name
+	literal
+	prefix_expression
+	binary_expression
+	postfix_expression
+	group_expression
+	call_expression
+	member_expression
+	index_expression
+	slice_expression
+	string_expression
+	interpolation
+	format_spec
+	error
+	missing
+}
+
+struct Entry {
+	kind  Kind
+	token lexer.Kind
+mut:
+	width int
+	next  int
+}
+
+@[heap; noinit]
+pub struct Tree {
+	entries []Entry
+pub:
+	source string
+}
+
+@[noinit]
+pub struct Element {
+	tree  &Tree
+	index int
+pub:
+	kind  Kind
+	token lexer.Kind
+	start int
+	end   int
+}
+
+@[noinit]
+pub struct Walk {
+	tree &Tree
+	end  int
+	deep bool
+mut:
+	index  int
+	offset int
+}
+
+pub fn (t &Tree) root() Element {
+	return t.element(0, 0)
+}
+
+pub fn (t &Tree) walk() Walk {
+	return Walk{
+		tree: t,
+		end: t.entries.len,
+		deep: true
+	}
+}
+
+fn (t &Tree) element(index int, offset int) Element {
+	entry := t.entries[index]
+	return Element{
+		tree:	t,
+		index:	index,
+		kind:	entry.kind,
+		token:	entry.token,
+		start:	offset,
+		end:	offset + entry.width
+	}
+}
+
+pub fn (e Element) children() Walk {
+	return Walk{
+		tree:   e.tree
+		end:    e.tree.entries[e.index].next
+		index:  e.index + 1
+		offset: e.start
+	}
+}
+
+pub fn (e Element) text() string {
+	return e.tree.source[e.start..e.end]
+}
+
+pub fn (mut w Walk) next() ?Element {
+	if w.index >= w.end {
+		return none
+	}
+	element := w.tree.element(w.index, w.offset)
+	entry := w.tree.entries[w.index]
+	w.index = if w.deep { w.index + 1 } else { entry.next }
+	if !w.deep || entry.kind == .token {
+		w.offset += entry.width
+	}
+	return element
+}

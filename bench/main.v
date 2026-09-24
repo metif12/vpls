@@ -5,7 +5,7 @@ import modules.rpc { Codec, Id, Request, Response }
 import modules.transport
 import os
 import strconv
-import tests.support { Buffer }
+import tests.support.streams { Buffer }
 import time
 
 struct Benchmark {
@@ -23,6 +23,7 @@ fn main() {
 	benchmark.run() or { panic(err) }
 	benchmark.run_text() or { panic(err) }
 	benchmark.run_lexer()
+	benchmark.run_parser() or { panic(err) }
 }
 
 fn (b Benchmark) run() ! {

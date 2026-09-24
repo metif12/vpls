@@ -127,6 +127,11 @@ pub fn (k Kind) is_trivia() bool {
 	return k in [.bom, .whitespace, .line_comment, .block_comment, .shebang]
 }
 
+pub fn (k Kind) is_keyword() bool {
+	value := u8(k)
+	return value >= u8(Kind.kw_as) && value <= u8(Kind.kw_volatile)
+}
+
 fn Kind.word(word string) Kind {
 	return match word {
 		'as' { .kw_as }

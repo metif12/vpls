@@ -7,7 +7,7 @@ import modules.transport
 import os
 import rand
 import strconv
-import tests.support { Buffer }
+import tests.support.streams { Buffer }
 
 struct Parameters {
 	text   string
@@ -26,8 +26,8 @@ struct Campaign {
 }
 
 fn main() {
-	if os.args.len == 3 && os.args[1] == '--lex-corpus' {
-		Campaign.lex_corpus(os.args[2]) or { panic(err) }
+	if os.args.len == 3 && os.args[1] == '--source-corpus' {
+		Campaign.source_corpus(os.args[2]) or { panic(err) }
 		return
 	}
 	if os.args.len == 3 && os.args[1] == '--replay-source' {
@@ -59,10 +59,12 @@ fn main() {
 		campaign.generate() or { panic(err) }
 		Campaign.text_edits() or { panic(err) }
 		Campaign.lex_source() or { panic(err) }
+		Campaign.expression() or { panic(err) }
 	}
 	println('${iterations} protocol cases passed; seed=${seed}')
 	println('${iterations * text_edit_steps} text edits passed')
-	println('${iterations * 3} lexer cases passed')
+	println('${iterations * 3} lexer and syntax cases passed')
+	println('${iterations} arithmetic expressions passed')
 }
 
 fn (c Campaign) generate() ! {

@@ -1,4 +1,4 @@
-module support
+module streams
 
 import io
 

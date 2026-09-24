@@ -49,6 +49,14 @@ fn (b Benchmark) run_parser() ! {
 		' assert !ready() or { false }\n' +
 		'}\n'
 	b.parse_sample(handlers.repeat(1000), .file)!
+	closures := 'fn work() {\n' +
+		' callback := fn [value, mut total] (item int) int {\n' +
+		'  defer { release() }\n' +
+		'  return item + value\n' +
+		' }\n' +
+		' consume(callback, fn (item int) int { return item * 2 })\n' +
+		'}\n'
+	b.parse_sample(closures.repeat(1000), .file)!
 }
 
 fn (b Benchmark) parse_sample(source string, entry EntryPoint) ! {

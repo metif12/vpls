@@ -4,6 +4,7 @@ fn (mut p Parser) declaration(task Task) {
 	match task.step {
 		.file_items { p.file_items() }
 		.function_name { p.function_name(task) }
+		.function_generics { p.function_generics(task) }
 		.function_parameters { p.function_parameters(task) }
 		.function_return { p.function_return(task) }
 		.function_body { p.function_body(task) }

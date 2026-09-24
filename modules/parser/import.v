@@ -1,8 +1,5 @@
 module parser
 
-import modules.lexer
-import modules.syntax { Kind }
-
 fn (mut p Parser) import_declaration(marker int) {
 	p.bump()
 	finish := Task{
@@ -39,52 +36,6 @@ fn (mut p Parser) import_spec() {
 	if p.current() == .left_brace {
 		p.name_list(.import_symbols)
 	}
-}
-
-fn (mut p Parser) name_list(kind Kind) {
-	marker := p.start()
-	p.bump()
-	step := match kind {
-		.import_symbols { Step.import_symbols }
-		else { Step.names_first }
-	}
-	p.tasks << Task{ step: step, marker: marker, kind: kind }
-}
-
-fn (mut p Parser) names(task Task) {
-	closing := lexer.Kind.right_bracket
-	if p.current() == closing {
-		if task.step == .names_first {
-			p.expect(.identifier)
-		}
-		p.bump()
-		p.complete(task.marker, task.kind)
-		return
-	}
-	boundary := match p.current() {
-		.eof, .left_paren, .right_paren, .left_brace,
-		.right_brace, .right_bracket {
-			true
-		}
-		else { p.declaration_start() }
-	}
-	if boundary {
-		p.expect(closing)
-		p.complete(task.marker, task.kind)
-		return
-	}
-	if task.step == .name_separator {
-		p.expect(.comma)
-		p.tasks << Task{ ...task, step: .names }
-		return
-	}
-	if p.current() == .identifier {
-		p.bump()
-	} else {
-		p.report(.unexpected_token, .identifier)
-		p.bump()
-	}
-	p.tasks << Task{ ...task, step: .name_separator }
 }
 
 fn (mut p Parser) import_symbols(marker int) {

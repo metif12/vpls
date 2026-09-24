@@ -16,6 +16,9 @@ pub enum Kind as u8 {
 	sum_type
 	function_declaration
 	foreign_function
+	function_expression
+	closure_bindings
+	closure_binding
 	struct_declaration
 	union_declaration
 	foreign_struct

@@ -20,6 +20,7 @@ enum Step as u8 {
 	member_items
 	member_value
 	function_name
+	function_generics
 	function_parameters
 	function_return
 	function_body
@@ -74,7 +75,7 @@ struct Task {
 
 fn (mut p Parser) run(task Task) {
 	match task.step {
-		.file_items, .function_name, .function_parameters,
+		.file_items, .function_name, .function_generics, .function_parameters,
 		.function_return, .function_body, .alias_value, .alias_end,
 		.import_symbols, .names_first, .names, .name_separator {
 			p.declaration(task)

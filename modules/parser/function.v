@@ -19,7 +19,7 @@ fn (mut p Parser) function_declaration(marker int) {
 }
 
 fn (mut p Parser) function_name(task Task) {
-	mut next := Task{ ...task, step: .function_parameters }
+	mut next := task
 	if p.foreign_name() {
 		next = Task{ ...next, kind: .foreign_function }
 	}
@@ -27,7 +27,23 @@ fn (mut p Parser) function_name(task Task) {
 	p.expect(.identifier)
 	p.type_qualification()
 	p.complete(name, .declaration_name)
+	p.function_generics(next)
+}
+
+fn (mut p Parser) function_expression(marker int) {
+	next := Task{
+		step:   .function_generics
+		marker: marker
+		kind:   .function_expression
+	}
 	p.tasks << next
+	if p.current() == .left_bracket {
+		p.name_list(.closure_bindings)
+	}
+}
+
+fn (mut p Parser) function_generics(task Task) {
+	p.tasks << Task{ ...task, step: .function_parameters }
 	if p.current() == .left_bracket {
 		p.name_list(.generic_parameters)
 	}

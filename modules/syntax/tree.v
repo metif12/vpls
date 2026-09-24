@@ -65,6 +65,7 @@ pub enum Kind as u8 {
 	prefix_expression
 	binary_expression
 	postfix_expression
+	or_expression
 	group_expression
 	call_expression
 	member_expression

@@ -12,6 +12,9 @@ enum Power as u8 {
 	product
 	power
 	prefix
+	handler
+	address
+	postfix
 }
 
 struct Binding {
@@ -49,7 +52,7 @@ fn (mut p Parser) expression(task Task) {
 		.kw_unsafe { syntax.Kind.unsafe_expression }
 		.dot { syntax.Kind.member_expression }
 		.eof, .right_paren, .right_bracket, .right_brace { syntax.Kind.missing }
-		.left_brace, .kw_else { syntax.Kind.missing }
+		.left_brace, .kw_else, .kw_or { syntax.Kind.missing }
 		.interpolation_end, .string_end { syntax.Kind.missing }
 		.comma, .semicolon, .colon, .range { syntax.Kind.missing }
 		else { syntax.Kind.error }
@@ -76,22 +79,30 @@ fn (mut p Parser) expression(task Task) {
 		else { Step.complete }
 	}
 	p.tasks << Task{ step: step, marker: marker, kind: kind }
-	if kind == .prefix_expression {
-		p.tasks << Task{ ...task, power: .prefix }
-	}
 	if kind == .group_expression {
 		p.tasks << Task{ step: .expression }
+		return
 	}
 	if kind == .unsafe_expression {
 		p.block()
+		return
 	}
+	if kind != .prefix_expression {
+		return
+	}
+	power := match current {
+		.ampersand { Power.address }
+		else { Power.prefix }
+	}
+	p.tasks << Task{ ...task, power: power }
 }
 
 fn (mut p Parser) tail(task Task) {
-	if task.context != .nested && p.line_break {
+	current := p.current()
+	if task.context != .nested && p.line_break && current != .kw_or {
 		return
 	}
-	if task.context == .iterator && p.current() == .kw_in {
+	if task.context == .iterator && current == .kw_in {
 		return
 	}
 	binding := p.binary_binding() or {
@@ -101,14 +112,13 @@ fn (mut p Parser) tail(task Task) {
 	if u8(binding.left) < u8(task.power) {
 		return
 	}
-	kind := p.current()
 	marker := p.precede()
-	operator := match kind {
+	operator := match current {
 		.bang { p.input.kinds[p.cursor + 1] }
-		else { kind }
+		else { current }
 	}
 	p.bump()
-	if kind == .bang {
+	if current == .bang {
 		p.bump()
 	}
 	operation := match operator {
@@ -125,9 +135,13 @@ fn (mut p Parser) tail(task Task) {
 
 fn (mut p Parser) postfix(task Task) {
 	kind := p.current()
+	if kind == .kw_or && u8(task.power) > u8(Power.handler) {
+		return
+	}
 	match kind {
 		.left_paren, .left_bracket, .gated_left_bracket {}
 		.dot, .question, .bang, .increment, .decrement {}
+		.kw_or {}
 		else { return }
 	}
 	marker := p.precede()
@@ -137,12 +151,19 @@ fn (mut p Parser) postfix(task Task) {
 		p.member(marker)
 		return
 	}
-	if kind !in [.left_paren, .left_bracket, .gated_left_bracket] {
+	if kind in [.left_paren, .left_bracket, .gated_left_bracket] {
+		call := kind == .left_paren
+		step := if call { Step.arguments } else { Step.index_start }
+		p.tasks << Task{ step: step, marker: marker }
+		return
+	}
+	if kind != .kw_or {
 		p.complete(marker, .postfix_expression)
 		return
 	}
-	step := if kind == .left_paren { Step.arguments } else { Step.index_start }
-	p.tasks << Task{ step: step, marker: marker }
+	finish := Task{ step: .complete, marker: marker, kind: .or_expression }
+	p.tasks << finish
+	p.block()
 }
 
 fn (mut p Parser) member(marker int) {
@@ -189,7 +210,7 @@ fn (p &Parser) binary_binding() ?Binding {
 		.star, .slash, .percent, .ampersand { product }
 		.left_shift, .right_shift, .unsigned_shift { product }
 		.power { Binding{.power, .power} }
-		.kw_as { Binding{.prefix, .prefix} }
+		.kw_as { Binding{.postfix, .postfix} }
 		else { none }
 	}
 }

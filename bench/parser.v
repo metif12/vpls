@@ -42,6 +42,13 @@ fn (b Benchmark) run_parser() ! {
 		' assert value > 0, describe(value)\n' +
 		'}\n'
 	b.parse_sample(effects.repeat(1000), .file)!
+	handlers := 'fn work() {\n' +
+		' value := fetch() or { return }\n' +
+		' pointer := &items[key] or { fallback }\n' +
+		' result := 1 + fetch() or { 0 } * value\n' +
+		' assert !ready() or { false }\n' +
+		'}\n'
+	b.parse_sample(handlers.repeat(1000), .file)!
 }
 
 fn (b Benchmark) parse_sample(source string, entry EntryPoint) ! {

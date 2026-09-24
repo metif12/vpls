@@ -49,7 +49,7 @@ fn (mut p Parser) file_items() {
 		p.complete(name, .declaration_name)
 		p.expect(.assign)
 		p.tasks << Task{ ...finish, kind: .const_declaration }
-		p.tasks << Task{ step: .expression, line: true }
+		p.tasks << Task{ step: .expression, context: .line }
 		return
 	}
 	if p.current() == .directive {

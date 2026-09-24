@@ -156,5 +156,5 @@ fn (mut p Parser) member_value(task Task) {
 		return
 	}
 	p.bump()
-	p.tasks << Task{ step: .expression, line: true }
+	p.tasks << Task{ step: .expression, context: .line }
 }

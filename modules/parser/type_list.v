@@ -33,6 +33,7 @@ fn (mut p Parser) type_list_end(task Task) bool {
 	ended := match p.current() {
 		.eof, .right_paren, .right_bracket, .left_brace, .right_brace { true }
 		.interpolation_end, .string_end, .semicolon, .colon { true }
+		.kw_else { true }
 		else { boundary }
 	}
 	if !ended {

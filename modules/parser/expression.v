@@ -26,6 +26,10 @@ fn (mut p Parser) expression(task Task) {
 		p.complete(marker, .missing)
 		return
 	}
+	if p.current() == .kw_if {
+		p.if_expression(marker)
+		return
+	}
 	kind := match p.current() {
 		.identifier { syntax.Kind.name }
 		.number, .character, .raw_string { syntax.Kind.literal }
@@ -36,6 +40,7 @@ fn (mut p Parser) expression(task Task) {
 		.string_start { syntax.Kind.string_expression }
 		.dot { syntax.Kind.member_expression }
 		.eof, .right_paren, .right_bracket, .right_brace { syntax.Kind.missing }
+		.left_brace, .kw_else { syntax.Kind.missing }
 		.interpolation_end, .string_end { syntax.Kind.missing }
 		.comma, .semicolon, .colon, .range { syntax.Kind.missing }
 		else { syntax.Kind.error }
@@ -71,7 +76,10 @@ fn (mut p Parser) expression(task Task) {
 }
 
 fn (mut p Parser) tail(task Task) {
-	if task.line && p.line_break {
+	if task.context != .nested && p.line_break {
+		return
+	}
+	if task.context == .iterator && p.current() == .kw_in {
 		return
 	}
 	binding := p.binary_binding() or {

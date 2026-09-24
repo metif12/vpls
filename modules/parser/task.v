@@ -4,6 +4,13 @@ import modules.syntax
 
 enum Step as u8 {
 	file_items
+	if_condition
+	if_else
+	for_head
+	for_condition
+	for_update
+	for_range
+	block_start
 	aggregate_body
 	member_items
 	member_value
@@ -45,12 +52,18 @@ enum Step as u8 {
 	typeof_end
 }
 
+enum Context as u8 {
+	nested
+	line
+	iterator
+}
+
 struct Task {
-	step   Step
-	power  Power
-	kind   syntax.Kind
-	line   bool
-	marker int
+	step    Step
+	power   Power
+	kind    syntax.Kind
+	context Context
+	marker  int
 }
 
 fn (mut p Parser) run(task Task) {
@@ -65,6 +78,13 @@ fn (mut p Parser) run(task Task) {
 			p.body(task)
 		}
 		.expression { p.expression(task) }
+		.if_condition { p.if_condition(task.marker) }
+		.if_else { p.if_else(task.marker) }
+		.for_head { p.for_head(task) }
+		.for_condition { p.for_condition(task.marker) }
+		.for_update { p.for_update(task.marker) }
+		.for_range { p.for_range(task.marker) }
+		.block_start { p.block() }
 		.aggregate_body { p.aggregate_body(task) }
 		.member_items { p.member_items(task) }
 		.member_value { p.member_value(task) }

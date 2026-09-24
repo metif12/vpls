@@ -34,7 +34,7 @@ fn (mut p Parser) type_expression() {
 		.left_paren { Kind.parenthesized_type }
 		.kw_fn { Kind.function_type }
 		.kw_typeof { Kind.typeof_type }
-		.eof, .comma, .semicolon, .colon { Kind.missing }
+		.eof, .comma, .semicolon, .colon, .kw_else { Kind.missing }
 		.right_paren, .right_bracket { Kind.missing }
 		.left_brace, .right_brace { Kind.missing }
 		.interpolation_end, .string_end { Kind.missing }

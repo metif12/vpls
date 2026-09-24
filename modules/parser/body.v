@@ -19,12 +19,18 @@ fn (mut p Parser) body(task Task) {
 
 fn (mut p Parser) block() {
 	marker := p.start()
-	p.expect(.left_brace)
+	if p.current() != .left_brace {
+		p.expect(.left_brace)
+		p.complete(marker, .block)
+		return
+	}
+	p.bump()
 	p.tasks << Task{ step: .block_items, marker: marker }
 }
 
 fn (mut p Parser) block_items(marker int) {
-	if p.current() in [.right_brace, .eof] || p.declaration_start() {
+	closing := p.current() in [.right_brace, .kw_else, .eof]
+	if closing || p.declaration_start() {
 		p.expect(.right_brace)
 		p.complete(marker, .block)
 		return
@@ -43,12 +49,34 @@ fn (mut p Parser) statement() {
 		return
 	}
 	marker := p.start()
+	if p.current() == .kw_for {
+		p.for_statement(marker)
+		return
+	}
+	if p.current() == .identifier && p.peek() == .colon {
+		p.bump()
+		p.bump()
+		finish := Task{
+			step:   .complete
+			marker: marker
+			kind:   .labeled_statement
+		}
+		p.tasks << finish
+		p.tasks << Task{ step: .statement }
+		return
+	}
 	kind := match p.current() {
 		.kw_return { Kind.return_statement }
+		.kw_break { Kind.break_statement }
+		.kw_continue { Kind.continue_statement }
 		.kw_mut { Kind.local_declaration }
 		.right_paren, .right_bracket, .comma, .colon, .range { Kind.error }
 		.string_end, .interpolation_end { Kind.error }
 		else { Kind.expression_statement }
+	}
+	if kind in [.break_statement, .continue_statement] {
+		p.jump_statement(marker, kind)
+		return
 	}
 	if kind == .error {
 		p.report(.unexpected_token, .eof)
@@ -63,17 +91,18 @@ fn (mut p Parser) statement() {
 		.return_statement { Step.statement_end }
 		else { Step.statement_value }
 	}
-	p.tasks << Task{ step: step, marker: marker, kind: kind }
+	p.tasks << Task{ step: step, marker: marker, kind: kind, context: .line }
 	ended := p.line_break || p.current() in [.right_brace, .semicolon, .eof]
 	if kind == .return_statement && ended {
 		return
 	}
-	p.tasks << Task{ step: .values }
+	p.tasks << Task{ step: .values, context: .line }
 }
 
 fn (mut p Parser) values(task Task) {
 	marker := if task.step == .values { p.start() } else { task.marker }
-	ended := p.current() != .comma || p.line_break
+	boundary := task.context != .nested && p.line_break
+	ended := p.current() != .comma || boundary
 	if task.step == .value_end && ended {
 		p.complete(marker, .expression_list)
 		return
@@ -81,22 +110,29 @@ fn (mut p Parser) values(task Task) {
 	if task.step == .value_end {
 		p.bump()
 	}
-	p.tasks << Task{ step: .value_end, marker: marker }
-	p.tasks << Task{ step: .expression, line: true }
+	if task.context == .iterator && p.current() == .kw_mut {
+		p.bump()
+	}
+	p.tasks << Task{ ...task, step: .value_end, marker: marker }
+	p.tasks << Task{ step: .expression, context: task.context }
 }
 
 fn (mut p Parser) statement_value(task Task) {
+	step := match task.context {
+		.nested { Step.complete }
+		else { Step.statement_end }
+	}
 	if kind := p.assignment_kind() {
 		p.bump()
-		finish := Task{ ...task, step: .statement_end, kind: kind }
+		finish := Task{ ...task, step: step, kind: kind }
 		p.tasks << finish
-		p.tasks << Task{ step: .values }
+		p.tasks << Task{ step: .values, context: task.context }
 		return
 	}
 	if task.kind == .local_declaration {
 		p.expect(.declare)
 	}
-	p.tasks << Task{ ...task, step: .statement_end }
+	p.tasks << Task{ ...task, step: step }
 }
 
 fn (p &Parser) assignment_kind() ?Kind {
@@ -116,7 +152,7 @@ fn (p &Parser) assignment_kind() ?Kind {
 }
 
 fn (mut p Parser) separator() {
-	if p.current() in [.eof, .right_brace, .right_paren] {
+	if p.current() in [.eof, .right_brace, .right_paren, .kw_else] {
 		return
 	}
 	if p.current() == .semicolon || !p.line_break {

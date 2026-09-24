@@ -38,6 +38,17 @@ pub enum Kind as u8 {
 	local_declaration
 	assignment_statement
 	return_statement
+	break_statement
+	continue_statement
+	labeled_statement
+	label_reference
+	for_statement
+	condition_clause
+	iterator_clause
+	for_clause
+	range_expression
+	if_expression
+	guard_expression
 	expression_statement
 	expression_list
 	name

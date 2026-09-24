@@ -21,6 +21,13 @@ fn (b Benchmark) run_parser() ! {
 		'union Number { i i64; f f64 }\n' +
 		'interface Reader { read(buffer []u8) !int\n close() }\n'
 	b.parse_sample(aggregate.repeat(1000), .file)!
+	control := 'fn walk(items []int) {\n' +
+		' for i, value in items {\n' +
+		'  if value > 0 { consume(i) } else { continue }\n' +
+		' }\n' +
+		' for i := 0; i < 100; i++ { consume(i) }\n' +
+		'}\n'
+	b.parse_sample(control.repeat(1000), .file)!
 }
 
 fn (b Benchmark) parse_sample(source string, entry EntryPoint) ! {

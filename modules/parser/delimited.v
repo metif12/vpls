@@ -4,6 +4,7 @@ fn (mut p Parser) arguments(task Task) {
 	marker := task.marker
 	closing := match p.current() {
 		.right_paren, .eof, .right_bracket, .right_brace { true }
+		.left_brace, .kw_else { true }
 		.interpolation_end, .string_end, .semicolon, .colon, .range { true }
 		else { p.declaration_start() }
 	}

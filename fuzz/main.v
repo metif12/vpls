@@ -51,6 +51,7 @@ fn main() {
 		Campaign.effect_statements() or { panic(err) }
 		Campaign.handler_expression() or { panic(err) }
 		Campaign.function_expression() or { panic(err) }
+		Campaign.global_declarations() or { panic(err) }
 	}
 	println('${iterations} protocol cases passed; seed=${seed}')
 	println('${iterations * text_edit_steps} text edits passed')
@@ -63,4 +64,5 @@ fn main() {
 	println('${iterations} effect statements and their mutations passed')
 	println('${iterations} handler expressions and their mutations passed')
 	println('${iterations} function expressions and their mutations passed')
+	println('${iterations} global declarations and their mutations passed')
 }

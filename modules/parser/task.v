@@ -4,6 +4,7 @@ import modules.syntax
 
 enum Step as u8 {
 	file_items
+	global_items
 	if_condition
 	if_else
 	match_body
@@ -18,7 +19,7 @@ enum Step as u8 {
 	block_start
 	aggregate_body
 	member_items
-	member_value
+	initializer
 	function_name
 	function_generics
 	function_parameters
@@ -85,6 +86,7 @@ fn (mut p Parser) run(task Task) {
 			p.body(task)
 		}
 		.assert_message { p.assert_message(task.marker) }
+		.global_items { p.global_items(task.marker) }
 		.expression { p.expression(task) }
 		.if_condition { p.if_condition(task.marker) }
 		.if_else { p.if_else(task.marker) }
@@ -99,7 +101,7 @@ fn (mut p Parser) run(task Task) {
 		.block_start { p.block() }
 		.aggregate_body { p.aggregate_body(task) }
 		.member_items { p.member_items(task) }
-		.member_value { p.member_value(task) }
+		.initializer { p.initializer(task) }
 		.tail { p.tail(task) }
 		.complete { p.complete(task.marker, task.kind) }
 		.group_end {

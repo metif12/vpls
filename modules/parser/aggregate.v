@@ -75,7 +75,7 @@ fn (mut p Parser) member_items(task Task) {
 		p.bump()
 		p.complete(name, .declaration_name)
 		variant := Task{ marker: marker, kind: .enum_variant }
-		p.member_value(variant)
+		p.initializer(variant)
 		return
 	}
 	p.field_declaration(marker, task.kind)
@@ -142,19 +142,10 @@ fn (mut p Parser) field_declaration(marker int, owner Kind) {
 		p.complete(name, .declaration_name)
 	}
 	value := Task{
-		step:   .member_value
+		step:   .initializer
 		marker: marker
 		kind:   .field_declaration
 	}
 	p.tasks << value
 	p.tasks << Task{ step: .type_expression }
-}
-
-fn (mut p Parser) member_value(task Task) {
-	p.tasks << Task{ ...task, step: .statement_end }
-	if p.line_break || p.current() != .assign {
-		return
-	}
-	p.bump()
-	p.tasks << Task{ step: .expression, context: .line }
 }

@@ -31,7 +31,7 @@ fn (mut p Parser) file_items() {
 	}
 	if public {
 		match p.current() {
-			.kw_fn, .kw_type, .kw_const {}
+			.kw_fn, .kw_type, .kw_const, .kw_global {}
 			.kw_struct, .kw_union, .kw_enum, .kw_interface {}
 			else { p.report(.expected_declaration, .eof) }
 		}
@@ -62,11 +62,21 @@ fn (mut p Parser) file_items() {
 		.kw_import { p.import_declaration(marker) }
 		.kw_type { p.type_declaration(marker) }
 		.kw_fn { p.function_declaration(marker) }
+		.kw_global { p.global_declaration(marker) }
 		.kw_struct, .kw_union, .kw_enum, .kw_interface {
 			p.aggregate_declaration(marker)
 		}
 		else { p.recover_declaration(marker) }
 	}
+}
+
+fn (mut p Parser) initializer(task Task) {
+	p.tasks << Task{ ...task, step: .statement_end }
+	if p.line_break || p.current() != .assign {
+		return
+	}
+	p.bump()
+	p.tasks << Task{ step: .expression, context: .line }
 }
 
 fn (mut p Parser) recover_declaration(marker int) {

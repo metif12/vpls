@@ -57,6 +57,14 @@ fn (b Benchmark) run_parser() ! {
 		' consume(callback, fn (item int) int { return item * 2 })\n' +
 		'}\n'
 	b.parse_sample(closures.repeat(1000), .file)!
+	globals := '__global (\n' +
+		' count int\n' +
+		' volatile C.status u32 = 0\n' +
+		' lookup map[string][]?int\n' +
+		' callback fn (int) int = fn (value int) int { return value }\n' +
+		' initial = fetch() or { 0 }\n' +
+		')\n'
+	b.parse_sample(globals.repeat(1000), .file)!
 }
 
 fn (b Benchmark) parse_sample(source string, entry EntryPoint) ! {

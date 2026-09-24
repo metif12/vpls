@@ -12,6 +12,9 @@ pub enum Kind as u8 {
 	import_alias
 	import_symbols
 	const_declaration
+	global_declaration
+	global_list
+	global_binding
 	type_declaration
 	sum_type
 	function_declaration

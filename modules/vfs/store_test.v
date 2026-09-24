@@ -35,8 +35,9 @@ fn test_versions_increase_without_requiring_consecutive_numbers() {
 	id := store.open('file:///x.v', -3, 'a')!
 	store.change('file:///x.v', 20, [Edit{ text: 'b' }], .utf16)!
 	view := store.view(id)!
+	update := Edit{ text: 'c' }
 	for version in [i32(-3), 19, 20] {
-		if _ := store.change('file:///x.v', version, [Edit{ text: 'c' }], .utf16) {
+		if _ := store.change('file:///x.v', version, [update], .utf16) {
 			assert false
 		}
 		assert store.view(id)! == view
@@ -97,4 +98,23 @@ fn test_empty_uri_never_creates_a_file_identity() {
 	}
 	assert store.id('') == none
 	assert store.open('untitled:x', 1, '')! == FileId(0)
+}
+
+fn test_identical_disk_content_preserves_revision_under_overlay() {
+	mut store := Store.new()
+	uri := 'file:///empty.v'
+	id := store.set_disk(uri, '')!
+	initial := store.view(id)!
+	assert store.set_disk(uri, '')! == id
+	assert store.view(id)! == initial
+	store.open(uri, 1, 'editor')!
+	opened := store.view(id)!
+	assert store.set_disk(uri, '')! == id
+	assert store.view(id)! == opened
+	store.remove_disk(uri)
+	removed := store.view(id)!
+	assert store.set_disk(uri, '')! == id
+	assert store.view(id)!.revision == removed.revision + 1
+	store.close(uri)!
+	assert store.view(id)!.text.content == ''
 }

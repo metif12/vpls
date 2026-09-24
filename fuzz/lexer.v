@@ -104,7 +104,7 @@ fn Campaign.lex_source() ! {
 	lexed := Campaign.inspect_source(source)
 	assert lexed.kinds == expected
 	assert lexed.diagnostics.len == parts.len / 2
-	bytes := Campaign{}.mutate(source.bytes())!
+	bytes := Campaign.mutate(source.bytes())!
 	Campaign.inspect_source(bytes.bytestr())
 	mut arbitrary := []u8{len: rand.intn(256)!}
 	for mut byte in arbitrary {

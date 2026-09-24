@@ -2,7 +2,7 @@ module main
 
 import modules.text { Edit, Encoding, Range, Snapshot }
 import rand
-import tests.support.textmodel { TextModel }
+import modules.testkit.textmodel { TextModel }
 
 const text_edit_steps = 8
 

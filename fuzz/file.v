@@ -4,7 +4,7 @@ import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.syntax { Kind }
 import rand
-import tests.support.syntaxmodel { SyntaxModel }
+import modules.testkit.syntaxmodel { SyntaxModel }
 
 fn Campaign.source_file() ! {
 	ending := ['\n', '\r\n', '\r'][rand.intn(3)!]
@@ -22,6 +22,25 @@ fn Campaign.source_file() ! {
 		.const_declaration,
 	]
 	for index in 0 .. count {
+		parts << 'struct Sample_${index}[T] {'
+		parts << ' Base[T]'
+		parts << 'pub mut:'
+		parts << ' value T'
+		parts << ' nested struct { bytes []u8 }'
+		parts << ' size int = ${rand.intn(256)!}'
+		parts << '}'
+		parts << 'enum Choice_${index} as u8 {'
+		parts << ' first = ${rand.intn(64)!}'
+		parts << ' second'
+		parts << '}'
+		parts << 'union Number_${index} { integer i64; decimal f64 }'
+		parts << 'interface Reader_${index}[T] {'
+		parts << ' read(buffer []u8) !T'
+		parts << '}'
+		expected << .struct_declaration
+		expected << .enum_declaration
+		expected << .union_declaration
+		expected << .interface_declaration
 		parts << 'fn sample_${index}[T](a, b int, x T) int {'
 		parts << 'mut result := a + b'
 		parts << 'result += ${rand.intn(10)!}'
@@ -59,6 +78,11 @@ fn Campaign.source_file() ! {
 	for kind in statement_kinds {
 		assert statements[kind] == count
 	}
-	bytes := Campaign{}.mutate(source.bytes())!
+	assert statements[.field_declaration] == count * 6
+	assert statements[.enum_variant] == count * 2
+	assert statements[.interface_method] == count
+	assert statements[.embedded_type] == count
+	assert statements[.member_section] == count
+	bytes := Campaign.mutate(source.bytes())!
 	Campaign.parse_source(Lexed.new(bytes.bytestr()))!
 }

@@ -5,7 +5,7 @@ import modules.rpc { Codec, Id, Payload, RemoteError, Response }
 import modules.server { Server, Session }
 import modules.transport
 import modules.vfs { Store }
-import tests.support.streams { Buffer }
+import modules.testkit.streams { Buffer }
 
 fn test_pipeline_recovers_after_invalid_json() {
 	requests := [

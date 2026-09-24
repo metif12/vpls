@@ -2,6 +2,7 @@ module parser
 
 import modules.lexer { Lexed }
 import modules.syntax { Kind }
+import modules.testkit.syntaxshape { Shape }
 
 fn test_type_forms_have_distinct_nodes() {
 	cases := {
@@ -74,14 +75,7 @@ fn test_nested_type_structure_and_array_length_expression() {
 	for source, expected in cases {
 		parsed := Parse.type_expression(Lexed.new(source))!
 		assert parsed.diagnostics.len == 0
-		mut actual := []Kind{}
-		mut walk := parsed.tree.walk()
-		for element in walk {
-			if element.kind !in [.root, .token] {
-				actual << element.kind
-			}
-		}
-		assert actual == expected, source
+		assert Shape.new(parsed.tree, []).kinds == expected, source
 	}
 }
 
@@ -89,21 +83,22 @@ fn test_function_parameter_names_are_separate_from_types() {
 	source := 'fn(mut state State, cb fn([]u8) !int, chan int) ?(int, string)'
 	parsed := Parse.type_expression(Lexed.new(source))!
 	assert parsed.diagnostics.len == 0
-	mut names := []string{}
-	mut channels := 0
-	mut functions := 0
-	mut walk := parsed.tree.walk()
-	for element in walk {
-		match element.kind {
-			.parameter_name { names << element.text().trim_space() }
-			.channel_type { channels++ }
-			.function_type { functions++ }
-			else {}
-		}
-	}
-	assert names == ['state', 'cb']
-	assert channels == 1
-	assert functions == 2
+	shape := Shape.new(parsed.tree, [.parameter_name])
+	assert shape.texts[.parameter_name] == ['state', 'cb']
+	assert shape.kinds.count(it == .channel_type) == 1
+	assert shape.kinds.count(it == .function_type) == 2
+}
+
+fn test_array_parameters_keep_names_separate_from_generic_types() {
+	source := 'fn(buffer []u8, fixed [count + 1]u8, _rest []T, ' +
+		'Box[T], map[string][]T, chan []T, thread []T)'
+	parsed := Parse.type_expression(Lexed.new(source))!
+	assert parsed.diagnostics.len == 0, '${parsed.diagnostics}'
+	shape := Shape.new(parsed.tree, [.parameter_name])
+	assert shape.texts[.parameter_name] == ['buffer', 'fixed', '_rest']
+	assert shape.kinds.count(it == .generic_type) == 1
+	invalid := 'fn(buffer\n []u8)'
+	assert Parse.type_expression(Lexed.new(invalid))!.diagnostics.len > 0
 }
 
 fn test_type_operators_preserve_expression_precedence() {
@@ -140,14 +135,7 @@ fn test_type_operators_preserve_expression_precedence() {
 	for source, expected in cases {
 		parsed := Parse.expression(Lexed.new(source))!
 		assert parsed.diagnostics.len == 0
-		mut actual := []Kind{}
-		mut walk := parsed.tree.walk()
-		for element in walk {
-			if element.kind !in [.root, .token] {
-				actual << element.kind
-			}
-		}
-		assert actual == expected, source
+		assert Shape.new(parsed.tree, []).kinds == expected, source
 	}
 }
 
@@ -177,9 +165,7 @@ fn test_incomplete_types_are_lossless_and_diagnostic() {
 		assert parsed.tree.root().text() == source
 		mut walk := parsed.tree.walk()
 		for element in walk {
-			if element.kind == .missing {
-				assert element.start == element.end
-			}
+			assert element.kind != .missing || element.start == element.end
 		}
 	}
 }
@@ -189,15 +175,8 @@ fn test_type_recovery_preserves_enclosing_parameter_list() {
 	parsed := Parse.type_expression(Lexed.new(source))!
 	assert parsed.diagnostics.len == 1
 	assert parsed.diagnostics[0].expected == .right_bracket
-	mut results := 0
-	mut walk := parsed.tree.walk()
-	for element in walk {
-		if element.kind == .result_type {
-			assert element.text() == '!bool'
-			results++
-		}
-	}
-	assert results == 1
+	shape := Shape.new(parsed.tree, [.result_type])
+	assert shape.texts[.result_type] == ['!bool']
 }
 
 fn test_type_and_expression_entries_do_not_share_bracket_meaning() {

@@ -4,7 +4,7 @@ import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.text { Edit, Position, Range }
 import modules.vfs { Store }
-import tests.support.syntaxmodel { SyntaxModel }
+import modules.testkit.syntaxmodel { SyntaxModel }
 
 fn test_file_recovery_survives_editor_repairs_and_close() {
 	mut store := Store.new()

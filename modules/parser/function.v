@@ -20,12 +20,8 @@ fn (mut p Parser) function_declaration(marker int) {
 
 fn (mut p Parser) function_name(task Task) {
 	mut next := Task{ ...task, step: .function_parameters }
-	if p.current() == .identifier && p.peek() == .dot {
-		token := p.input.token(p.cursor)
-		word := unsafe { p.input.source.substr_unsafe(token.start, token.end) }
-		if word in ['C', 'JS'] {
-			next = Task{ ...next, kind: .foreign_function }
-		}
+	if p.foreign_name() {
+		next = Task{ ...next, kind: .foreign_function }
 	}
 	name := p.start()
 	p.expect(.identifier)
@@ -40,7 +36,7 @@ fn (mut p Parser) function_name(task Task) {
 fn (mut p Parser) function_parameters(task Task) {
 	marker := p.start()
 	p.expect(.left_paren)
-	kind := if task.kind == .foreign_function {
+	kind := if task.kind in [.foreign_function, .interface_method] {
 		syntax.Kind.parameter_list
 	} else {
 		syntax.Kind.declaration_parameters
@@ -50,7 +46,11 @@ fn (mut p Parser) function_parameters(task Task) {
 }
 
 fn (mut p Parser) function_return(task Task) {
-	p.tasks << Task{ ...task, step: .function_body }
+	step := match task.kind {
+		.function_type { Step.complete }
+		else { Step.function_body }
+	}
+	p.tasks << Task{ ...task, step: step }
 	if p.line_break || p.declaration_start() {
 		return
 	}
@@ -60,6 +60,11 @@ fn (mut p Parser) function_return(task Task) {
 }
 
 fn (mut p Parser) function_body(task Task) {
+	if task.kind == .interface_method {
+		p.separator()
+		p.complete(task.marker, task.kind)
+		return
+	}
 	if p.current() == .left_brace {
 		p.tasks << Task{ ...task, step: .complete }
 		p.block()
@@ -69,4 +74,17 @@ fn (mut p Parser) function_body(task Task) {
 		p.expect(.left_brace)
 	}
 	p.complete(task.marker, task.kind)
+}
+
+fn (mut p Parser) foreign_name() bool {
+	if p.current() != .identifier || p.peek() != .dot {
+		return false
+	}
+	token := p.input.token(p.cursor)
+	source := p.input.source
+	return match token.end - token.start {
+		1 { source[token.start] == `C` }
+		2 { source[token.start] == `J` && source[token.start + 1] == `S` }
+		else { false }
+	}
 }

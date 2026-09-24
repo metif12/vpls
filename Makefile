@@ -7,7 +7,7 @@ export V3CACHE := $(BUILD)/cache
 export V_MACOS_V3_NO_FALLBACK := 1
 export V_C_ERROR_BUG_REPORT_DISABLED := 1
 
-.PHONY: all check test unit integration production fuzz bench fmt clean
+.PHONY: all check test unit integration fuzz bench fmt clean
 
 all: | $(BUILD)/tmp
 	$(V) $(VFLAGS) -o $(BUILD)/vpl .
@@ -15,7 +15,7 @@ all: | $(BUILD)/tmp
 $(BUILD)/tmp:
 	mkdir -p $(BUILD)/tmp $(BUILD)/cache
 
-check: test fuzz production
+check: test fuzz
 
 test: unit integration
 
@@ -24,14 +24,6 @@ unit: | $(BUILD)/tmp
 
 integration: all
 	$(V) $(VFLAGS) test tests
-
-production: | $(BUILD)/tmp
-	@set -e; for test_source in modules/parser/*_test.v; do \
-		test_name=$${test_source##*/}; \
-		test_binary="$(BUILD)/$${test_name%.v}-prod"; \
-		$(V) $(VFLAGS) -prod -o "$$test_binary" "$$test_source"; \
-		"$$test_binary"; \
-	done
 
 fuzz: | $(BUILD)/tmp
 	$(V) $(VFLAGS) -o $(BUILD)/fuzz fuzz

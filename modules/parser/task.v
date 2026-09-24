@@ -4,6 +4,9 @@ import modules.syntax
 
 enum Step as u8 {
 	file_items
+	aggregate_body
+	member_items
+	member_value
 	function_name
 	function_parameters
 	function_return
@@ -39,7 +42,6 @@ enum Step as u8 {
 	type_separator
 	type_parameter
 	parameter_end
-	function_result
 	typeof_end
 }
 
@@ -63,6 +65,9 @@ fn (mut p Parser) run(task Task) {
 			p.body(task)
 		}
 		.expression { p.expression(task) }
+		.aggregate_body { p.aggregate_body(task) }
+		.member_items { p.member_items(task) }
+		.member_value { p.member_value(task) }
 		.tail { p.tail(task) }
 		.complete { p.complete(task.marker, task.kind) }
 		.group_end {
@@ -82,7 +87,6 @@ fn (mut p Parser) run(task Task) {
 		.type_list, .type_items, .type_separator { p.type_items(task) }
 		.type_parameter { p.type_parameter(task) }
 		.parameter_end { p.parameter_end(task.marker) }
-		.function_result { p.function_result(task.marker) }
 		.typeof_end {
 			p.expect(.right_paren)
 			p.type_qualification()

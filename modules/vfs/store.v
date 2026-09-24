@@ -58,10 +58,13 @@ pub fn (mut s Store) open(uri string, version i32, content string) !FileId {
 	if uri.len == 0 {
 		return error('empty document URI')
 	}
-	if id := s.id(uri) {
-		if s.files[int(id)].overlay != none {
-			return error('document is already open')
-		}
+	opened := if id := s.id(uri) {
+		s.files[int(id)].overlay != none
+	} else {
+		false
+	}
+	if opened {
+		return error('document is already open')
 	}
 	snapshot := Snapshot.new(content)!
 	id := s.intern(uri)
@@ -97,12 +100,8 @@ pub fn (mut s Store) set_disk(uri string, content string) !FileId {
 	if uri.len == 0 {
 		return error('empty document URI')
 	}
-	if id := s.id(uri) {
-		if previous := s.files[int(id)].disk {
-			if previous.content == content {
-				return id
-			}
-		}
+	if id := s.matching_disk(uri, content) {
+		return id
 	}
 	snapshot := Snapshot.new(content)!
 	id := s.intern(uri)
@@ -127,5 +126,14 @@ fn (mut s Store) intern(uri string) FileId {
 	id := FileId(s.files.len)
 	s.ids[uri] = id
 	s.files << Entry{ uri: uri }
+	return id
+}
+
+fn (s &Store) matching_disk(uri string, content string) ?FileId {
+	id := s.id(uri) or { return none }
+	previous := s.files[int(id)].disk or { return none }
+	if previous.content != content {
+		return none
+	}
 	return id
 }

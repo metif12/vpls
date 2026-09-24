@@ -4,7 +4,7 @@ import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.text { Edit, Position, Range }
 import modules.vfs { Store }
-import tests.support.syntaxmodel { SyntaxModel }
+import modules.testkit.syntaxmodel { SyntaxModel }
 
 fn test_trees_survive_unicode_edits_and_closed_documents() {
 	mut store := Store.new()

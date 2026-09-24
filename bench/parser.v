@@ -14,6 +14,13 @@ fn (b Benchmark) run_parser() ! {
 	function := 'fn sample(x int) int { y := x + 1; return y }\n'
 	file := 'module sample\n' + function.repeat(2000)
 	b.parse_sample(file, .file)!
+	aggregate := 'struct Sample[T] {\n Base[T]\n' +
+		'pub mut:\n value T\n bytes []u8\n size int = 2 + 3\n' +
+		' nested struct { value T }\n}\n' +
+		'enum Status as u8 { ready; done = 2 }\n' +
+		'union Number { i i64; f f64 }\n' +
+		'interface Reader { read(buffer []u8) !int\n close() }\n'
+	b.parse_sample(aggregate.repeat(1000), .file)!
 }
 
 fn (b Benchmark) parse_sample(source string, entry EntryPoint) ! {

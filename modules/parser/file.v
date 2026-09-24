@@ -28,8 +28,12 @@ fn (mut p Parser) file_items() {
 	if public {
 		p.bump()
 	}
-	if public && p.current() !in [.kw_fn, .kw_type, .kw_const] {
-		p.report(.expected_declaration, .eof)
+	if public {
+		match p.current() {
+			.kw_fn, .kw_type, .kw_const {}
+			.kw_struct, .kw_union, .kw_enum, .kw_interface {}
+			else { p.report(.expected_declaration, .eof) }
+		}
 	}
 	finish := Task{ step: .statement_end, marker: marker }
 	if p.current() == .kw_module {
@@ -57,6 +61,9 @@ fn (mut p Parser) file_items() {
 		.kw_import { p.import_declaration(marker) }
 		.kw_type { p.type_declaration(marker) }
 		.kw_fn { p.function_declaration(marker) }
+		.kw_struct, .kw_union, .kw_enum, .kw_interface {
+			p.aggregate_declaration(marker)
+		}
 		else { p.recover_declaration(marker) }
 	}
 }

@@ -16,6 +16,20 @@ pub enum Kind as u8 {
 	sum_type
 	function_declaration
 	foreign_function
+	struct_declaration
+	union_declaration
+	foreign_struct
+	foreign_union
+	enum_declaration
+	interface_declaration
+	member_list
+	member_section
+	field_declaration
+	embedded_type
+	enum_variant
+	interface_method
+	struct_type
+	union_type
 	declaration_name
 	generic_parameters
 	declaration_parameters
@@ -124,6 +138,10 @@ fn (t &Tree) element(index int, offset int) Element {
 	}
 }
 
+pub fn (e Element) text() string {
+	return e.tree.source[e.start..e.end]
+}
+
 pub fn (e Element) children() Walk {
 	return Walk{
 		tree:   e.tree
@@ -133,19 +151,19 @@ pub fn (e Element) children() Walk {
 	}
 }
 
-pub fn (e Element) text() string {
-	return e.tree.source[e.start..e.end]
-}
-
 pub fn (mut w Walk) next() ?Element {
 	if w.index >= w.end {
 		return none
 	}
 	element := w.tree.element(w.index, w.offset)
-	entry := w.tree.entries[w.index]
-	w.index = if w.deep { w.index + 1 } else { entry.next }
-	if !w.deep || entry.kind == .token {
-		w.offset += entry.width
+	if !w.deep {
+		w.index = w.tree.entries[w.index].next
+		w.offset = element.end
+		return element
+	}
+	w.index++
+	if element.kind == .token {
+		w.offset = element.end
 	}
 	return element
 }

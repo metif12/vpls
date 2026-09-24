@@ -3,7 +3,7 @@ module main
 import modules.lexer { Lexed }
 import modules.parser { EntryPoint, Parse }
 import rand
-import tests.support.syntaxmodel { SyntaxModel }
+import modules.testkit.syntaxmodel { SyntaxModel }
 
 fn Campaign.parse_source(input &Lexed) ! {
 	for entry in [EntryPoint.expression, .type_expression, .file] {

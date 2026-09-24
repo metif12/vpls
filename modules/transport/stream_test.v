@@ -1,7 +1,7 @@
 module transport
 
 import io { Reader, Writer }
-import tests.support.streams { Buffer }
+import modules.testkit.streams { Buffer }
 
 fn test_fragmentation_and_coalescing() {
 	bodies := ['{}', '', '中文😀', 'x'.repeat(20000)]

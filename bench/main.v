@@ -5,7 +5,7 @@ import modules.rpc { Codec, Id, Request, Response }
 import modules.transport
 import os
 import strconv
-import tests.support.streams { Buffer }
+import modules.testkit.streams { Buffer }
 import time
 
 struct Benchmark {

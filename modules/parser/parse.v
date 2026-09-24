@@ -174,7 +174,8 @@ fn (mut p Parser) peek() lexer.Kind {
 fn (mut p Parser) declaration_start() bool {
 	return match p.current() {
 		.kw_module, .kw_import, .kw_const, .kw_type, .kw_pub { true }
-		.kw_struct, .kw_enum, .kw_interface, .kw_union, .kw_global { true }
+		.kw_enum, .kw_interface, .kw_global { true }
+		.kw_struct, .kw_union { p.peek() != .left_brace }
 		.kw_fn { p.peek() == .identifier }
 		else { false }
 	}

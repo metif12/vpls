@@ -4,6 +4,16 @@ import modules.syntax { Kind }
 
 fn (mut p Parser) type_expression() {
 	marker := p.start()
+	if p.current() in [.kw_struct, .kw_union] && p.peek() == .left_brace {
+		kind := match p.current() {
+			.kw_struct { Kind.struct_type }
+			else { Kind.union_type }
+		}
+		p.bump()
+		body := Task{ step: .aggregate_body, marker: marker, kind: kind }
+		p.aggregate_body(body)
+		return
+	}
 	if p.declaration_start() {
 		p.report(.expected_type, .eof)
 		p.complete(marker, .missing)
@@ -75,7 +85,7 @@ fn (mut p Parser) type_parentheses(marker int, kind Kind) {
 	mut list_kind := kind
 	if kind == .function_type {
 		p.bump()
-		p.tasks << Task{ step: .function_result, marker: marker }
+		p.tasks << Task{ step: .function_return, marker: marker, kind: kind }
 		list_marker = p.start()
 		list_kind = .parameter_list
 	}
@@ -95,15 +105,19 @@ fn (mut p Parser) type_prefix(marker int, kind Kind) {
 	p.tasks << Task{ step: .type_expression }
 }
 
-fn (mut p Parser) type_name(marker int) {
+fn (p &Parser) type_head() Kind {
 	token := p.input.token(p.cursor)
 	word := unsafe { p.input.source.substr_unsafe(token.start, token.end) }
-	kind := match word {
+	return match word {
 		'map' { Kind.map_type }
 		'chan' { Kind.channel_type }
 		'thread' { Kind.thread_type }
 		else { Kind.named_type }
 	}
+}
+
+fn (mut p Parser) type_name(marker int) {
+	kind := p.type_head()
 	if kind in [.channel_type, .thread_type] {
 		p.type_prefix(marker, kind)
 		return
@@ -151,6 +165,7 @@ fn (p &Parser) type_start() bool {
 		.identifier, .ampersand, .logical_and, .question, .bang { true }
 		.left_bracket, .left_paren, .kw_fn, .kw_typeof { true }
 		.kw_shared, .kw_atomic, .kw_nil, .kw_none, .ellipsis { true }
+		.kw_struct, .kw_union { true }
 		else { false }
 	}
 }

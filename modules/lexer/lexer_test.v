@@ -457,3 +457,16 @@ fn test_keyword_classification_excludes_identifiers_and_symbols() {
 		assert !kind.is_keyword()
 	}
 }
+
+fn test_token_random_access_after_growth() {
+	source := 'a + '.repeat(1000)
+	lexed := Lexed.new(source)
+	assert lexed.offsets.len == lexed.kinds.len + 1
+	assert lexed.kinds.len == 4001
+	assert lexed.token(4000) == Token{.eof, source.len, source.len}
+	for index := 999; index >= 0; index-- {
+		offset := index * 4
+		assert lexed.token(offset) == Token{.identifier, offset, offset + 1}
+		assert lexed.token(offset + 2) == Token{.plus, offset + 2, offset + 3}
+	}
+}

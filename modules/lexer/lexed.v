@@ -54,5 +54,10 @@ pub fn Lexed.new(source string) &Lexed {
 }
 
 pub fn (l &Lexed) token(index int) Token {
-	return Token{l.kinds[index], l.offsets[index], l.offsets[index + 1]}
+	if index < 0 || index >= l.kinds.len {
+		panic('token index outside input')
+	}
+	unsafe {
+		return Token{l.kinds[index], l.offsets[index], l.offsets[index + 1]}
+	}
 }

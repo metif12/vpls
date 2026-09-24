@@ -1,7 +1,6 @@
 module parser
 
 import modules.lexer
-import modules.syntax { Event }
 
 fn (mut p Parser) type_items(task Task) {
 	closing := match task.kind {
@@ -63,7 +62,7 @@ fn (mut p Parser) parameter_end(marker int) {
 		p.complete(marker, .parameter)
 		return
 	}
-	p.events[p.last] = Event{ ...previous, kind: .parameter_name }
+	p.events[p.last].kind = .parameter_name
 	p.tasks << Task{ step: .complete, marker: marker, kind: .parameter }
 	p.tasks << Task{ step: .type_expression }
 }

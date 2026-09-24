@@ -108,3 +108,62 @@ fn test_missing_nodes_cannot_contain_children() {
 		assert false
 	}
 }
+
+fn test_chained_forward_parents_preserve_input_and_child_order() {
+	mut events := [
+		Event{ action: .start, kind: .root },
+		Event{ action: .start, kind: .name, parent: 3 },
+		Event{ action: .token, token: .identifier, width: 1 },
+		Event{ action: .finish },
+		Event{ action: .start, kind: .binary_expression, parent: 6 },
+		Event{ action: .token, token: .plus, width: 1 },
+		Event{ action: .start, kind: .name },
+		Event{ action: .token, token: .identifier, width: 1 },
+		Event{ action: .finish },
+		Event{ action: .finish },
+		Event{ action: .start, kind: .binary_expression },
+		Event{ action: .token, token: .plus, width: 1 },
+		Event{ action: .start, kind: .name },
+		Event{ action: .token, token: .identifier, width: 1 },
+		Event{ action: .finish },
+		Event{ action: .finish },
+		Event{ action: .token, token: .eof },
+		Event{ action: .finish },
+	]
+	before := events.clone()
+	tree := Tree.build('a+b+c', events)!
+	assert events == before
+	events[0].kind = .error
+	assert tree.root().kind == .root
+	mut root := tree.root().children()
+	outer := root.next()?
+	assert outer.kind == .binary_expression
+	assert outer.text() == 'a+b+c'
+	mut children := outer.children()
+	inner := children.next()?
+	assert inner.kind == .binary_expression
+	assert inner.text() == 'a+b'
+	assert children.next()?.text() == '+'
+	assert children.next()?.text() == 'c'
+	assert children.next() == none
+	assert root.next()?.token == .eof
+	assert root.next() == none
+}
+
+fn test_forward_parent_cannot_be_claimed_twice() {
+	events := [
+		Event{ action: .start, kind: .root },
+		Event{ action: .start, kind: .name, parent: 3 },
+		Event{ action: .finish },
+		Event{ action: .start, kind: .name, parent: 1 },
+		Event{ action: .start, kind: .binary_expression },
+		Event{ action: .finish },
+		Event{ action: .token, token: .eof },
+		Event{ action: .finish },
+	]
+	Tree.build('', events) or {
+		assert err.msg() == 'invalid forward parent'
+		return
+	}
+	assert false
+}

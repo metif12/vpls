@@ -10,7 +10,7 @@ pub enum Action as u8 {
 }
 
 pub struct Event {
-pub:
+pub mut:
 	action Action
 	kind   Kind
 	token  lexer.Kind
@@ -37,6 +37,7 @@ mut:
 pub fn Tree.build(source string, events []Event) !&Tree {
 	mut sink := Sink{
 		source:  source
+		entries: []Entry{cap: events.len}
 		claimed: []bool{len: events.len}
 	}
 	for index, event in events {
@@ -60,10 +61,13 @@ pub fn Tree.build(source string, events []Event) !&Tree {
 }
 
 fn (mut s Sink) starts(events []Event, index int) ! {
+	mut current := events[index]
+	if current.parent == 0 {
+		return s.open(current.kind)
+	}
 	s.parents.clear()
 	mut cursor := index
 	for {
-		current := events[cursor]
 		if current.action != .start || s.claimed[cursor] {
 			return error('invalid forward parent')
 		}
@@ -76,6 +80,7 @@ fn (mut s Sink) starts(events []Event, index int) ! {
 			return error('forward parent outside events')
 		}
 		cursor += current.parent
+		current = events[cursor]
 	}
 	for parent := s.parents.len - 1; parent >= 0; parent-- {
 		s.open(s.parents[parent])!
@@ -95,11 +100,12 @@ fn (mut s Sink) close() ! {
 		return error('finish without start')
 	}
 	open := s.stack.pop()
-	if s.entries[open.index].kind == .missing && s.entries.len != open.index + 1 {
+	mut entry := &s.entries[open.index]
+	if entry.kind == .missing && s.entries.len != open.index + 1 {
 		return error('missing node has children')
 	}
-	s.entries[open.index].width = s.offset - open.offset
-	s.entries[open.index].next = s.entries.len
+	entry.width = s.offset - open.offset
+	entry.next = s.entries.len
 }
 
 fn (mut s Sink) token(event Event) ! {

@@ -58,7 +58,10 @@ pub fn Parse.type_expression(input &Lexed) !&Parse {
 }
 
 pub fn (entry EntryPoint) parse(input &Lexed) !&Parse {
-	mut p := Parser{ input: input }
+	mut p := Parser{
+		input:  input
+		events: []Event{cap: input.kinds.len * 3}
+	}
 	root := p.start()
 	p.trivia()
 	step := match entry {
@@ -99,8 +102,9 @@ fn (mut p Parser) start() int {
 }
 
 fn (mut p Parser) complete(marker int, kind syntax.Kind) {
-	event := p.events[marker]
-	p.events[marker] = Event{ ...event, action: .start, kind: kind }
+	mut event := &p.events[marker]
+	event.action = .start
+	event.kind = kind
 	p.events << Event{ action: .finish }
 	p.last = marker
 }
@@ -108,8 +112,7 @@ fn (mut p Parser) complete(marker int, kind syntax.Kind) {
 fn (mut p Parser) precede() int {
 	left := p.last
 	marker := p.start()
-	event := p.events[left]
-	p.events[left] = Event{ ...event, parent: marker - left }
+	p.events[left].parent = marker - left
 	return marker
 }
 

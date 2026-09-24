@@ -61,12 +61,14 @@ fn main() {
 		Campaign.lex_source() or { panic(err) }
 		Campaign.expression() or { panic(err) }
 		Campaign.type_expression() or { panic(err) }
+		Campaign.source_file() or { panic(err) }
 	}
 	println('${iterations} protocol cases passed; seed=${seed}')
 	println('${iterations * text_edit_steps} text edits passed')
 	println('${iterations * 3} lexer and syntax cases passed')
 	println('${iterations} arithmetic expressions passed')
 	println('${iterations} generated types and their mutations passed')
+	println('${iterations} generated files and their mutations passed')
 }
 
 fn (c Campaign) generate() ! {

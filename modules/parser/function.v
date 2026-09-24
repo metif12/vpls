@@ -1,0 +1,72 @@
+module parser
+
+import modules.syntax
+
+fn (mut p Parser) function_declaration(marker int) {
+	p.bump()
+	name := Task{
+		step:   .function_name
+		marker: marker
+		kind:   .function_declaration
+	}
+	p.tasks << name
+	if p.current() != .left_paren {
+		return
+	}
+	receiver := p.start()
+	p.bump()
+	p.tasks << Task{ step: .type_list, marker: receiver, kind: .receiver }
+}
+
+fn (mut p Parser) function_name(task Task) {
+	mut next := Task{ ...task, step: .function_parameters }
+	if p.current() == .identifier && p.peek() == .dot {
+		token := p.input.token(p.cursor)
+		word := unsafe { p.input.source.substr_unsafe(token.start, token.end) }
+		if word in ['C', 'JS'] {
+			next = Task{ ...next, kind: .foreign_function }
+		}
+	}
+	name := p.start()
+	p.expect(.identifier)
+	p.type_qualification()
+	p.complete(name, .declaration_name)
+	p.tasks << next
+	if p.current() == .left_bracket {
+		p.name_list(.generic_parameters)
+	}
+}
+
+fn (mut p Parser) function_parameters(task Task) {
+	marker := p.start()
+	p.expect(.left_paren)
+	kind := if task.kind == .foreign_function {
+		syntax.Kind.parameter_list
+	} else {
+		syntax.Kind.declaration_parameters
+	}
+	p.tasks << Task{ ...task, step: .function_return }
+	p.tasks << Task{ step: .type_list, marker: marker, kind: kind }
+}
+
+fn (mut p Parser) function_return(task Task) {
+	p.tasks << Task{ ...task, step: .function_body }
+	if p.line_break || p.declaration_start() {
+		return
+	}
+	if p.type_start() {
+		p.tasks << Task{ step: .type_expression }
+	}
+}
+
+fn (mut p Parser) function_body(task Task) {
+	if p.current() == .left_brace {
+		p.tasks << Task{ ...task, step: .complete }
+		p.block()
+		return
+	}
+	if task.kind != .foreign_function {
+		p.expect(.left_brace)
+	}
+	p.complete(task.marker, task.kind)
+}

@@ -4,36 +4,53 @@ import modules.syntax { Kind }
 
 fn (mut p Parser) type_expression() {
 	marker := p.start()
-	match p.current() {
-		.identifier { p.type_name(marker) }
-		.kw_nil, .kw_none {
-			p.bump()
-			p.complete(marker, .named_type)
-		}
-		.ampersand, .logical_and { p.type_prefix(marker, .reference_type) }
-		.question { p.type_prefix(marker, .option_type) }
-		.bang { p.type_prefix(marker, .result_type) }
-		.kw_shared, .kw_atomic { p.type_prefix(marker, .modified_type) }
-		.ellipsis { p.type_prefix(marker, .variadic_type) }
-		.left_bracket { p.type_array(marker) }
-		.left_paren, .kw_fn { p.type_parentheses(marker) }
-		.kw_typeof {
-			p.bump()
-			p.expect(.left_paren)
-			p.tasks << Task{ step: .typeof_end, marker: marker }
-			p.tasks << Task{ step: .expression }
-		}
-		.eof, .comma, .right_paren, .right_bracket, .right_brace,
-		.left_brace, .semicolon, .colon, .interpolation_end, .string_end {
-			p.report(.expected_type, .eof)
-			p.complete(marker, .missing)
-		}
-		else {
-			p.report(.expected_type, .eof)
-			p.bump()
-			p.complete(marker, .error)
-		}
+	if p.declaration_start() {
+		p.report(.expected_type, .eof)
+		p.complete(marker, .missing)
+		return
 	}
+	if p.current() == .identifier {
+		p.type_name(marker)
+		return
+	}
+	kind := match p.current() {
+		.kw_nil, .kw_none { Kind.named_type }
+		.ampersand, .logical_and { Kind.reference_type }
+		.question { Kind.option_type }
+		.bang { Kind.result_type }
+		.kw_shared, .kw_atomic { Kind.modified_type }
+		.ellipsis { Kind.variadic_type }
+		.left_bracket { Kind.array_type }
+		.left_paren { Kind.parenthesized_type }
+		.kw_fn { Kind.function_type }
+		.kw_typeof { Kind.typeof_type }
+		.eof, .comma, .semicolon, .colon { Kind.missing }
+		.right_paren, .right_bracket { Kind.missing }
+		.left_brace, .right_brace { Kind.missing }
+		.interpolation_end, .string_end { Kind.missing }
+		else { Kind.error }
+	}
+	if kind in [.missing, .error] {
+		p.report(.expected_type, .eof)
+	}
+	if kind == .missing {
+		p.complete(marker, kind)
+		return
+	}
+	if kind in [.named_type, .error] {
+		p.bump()
+		p.complete(marker, kind)
+		return
+	}
+	if kind == .array_type {
+		p.type_array(marker)
+		return
+	}
+	if kind in [.parenthesized_type, .function_type, .typeof_type] {
+		p.type_parentheses(marker, kind)
+		return
+	}
+	p.type_prefix(marker, kind)
 }
 
 fn (mut p Parser) type_array(marker int) {
@@ -46,29 +63,31 @@ fn (mut p Parser) type_array(marker int) {
 	p.tasks << Task{ step: .expression }
 }
 
-fn (mut p Parser) type_parentheses(marker int) {
-	mut list := Task{
-		step:   .type_list
-		marker: marker
-		kind:   .parenthesized_type
+fn (mut p Parser) type_parentheses(marker int, kind Kind) {
+	if kind == .typeof_type {
+		p.bump()
+		p.expect(.left_paren)
+		p.tasks << Task{ step: .typeof_end, marker: marker }
+		p.tasks << Task{ step: .expression }
+		return
 	}
-	if p.current() == .kw_fn {
+	mut list_marker := marker
+	mut list_kind := kind
+	if kind == .function_type {
 		p.bump()
 		p.tasks << Task{ step: .function_result, marker: marker }
-		list = Task{
-			...list
-			marker: p.start()
-			kind:   .parameter_list
-		}
+		list_marker = p.start()
+		list_kind = .parameter_list
 	}
 	p.expect(.left_paren)
-	p.tasks << list
+	p.tasks << Task{ step: .type_list, marker: list_marker, kind: list_kind }
 }
 
 fn (mut p Parser) type_prefix(marker int, kind Kind) {
 	p.bump()
 	optional := kind in [.option_type, .result_type, .thread_type]
-	if optional && !p.type_start() {
+	ended := p.line_break || p.declaration_start()
+	if optional && (ended || !p.type_start()) {
 		p.complete(marker, kind)
 		return
 	}
@@ -79,31 +98,29 @@ fn (mut p Parser) type_prefix(marker int, kind Kind) {
 fn (mut p Parser) type_name(marker int) {
 	token := p.input.token(p.cursor)
 	word := unsafe { p.input.source.substr_unsafe(token.start, token.end) }
-	match word {
-		'map' {
-			p.bump()
-			p.expect(.left_bracket)
-			p.tasks << Task{ step: .map_value, marker: marker }
-			p.tasks << Task{ step: .type_expression }
-			return
-		}
-		'chan' {
-			p.type_prefix(marker, .channel_type)
-			return
-		}
-		'thread' {
-			p.type_prefix(marker, .thread_type)
-			return
-		}
-		else {}
+	kind := match word {
+		'map' { Kind.map_type }
+		'chan' { Kind.channel_type }
+		'thread' { Kind.thread_type }
+		else { Kind.named_type }
+	}
+	if kind in [.channel_type, .thread_type] {
+		p.type_prefix(marker, kind)
+		return
 	}
 	p.bump()
-	kind := match p.current() {
+	if kind == .map_type {
+		p.expect(.left_bracket)
+		p.tasks << Task{ step: .map_value, marker: marker }
+		p.tasks << Task{ step: .type_expression }
+		return
+	}
+	name := match p.current() {
 		.dot { Kind.qualified_type }
 		else { Kind.named_type }
 	}
 	p.type_qualification()
-	p.complete(marker, kind)
+	p.complete(marker, name)
 	if p.current() != .left_bracket {
 		return
 	}
@@ -131,11 +148,9 @@ fn (mut p Parser) type_element(task Task) {
 
 fn (p &Parser) type_start() bool {
 	return match p.current() {
-		.identifier, .ampersand, .logical_and, .question, .bang,
-		.left_bracket, .left_paren, .kw_fn, .kw_typeof,
-		.kw_shared, .kw_atomic, .kw_nil, .kw_none, .ellipsis {
-			true
-		}
+		.identifier, .ampersand, .logical_and, .question, .bang { true }
+		.left_bracket, .left_paren, .kw_fn, .kw_typeof { true }
+		.kw_shared, .kw_atomic, .kw_nil, .kw_none, .ellipsis { true }
 		else { false }
 	}
 }

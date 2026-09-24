@@ -4,11 +4,13 @@ import modules.lexer { Lexed }
 import modules.syntax { Event, Tree }
 
 pub enum EntryPoint as u8 {
+	file
 	expression
 	type_expression
 }
 
 pub enum DiagnosticCode as u8 {
+	expected_declaration
 	expected_type
 	expected_expression
 	expected_token
@@ -35,10 +37,16 @@ struct Parser {
 	input &Lexed
 mut:
 	cursor      int
+	next        int
+	line_break  bool
 	events      []Event
 	tasks       []Task
 	last        int
 	diagnostics []Diagnostic
+}
+
+pub fn Parse.file(input &Lexed) !&Parse {
+	return EntryPoint.file.parse(input)
 }
 
 pub fn Parse.expression(input &Lexed) !&Parse {
@@ -54,6 +62,7 @@ pub fn (entry EntryPoint) parse(input &Lexed) !&Parse {
 	root := p.start()
 	p.trivia()
 	step := match entry {
+		.file { Step.file_items }
 		.expression { Step.expression }
 		.type_expression { Step.type_expression }
 	}
@@ -62,12 +71,15 @@ pub fn (entry EntryPoint) parse(input &Lexed) !&Parse {
 		task := p.tasks.pop()
 		p.run(task)
 	}
+	mut remainder := ?int(none)
 	if p.current() != .eof {
 		p.report(.unexpected_token, .eof)
-		marker := p.start()
-		for p.current() != .eof {
-			p.bump()
-		}
+		remainder = p.start()
+	}
+	for p.current() != .eof {
+		p.bump()
+	}
+	if marker := remainder {
 		p.complete(marker, .error)
 	}
 	p.bump()
@@ -110,14 +122,20 @@ fn (mut p Parser) bump() {
 }
 
 fn (mut p Parser) trivia() {
-	for p.cursor < p.input.kinds.len {
-		token := p.input.token(p.cursor)
-		if !token.kind.is_trivia() {
-			break
-		}
+	p.line_break = false
+	if p.cursor >= p.input.kinds.len {
+		return
+	}
+	source := p.input.source
+	mut token := p.input.token(p.cursor)
+	for token.kind.is_trivia() {
+		gap := unsafe { source.substr_unsafe(token.start, token.end) }
+		scan := token.kind == .whitespace && !p.line_break
+		p.line_break = p.line_break || (scan && gap.contains_any('\r\n'))
 		width := token.end - token.start
 		p.events << Event{ action: .token, token: token.kind, width: width }
 		p.cursor++
+		token = p.input.token(p.cursor)
 	}
 }
 
@@ -135,4 +153,26 @@ fn (mut p Parser) expect(kind lexer.Kind) {
 	p.report(.expected_token, kind)
 	marker := p.start()
 	p.complete(marker, .missing)
+}
+
+fn (mut p Parser) peek() lexer.Kind {
+	if p.next > p.cursor {
+		return p.input.kinds[p.next]
+	}
+	p.next = int_min(p.cursor + 1, p.input.kinds.len - 1)
+	mut kind := p.input.kinds[p.next]
+	for kind.is_trivia() {
+		p.next++
+		kind = p.input.kinds[p.next]
+	}
+	return kind
+}
+
+fn (mut p Parser) declaration_start() bool {
+	return match p.current() {
+		.kw_module, .kw_import, .kw_const, .kw_type, .kw_pub { true }
+		.kw_struct, .kw_enum, .kw_interface, .kw_union, .kw_global { true }
+		.kw_fn { p.peek() == .identifier }
+		else { false }
+	}
 }

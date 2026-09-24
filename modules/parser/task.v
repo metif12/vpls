@@ -3,6 +3,23 @@ module parser
 import modules.syntax
 
 enum Step as u8 {
+	file_items
+	function_name
+	function_parameters
+	function_return
+	function_body
+	alias_value
+	alias_end
+	import_symbols
+	names_first
+	names
+	name_separator
+	block_items
+	statement
+	statement_end
+	statement_value
+	values
+	value_end
 	expression
 	tail
 	complete
@@ -30,13 +47,23 @@ struct Task {
 	step   Step
 	power  Power
 	kind   syntax.Kind
+	line   bool
 	marker int
 }
 
 fn (mut p Parser) run(task Task) {
 	match task.step {
-		.expression { p.expression(task.power) }
-		.tail { p.tail(task.power) }
+		.file_items, .function_name, .function_parameters,
+		.function_return, .function_body, .alias_value, .alias_end,
+		.import_symbols, .names_first, .names, .name_separator {
+			p.declaration(task)
+		}
+		.block_items, .statement, .statement_end, .statement_value,
+		.values, .value_end {
+			p.body(task)
+		}
+		.expression { p.expression(task) }
+		.tail { p.tail(task) }
 		.complete { p.complete(task.marker, task.kind) }
 		.group_end {
 			p.expect(.right_paren)
@@ -53,7 +80,8 @@ fn (mut p Parser) run(task Task) {
 		.type_expression { p.type_expression() }
 		.array_element, .map_value { p.type_element(task) }
 		.type_list, .type_items, .type_separator { p.type_items(task) }
-		.type_parameter, .parameter_end { p.type_parameter(task) }
+		.type_parameter { p.type_parameter(task) }
+		.parameter_end { p.parameter_end(task.marker) }
 		.function_result { p.function_result(task.marker) }
 		.typeof_end {
 			p.expect(.right_paren)

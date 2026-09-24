@@ -18,81 +18,93 @@ struct Binding {
 	right Power
 }
 
-fn (mut p Parser) expression(power Power) {
+fn (mut p Parser) expression(task Task) {
 	marker := p.start()
-	p.tasks << Task{ step: .tail, power: power }
-	match p.current() {
-		.identifier {
-			p.bump()
-			p.complete(marker, .name)
-		}
-		.number, .character, .raw_string,
-		.kw_true, .kw_false, .kw_none, .kw_nil {
-			p.bump()
-			p.complete(marker, .literal)
-		}
-		.minus, .ampersand, .logical_and, .star, .bang, .bit_not, .arrow {
-			p.bump()
-			finish := Task{
-				step:   .complete
-				marker: marker
-				kind:   .prefix_expression
-			}
-			p.tasks << finish
-			p.tasks << Task{ step: .expression, power: .prefix }
-		}
-		.left_paren {
-			p.bump()
-			p.tasks << Task{ step: .group_end, marker: marker }
-			p.tasks << Task{ step: .expression }
-		}
-		.string_start {
-			p.bump()
-			p.tasks << Task{ step: .string_parts, marker: marker }
-		}
-		.dot {
-			p.bump()
-			p.member(marker)
-		}
-		.eof, .right_paren, .right_bracket, .right_brace,
-		.interpolation_end, .string_end, .comma, .semicolon, .colon, .range {
-			p.report(.expected_expression, .eof)
-			p.complete(marker, .missing)
-		}
-		else {
-			p.report(.expected_expression, .eof)
-			p.bump()
-			p.complete(marker, .error)
-		}
+	p.tasks << Task{ ...task, step: .tail }
+	if p.declaration_start() {
+		p.report(.expected_expression, .eof)
+		p.complete(marker, .missing)
+		return
+	}
+	kind := match p.current() {
+		.identifier { syntax.Kind.name }
+		.number, .character, .raw_string { syntax.Kind.literal }
+		.kw_true, .kw_false, .kw_none, .kw_nil { syntax.Kind.literal }
+		.minus, .ampersand, .star { syntax.Kind.prefix_expression }
+		.logical_and, .bang, .bit_not, .arrow { syntax.Kind.prefix_expression }
+		.left_paren { syntax.Kind.group_expression }
+		.string_start { syntax.Kind.string_expression }
+		.dot { syntax.Kind.member_expression }
+		.eof, .right_paren, .right_bracket, .right_brace { syntax.Kind.missing }
+		.interpolation_end, .string_end { syntax.Kind.missing }
+		.comma, .semicolon, .colon, .range { syntax.Kind.missing }
+		else { syntax.Kind.error }
+	}
+	if kind in [.missing, .error] {
+		p.report(.expected_expression, .eof)
+	}
+	if kind == .missing {
+		p.complete(marker, kind)
+		return
+	}
+	p.bump()
+	if kind in [.name, .literal, .error] {
+		p.complete(marker, kind)
+		return
+	}
+	if kind == .member_expression {
+		p.member(marker)
+		return
+	}
+	step := match kind {
+		.group_expression { Step.group_end }
+		.string_expression { Step.string_parts }
+		else { Step.complete }
+	}
+	p.tasks << Task{ step: step, marker: marker, kind: kind }
+	if kind == .prefix_expression {
+		p.tasks << Task{ ...task, power: .prefix }
+	}
+	if kind == .group_expression {
+		p.tasks << Task{ step: .expression }
 	}
 }
 
-fn (mut p Parser) tail(minimum Power) {
-	kind := p.current()
-	if binding := p.binary_binding() {
-		if u8(binding.left) < u8(minimum) {
-			return
-		}
-		marker := p.precede()
-		operator := match kind {
-			.bang { p.input.kinds[p.cursor + 1] }
-			else { kind }
-		}
-		p.bump()
-		if kind == .bang {
-			p.bump()
-		}
-		p.tasks << Task{ step: .tail, power: minimum }
-		step, node := match operator {
-			.kw_is { Step.type_expression, syntax.Kind.type_test_expression }
-			.kw_as { Step.type_expression, syntax.Kind.cast_expression }
-			else { Step.expression, syntax.Kind.binary_expression }
-		}
-		finish := Task{ step: .complete, marker: marker, kind: node }
-		p.tasks << finish
-		p.tasks << Task{ step: step, power: binding.right }
+fn (mut p Parser) tail(task Task) {
+	if task.line && p.line_break {
 		return
 	}
+	binding := p.binary_binding() or {
+		p.postfix(task)
+		return
+	}
+	if u8(binding.left) < u8(task.power) {
+		return
+	}
+	kind := p.current()
+	marker := p.precede()
+	operator := match kind {
+		.bang { p.input.kinds[p.cursor + 1] }
+		else { kind }
+	}
+	p.bump()
+	if kind == .bang {
+		p.bump()
+	}
+	operation := match operator {
+		.kw_is { Task{ step: .type_expression, kind: .type_test_expression } }
+		.kw_as { Task{ step: .type_expression, kind: .cast_expression } }
+		else { Task{ step: .expression, kind: .binary_expression } }
+	}
+	finish := Task{ step: .complete, marker: marker, kind: operation.kind }
+	operand := Task{ ...task, step: operation.step, power: binding.right }
+	p.tasks << Task{ ...task, step: .tail }
+	p.tasks << finish
+	p.tasks << operand
+}
+
+fn (mut p Parser) postfix(task Task) {
+	kind := p.current()
 	match kind {
 		.left_paren, .left_bracket, .gated_left_bracket {}
 		.dot, .question, .bang, .increment, .decrement {}
@@ -100,15 +112,17 @@ fn (mut p Parser) tail(minimum Power) {
 	}
 	marker := p.precede()
 	p.bump()
-	p.tasks << Task{ step: .tail, power: minimum }
-	match kind {
-		.left_paren { p.tasks << Task{ step: .arguments, marker: marker } }
-		.left_bracket, .gated_left_bracket {
-			p.tasks << Task{ step: .index_start, marker: marker }
-		}
-		.dot { p.member(marker) }
-		else { p.complete(marker, .postfix_expression) }
+	p.tasks << Task{ ...task, step: .tail }
+	if kind == .dot {
+		p.member(marker)
+		return
 	}
+	if kind !in [.left_paren, .left_bracket, .gated_left_bracket] {
+		p.complete(marker, .postfix_expression)
+		return
+	}
+	step := if kind == .left_paren { Step.arguments } else { Step.index_start }
+	p.tasks << Task{ step: step, marker: marker }
 }
 
 fn (mut p Parser) member(marker int) {
@@ -121,26 +135,27 @@ fn (mut p Parser) member(marker int) {
 }
 
 fn (p &Parser) binary_binding() ?Binding {
-	return match p.current() {
+	kind := p.current()
+	operator := match kind {
+		.bang { p.input.kinds[p.cursor + 1] }
+		else { kind }
+	}
+	if kind == .bang && operator !in [.kw_in, .kw_is] {
+		return none
+	}
+	comparison := Binding{.comparison, .sum}
+	product := Binding{.product, .power}
+	return match operator {
 		.logical_or { Binding{.logical_or, .logical_and} }
 		.logical_and { Binding{.logical_and, .comparison} }
-		.equal, .not_equal, .less, .less_equal, .greater, .greater_equal,
-		.kw_in, .kw_is {
-			Binding{.comparison, .sum}
-		}
+		.equal, .not_equal { comparison }
+		.less, .less_equal, .greater, .greater_equal { comparison }
+		.kw_in, .kw_is { comparison }
 		.plus, .minus, .pipe, .caret { Binding{.sum, .product} }
-		.star, .slash, .percent, .left_shift, .right_shift, .unsigned_shift,
-		.ampersand {
-			Binding{.product, .power}
-		}
+		.star, .slash, .percent, .ampersand { product }
+		.left_shift, .right_shift, .unsigned_shift { product }
 		.power { Binding{.power, .power} }
 		.kw_as { Binding{.prefix, .prefix} }
-		.bang {
-			match p.input.kinds[p.cursor + 1] {
-				.kw_in, .kw_is { Binding{.comparison, .sum} }
-				else { none }
-			}
-		}
 		else { none }
 	}
 }

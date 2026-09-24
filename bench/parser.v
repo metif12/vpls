@@ -11,6 +11,9 @@ fn (b Benchmark) run_parser() ! {
 	parameter := 'fn(map[string][]T, Box[?&T]) !(T, string)'
 	types := 'fn(' + (parameter + ',\n').repeat(2000) + ')'
 	b.parse_sample(types, .type_expression)!
+	function := 'fn sample(x int) int { y := x + 1; return y }\n'
+	file := 'module sample\n' + function.repeat(2000)
+	b.parse_sample(file, .file)!
 }
 
 fn (b Benchmark) parse_sample(source string, entry EntryPoint) ! {

@@ -5,6 +5,27 @@ import modules.lexer
 pub enum Kind as u8 {
 	token
 	root
+	directive
+	module_declaration
+	import_declaration
+	import_spec
+	import_alias
+	import_symbols
+	const_declaration
+	type_declaration
+	sum_type
+	function_declaration
+	foreign_function
+	declaration_name
+	generic_parameters
+	declaration_parameters
+	receiver
+	block
+	local_declaration
+	assignment_statement
+	return_statement
+	expression_statement
+	expression_list
 	name
 	literal
 	prefix_expression

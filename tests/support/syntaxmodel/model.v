@@ -1,13 +1,14 @@
 module syntaxmodel
 
 import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint, Parse }
 import modules.syntax { Element }
 import strconv
 
 pub struct SyntaxModel {
 pub:
 	input &Lexed
+	entry EntryPoint = .expression
 }
 
 pub fn (m SyntaxModel) verify(parsed &Parse) {
@@ -50,7 +51,7 @@ pub fn (m SyntaxModel) verify(parsed &Parse) {
 }
 
 pub fn (m SyntaxModel) deterministic(parsed &Parse) ! {
-	repeated := Parse.expression(m.input)!
+	repeated := m.entry.parse(m.input)!
 	assert parsed.diagnostics == repeated.diagnostics
 	mut left := parsed.tree.walk()
 	mut right := repeated.tree.walk()

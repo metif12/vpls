@@ -18,6 +18,27 @@ pub enum Kind as u8 {
 	string_expression
 	interpolation
 	format_spec
+	type_test_expression
+	cast_expression
+	named_type
+	qualified_type
+	generic_type
+	reference_type
+	option_type
+	result_type
+	modified_type
+	variadic_type
+	array_type
+	fixed_array_type
+	map_type
+	channel_type
+	thread_type
+	parenthesized_type
+	function_type
+	parameter_list
+	parameter
+	parameter_name
+	typeof_type
 	error
 	missing
 }
@@ -64,8 +85,8 @@ pub fn (t &Tree) root() Element {
 
 pub fn (t &Tree) walk() Walk {
 	return Walk{
-		tree: t,
-		end: t.entries.len,
+		tree: t
+		end:  t.entries.len
 		deep: true
 	}
 }
@@ -73,12 +94,12 @@ pub fn (t &Tree) walk() Walk {
 fn (t &Tree) element(index int, offset int) Element {
 	entry := t.entries[index]
 	return Element{
-		tree:	t,
-		index:	index,
-		kind:	entry.kind,
-		token:	entry.token,
-		start:	offset,
-		end:	offset + entry.width
+		tree:  t
+		index: index
+		kind:  entry.kind
+		token: entry.token
+		start: offset
+		end:   offset + entry.width
 	}
 }
 

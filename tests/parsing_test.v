@@ -13,7 +13,7 @@ fn test_trees_survive_unicode_edits_and_closed_documents() {
 	before := store.view(id)!
 	input := Lexed.new(before.text.content)
 	old := Parse.expression(input)!
-	SyntaxModel{input}.verify(old)
+	SyntaxModel{ input: input }.verify(old)
 	assert old.diagnostics.len > 0
 	edit := Edit{Range{Position{0, 9}, Position{0, 9}}, ')}'}
 	store.change(uri, 2, [edit], .utf16)!
@@ -21,7 +21,7 @@ fn test_trees_survive_unicode_edits_and_closed_documents() {
 	current_input := Lexed.new(after.text.content)
 	current := Parse.expression(current_input)!
 	assert current.diagnostics.len == 0
-	SyntaxModel{current_input}.verify(current)
+	SyntaxModel{ input: current_input }.verify(current)
 	store.close(uri)!
 	assert old.tree.source == "'😀 \${f(x' "
 	assert current.tree.source == "'😀 \${f(x)}' "
@@ -43,7 +43,7 @@ fn test_generated_arithmetic_has_independent_expected_values() {
 	} {
 		input := Lexed.new(source)
 		parsed := Parse.expression(input)!
-		model := SyntaxModel{input}
+		model := SyntaxModel{ input: input }
 		model.verify(parsed)
 		model.deterministic(parsed)!
 		assert SyntaxModel.evaluate(parsed.tree.root())! == expected

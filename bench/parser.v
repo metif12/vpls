@@ -1,12 +1,19 @@
 module main
 
 import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 import time
 
 fn (b Benchmark) run_parser() ! {
 	argument := "f(x[lo..hi], '中\${value:08.2f}').field"
 	source := 'call(' + (argument + ',\n').repeat(2000) + ')'
+	b.parse_sample(source, .expression)!
+	parameter := 'fn(map[string][]T, Box[?&T]) !(T, string)'
+	types := 'fn(' + (parameter + ',\n').repeat(2000) + ')'
+	b.parse_sample(types, .type_expression)!
+}
+
+fn (b Benchmark) parse_sample(source string, entry EntryPoint) ! {
 	input := Lexed.new(source)
 	batch := Benchmark{int_max(1, b.iterations / 1000)}
 	mut samples := []i64{}
@@ -14,7 +21,7 @@ fn (b Benchmark) run_parser() ! {
 	for sample in 0 .. 8 {
 		watch := time.new_stopwatch()
 		for _ in 0 .. batch.iterations {
-			parsed := Parse.expression(input)!
+			parsed := entry.parse(input)!
 			assert parsed.diagnostics.len == 0
 			checksum += parsed.tree.root().end
 		}
@@ -23,7 +30,8 @@ fn (b Benchmark) run_parser() ! {
 			samples << elapsed
 		}
 	}
-	batch.report('parser/events+tree', samples)
+	batch.report('parser/${entry}/events+tree', samples)
 	println('parser source=${source.len} bytes; tokens=${input.kinds.len}')
-	println('parser checksum=${checksum}; iterations/sample=${batch.iterations}')
+	iterations := batch.iterations
+	println('parser checksum=${checksum}; iterations/sample=${iterations}')
 }

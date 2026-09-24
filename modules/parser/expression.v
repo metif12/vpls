@@ -2,20 +2,6 @@ module parser
 
 import modules.syntax
 
-enum Step as u8 {
-	expression
-	tail
-	complete
-	group_end
-	arguments
-	argument_end
-	index_start
-	index_end
-	slice_end
-	string_parts
-	interpolation_end
-}
-
 enum Power as u8 {
 	lowest
 	logical_or
@@ -30,40 +16,6 @@ enum Power as u8 {
 struct Binding {
 	left  Power
 	right Power
-}
-
-struct Task {
-	step   Step
-	power  Power
-	marker int
-	kind   syntax.Kind
-}
-
-fn (mut p Parser) run(task Task) {
-	match task.step {
-		.expression { p.expression(task.power) }
-		.tail { p.tail(task.power) }
-		.complete { p.complete(task.marker, task.kind) }
-		.group_end {
-			p.expect(.right_paren)
-			p.complete(task.marker, .group_expression)
-		}
-		.arguments, .argument_end { p.arguments(task) }
-		.index_start { p.index_start(task.marker) }
-		.index_end { p.index_end(task.marker) }
-		.slice_end {
-			p.expect(.right_bracket)
-			p.complete(task.marker, .slice_expression)
-		}
-		.string_parts { p.string_parts(task.marker) }
-		.interpolation_end {
-			if p.current() == .colon {
-				p.format_spec()
-			}
-			p.expect(.interpolation_end)
-			p.complete(task.marker, .interpolation)
-		}
-	}
 }
 
 fn (mut p Parser) expression(power Power) {
@@ -122,18 +74,23 @@ fn (mut p Parser) tail(minimum Power) {
 			return
 		}
 		marker := p.precede()
+		operator := match kind {
+			.bang { p.input.kinds[p.cursor + 1] }
+			else { kind }
+		}
 		p.bump()
 		if kind == .bang {
 			p.bump()
 		}
 		p.tasks << Task{ step: .tail, power: minimum }
-		finish := Task{
-			step:   .complete
-			marker: marker
-			kind:   .binary_expression
+		step, node := match operator {
+			.kw_is { Step.type_expression, syntax.Kind.type_test_expression }
+			.kw_as { Step.type_expression, syntax.Kind.cast_expression }
+			else { Step.expression, syntax.Kind.binary_expression }
 		}
+		finish := Task{ step: .complete, marker: marker, kind: node }
 		p.tasks << finish
-		p.tasks << Task{ step: .expression, power: binding.right }
+		p.tasks << Task{ step: step, power: binding.right }
 		return
 	}
 	match kind {
@@ -177,6 +134,7 @@ fn (p &Parser) binary_binding() ?Binding {
 			Binding{.product, .power}
 		}
 		.power { Binding{.power, .power} }
+		.kw_as { Binding{.prefix, .prefix} }
 		.bang {
 			match p.input.kinds[p.cursor + 1] {
 				.kw_in, .kw_is { Binding{.comparison, .sum} }

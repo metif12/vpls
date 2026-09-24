@@ -1,15 +1,17 @@
 module main
 
 import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint, Parse }
 import rand
 import tests.support.syntaxmodel { SyntaxModel }
 
 fn Campaign.parse_source(input &Lexed) ! {
-	parsed := Parse.expression(input)!
-	model := SyntaxModel{input}
-	model.verify(parsed)
-	model.deterministic(parsed)!
+	for entry in [EntryPoint.expression, .type_expression] {
+		parsed := entry.parse(input)!
+		model := SyntaxModel{ input: input, entry: entry }
+		model.verify(parsed)
+		model.deterministic(parsed)!
+	}
 }
 
 fn Campaign.expression() ! {
@@ -36,5 +38,5 @@ fn Campaign.expression() ! {
 	parsed := Parse.expression(input)!
 	assert parsed.diagnostics.len == 0
 	assert SyntaxModel.evaluate(parsed.tree.root())! == expected
-	SyntaxModel{input}.verify(parsed)
+	SyntaxModel{ input: input }.verify(parsed)
 }

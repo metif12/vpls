@@ -3,7 +3,13 @@ module parser
 import modules.lexer { Lexed }
 import modules.syntax { Event, Tree }
 
+pub enum EntryPoint as u8 {
+	expression
+	type_expression
+}
+
 pub enum DiagnosticCode as u8 {
+	expected_type
 	expected_expression
 	expected_token
 	unexpected_token
@@ -36,10 +42,22 @@ mut:
 }
 
 pub fn Parse.expression(input &Lexed) !&Parse {
+	return EntryPoint.expression.parse(input)
+}
+
+pub fn Parse.type_expression(input &Lexed) !&Parse {
+	return EntryPoint.type_expression.parse(input)
+}
+
+pub fn (entry EntryPoint) parse(input &Lexed) !&Parse {
 	mut p := Parser{ input: input }
 	root := p.start()
 	p.trivia()
-	p.tasks << Task{ step: .expression }
+	step := match entry {
+		.expression { Step.expression }
+		.type_expression { Step.type_expression }
+	}
+	p.tasks << Task{ step: step }
 	for p.tasks.len > 0 {
 		task := p.tasks.pop()
 		p.run(task)

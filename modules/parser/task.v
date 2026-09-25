@@ -4,6 +4,9 @@ import modules.syntax
 
 enum Step as u8 {
 	file_items
+	file_attributes
+	attribute_items
+	attribute_separator
 	global_items
 	if_condition
 	if_else
@@ -76,7 +79,8 @@ struct Task {
 
 fn (mut p Parser) run(task Task) {
 	match task.step {
-		.file_items, .function_name, .function_generics, .function_parameters,
+		.file_items, .file_attributes, .function_name,
+		.function_generics, .function_parameters,
 		.function_return, .function_body, .alias_value, .alias_end,
 		.import_symbols, .names_first, .names, .name_separator {
 			p.declaration(task)
@@ -86,6 +90,7 @@ fn (mut p Parser) run(task Task) {
 			p.body(task)
 		}
 		.assert_message { p.assert_message(task.marker) }
+		.attribute_items, .attribute_separator { p.attribute_list(task) }
 		.global_items { p.global_items(task.marker) }
 		.expression { p.expression(task) }
 		.if_condition { p.if_condition(task.marker) }

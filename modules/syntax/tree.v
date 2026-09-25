@@ -6,6 +6,11 @@ pub enum Kind as u8 {
 	token
 	root
 	directive
+	attribute_list
+	attribute
+	attribute_condition
+	attribute_arguments
+	attribute_argument
 	module_declaration
 	import_declaration
 	import_spec

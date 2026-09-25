@@ -3,6 +3,7 @@ module parser
 fn (mut p Parser) declaration(task Task) {
 	match task.step {
 		.file_items { p.file_items() }
+		.file_attributes { p.file_attributes(task.marker) }
 		.function_name { p.function_name(task) }
 		.function_generics { p.function_generics(task) }
 		.function_parameters { p.function_parameters(task) }
@@ -16,49 +17,50 @@ fn (mut p Parser) declaration(task Task) {
 }
 
 fn (mut p Parser) file_items() {
-	if p.current() == .eof {
+	current := p.current()
+	if current == .eof {
 		return
 	}
 	p.tasks << Task{ step: .file_items }
-	if p.current() == .semicolon {
+	if current == .semicolon {
 		p.bump()
 		return
 	}
 	marker := p.start()
+	match current {
+		.directive {
+			p.bump()
+			p.complete(marker, .directive)
+		}
+		.attribute_start { p.file_attributes(marker) }
+		else { p.file_declaration(marker) }
+	}
+}
+
+fn (mut p Parser) file_attributes(marker int) {
+	for p.current() == .semicolon {
+		p.bump()
+	}
+	if p.current() != .attribute_start {
+		p.file_declaration(marker)
+		return
+	}
+	p.tasks << Task{ step: .file_attributes, marker: marker }
+	p.attribute_group(.attribute_list)
+}
+
+fn (mut p Parser) file_declaration(marker int) {
 	public := p.current() == .kw_pub
 	if public {
 		p.bump()
 	}
-	if public {
-		match p.current() {
-			.kw_fn, .kw_type, .kw_const, .kw_global {}
-			.kw_struct, .kw_union, .kw_enum, .kw_interface {}
-			else { p.report(.expected_declaration, .eof) }
-		}
+	current := p.current()
+	if public && current in [.kw_module, .kw_import] {
+		p.report(.expected_declaration, .eof)
 	}
-	finish := Task{ step: .statement_end, marker: marker }
-	if p.current() == .kw_module {
-		p.bump()
-		p.expect(.identifier)
-		p.tasks << Task{ ...finish, kind: .module_declaration }
-		return
-	}
-	if p.current() == .kw_const {
-		p.bump()
-		name := p.start()
-		p.expect(.identifier)
-		p.complete(name, .declaration_name)
-		p.expect(.assign)
-		p.tasks << Task{ ...finish, kind: .const_declaration }
-		p.tasks << Task{ step: .expression, context: .line }
-		return
-	}
-	if p.current() == .directive {
-		p.bump()
-		p.complete(marker, .directive)
-		return
-	}
-	match p.current() {
+	match current {
+		.kw_module { p.module_declaration(marker) }
+		.kw_const { p.const_declaration(marker) }
 		.kw_import { p.import_declaration(marker) }
 		.kw_type { p.type_declaration(marker) }
 		.kw_fn { p.function_declaration(marker) }
@@ -68,6 +70,32 @@ fn (mut p Parser) file_items() {
 		}
 		else { p.recover_declaration(marker) }
 	}
+}
+
+fn (mut p Parser) module_declaration(marker int) {
+	p.bump()
+	p.expect(.identifier)
+	finish := Task{
+		step:   .statement_end
+		marker: marker
+		kind:   .module_declaration
+	}
+	p.tasks << finish
+}
+
+fn (mut p Parser) const_declaration(marker int) {
+	p.bump()
+	name := p.start()
+	p.expect(.identifier)
+	p.complete(name, .declaration_name)
+	p.expect(.assign)
+	finish := Task{
+		step:   .statement_end
+		marker: marker
+		kind:   .const_declaration
+	}
+	p.tasks << finish
+	p.tasks << Task{ step: .expression, context: .line }
 }
 
 fn (mut p Parser) initializer(task Task) {
@@ -84,10 +112,10 @@ fn (mut p Parser) recover_declaration(marker int) {
 	if p.current() != .eof {
 		p.bump()
 	}
-	mut boundary := p.current() in [.eof, .semicolon] || p.declaration_start()
-	for !boundary {
+	mut ended := p.current() in [.eof, .semicolon, .directive]
+	for !ended && !p.declaration_start() {
 		p.bump()
-		boundary = p.current() in [.eof, .semicolon] || p.declaration_start()
+		ended = p.current() in [.eof, .semicolon, .directive]
 	}
 	if p.current() == .semicolon {
 		p.bump()

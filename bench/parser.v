@@ -11,6 +11,10 @@ fn (b Benchmark) run_parser() ! {
 	parameter := 'fn(map[string][]T, Box[?&T]) !(T, string)'
 	types := 'fn(' + (parameter + ',\n').repeat(2000) + ')'
 	b.parse_sample(types, .type_expression)!
+	b.run_files()!
+}
+
+fn (b Benchmark) run_files() ! {
 	function := 'fn sample(x int) int { y := x + 1; return y }\n'
 	file := 'module sample\n' + function.repeat(2000)
 	b.parse_sample(file, .file)!
@@ -65,6 +69,10 @@ fn (b Benchmark) run_parser() ! {
 		' initial = fetch() or { 0 }\n' +
 		')\n'
 	b.parse_sample(globals.repeat(1000), .file)!
+	attributes := "@[deprecated(msg: 'use next', after: '2026'); inline]\n" +
+		'pub fn old(value int) int { return value }\n' +
+		'@[if linux && custom ?]\nfn next() {}\n'
+	b.parse_sample(attributes.repeat(1000), .file)!
 }
 
 fn (b Benchmark) parse_sample(source string, entry EntryPoint) ! {

@@ -2,6 +2,7 @@ module parser
 
 import modules.lexer { Lexed }
 import modules.syntax { Kind }
+import modules.testkit.syntaxmodel { SyntaxModel }
 
 fn test_file_declarations_and_function_body() {
 	source := 'module sample\n' +
@@ -224,4 +225,92 @@ fn test_receiver_has_one_binding() {
 		assert parsed.diagnostics.len > 0
 		assert parsed.tree.root().text() == source
 	}
+}
+
+fn test_public_declarations_keep_supported_kinds() {
+	declarations := [
+		'fn work() {}',
+		'const value = 1',
+		'type Count = int',
+		'__global value int',
+		'struct Item {}',
+		'union Value {}',
+		'enum Status { ready }',
+		'interface Reader { read() int }',
+	]
+	for declaration in declarations {
+		source := 'pub ' + declaration
+		parsed := Parse.file(Lexed.new(source))!
+		assert parsed.diagnostics.len == 0, declaration
+		assert parsed.tree.root().text() == source
+	}
+}
+
+fn test_invalid_public_declarations_report_once_and_preserve_next_item() {
+	declarations := {
+		'module sample': Kind.module_declaration
+		'import os':     Kind.import_declaration
+		'unknown':       Kind.error
+		'123':           Kind.error
+		'???':           Kind.error
+	}
+	for declaration, kind in declarations {
+		source := 'pub ${declaration}\nfn next() {}'
+		parsed := Parse.file(Lexed.new(source))!
+		assert parsed.diagnostics.len == 1, source
+		diagnostic := parsed.diagnostics[0]
+		assert diagnostic.code == .expected_declaration
+		assert diagnostic.start == 4
+		mut items := parsed.tree.root().children()
+		assert items.next()?.kind == kind
+		assert items.next()?.text() == 'fn next() {}'
+	}
+	truncated := Parse.file(Lexed.new('pub'))!
+	assert truncated.diagnostics.len == 1
+	assert truncated.diagnostics[0].code == .expected_declaration
+}
+
+fn test_bare_directives_are_independent_file_items() {
+	source := '#include <first.h>\n#define LIMIT 1\nfn next() {}'
+	parsed := Parse.file(Lexed.new(source))!
+	assert parsed.diagnostics.len == 0
+	mut items := parsed.tree.root().children()
+	first := items.next()?
+	second := items.next()?
+	assert first.kind == .directive
+	assert first.text() == '#include <first.h>\n'
+	assert second.kind == .directive
+	assert second.text() == '#define LIMIT 1\n'
+	assert items.next()?.text() == 'fn next() {}'
+}
+
+fn test_prefixed_directives_recover_without_consuming_next_directive() {
+	prefixes := ['pub ', '@[inline]\n', '@[inline]\npub ']
+	for prefix in prefixes {
+		source := prefix + '#include <first.h>\n' +
+			'#define LIMIT 1\nfn next() {}'
+		input := Lexed.new(source)
+		parsed := Parse.file(input)!
+		assert parsed.diagnostics.len == 1, prefix
+		assert parsed.diagnostics[0].code == .expected_declaration
+		assert parsed.diagnostics[0].start == prefix.len
+		mut items := parsed.tree.root().children()
+		invalid := items.next()?
+		assert invalid.kind == .error
+		assert invalid.text() == prefix + '#include <first.h>\n'
+		assert items.next()?.text() == '#define LIMIT 1\n'
+		assert items.next()?.text() == 'fn next() {}'
+		model := SyntaxModel{ input: input, entry: .file }
+		model.verify(parsed)
+	}
+}
+
+fn test_declaration_recovery_stops_before_bare_directives() {
+	source := 'unknown syntax\n#include <first.h>\nfn next() {}'
+	parsed := Parse.file(Lexed.new(source))!
+	assert parsed.diagnostics.len == 1
+	mut items := parsed.tree.root().children()
+	assert items.next()?.text() == 'unknown syntax\n'
+	assert items.next()?.kind == .directive
+	assert items.next()?.text() == 'fn next() {}'
 }

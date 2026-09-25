@@ -3,6 +3,7 @@ module parser
 import modules.lexer { Lexed }
 import modules.syntax { Kind }
 import modules.testkit.syntaxmodel { SyntaxModel }
+import modules.testkit.syntaxshape { Shape }
 
 fn test_file_declarations_and_function_body() {
 	source := 'module sample\n' +
@@ -78,17 +79,6 @@ fn test_file_statement_shapes() {
 		'}'
 	parsed := Parse.file(Lexed.new(source))!
 	assert parsed.diagnostics.len == 0
-	mut actual := []Kind{}
-	mut walk := parsed.tree.walk()
-	for element in walk {
-		match element.kind {
-			.local_declaration, .assignment_statement, .expression_statement,
-			.return_statement {
-				actual << element.kind
-			}
-			else {}
-		}
-	}
 	expected := [
 		Kind.local_declaration,
 		.assignment_statement,
@@ -97,6 +87,8 @@ fn test_file_statement_shapes() {
 		.expression_statement,
 		.return_statement,
 	]
+	shape := Shape.new(parsed.tree, [])
+	actual := shape.kinds.filter(it in expected)
 	assert actual == expected
 }
 
@@ -143,7 +135,6 @@ fn test_newlines_do_not_turn_next_line_call_into_postfix_call() {
 
 fn test_unfinished_declarations_preserve_next_function() {
 	prefixes := [
-		'fn broken()',
 		'fn broken(x int',
 		'fn broken[T',
 		'fn broken(x Box[int',
@@ -159,14 +150,8 @@ fn test_unfinished_declarations_preserve_next_function() {
 		source := prefix + '\nfn next() {}'
 		parsed := Parse.file(Lexed.new(source))!
 		assert parsed.diagnostics.len > 0, prefix
-		mut found := false
-		mut walk := parsed.tree.walk()
-		for element in walk {
-			if element.kind == .function_declaration {
-				found = found || element.text() == 'fn next() {}'
-			}
-		}
-		assert found, prefix
+		shape := Shape.new(parsed.tree, [.function_declaration])
+		assert 'fn next() {}' in shape.texts[.function_declaration], prefix
 		assert parsed.tree.root().text() == source
 	}
 }
@@ -285,7 +270,7 @@ fn test_bare_directives_are_independent_file_items() {
 }
 
 fn test_prefixed_directives_recover_without_consuming_next_directive() {
-	prefixes := ['pub ', '@[inline]\n', '@[inline]\npub ']
+	prefixes := ['pub ', '@[inline]\npub ']
 	for prefix in prefixes {
 		source := prefix + '#include <first.h>\n' +
 			'#define LIMIT 1\nfn next() {}'

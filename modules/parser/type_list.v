@@ -21,7 +21,7 @@ fn (mut p Parser) type_items(task Task) {
 		else { Step.type_expression }
 	}
 	p.tasks << Task{ ...task, step: .type_separator }
-	p.tasks << Task{ step: item, kind: task.kind }
+	p.tasks << Task{ step: item, kind: task.kind, context: task.context }
 }
 
 fn (mut p Parser) type_list_end(task Task) bool {
@@ -29,7 +29,10 @@ fn (mut p Parser) type_list_end(task Task) bool {
 		.generic_type { lexer.Kind.right_bracket }
 		else { lexer.Kind.right_paren }
 	}
-	boundary := p.current() == closing || p.declaration_start()
+	declared := task.kind == .declaration_parameters
+	parameter_name := declared && p.current() == .kw_type
+	declaration := p.declaration_start() && !parameter_name
+	boundary := p.current() == closing || declaration
 	ended := match p.current() {
 		.eof, .right_paren, .right_bracket, .left_brace, .right_brace { true }
 		.interpolation_end, .string_end, .semicolon, .colon { true }
@@ -41,7 +44,7 @@ fn (mut p Parser) type_list_end(task Task) bool {
 	}
 	required := task.kind !in [.parameter_list, .declaration_parameters]
 	if boundary && task.step == .type_list && required {
-		p.type_expression()
+		p.type_expression(Task{})
 	}
 	p.expect(closing)
 	p.complete(task.marker, task.kind)
@@ -49,22 +52,18 @@ fn (mut p Parser) type_list_end(task Task) bool {
 }
 
 fn (mut p Parser) type_parameter(task Task) {
-	if task.kind == .declaration_parameters {
+	if task.kind == .declaration_parameters && task.context != .signature {
 		p.parameter_declaration()
 		return
 	}
 	marker := p.start()
-	shared := task.kind == .receiver && p.current() == .kw_shared
+	shared := p.current() in [.kw_shared, .kw_atomic] && p.peek() == .identifier
 	if p.current() == .kw_mut || shared {
 		p.bump()
 	}
 	p.tasks << Task{ step: .parameter_end, marker: marker }
-	token := p.input.token(p.cursor)
-	identifier := token.kind == .identifier
-	first := if identifier { p.input.source[token.start] } else { 0 }
-	name := identifier && !(first >= `A` && first <= `Z`)
-	array_name := name && p.peek() == .left_bracket
-	if array_name && p.type_head() == .named_type {
+	array_name := p.current() == .identifier && p.peek() == .left_bracket
+	if array_name && p.type_head() == .named_type && p.bracket_type_at(p.next) {
 		binding := p.start()
 		p.bump()
 		p.complete(binding, .named_type)

@@ -108,9 +108,11 @@ fn test_operators_use_longest_match() {
 		'--':   .decrement
 		'-=':   .minus_assign
 		'-':    .minus
+		'&&=':  .logical_and_assign
 		'&&':   .logical_and
 		'&=':   .and_assign
 		'&':    .ampersand
+		'||=':  .logical_or_assign
 		'||':   .logical_or
 		'|=':   .or_assign
 		'|':    .pipe

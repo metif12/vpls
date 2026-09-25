@@ -21,7 +21,7 @@ fn (mut p Parser) lock_group() {
 fn (mut p Parser) lock_clause(task Task) {
 	if task.step == .lock_clause {
 		p.tasks << Task{ ...task, step: .lock_separator }
-		p.tasks << Task{ step: .expression, context: .line }
+		p.tasks << Task{ step: .expression, context: .head }
 		return
 	}
 	if p.current() == .comma {
@@ -83,7 +83,7 @@ fn (mut p Parser) select_branches(marker int) {
 	}
 	header := p.start()
 	p.tasks << Task{ step: .select_value, marker: header }
-	p.tasks << Task{ step: .expression, context: .line }
+	p.tasks << Task{ step: .expression, context: .head }
 }
 
 fn (mut p Parser) select_value(marker int) {
@@ -92,7 +92,7 @@ fn (mut p Parser) select_value(marker int) {
 		kind = assignment
 		p.bump()
 		p.tasks << Task{ step: .complete, marker: marker, kind: kind }
-		p.tasks << Task{ step: .expression, context: .line }
+		p.tasks << Task{ step: .expression, context: .head }
 		return
 	}
 	p.complete(marker, kind)

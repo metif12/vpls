@@ -60,6 +60,8 @@ pub enum Kind as u8 {
 	greater_equal
 	logical_and
 	logical_or
+	logical_and_assign
+	logical_or_assign
 	arrow
 	increment
 	decrement

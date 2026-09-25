@@ -3,6 +3,38 @@ module parser
 import modules.syntax
 
 enum Step as u8 {
+	format_parts
+	interpolation_close
+	in_range
+	sql_body
+	sql_statements
+	sql_from
+	sql_into
+	sql_clauses
+	sql_clause_end
+	sql_set
+	sql_assignment_end
+	asm_items
+	asm_line
+	asm_operand_end
+	asm_parens
+	asm_brackets
+	asm_braces
+	asm_constraint
+	asm_constraint_end
+	array_items
+	array_separator
+	typed_value
+	construction_items
+	construction_separator
+	entry_value
+	entry_end
+	member_declaration
+	global_binding
+	lifetime_end
+	comptime_body
+	comptime_else
+	comptime_items
 	file_items
 	file_declaration
 	attribute_sequence
@@ -60,7 +92,7 @@ enum Step as u8 {
 	expression
 	tail
 	complete
-	group_end
+	parentheses_end
 	arguments
 	argument_end
 	index_start
@@ -83,6 +115,15 @@ enum Context as u8 {
 	nested
 	line
 	iterator
+	head
+	pattern
+	type_literal
+	signature
+	sql
+	sql_dynamic
+	field
+	file
+	member
 }
 
 struct Task {
@@ -96,22 +137,50 @@ struct Task {
 fn (mut p Parser) run(task Task) {
 	match task.step {
 		.file_items, .file_declaration, .function_name,
-		.function_generics, .function_parameters,
-		.function_return, .function_body, .alias_value, .alias_end,
-		.import_symbols, .names_first, .names, .name_separator {
+		.function_generics, .function_parameters, .function_return,
+		.function_body, .alias_value, .alias_end, .import_symbols,
+		.names_first, .names, .name_separator,
+		.member_declaration, .global_binding, .global_items,
+		.attribute_sequence, .attribute_items, .attribute_separator,
+		.aggregate_body, .aggregate_bases, .implements_items,
+		.implements_separator, .member_items, .initializer {
 			p.declaration(task)
 		}
 		.block_items, .statement, .statement_end, .statement_value,
-		.values, .value_end {
+		.values, .value_end, .assert_message, .block_start,
+		.for_head, .for_condition, .for_update, .for_range {
 			p.body(task)
 		}
-		.assert_message { p.assert_message(task.marker) }
-		.attribute_sequence { p.attribute_sequence(task) }
-		.attribute_items, .attribute_separator { p.attribute_list(task) }
-		.global_items { p.global_items(task.marker) }
+		.type_expression, .array_element, .map_value, .type_list,
+		.type_items, .type_separator, .type_parameter, .parameter_end,
+		.typeof_end, .lifetime_end {
+			p.type_task(task)
+		}
+		.sql_body, .sql_statements, .sql_from, .sql_into, .sql_clauses,
+		.sql_clause_end, .sql_set, .sql_assignment_end {
+			p.sql_task(task)
+		}
+		.asm_items, .asm_line, .asm_operand_end, .asm_parens,
+		.asm_brackets, .asm_braces, .asm_constraint, .asm_constraint_end {
+			p.asm_task(task)
+		}
+		.arguments, .argument_end, .index_start, .index_end, .slice_end,
+		.string_parts, .format_parts, .interpolation_end,
+		.interpolation_close, .parentheses_end {
+			p.delimited(task)
+		}
+		.array_items, .array_separator { p.array_items(task) }
+		.typed_value { p.typed_value(task) }
+		.construction_items, .construction_separator { p.construction_items(task) }
+		.entry_value, .entry_end { p.entry_value(task) }
+		.comptime_body, .comptime_else, .comptime_items { p.comptime_parts(task) }
 		.expression { p.expression(task) }
+		.tail { p.tail(task) }
+		.in_range { p.in_range(task) }
+		.complete { p.complete(task.marker, task.kind) }
 		.if_condition { p.if_condition(task.marker) }
 		.guard_names { p.guard_names(task.marker) }
+		.if_else { p.if_else(task.marker) }
 		.builtin_end, .builtin_type_end, .offset_field { p.builtin_end(task) }
 		.lambda_names, .lambda_first, .lambda_separator, .lambda_body {
 			p.lambda_parts(task)
@@ -119,51 +188,9 @@ fn (mut p Parser) run(task Task) {
 		.lock_clause, .lock_separator { p.lock_clause(task) }
 		.select_branches { p.select_branches(task.marker) }
 		.select_value { p.select_value(task.marker) }
-		.if_else { p.if_else(task.marker) }
 		.match_body, .match_branches, .match_patterns,
 		.match_separator, .match_range {
 			p.matching(task)
-		}
-		.for_head { p.for_head(task) }
-		.for_condition { p.for_condition(task.marker) }
-		.for_update { p.for_update(task.marker) }
-		.for_range { p.for_range(task.marker) }
-		.block_start { p.block() }
-		.aggregate_body { p.aggregate_body(task) }
-		.aggregate_bases { p.aggregate_bases(task) }
-		.implements_items, .implements_separator { p.implements_items(task) }
-		.member_items { p.member_items(task) }
-		.initializer { p.initializer() }
-		.tail { p.tail(task) }
-		.complete { p.complete(task.marker, task.kind) }
-		.group_end {
-			p.expect(.right_paren)
-			p.complete(task.marker, .group_expression)
-		}
-		.arguments, .argument_end { p.arguments(task) }
-		.index_start { p.index_start(task.marker) }
-		.index_end { p.index_end(task.marker) }
-		.slice_end {
-			p.expect(.right_bracket)
-			p.complete(task.marker, .slice_expression)
-		}
-		.string_parts { p.string_parts(task.marker) }
-		.type_expression { p.type_expression() }
-		.array_element, .map_value { p.type_element(task) }
-		.type_list, .type_items, .type_separator { p.type_items(task) }
-		.type_parameter { p.type_parameter(task) }
-		.parameter_end { p.parameter_end(task.marker) }
-		.typeof_end {
-			p.expect(.right_paren)
-			p.type_qualification()
-			p.complete(task.marker, .typeof_type)
-		}
-		.interpolation_end {
-			if p.current() == .colon {
-				p.format_spec()
-			}
-			p.expect(.interpolation_end)
-			p.complete(task.marker, .interpolation)
 		}
 	}
 }

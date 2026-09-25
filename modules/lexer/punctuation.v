@@ -4,8 +4,8 @@ fn (mut s Scanner) punctuation() Kind {
 	start := s.offset
 	maximum := match s.source[start] {
 		`>` { 4 }
-		`<`, `*`, `.` { 3 }
-		`:`, `=`, `!`, `&`, `|`, `+`, `-`, `/`, `%`, `^`, `@`, `#` { 2 }
+		`<`, `*`, `.`, `&`, `|` { 3 }
+		`:`, `=`, `!`, `+`, `-`, `/`, `%`, `^`, `@`, `#` { 2 }
 		else { 1 }
 	}
 	remaining := s.source.len - start
@@ -44,21 +44,24 @@ fn (mut s Scanner) punctuation() Kind {
 		`>` { Kind.greater }
 		else { Kind.invalid }
 	}
-	if kind == .invalid {
-		for s.offset < s.source.len {
-			if s.source[s.offset] & 0xc0 != 0x80 {
-				break
-			}
-			s.offset++
-		}
-		s.diagnostics << Diagnostic{.unexpected_character, start, s.offset}
+	if kind != .invalid {
+		return kind
 	}
+	for s.offset < s.source.len {
+		if s.source[s.offset] & 0xc0 != 0x80 {
+			break
+		}
+		s.offset++
+	}
+	s.diagnostics << Diagnostic{.unexpected_character, start, s.offset}
 	return kind
 }
 
 @[inline]
 fn Kind.compound_punctuation(spelling string) Kind {
 	return match spelling {
+		'&&=' { Kind.logical_and_assign }
+		'||=' { Kind.logical_or_assign }
 		'>>>=' { Kind.unsigned_shift_assign }
 		'>>>' { Kind.unsigned_shift }
 		'>>=' { Kind.right_shift_assign }

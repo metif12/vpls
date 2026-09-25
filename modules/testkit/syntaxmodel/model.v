@@ -11,8 +11,18 @@ pub:
 	entry EntryPoint = .expression
 }
 
+pub fn (m SyntaxModel) check() !&Parse {
+	parsed := m.entry.parse(m.input) or {
+		return error('${m.entry}: ${err}; source=${m.input.source}')
+	}
+	m.verify(parsed)
+	m.deterministic(parsed)!
+	return parsed
+}
+
 pub fn (m SyntaxModel) verify(parsed &Parse) {
 	assert parsed.tree.source == m.input.source
+	assert parsed.tree.root().kind == .root
 	assert parsed.tree.root().start == 0
 	assert parsed.tree.root().end == m.input.source.len
 	assert parsed.lexical == m.input.diagnostics
@@ -66,30 +76,33 @@ pub fn (m SyntaxModel) deterministic(parsed &Parse) ! {
 }
 
 pub fn SyntaxModel.evaluate(element Element) !i64 {
-	if element.kind == .literal {
-		mut tokens := element.children()
-		for token in tokens {
-			if token.kind == .token && token.token == .number {
-				return strconv.parse_int(token.text(), 10, 64)
-			}
-		}
-		return error('missing numeric literal')
-	}
+	literal := element.kind == .literal
 	mut values := []i64{}
 	mut operator := lexer.Kind.eof
 	mut children := element.children()
 	for child in children {
+		numeric := child.kind == .token && child.token == .number
+		if literal && numeric {
+			return strconv.parse_int(child.text(), 10, 64)
+		}
+		if literal {
+			continue
+		}
 		if child.kind != .token {
 			values << SyntaxModel.evaluate(child)!
 		} else if child.token in [.plus, .minus, .star] {
 			operator = child.token
 		}
 	}
+	if literal {
+		return error('missing numeric literal')
+	}
 	if values.len == 1 {
 		return values[0]
 	}
 	if values.len != 2 {
-		return error('not an arithmetic expression')
+		detail := '${element.kind}, ${values.len} operands'
+		return error('not an arithmetic expression: ${detail}')
 	}
 	return match operator {
 		.plus { values[0] + values[1] }

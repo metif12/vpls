@@ -153,14 +153,18 @@ fn test_attribute_start_recovers_from_unclosed_previous_constructs() {
 		'struct Broken {',
 	]
 	text_kinds := [Kind.attribute_list, .function_declaration]
+	attributes := ['@[inline]', '@[custom: items#[0]]']
 	for prefix in prefixes {
-		source := prefix + '\n@[inline]\nfn next() {}'
-		parsed := Parse.file(Lexed.new(source))!
-		assert parsed.diagnostics.len > 0, prefix
-		shape := Shape.new(parsed.tree, text_kinds)
-		assert shape.texts[.attribute_list] == ['@[inline]']
-		functions := shape.texts[.function_declaration]
-		assert functions.last() == '@[inline]\nfn next() {}'
+		for attribute in attributes {
+			function := attribute + '\nfn next() {}'
+			source := prefix + '\n' + function
+			parsed := Parse.file(Lexed.new(source))!
+			assert parsed.diagnostics.len > 0, prefix
+			shape := Shape.new(parsed.tree, text_kinds)
+			assert shape.texts[.attribute_list] == [attribute]
+			functions := shape.texts[.function_declaration]
+			assert functions.last() == function
+		}
 	}
 }
 

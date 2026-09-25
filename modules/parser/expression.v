@@ -6,17 +6,21 @@ import modules.lexer
 fn (mut p Parser) expression(task Task) {
 	marker := p.start()
 	p.tasks << Task{ ...task, step: .tail }
-	if p.declaration_start() {
+	if p.declaration_start() && p.current() != .kw_type {
 		p.report(.expected_expression, .eof)
 		p.complete(marker, .missing)
 		return
 	}
 	current := p.current()
-	prefix := current in [.plus, .minus, .star, .logical_and, .bang, .bit_not]
+	prefix := match current {
+		.plus, .minus, .star, .power { true }
+		.logical_and, .bang, .bit_not { true }
+		else { false }
+	}
 	launch := current in [.kw_spawn, .kw_go]
 	address := current in [.ampersand, .arrow]
 	if !address && !prefix && !launch {
-		p.primary(marker)
+		p.primary(marker, task.context)
 		return
 	}
 	power := match current {
@@ -34,9 +38,38 @@ fn (mut p Parser) expression(task Task) {
 	p.tasks << Task{ ...task, power: power }
 }
 
-fn (mut p Parser) primary(marker int) {
+fn (mut p Parser) primary(marker int, context Context) {
+	if p.contextual_call() || p.current() == .kw_type {
+		p.bump()
+		p.complete(marker, .name)
+		return
+	}
+	if p.token_word(p.cursor, 'sql') && p.peek() == .identifier {
+		p.sql_start(marker)
+		return
+	}
+	if context == .pattern && p.definite_type() {
+		p.tasks << Task{ step: .complete, marker: marker, kind: .type_expression }
+		p.tasks << Task{ step: .type_expression }
+		return
+	}
+	if p.current() == .identifier {
+		container := p.type_head()
+		mapping := container == .map_type && p.peek() == .left_bracket
+		channel := container == .channel_type && p.peek() != .left_paren
+		if mapping || channel {
+			p.type_value(marker)
+			return
+		}
+	}
 	current := p.current()
 	match current {
+		.kw_asm { p.assembly(marker) }
+		.left_bracket { p.array_expression(marker) }
+		.left_brace { p.braced_expression(marker) }
+		.question { p.type_value(marker) }
+		.dollar { p.comptime_start(Task{ marker: marker }) }
+		.kw_struct, .kw_union { p.anonymous_value(marker) }
 		.kw_if { p.if_expression(marker) }
 		.kw_lock, .kw_rlock { p.lock_expression(marker) }
 		.kw_select { p.select_expression(marker) }
@@ -77,16 +110,19 @@ fn (mut p Parser) atom(marker int) {
 		return
 	}
 	p.bump()
+	if kind == .match_expression && p.current() == .kw_mut {
+		p.bump()
+	}
 	step := match kind {
 		.match_expression { Step.match_body }
-		.group_expression { Step.group_end }
+		.group_expression { Step.parentheses_end }
 		.string_expression { Step.string_parts }
 		else { Step.complete }
 	}
 	if step != .complete || kind == .unsafe_expression {
 		p.tasks << Task{ step: step, marker: marker, kind: kind }
 	}
-	context := if step == .match_body { Context.line } else { Context.nested }
+	context := if step == .match_body { Context.head } else { Context.nested }
 	operand := Task{ step: .expression, context: context }
 	match kind {
 		.member_expression { p.member(marker) }
@@ -99,9 +135,32 @@ fn (mut p Parser) atom(marker int) {
 }
 
 fn (mut p Parser) tail(task Task) {
+	if task.context == .field && p.current().is_keyword() && p.peek() == .colon {
+		return
+	}
+	if task.context == .field && p.line_break && p.current() == .dot {
+		name := p.significant_after(p.cursor)
+		next := p.significant_after(name)
+		if p.input.kinds[next] == .colon {
+			return
+		}
+	}
+	if task.context == .sql && p.sql_operator(task) {
+		return
+	}
 	current := p.current()
-	continued := current in [.kw_or, .dot]
-	if task.context != .nested && p.line_break && !continued {
+	mut continued := match current {
+		.kw_or, .dot, .logical_and, .logical_or, .pipe { true }
+		.less, .less_equal, .greater, .greater_equal { true }
+		.equal, .not_equal { true }
+		else { false }
+	}
+	if current == .left_paren && p.events[p.last].kind == .name {
+		first := p.significant_after(p.cursor)
+		next := p.significant_after(first)
+		continued = p.input.kinds[next] == .colon
+	}
+	if task.context !in [.nested, .sql] && p.line_break && !continued {
 		return
 	}
 	if task.context == .iterator && current == .kw_in {
@@ -134,12 +193,27 @@ fn (mut p Parser) tail(task Task) {
 	operand := Task{ ...task, step: operation.step, power: binding.right }
 	p.tasks << Task{ ...task, step: .tail }
 	p.tasks << finish
+	if operator == .kw_in {
+		p.tasks << Task{ ...task, step: .in_range }
+	}
 	p.tasks << operand
 }
 
 fn (mut p Parser) postfix(task Task) {
 	kind := p.current()
 	if kind == .kw_or && u8(task.power) > u8(Power.handler) {
+		return
+	}
+	if kind == .left_brace {
+		if task.context in [.head, .iterator, .pattern] && !p.constructor_head() {
+			return
+		}
+		previous := p.events[p.last].kind
+		if previous !in [.name, .member_expression, .bracket_application] {
+			return
+		}
+		p.tasks << Task{ ...task, step: .tail }
+		p.construction(p.precede(), .struct_expression)
 		return
 	}
 	match kind {
@@ -171,6 +245,23 @@ fn (mut p Parser) postfix(task Task) {
 }
 
 fn (mut p Parser) member(marker int) {
+	if p.current() == .dollar {
+		p.bump()
+		finish := Task{
+			step:   .parentheses_end
+			marker: marker
+			kind:   .comptime_member
+		}
+		if p.current() == .left_paren {
+			p.bump()
+			p.tasks << finish
+			p.tasks << Task{ step: .expression }
+			return
+		}
+		p.expect(.identifier)
+		p.complete(marker, .comptime_member)
+		return
+	}
 	if p.current().is_keyword() {
 		p.bump()
 	} else {
@@ -190,5 +281,15 @@ fn (mut p Parser) range_expression(expected lexer.Kind) {
 	marker := p.precede()
 	p.bump()
 	p.tasks << Task{ step: .complete, marker: marker, kind: .range_expression }
-	p.tasks << Task{ step: .expression, context: .line }
+	p.tasks << Task{ step: .expression, context: .head }
+}
+
+fn (mut p Parser) in_range(task Task) {
+	if p.current() != .range || p.line_break {
+		return
+	}
+	marker := p.precede()
+	p.bump()
+	p.tasks << Task{ step: .complete, marker: marker, kind: .range_expression }
+	p.tasks << Task{ ...task, step: .expression, power: .sum }
 }

@@ -38,6 +38,8 @@ fn (mut p Parser) names(task Task) {
 	}
 	if task.kind == .closure_bindings {
 		p.closure_binding()
+	} else if p.current() == .caret {
+		p.lifetime()
 	} else if p.current() == .identifier {
 		p.bump()
 	} else {

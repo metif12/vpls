@@ -37,6 +37,40 @@ pub enum Kind as u8 {
 	lambda_parameter
 	builtin_expression
 	type_argument
+	type_expression
+	array_literal
+	array_initializer
+	map_expression
+	channel_expression
+	struct_expression
+	construction_body
+	field_initializer
+	map_entry
+	update_expression
+	bracket_application
+	lifetime
+	lifetime_type
+	comptime_if
+	comptime_for
+	comptime_expression
+	comptime_member
+	comptime_block
+	query_expression
+	sql_expression
+	sql_body
+	sql_statement
+	sql_clause
+	sql_binary_expression
+	asm_expression
+	asm_body
+	asm_instruction
+	asm_operand
+	asm_label
+	asm_outputs
+	asm_inputs
+	asm_clobbers
+	asm_labels
+	asm_constraint
 	argument
 	guard_bindings
 	guard_binding

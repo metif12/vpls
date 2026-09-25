@@ -15,6 +15,7 @@ pub enum DiagnosticCode as u8 {
 	expected_expression
 	expected_token
 	unexpected_token
+	invalid_format
 }
 
 pub struct Diagnostic {

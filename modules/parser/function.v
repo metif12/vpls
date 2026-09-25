@@ -29,7 +29,11 @@ fn (mut p Parser) function_name(task Task) {
 		p.report(.expected_declaration, .identifier)
 	}
 	if !operator {
-		p.expect(.identifier)
+		if p.current().is_keyword() {
+			p.bump()
+		} else {
+			p.expect(.identifier)
+		}
 		p.type_qualification()
 	}
 	kind := if operator { Kind.operator_name } else { Kind.declaration_name }
@@ -84,7 +88,18 @@ fn (mut p Parser) function_parameters(task Task) {
 		Kind.declaration_parameters
 	}
 	p.tasks << Task{ ...task, step: .function_return }
-	p.tasks << Task{ step: .type_list, marker: marker, kind: kind }
+	context := if task.kind == .function_expression {
+		Context.signature
+	} else {
+		Context.nested
+	}
+	parameters := Task{
+		step:    .type_list
+		marker:  marker
+		kind:    kind
+		context: context
+	}
+	p.tasks << parameters
 }
 
 fn (mut p Parser) function_return(task Task) {
@@ -112,7 +127,7 @@ fn (mut p Parser) function_body(task Task) {
 		p.block()
 		return
 	}
-	if task.kind != .foreign_function {
+	if task.kind == .function_expression {
 		p.expect(.left_brace)
 	}
 	p.complete(task.marker, task.kind)

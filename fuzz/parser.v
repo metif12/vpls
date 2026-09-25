@@ -6,11 +6,9 @@ import rand
 import modules.testkit.syntaxmodel { SyntaxModel }
 
 fn Campaign.parse_source(input &Lexed) ! {
-	for entry in [EntryPoint.expression, .type_expression, .file] {
-		parsed := entry.parse(input)!
+	for entry in [EntryPoint.expression, .type_expression, .file]! {
 		model := SyntaxModel{ input: input, entry: entry }
-		model.verify(parsed)
-		model.deterministic(parsed)!
+		model.check()!
 	}
 }
 
@@ -41,7 +39,9 @@ fn Campaign.expression() ! {
 	input := Lexed.new(parts.join(''))
 	parsed := Parse.expression(input)!
 	assert parsed.diagnostics.len == 0
-	assert SyntaxModel.evaluate(parsed.tree.root())! == expected
+	actual := SyntaxModel.evaluate(parsed.tree.root()) or {
+		return error('${err}; source=${input.source}')
+	}
+	assert actual == expected
 	SyntaxModel{ input: input }.verify(parsed)
 }
-

@@ -10,6 +10,14 @@ struct Campaign {
 }
 
 fn main() {
+	if os.args.len == 3 && os.args[1] == '--fixture-corpus' {
+		Campaign.grammar_corpus(os.args[2], ['.vv']) or { panic(err) }
+		return
+	}
+	if os.args.len == 3 && os.args[1] == '--grammar-corpus' {
+		Campaign.grammar_corpus(os.args[2], ['.v', '.vsh']) or { panic(err) }
+		return
+	}
 	if os.args.len == 3 && os.args[1] == '--source-corpus' {
 		Campaign.source_corpus(os.args[2]) or { panic(err) }
 		return
@@ -39,7 +47,7 @@ fn main() {
 	rand.seed([u32(seed), u32(seed >> 16)])
 	campaign := Campaign{}
 	println('iterations=${iterations}; seed=${seed}')
-	for _ in 0 .. iterations {
+	for iteration in 0 .. iterations {
 		campaign.generate() or { panic(err) }
 		Campaign.text_edits() or { panic(err) }
 		Campaign.lex_source() or { panic(err) }
@@ -56,6 +64,10 @@ fn main() {
 		Campaign.member_attributes() or { panic(err) }
 		Campaign.runtime_expression() or { panic(err) }
 		Campaign.extended_declarations() or { panic(err) }
+		Campaign.grammar_expression() or { panic(err) }
+		if (iteration + 1) % 10000 == 0 {
+			println('completed=${iteration + 1}')
+		}
 	}
 	println('${iterations} protocol cases passed; seed=${seed}')
 	println('${iterations * text_edit_steps} text edits passed')
@@ -73,4 +85,5 @@ fn main() {
 	println('${iterations} member attributes and their mutations passed')
 	println('${iterations} runtime expressions and their mutations passed')
 	println('${iterations} extended declarations and their mutations passed')
+	println('${iterations} composed grammar expressions and mutations passed')
 }

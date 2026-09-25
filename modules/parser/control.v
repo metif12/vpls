@@ -26,16 +26,19 @@ fn (mut p Parser) if_condition(marker int) {
 	guard := p.precede()
 	p.bump()
 	p.tasks << Task{ step: .complete, marker: guard, kind: .guard_expression }
-	p.tasks << Task{ step: .expression, context: .line }
+	p.tasks << Task{ step: .expression, context: .head }
 }
 
 fn (mut p Parser) guard_operand() {
-	if p.current() == .kw_mut {
-		marker := p.start()
-		p.bump()
-		p.tasks << Task{ step: .complete, marker: marker, kind: .guard_binding }
+	if p.current() != .kw_mut {
+		p.tasks << Task{ step: .expression, context: .head }
+		return
 	}
-	p.tasks << Task{ step: .expression, context: .line }
+	marker := p.start()
+	p.bump()
+	p.tasks << Task{ step: .tail, context: .head }
+	p.tasks << Task{ step: .complete, marker: marker, kind: .guard_binding }
+	p.tasks << Task{ step: .expression, power: .sum, context: .head }
 }
 
 fn (mut p Parser) guard_names(marker int) {
@@ -83,7 +86,7 @@ fn (mut p Parser) for_head(task Task) {
 	if !p.line_break && p.current() == .kw_in {
 		p.bump()
 		p.tasks << Task{ ...task, step: .for_range }
-		p.tasks << Task{ step: .expression, context: .line }
+		p.tasks << Task{ step: .expression, context: .head }
 		return
 	}
 	if _ := p.assignment_kind() {
@@ -104,7 +107,7 @@ fn (mut p Parser) for_condition(marker int) {
 	p.expect(.semicolon)
 	p.tasks << Task{ step: .for_update, marker: marker }
 	if p.current() != .semicolon {
-		p.tasks << Task{ step: .expression, context: .line }
+		p.tasks << Task{ step: .expression, context: .head }
 	}
 }
 
@@ -117,12 +120,13 @@ fn (mut p Parser) for_update(marker int) {
 	}
 	update := p.start()
 	value := Task{
-		step:   .statement_value
-		marker: update
-		kind:   .expression_statement
+		step:    .statement_value
+		marker:  update
+		kind:    .expression_statement
+		context: .head
 	}
 	p.tasks << value
-	p.tasks << Task{ step: .values }
+	p.tasks << Task{ step: .values, context: .head }
 }
 
 fn (mut p Parser) for_range(marker int) {

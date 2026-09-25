@@ -52,18 +52,35 @@ fn (mut p Parser) member_items(task Task) {
 		p.tasks << task
 		return
 	}
-	closing := p.current() in [.right_brace, .eof]
-	if closing || p.declaration_start() {
+	closing := p.current() in [.right_brace, .eof] || p.outer_attributes()
+	if closing || p.member_boundary(task.kind) {
 		p.expect(.right_brace)
 		p.complete(task.marker, .member_list)
 		return
 	}
 	p.tasks << task
+	p.member_items_once(task.kind)
+}
+
+fn (mut p Parser) member_items_once(owner Kind) {
+	if p.current() == .dollar {
+		p.comptime_start(Task{ marker: p.start(), context: .member, kind: owner })
+		return
+	}
+	if p.member_section() {
+		return
+	}
 	if p.current() == .semicolon {
 		p.bump()
 		return
 	}
 	marker := p.start()
+	p.tasks << Task{ step: .member_declaration, marker: marker, kind: owner }
+	p.attribute_sequence(Task{ step: .attribute_sequence })
+}
+
+fn (mut p Parser) member_declaration(task Task) {
+	marker := task.marker
 	word := p.current() == .identifier || p.current().is_keyword()
 	if !word {
 		p.report(.unexpected_token, .identifier)
@@ -76,7 +93,7 @@ fn (mut p Parser) member_items(task Task) {
 		p.bump()
 		p.complete(name, .declaration_name)
 		finish := Task{
-			step:   .statement_end
+			step:   .complete
 			marker: marker
 			kind:   .enum_variant
 		}
@@ -110,7 +127,7 @@ fn (mut p Parser) member_section() bool {
 }
 
 fn (mut p Parser) field_declaration(marker int, owner Kind) {
-	finish := Task{ step: .statement_end, marker: marker, kind: .embedded_type }
+	finish := Task{ step: .complete, marker: marker, kind: .embedded_type }
 	attributes := Task{ step: .attribute_sequence, context: .line }
 	qualifier := p.current() == .kw_volatile && p.peek() == .identifier
 	following := if qualifier {
@@ -123,9 +140,11 @@ fn (mut p Parser) field_declaration(marker int, owner Kind) {
 		else { p.bump() }
 	}
 	next := p.peek()
-	token := p.input.token(p.cursor)
-	first := p.input.source[token.start]
-	generic := next == .left_bracket && first >= `A` && first <= `Z`
+	mut generic := next == .left_bracket && !p.bracket_type_at(p.next)
+	if generic && owner == .interface_declaration {
+		end := p.bracket_end(p.next)
+		generic = p.input.kinds[p.significant_after(end)] != .left_paren
+	}
 	if next == .dot || generic {
 		p.tasks << finish
 		p.tasks << attributes
@@ -145,7 +164,8 @@ fn (mut p Parser) field_declaration(marker int, owner Kind) {
 		return
 	}
 	p.complete(name, .declaration_name)
-	method_start := p.current() in [.left_paren, .left_bracket]
+	method_start := p.current() == .left_paren
+		|| (p.current() == .left_bracket && p.peek() != .right_bracket)
 	if owner == .interface_declaration && method_start {
 		method := Task{
 			step:   .function_parameters
@@ -165,4 +185,24 @@ fn (mut p Parser) field_declaration(marker int, owner Kind) {
 	p.tasks << attributes
 	p.tasks << Task{ step: .initializer }
 	p.tasks << Task{ step: .type_expression }
+}
+
+fn (mut p Parser) member_boundary(owner Kind) bool {
+	current := p.current()
+	if current in [.attribute_start, .kw_type, .kw_module, .kw_const] {
+		return false
+	}
+	if !current.is_keyword() {
+		return p.declaration_start()
+	}
+	named := p.peek() == .identifier
+	if !named && owner != .enum_declaration {
+		return p.declaration_start()
+	}
+	index := if named { p.next } else { p.cursor }
+	after := p.next_on_line(index) or { lexer.Kind.eof }
+	return match after {
+		.eof, .assign, .attribute_start, .semicolon, .right_brace { false }
+		else { p.declaration_start() }
+	}
 }

@@ -4,7 +4,10 @@ import modules.syntax { Kind }
 
 fn (mut p Parser) body(task Task) {
 	if task.step == .statement_end {
-		p.separator()
+		continued := task.kind == .assignment_statement && p.current() == .identifier
+		if !continued {
+			p.separator()
+		}
 		p.complete(task.marker, task.kind)
 		return
 	}
@@ -13,6 +16,12 @@ fn (mut p Parser) body(task Task) {
 		.statement { p.statement() }
 		.statement_value { p.statement_value(task) }
 		.values, .value_end { p.values(task) }
+		.assert_message { p.assert_message(task.marker) }
+		.block_start { p.block() }
+		.for_head { p.for_head(task) }
+		.for_condition { p.for_condition(task.marker) }
+		.for_update { p.for_update(task.marker) }
+		.for_range { p.for_range(task.marker) }
 		else {}
 	}
 }
@@ -29,8 +38,7 @@ fn (mut p Parser) block() {
 }
 
 fn (mut p Parser) block_items(marker int) {
-	closing := p.current() in [.right_brace, .kw_else, .eof]
-	if closing || p.declaration_start() {
+	if p.block_boundary() {
 		p.expect(.right_brace)
 		p.complete(marker, .block)
 		return
@@ -45,11 +53,25 @@ fn (mut p Parser) block_items(marker int) {
 
 fn (mut p Parser) statement() {
 	current := p.current()
-	if current == .left_brace {
+	if current == .left_brace && !p.map_literal_start() {
 		p.block()
 		return
 	}
 	marker := p.start()
+	local_type := current in [.kw_struct, .kw_union, .kw_enum, .kw_type]
+	if local_type && p.peek() == .identifier {
+		p.file_declaration(marker)
+		return
+	}
+	if current == .dollar && p.peek() in [.kw_if, .kw_for] {
+		p.comptime_start(Task{ marker: marker })
+		return
+	}
+	if current in [.directive, .semicolon] {
+		p.bump()
+		p.complete(marker, .directive)
+		return
+	}
 	if current == .kw_for {
 		p.for_statement(marker)
 		return
@@ -68,6 +90,11 @@ fn (mut p Parser) statement() {
 		p.labeled_statement(marker)
 		return
 	}
+	p.simple_statement(marker)
+}
+
+fn (mut p Parser) simple_statement(marker int) {
+	current := p.current()
 	mut kind := match current {
 		.kw_return { Kind.return_statement }
 		.kw_break { Kind.break_statement }
@@ -133,7 +160,7 @@ fn (mut p Parser) local_declaration(marker int) {
 
 fn (mut p Parser) values(task Task) {
 	marker := if task.step == .values { p.start() } else { task.marker }
-	boundary := task.context != .nested && p.line_break
+	boundary := task.context !in [.nested, .sql] && p.line_break
 	ended := p.current() != .comma || boundary
 	if task.step == .value_end && ended {
 		p.complete(marker, .expression_list)
@@ -142,7 +169,7 @@ fn (mut p Parser) values(task Task) {
 	if task.step == .value_end {
 		p.bump()
 	}
-	if task.context == .iterator && p.current() == .kw_mut {
+	if p.current() == .kw_mut {
 		p.bump()
 	}
 	p.tasks << Task{ ...task, step: .value_end, marker: marker }
@@ -151,7 +178,7 @@ fn (mut p Parser) values(task Task) {
 
 fn (mut p Parser) statement_value(task Task) {
 	step := match task.context {
-		.nested { Step.complete }
+		.nested, .head { Step.complete }
 		else { Step.statement_end }
 	}
 	if kind := p.assignment_kind() {
@@ -176,7 +203,7 @@ fn (p &Parser) assignment_kind() ?Kind {
 		.assign, .plus_assign, .minus_assign, .star_assign, .slash_assign,
 		.percent_assign, .and_assign, .or_assign, .xor_assign,
 		.left_shift_assign, .right_shift_assign, .unsigned_shift_assign,
-		.power_assign {
+		.power_assign, .logical_and_assign, .logical_or_assign {
 		}
 		else { return none }
 	}
@@ -190,4 +217,16 @@ fn (mut p Parser) separator() {
 	if p.current() == .semicolon || !p.line_break {
 		p.expect(.semicolon)
 	}
+}
+
+fn (mut p Parser) block_boundary() bool {
+	if p.current() == .kw_type {
+		return false
+	}
+	if p.current() in [.right_brace, .kw_else, .eof] {
+		return true
+	}
+	local_kind := p.current() in [.kw_struct, .kw_union, .kw_enum, .kw_type]
+	local_type := local_kind && p.peek() == .identifier
+	return p.declaration_start() && !local_type
 }

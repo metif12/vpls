@@ -125,7 +125,6 @@ fn test_unfinished_globals_preserve_following_declarations() {
 		'__global value = fetch(',
 		'__global (',
 		'__global (value int',
-		'__global (value = fn () {',
 		'__global (value map[string',
 		'__global (pub mut',
 	]
@@ -138,6 +137,14 @@ fn test_unfinished_globals_preserve_following_declarations() {
 			assert items.next()?.kind == .global_declaration
 			assert items.next()?.text() == next, source
 		}
+	}
+	for next in ['fn next() {}', 'pub fn next() {}'] {
+		source := '__global (value = fn () {\n' + next
+		parsed := Parse.file(Lexed.new(source))!
+		assert parsed.diagnostics.len > 0
+		mut items := parsed.tree.root().children()
+		assert items.next()?.kind == .global_declaration
+		assert items.next()?.text() == next
 	}
 	source := '__global (\npub\nfn next() {}'
 	parsed := Parse.file(Lexed.new(source))!

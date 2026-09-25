@@ -27,7 +27,8 @@ fn (mut p Parser) global_items(marker int) {
 		p.bump()
 		return
 	}
-	if current == .identifier || current.is_keyword() {
+	named := current == .identifier || current.is_keyword()
+	if current == .attribute_start || named {
 		p.global_binding()
 		return
 	}
@@ -39,6 +40,11 @@ fn (mut p Parser) global_items(marker int) {
 
 fn (mut p Parser) global_binding() {
 	marker := p.start()
+	p.tasks << Task{ step: .global_binding, marker: marker }
+	p.attribute_sequence(Task{ step: .attribute_sequence })
+}
+
+fn (mut p Parser) global_binding_at(marker int) {
 	for p.current() in [.kw_pub, .kw_mut, .kw_const, .kw_volatile] {
 		if p.global_boundary() {
 			break
@@ -66,6 +72,7 @@ fn (mut p Parser) global_binding() {
 		kind:   .global_binding
 	}
 	p.tasks << finish
+	p.tasks << Task{ step: .attribute_sequence, context: .line }
 	if !p.line_break && p.current() == .assign {
 		p.initializer()
 		return
@@ -81,9 +88,13 @@ fn (mut p Parser) global_binding() {
 }
 
 fn (mut p Parser) global_boundary() bool {
+	if p.outer_attributes() {
+		return true
+	}
 	match p.current() {
 		.right_paren, .right_brace, .right_bracket, .eof { return true }
 		.kw_pub, .kw_const {}
+		.attribute_start { return false }
 		else { return p.declaration_start() }
 	}
 	return match p.peek() {

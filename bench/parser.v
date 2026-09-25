@@ -13,6 +13,7 @@ fn (b Benchmark) run_parser() ! {
 	b.parse_sample(types, .type_expression)!
 	b.run_files()!
 	b.run_runtime()!
+	b.run_grammar()!
 }
 
 fn (b Benchmark) run_files() ! {

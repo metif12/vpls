@@ -154,6 +154,7 @@ fn test_deep_anonymous_members_use_task_storage() {
 
 fn test_member_newlines_defaults_and_unexpected_tokens() {
 	valid := [
+		'struct Data { a int b int }',
 		'struct Data { a [2]int\n b []int\n c fn()\n d int }',
 		'struct Data { a int =\n 1 +\n 2\r b int\r\n}',
 		'interface Job { run() !\n next() }',
@@ -163,7 +164,6 @@ fn test_member_newlines_defaults_and_unexpected_tokens() {
 		assert Parse.file(Lexed.new(source))!.diagnostics.len == 0, source
 	}
 	invalid := [
-		'struct Data { a int b int }',
 		'struct Data { a int\n = 1 }',
 		'struct Data { pub mut value int }',
 		'struct Data { ) ] , : }',

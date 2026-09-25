@@ -73,6 +73,12 @@ fn (b Benchmark) run_files() ! {
 		'pub fn old(value int) int { return value }\n' +
 		'@[if linux && custom ?]\nfn next() {}\n'
 	b.parse_sample(attributes.repeat(1000), .file)!
+	members := 'struct Item {\n' +
+		" value int = 1 @[json: 'v'; required]\n" +
+		' nested struct { size int @[custom] } @[custom]\n}\n' +
+		'enum State { ready @[custom]; done = 2 @[custom] }\n' +
+		'interface Reader { read() !int @[custom] }\n'
+	b.parse_sample(members.repeat(1000), .file)!
 }
 
 fn (b Benchmark) parse_sample(source string, entry EntryPoint) ! {

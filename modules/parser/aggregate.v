@@ -74,8 +74,14 @@ fn (mut p Parser) member_items(task Task) {
 		name := p.start()
 		p.bump()
 		p.complete(name, .declaration_name)
-		variant := Task{ marker: marker, kind: .enum_variant }
-		p.initializer(variant)
+		finish := Task{
+			step:   .statement_end
+			marker: marker
+			kind:   .enum_variant
+		}
+		p.tasks << finish
+		p.tasks << Task{ step: .attribute_sequence, context: .line }
+		p.initializer()
 		return
 	}
 	p.field_declaration(marker, task.kind)
@@ -102,27 +108,28 @@ fn (mut p Parser) member_section() bool {
 }
 
 fn (mut p Parser) field_declaration(marker int, owner Kind) {
+	finish := Task{ step: .statement_end, marker: marker, kind: .embedded_type }
+	attributes := Task{ step: .attribute_sequence, context: .line }
 	next := p.peek()
 	token := p.input.token(p.cursor)
 	first := p.input.source[token.start]
 	generic := next == .left_bracket && first >= `A` && first <= `Z`
 	if next == .dot || generic {
-		finish := Task{
-			step:   .statement_end
-			marker: marker
-			kind:   .embedded_type
-		}
 		p.tasks << finish
+		p.tasks << attributes
 		p.tasks << Task{ step: .type_expression }
 		return
 	}
 	mut name := p.start()
 	p.bump()
-	ended := p.line_break || p.current() in [.right_brace, .semicolon, .eof]
+	ended := match p.current() {
+		.right_brace, .semicolon, .eof, .attribute_start { true }
+		else { p.line_break }
+	}
 	if ended {
 		p.complete(name, .named_type)
-		p.separator()
-		p.complete(marker, .embedded_type)
+		p.tasks << finish
+		p.tasks << attributes
 		return
 	}
 	p.complete(name, .declaration_name)
@@ -141,11 +148,8 @@ fn (mut p Parser) field_declaration(marker int, owner Kind) {
 		p.expect(.identifier)
 		p.complete(name, .declaration_name)
 	}
-	value := Task{
-		step:   .initializer
-		marker: marker
-		kind:   .field_declaration
-	}
-	p.tasks << value
+	p.tasks << Task{ ...finish, kind: .field_declaration }
+	p.tasks << attributes
+	p.tasks << Task{ step: .initializer }
 	p.tasks << Task{ step: .type_expression }
 }

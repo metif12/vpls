@@ -77,8 +77,8 @@ fn (mut p Parser) function_return(task Task) {
 
 fn (mut p Parser) function_body(task Task) {
 	if task.kind == .interface_method {
-		p.separator()
-		p.complete(task.marker, task.kind)
+		p.tasks << Task{ ...task, step: .statement_end }
+		p.tasks << Task{ step: .attribute_sequence, context: .line }
 		return
 	}
 	if p.current() == .left_brace {

@@ -3,7 +3,7 @@ module parser
 fn (mut p Parser) declaration(task Task) {
 	match task.step {
 		.file_items { p.file_items() }
-		.file_attributes { p.file_attributes(task.marker) }
+		.file_declaration { p.file_declaration(task.marker) }
 		.function_name { p.function_name(task) }
 		.function_generics { p.function_generics(task) }
 		.function_parameters { p.function_parameters(task) }
@@ -32,21 +32,12 @@ fn (mut p Parser) file_items() {
 			p.bump()
 			p.complete(marker, .directive)
 		}
-		.attribute_start { p.file_attributes(marker) }
+		.attribute_start {
+			p.tasks << Task{ step: .file_declaration, marker: marker }
+			p.attribute_sequence(Task{ step: .attribute_sequence })
+		}
 		else { p.file_declaration(marker) }
 	}
-}
-
-fn (mut p Parser) file_attributes(marker int) {
-	for p.current() == .semicolon {
-		p.bump()
-	}
-	if p.current() != .attribute_start {
-		p.file_declaration(marker)
-		return
-	}
-	p.tasks << Task{ step: .file_attributes, marker: marker }
-	p.attribute_group(.attribute_list)
 }
 
 fn (mut p Parser) file_declaration(marker int) {
@@ -98,8 +89,7 @@ fn (mut p Parser) const_declaration(marker int) {
 	p.tasks << Task{ step: .expression, context: .line }
 }
 
-fn (mut p Parser) initializer(task Task) {
-	p.tasks << Task{ ...task, step: .statement_end }
+fn (mut p Parser) initializer() {
 	if p.line_break || p.current() != .assign {
 		return
 	}

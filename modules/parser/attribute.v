@@ -21,6 +21,20 @@ const attribute_argument_rule = AttributeRule{
 	item:      .attribute_argument
 }
 
+fn (mut p Parser) attribute_sequence(task Task) {
+	if task.context == .line && p.line_break {
+		return
+	}
+	for task.context == .nested && p.current() == .semicolon {
+		p.bump()
+	}
+	if p.current() != .attribute_start {
+		return
+	}
+	p.tasks << task
+	p.attribute_group(.attribute_list)
+}
+
 fn (mut p Parser) attribute_group(kind Kind) {
 	marker := p.start()
 	p.bump()

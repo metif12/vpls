@@ -53,6 +53,7 @@ fn main() {
 		Campaign.function_expression() or { panic(err) }
 		Campaign.global_declarations() or { panic(err) }
 		Campaign.attributed_declarations() or { panic(err) }
+		Campaign.member_attributes() or { panic(err) }
 	}
 	println('${iterations} protocol cases passed; seed=${seed}')
 	println('${iterations * text_edit_steps} text edits passed')
@@ -67,4 +68,5 @@ fn main() {
 	println('${iterations} function expressions and their mutations passed')
 	println('${iterations} global declarations and their mutations passed')
 	println('${iterations} attributed declarations and their mutations passed')
+	println('${iterations} member attributes and their mutations passed')
 }

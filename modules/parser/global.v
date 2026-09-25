@@ -16,13 +16,13 @@ fn (mut p Parser) global_declaration(marker int) {
 }
 
 fn (mut p Parser) global_items(marker int) {
-	current := p.current()
 	if p.global_boundary() {
 		p.expect(.right_paren)
 		p.complete(marker, .global_list)
 		return
 	}
 	p.tasks << Task{ step: .global_items, marker: marker }
+	current := p.current()
 	if current == .semicolon {
 		p.bump()
 		return
@@ -60,12 +60,17 @@ fn (mut p Parser) global_binding() {
 		p.bump()
 	}
 	p.complete(name, .declaration_name)
-	value := Task{ step: .initializer, marker: marker, kind: .global_binding }
+	finish := Task{
+		step:   .statement_end
+		marker: marker
+		kind:   .global_binding
+	}
+	p.tasks << finish
 	if !p.line_break && p.current() == .assign {
-		p.initializer(value)
+		p.initializer()
 		return
 	}
-	p.tasks << value
+	p.tasks << Task{ step: .initializer }
 	if p.line_break {
 		p.report(.expected_type, .eof)
 		missing := p.start()
@@ -76,16 +81,14 @@ fn (mut p Parser) global_binding() {
 }
 
 fn (mut p Parser) global_boundary() bool {
-	current := p.current()
-	if current in [.right_paren, .right_brace, .right_bracket, .eof] {
-		return true
+	match p.current() {
+		.right_paren, .right_brace, .right_bracket, .eof { return true }
+		.kw_pub, .kw_const {}
+		else { return p.declaration_start() }
 	}
-	if current in [.kw_pub, .kw_const] {
-		return match p.peek() {
-			.kw_fn, .kw_struct, .kw_union, .kw_enum, .kw_interface { true }
-			.kw_module, .kw_import, .kw_type, .kw_global { true }
-			else { false }
-		}
+	return match p.peek() {
+		.kw_module, .kw_import, .kw_type, .kw_global { true }
+		.kw_fn, .kw_struct, .kw_union, .kw_enum, .kw_interface { true }
+		else { false }
 	}
-	return p.declaration_start()
 }

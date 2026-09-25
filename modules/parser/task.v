@@ -4,7 +4,8 @@ import modules.syntax
 
 enum Step as u8 {
 	file_items
-	file_attributes
+	file_declaration
+	attribute_sequence
 	attribute_items
 	attribute_separator
 	global_items
@@ -79,7 +80,7 @@ struct Task {
 
 fn (mut p Parser) run(task Task) {
 	match task.step {
-		.file_items, .file_attributes, .function_name,
+		.file_items, .file_declaration, .function_name,
 		.function_generics, .function_parameters,
 		.function_return, .function_body, .alias_value, .alias_end,
 		.import_symbols, .names_first, .names, .name_separator {
@@ -90,6 +91,7 @@ fn (mut p Parser) run(task Task) {
 			p.body(task)
 		}
 		.assert_message { p.assert_message(task.marker) }
+		.attribute_sequence { p.attribute_sequence(task) }
 		.attribute_items, .attribute_separator { p.attribute_list(task) }
 		.global_items { p.global_items(task.marker) }
 		.expression { p.expression(task) }
@@ -106,7 +108,7 @@ fn (mut p Parser) run(task Task) {
 		.block_start { p.block() }
 		.aggregate_body { p.aggregate_body(task) }
 		.member_items { p.member_items(task) }
-		.initializer { p.initializer(task) }
+		.initializer { p.initializer() }
 		.tail { p.tail(task) }
 		.complete { p.complete(task.marker, task.kind) }
 		.group_end {

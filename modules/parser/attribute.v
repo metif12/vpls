@@ -21,47 +21,61 @@ const attribute_argument_rule = AttributeRule{
 	item:      .attribute_argument
 }
 
-fn (mut p Parser) attribute_sequence(task Task) {
-	if task.context == .line && p.line_break {
-		return
+fn (mut p Parser) attributes(trailing bool, _ Parsed) Parsed {
+	if trailing && p.line_break {
+		return Parsed{}
 	}
-	for task.context == .nested && p.current() == .semicolon {
+	for !trailing && p.current() == .semicolon {
 		p.bump()
 	}
 	if p.current() != .attribute_start {
-		return
+		return Parsed{}
 	}
-	p.tasks << task
-	p.attribute_group(.attribute_list)
+	return p.call(false, Parser.attribute_group, trailing, Parser.attributes)
 }
 
-fn (mut p Parser) attribute_group(kind Kind) {
+fn (mut p Parser) attribute_group(args bool, _ Parsed) Parsed {
 	marker := p.start()
 	p.bump()
-	items := Task{ step: .attribute_items, marker: marker, kind: kind }
-	p.tasks << items
+	kind := if args { Kind.attribute_arguments } else { Kind.attribute_list }
+	return p.tail_call(Node{marker, kind}, Parser.attribute_items)
 }
 
-fn (mut p Parser) attribute_list(task Task) {
-	rule := match task.kind {
-		.attribute_arguments { attribute_argument_rule }
-		else { attribute_group_rule }
-	}
-	if p.attribute_list_end(task, rule) {
-		return
-	}
-	next := match task.step {
-		.attribute_separator { Step.attribute_items }
-		else { Step.attribute_separator }
-	}
-	p.tasks << Task{ ...task, step: next }
-	match task.step {
-		.attribute_separator { p.expect(rule.separator) }
-		else { p.attribute_item(rule.item) }
+fn (node Node) attribute_rule() AttributeRule {
+	return if node.kind == .attribute_arguments {
+		attribute_argument_rule
+	} else {
+		attribute_group_rule
 	}
 }
 
-fn (mut p Parser) attribute_list_end(task Task, rule AttributeRule) bool {
+fn (mut p Parser) attribute_items(node Node, _ Parsed) Parsed {
+	rule := node.attribute_rule()
+	if p.attribute_boundary(rule) {
+		if p.current() == rule.closing && rule.item == .attribute {
+			p.expect(.identifier)
+		}
+		p.expect(rule.closing)
+		return p.complete(node.marker, node.kind)
+	}
+	sequence := Sequence[Node]{node, p.cursor}
+	args := rule.item == .attribute_argument
+	return p.call(args, Parser.attribute_item, sequence, Parser.attribute_next)
+}
+
+fn (mut p Parser) attribute_next(list Sequence[Node], _ Parsed) Parsed {
+	node := list.state
+	rule := node.attribute_rule()
+	if p.attribute_boundary(rule) {
+		p.expect(rule.closing)
+		return p.complete(node.marker, node.kind)
+	}
+	p.expect(rule.separator)
+	p.progress(list.cursor)
+	return p.tail_call(node, Parser.attribute_items)
+}
+
+fn (mut p Parser) attribute_boundary(rule AttributeRule) bool {
 	current := p.current()
 	args := rule.item == .attribute_argument
 	keyword := !args && current.is_keyword()
@@ -74,7 +88,7 @@ fn (mut p Parser) attribute_list_end(task Task, rule AttributeRule) bool {
 	if named {
 		return false
 	}
-	ended := match current {
+	return match current {
 		.eof { true }
 		.right_bracket, .right_paren { true }
 		.left_brace, .right_brace { true }
@@ -83,58 +97,43 @@ fn (mut p Parser) attribute_list_end(task Task, rule AttributeRule) bool {
 		.kw_else, .kw_or { args }
 		else { p.declaration_start() }
 	}
-	if !ended {
-		return false
-	}
-	empty := current == rule.closing && task.step == .attribute_items
-	if empty && !args {
-		p.expect(.identifier)
-	}
-	p.expect(rule.closing)
-	p.complete(task.marker, task.kind)
-	return true
 }
 
-fn (mut p Parser) attribute_item(kind Kind) {
+fn (mut p Parser) attribute_item(args bool, _ Parsed) Parsed {
 	marker := p.start()
 	current := p.current()
-	finish := Task{ step: .complete, marker: marker, kind: kind }
-	p.tasks << finish
-	if kind == .attribute && current == .kw_if {
-		condition := p.start()
+	kind := if args { Kind.attribute_argument } else { Kind.attribute }
+	node := Node{marker, kind}
+	if !args && current == .kw_if {
+		condition := Node{p.start(), .attribute_condition}
 		p.bump()
-		end := Task{
-			...finish
-			marker: condition
-			kind:   .attribute_condition
-		}
-		p.tasks << end
-		p.tasks << Task{ step: .expression }
-		return
+		expr := Expression{}
+		return p.wrapped(expr, Parser.expression, condition, node, Parser.finish)
 	}
 	identifier := current == .identifier
-	named := match kind {
-		.attribute_argument { identifier && p.peek() == .colon }
-		else { identifier || current.is_keyword() }
+	named := if args {
+		identifier && p.peek() == .colon
+	} else {
+		identifier || current.is_keyword()
 	}
 	literal := current in [.string_start, .raw_string, .number]
-	valid := named || literal || kind == .attribute_argument
-	if !valid {
+	if !named && !literal && !args {
 		p.report(.unexpected_token, .identifier)
 		p.bump()
-		return
+		return p.complete(marker, kind)
 	}
 	if !named {
-		p.tasks << Task{ step: .expression }
-		return
+		return p.call(Expression{}, Parser.expression, node, Parser.finish)
 	}
 	p.bump()
 	match p.current() {
 		.colon {
 			p.bump()
-			p.tasks << Task{ step: .expression }
+			return p.call(Expression{}, Parser.expression, node, Parser.finish)
 		}
-		.left_paren { p.attribute_group(.attribute_arguments) }
-		else {}
+		.left_paren {
+			return p.call(true, Parser.attribute_group, node, Parser.finish)
+		}
+		else { return p.complete(marker, kind) }
 	}
 }

@@ -1,86 +1,103 @@
 module parser
 
-fn (mut p Parser) matching(task Task) {
-	if task.step == .match_range {
-		finish := Task{ ...task, step: .complete, kind: .match_pattern }
-		p.tasks << finish
-		p.range_expression(.ellipsis)
-		return
+fn (mut p Parser) match_expression(marker int) Parsed {
+	p.bump()
+	if p.current() == .kw_mut {
+		p.bump()
 	}
-	match task.step {
-		.match_body { p.match_body(task) }
-		.match_branches { p.match_branches(task) }
-		.match_patterns, .match_separator { p.match_patterns(task) }
-		else {}
-	}
+	expr := Expression{ rules: head_expression }
+	scoped := Scoped{marker, Scope{}}
+	return p.call(expr, Parser.expression, scoped, Parser.match_body)
 }
 
-fn (mut p Parser) match_body(task Task) {
-	marker := task.marker
+fn (mut p Parser) match_body(scoped Scoped, _ Parsed) Parsed {
 	if p.current() != .left_brace {
 		p.expect(.left_brace)
-		p.complete(marker, .match_expression)
-		return
+		return p.complete(scoped.marker, .match_expression)
 	}
-	p.tasks << Task{ step: .complete, marker: marker, kind: .match_expression }
+	node := Node{scoped.marker, .match_expression}
 	body := p.start()
 	p.bump()
-	p.tasks << Task{ ...task, step: .match_branches, marker: body }
+	branches := Scoped{body, scoped.scope}
+	return p.call(branches, Parser.match_branches, node, Parser.finish)
 }
 
-fn (mut p Parser) match_branches(task Task) {
-	marker := task.marker
+fn (mut p Parser) match_branches(scoped Scoped, _ Parsed) Parsed {
 	if p.current() == .dollar && p.peek() == .kw_else {
 		p.bump()
 	}
 	kind := p.current()
-	closing := match kind {
-		.right_brace, .right_paren, .right_bracket, .eof { true }
-		.interpolation_end, .string_end { true }
-		else { p.declaration_start() }
-	}
-	if closing {
+	if p.branch_boundary() {
 		p.expect(.right_brace)
-		p.complete(marker, .match_body)
-		return
+		return p.complete(scoped.marker, .match_body)
 	}
-	p.tasks << task
 	if kind == .semicolon {
 		p.bump()
-		return
+		return p.tail_call(scoped, Parser.match_branches)
 	}
 	if kind in [.comma, .colon, .range] {
 		invalid := p.start()
 		p.report(.unexpected_token, .eof)
 		p.bump()
 		p.complete(invalid, .error)
-		return
+		return p.tail_call(scoped, Parser.match_branches)
 	}
-	branch := p.start()
-	p.tasks << Task{ step: .complete, marker: branch, kind: .match_branch }
-	if task.context in [.file, .member] {
-		p.tasks << Task{ ...task, step: .comptime_body, marker: -1 }
-	} else {
-		p.tasks << Task{ step: .block_start }
-	}
-	if kind == .kw_else {
-		p.bump()
-		return
-	}
-	patterns := p.start()
-	p.tasks << Task{ step: .match_patterns, marker: patterns }
+	sequence := Sequence[Scoped]{scoped, p.cursor}
+	return p.call(scoped.scope, Parser.match_branch, sequence, Parser.match_next)
 }
 
-fn (mut p Parser) match_patterns(task Task) {
-	if task.step == .match_separator {
-		if p.current() != .comma || p.line_break {
-			p.complete(task.marker, .match_patterns)
-			return
-		}
+fn (mut p Parser) match_branch(scope Scope, _ Parsed) Parsed {
+	branch := p.start()
+	scoped := Scoped{branch, scope}
+	if p.current() == .kw_else {
 		p.bump()
+		return p.match_block(scoped, Parsed{})
 	}
-	p.tasks << Task{ ...task, step: .match_separator }
-	pattern := p.start()
-	p.tasks << Task{ step: .match_range, marker: pattern }
-	p.tasks << Task{ step: .expression, context: .pattern }
+	patterns := p.start()
+	return p.call(patterns, Parser.match_patterns, scoped, Parser.match_block)
+}
+
+fn (mut p Parser) match_block(scoped Scoped, _ Parsed) Parsed {
+	node := Node{scoped.marker, .match_branch}
+	if scoped.scope.site in [.file, .member] {
+		return p.call(scoped.scope, Parser.comptime_body, node, Parser.finish)
+	}
+	return p.call(0, Parser.block, node, Parser.finish)
+}
+
+fn (mut p Parser) match_patterns(marker int, _ Parsed) Parsed {
+	return p.call(0, Parser.match_pattern, marker, Parser.match_separator)
+}
+
+fn (mut p Parser) match_separator(marker int, _ Parsed) Parsed {
+	if p.current() != .comma || p.line_break {
+		return p.complete(marker, .match_patterns)
+	}
+	p.bump()
+	return p.tail_call(marker, Parser.match_patterns)
+}
+
+fn (mut p Parser) match_pattern(_ int, _ Parsed) Parsed {
+	expr := Expression{ rules: pattern_expression }
+	return p.call(expr, Parser.expression, p.start(), Parser.match_range)
+}
+
+fn (mut p Parser) match_range(marker int, result Parsed) Parsed {
+	node := Node{marker, .match_pattern}
+	return p.call_with(true, Parser.range_tail, result, node, Parser.finish)
+}
+
+fn (mut p Parser) branch_boundary() bool {
+	return match p.current() {
+		.right_brace, .right_paren, .right_bracket, .eof { true }
+		.interpolation_end, .string_end { true }
+		else { p.declaration_start() }
+	}
+}
+
+fn (mut p Parser) match_next(list Sequence[Scoped], _ Parsed) Parsed {
+	if !p.branch_boundary() {
+		p.progress(list.cursor)
+	}
+	return p.tail_call(list.state, Parser.match_branches)
 }

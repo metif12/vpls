@@ -5,9 +5,6 @@ import modules.syntax { Kind }
 import modules.testkit.syntaxshape { Shape }
 
 fn test_match_preserves_subject_patterns_and_branch_blocks() {
-	source := 'match value { .red, .blue { 1 } else { 2 } }'
-	parsed := Parse.expression(Lexed.new(source))!
-	assert parsed.diagnostics.len == 0
 	expected := [
 		Kind.match_expression,
 		.name,
@@ -28,10 +25,15 @@ fn test_match_preserves_subject_patterns_and_branch_blocks() {
 		.expression_list,
 		.literal,
 	]
-	shape := Shape.new(parsed.tree, [.match_pattern])
-	assert shape.kinds == expected
-	assert shape.texts[.match_pattern] == ['.red', '.blue']
-	assert parsed.tree.root().text() == source
+	for subject in ['value', 'mut value'] {
+		source := 'match ${subject} { .red, .blue { 1 } else { 2 } }'
+		parsed := Parse.expression(Lexed.new(source))!
+		assert parsed.diagnostics.len == 0
+		shape := Shape.new(parsed.tree, [.match_pattern])
+		assert shape.kinds == expected
+		assert shape.texts[.match_pattern] == ['.red', '.blue']
+		assert parsed.tree.root().text() == source
+	}
 }
 
 fn test_match_expressions_compose_with_existing_grammar() {

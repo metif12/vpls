@@ -2,30 +2,27 @@ module parser
 
 import modules.syntax { Kind }
 
-fn (mut p Parser) function_declaration(marker int) {
+fn (mut p Parser) function_declaration(marker int) Parsed {
 	p.bump()
-	name := Task{
-		step:   .function_name
-		marker: marker
-		kind:   .function_declaration
-	}
-	p.tasks << name
+	node := Node{marker, .function_declaration}
 	if p.current() != .left_paren {
-		return
+		return p.function_name(node, Parsed{})
 	}
 	receiver := p.start()
 	p.bump()
-	p.tasks << Task{ step: .type_list, marker: receiver, kind: .receiver }
+	receiver_node := Node{receiver, .receiver}
+	list := TypeList{ node: receiver_node, parameters: .optional_names }
+	return p.call(list, Parser.type_list, node, Parser.function_name)
 }
 
-fn (mut p Parser) function_name(task Task) {
-	mut next := task
+fn (mut p Parser) function_name(node Node, receiver Parsed) Parsed {
+	mut next := node
 	if p.foreign_name() {
-		next = Task{ ...next, kind: .foreign_function }
+		next = Node{node.marker, .foreign_function}
 	}
 	name := p.start()
 	operator := p.operator_name()
-	if operator && p.events[p.last].kind != .receiver {
+	if operator && !receiver.present {
 		p.report(.expected_declaration, .identifier)
 	}
 	if !operator {
@@ -38,7 +35,68 @@ fn (mut p Parser) function_name(task Task) {
 	}
 	kind := if operator { Kind.operator_name } else { Kind.declaration_name }
 	p.complete(name, kind)
-	p.function_generics(next)
+	return p.function_generics(next, Parsed{})
+}
+
+fn (mut p Parser) function_expression(marker int) Parsed {
+	node := Node{marker, .function_expression}
+	if p.current() == .left_bracket {
+		p.name_list(.closure_bindings)
+	}
+	return p.function_generics(node, Parsed{})
+}
+
+fn (mut p Parser) function_generics(node Node, _ Parsed) Parsed {
+	if p.current() == .left_bracket {
+		p.name_list(.generic_parameters)
+	}
+	return p.function_parameters(node, Parsed{})
+}
+
+fn (mut p Parser) function_parameters(node Node, _ Parsed) Parsed {
+	marker := p.start()
+	p.expect(.left_paren)
+	kind := if node.kind in [.foreign_function, .interface_method] {
+		Kind.parameter_list
+	} else {
+		Kind.declaration_parameters
+	}
+	parameters := match node.kind {
+		.foreign_function, .interface_method, .function_expression {
+			ParameterNames.optional_names
+		}
+		else { ParameterNames.named }
+	}
+	list := TypeList{ node: Node{marker, kind}, parameters: parameters }
+	return p.call(list, Parser.type_list, node, Parser.function_return)
+}
+
+fn (mut p Parser) function_return(node Node, _ Parsed) Parsed {
+	returns := !p.line_break && !p.declaration_start() && p.type_start()
+	if node.kind == .function_type {
+		if returns {
+			return p.call(TypeMode.normal, Parser.parse_type, node, Parser.finish)
+		}
+		return p.complete(node.marker, node.kind)
+	}
+	if returns {
+		return p.call(TypeMode.normal, Parser.parse_type,
+			node, Parser.function_body)
+	}
+	return p.function_body(node, Parsed{})
+}
+
+fn (mut p Parser) function_body(node Node, _ Parsed) Parsed {
+	if node.kind == .interface_method {
+		return p.call(true, Parser.attributes, node, Parser.statement_end)
+	}
+	if p.current() == .left_brace {
+		return p.call(0, Parser.block, node, Parser.finish)
+	}
+	if node.kind == .function_expression {
+		p.expect(.left_brace)
+	}
+	return p.complete(node.marker, node.kind)
 }
 
 fn (mut p Parser) operator_name() bool {
@@ -58,79 +116,6 @@ fn (mut p Parser) operator_name() bool {
 		p.bump()
 	}
 	return true
-}
-
-fn (mut p Parser) function_expression(marker int) {
-	next := Task{
-		step:   .function_generics
-		marker: marker
-		kind:   .function_expression
-	}
-	p.tasks << next
-	if p.current() == .left_bracket {
-		p.name_list(.closure_bindings)
-	}
-}
-
-fn (mut p Parser) function_generics(task Task) {
-	p.tasks << Task{ ...task, step: .function_parameters }
-	if p.current() == .left_bracket {
-		p.name_list(.generic_parameters)
-	}
-}
-
-fn (mut p Parser) function_parameters(task Task) {
-	marker := p.start()
-	p.expect(.left_paren)
-	kind := if task.kind in [.foreign_function, .interface_method] {
-		Kind.parameter_list
-	} else {
-		Kind.declaration_parameters
-	}
-	p.tasks << Task{ ...task, step: .function_return }
-	context := if task.kind == .function_expression {
-		Context.signature
-	} else {
-		Context.nested
-	}
-	parameters := Task{
-		step:    .type_list
-		marker:  marker
-		kind:    kind
-		context: context
-	}
-	p.tasks << parameters
-}
-
-fn (mut p Parser) function_return(task Task) {
-	step := match task.kind {
-		.function_type { Step.complete }
-		else { Step.function_body }
-	}
-	p.tasks << Task{ ...task, step: step }
-	if p.line_break || p.declaration_start() {
-		return
-	}
-	if p.type_start() {
-		p.tasks << Task{ step: .type_expression }
-	}
-}
-
-fn (mut p Parser) function_body(task Task) {
-	if task.kind == .interface_method {
-		p.tasks << Task{ ...task, step: .statement_end }
-		p.tasks << Task{ step: .attribute_sequence, context: .line }
-		return
-	}
-	if p.current() == .left_brace {
-		p.tasks << Task{ ...task, step: .complete }
-		p.block()
-		return
-	}
-	if task.kind == .function_expression {
-		p.expect(.left_brace)
-	}
-	p.complete(task.marker, task.kind)
 }
 
 fn (mut p Parser) foreign_name() bool {

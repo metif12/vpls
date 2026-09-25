@@ -3,18 +3,7 @@ module parser
 import modules.lexer
 import modules.syntax { Kind }
 
-fn (mut p Parser) asm_task(task Task) {
-	match task.step {
-		.asm_items { p.asm_items(task) }
-		.asm_line { p.asm_line(task) }
-		.asm_operand_end { p.asm_operand_end(task.marker) }
-		.asm_parens, .asm_brackets, .asm_braces { p.asm_group(task) }
-		.asm_constraint, .asm_constraint_end { p.asm_constraint(task) }
-		else {}
-	}
-}
-
-fn (mut p Parser) assembly(marker int) {
+fn (mut p Parser) assembly(marker int) Parsed {
 	p.bump()
 	if p.current() == .kw_goto {
 		p.bump()
@@ -30,29 +19,29 @@ fn (mut p Parser) assembly(marker int) {
 	for p.current() == .identifier && !p.line_break {
 		p.bump()
 	}
-	p.tasks << Task{ step: .complete, marker: marker, kind: .asm_expression }
 	body := p.start()
 	if p.current() != .left_brace {
 		p.expect(.left_brace)
 		p.complete(body, .asm_body)
-		return
+		return p.complete(marker, .asm_expression)
 	}
 	p.bump()
-	p.tasks << Task{ step: .asm_items, marker: body, kind: .asm_body }
+	node := Node{marker, .asm_expression}
+	return p.call(Node{body, .asm_body}, Parser.asm_items, node, Parser.finish)
 }
 
-fn (mut p Parser) asm_items(task Task) {
+fn (mut p Parser) asm_items(node Node, _ Parsed) Parsed {
 	current := p.current()
 	if current in [.right_brace, .eof] || p.declaration_start() {
-		p.complete(task.marker, task.kind)
+		section := p.complete(node.marker, node.kind)
 		p.expect(.right_brace)
-		return
+		return section
 	}
 	if current == .semicolon {
-		p.complete(task.marker, task.kind)
+		p.complete(node.marker, node.kind)
 		section := p.start()
 		p.bump()
-		kind := match task.kind {
+		kind := match node.kind {
 			.asm_body { Kind.asm_outputs }
 			.asm_outputs { Kind.asm_inputs }
 			.asm_inputs { Kind.asm_clobbers }
@@ -62,25 +51,25 @@ fn (mut p Parser) asm_items(task Task) {
 		if kind == .error {
 			p.report(.unexpected_token, .right_brace)
 		}
-		p.tasks << Task{ ...task, marker: section, kind: kind }
-		return
+		return p.tail_call(Node{section, kind}, Parser.asm_items)
 	}
-	p.tasks << task
 	marker := p.start()
-	if task.kind in [.asm_outputs, .asm_inputs] {
-		p.tasks << Task{ step: .asm_constraint, marker: marker }
-		return
+	if node.kind in [.asm_outputs, .asm_inputs] {
+		return p.call(marker, Parser.asm_constraint_start, node, Parser.asm_items)
 	}
 	if current in [.identifier, .number] && p.peek() == .colon {
 		p.bump()
 		p.bump()
 		p.complete(marker, .asm_label)
-		return
+		return p.tail_call(node, Parser.asm_items)
 	}
-	p.tasks << Task{ step: .asm_line, marker: marker, kind: .asm_instruction }
-	if current != .identifier {
-		p.asm_token()
-		return
+	instruction := Node{marker, .asm_instruction}
+	return p.call(instruction, Parser.asm_instruction, node, Parser.asm_items)
+}
+
+fn (mut p Parser) asm_instruction(node Node, _ Parsed) Parsed {
+	if p.current() != .identifier {
+		return p.call(0, Parser.asm_token, node, Parser.asm_line)
 	}
 	p.bump()
 	for p.current() == .dot && !p.line_break {
@@ -91,107 +80,102 @@ fn (mut p Parser) asm_items(task Task) {
 			p.expect(.identifier)
 		}
 	}
+	return p.asm_line(node, Parsed{})
 }
 
-fn (mut p Parser) asm_line(task Task) {
+fn (mut p Parser) asm_line(node Node, _ Parsed) Parsed {
 	boundary := p.current() in [.right_brace, .semicolon, .eof]
 	if boundary || p.line_break {
-		p.complete(task.marker, task.kind)
-		return
+		return p.complete(node.marker, node.kind)
 	}
-	p.tasks << task
 	if p.current() == .comma {
 		p.bump()
-		return
+		return p.tail_call(node, Parser.asm_line)
 	}
-	operand := p.start()
-	p.tasks << Task{ step: .asm_operand_end, marker: operand }
-	p.asm_token()
+	return p.call(p.start(), Parser.asm_operand, node, Parser.asm_line)
 }
 
-fn (mut p Parser) asm_operand_end(marker int) {
+fn (mut p Parser) asm_operand(marker int, _ Parsed) Parsed {
+	return p.call(0, Parser.asm_token, marker, Parser.asm_operand_end)
+}
+
+fn (mut p Parser) asm_operand_end(marker int, _ Parsed) Parsed {
 	boundary := p.current() in [.right_brace, .semicolon, .eof, .comma]
 	if !p.line_break && !boundary {
-		p.tasks << Task{ step: .asm_operand_end, marker: marker }
-		p.asm_token()
-		return
+		return p.tail_call(marker, Parser.asm_operand)
 	}
-	p.complete(marker, .asm_operand)
-	if p.current() != .comma {
-		return
+	operand := p.complete(marker, .asm_operand)
+	if p.current() == .comma {
+		p.bump()
+		if p.current() in [.right_brace, .semicolon, .eof] {
+			p.report(.expected_expression, .eof)
+		}
 	}
-	p.bump()
-	if p.current() in [.right_brace, .semicolon, .eof] {
-		p.report(.expected_expression, .eof)
-	}
+	return operand
 }
 
-fn (mut p Parser) asm_token() {
+fn (mut p Parser) asm_token(_ int, _ Parsed) Parsed {
 	current := p.current()
 	if current == .string_start {
 		marker := p.start()
 		p.bump()
-		p.tasks << Task{ step: .string_parts, marker: marker }
-		return
+		return p.tail_call(marker, Parser.string_parts)
 	}
 	if current in [.right_paren, .right_bracket] {
 		p.report(.unexpected_token, .eof)
 	}
-	step := match current {
-		.left_paren { Step.asm_parens }
-		.left_bracket { Step.asm_brackets }
-		.left_brace { Step.asm_braces }
+	closing := match current {
+		.left_paren { lexer.Kind.right_paren }
+		.left_bracket { lexer.Kind.right_bracket }
+		.left_brace { lexer.Kind.right_brace }
 		else {
 			p.bump()
-			return
+			return Parsed{}
 		}
 	}
 	marker := p.start()
 	p.bump()
-	p.tasks << Task{ step: step, marker: marker }
+	return p.tail_call(Delimited{marker, closing}, Parser.asm_group)
 }
 
-fn (mut p Parser) asm_group(task Task) {
-	closing := match task.step {
-		.asm_parens { lexer.Kind.right_paren }
-		.asm_brackets { lexer.Kind.right_bracket }
-		else { lexer.Kind.right_brace }
-	}
+fn (mut p Parser) asm_group(group Delimited, _ Parsed) Parsed {
 	current := p.current()
 	boundary := current in [.eof, .semicolon, .right_brace]
-	if current == closing || boundary || (p.line_break && p.declaration_start()) {
-		p.expect(closing)
-		p.complete(task.marker, .asm_operand)
-		return
+	outer := p.line_break && p.declaration_start()
+	if current == group.closing || boundary || outer {
+		p.expect(group.closing)
+		return p.complete(group.marker, .asm_operand)
 	}
-	p.tasks << Task{ ...task, context: .line }
-	p.asm_token()
+	return p.call(0, Parser.asm_token, group, Parser.asm_group)
 }
 
-fn (mut p Parser) asm_constraint(task Task) {
-	if task.step == .asm_constraint_end {
-		p.expect(.right_paren)
-		if p.current() == .kw_as {
-			p.bump()
-			p.expect(.identifier)
-		}
-		p.complete(task.marker, .asm_constraint)
-		return
-	}
+fn (mut p Parser) asm_constraint_start(marker int, _ Parsed) Parsed {
 	current := p.current()
-	boundary := current in [.eof, .right_brace, .semicolon]
-	line_end := task.context == .line && p.line_break
-	if boundary || line_end {
+	if current in [.eof, .right_brace, .semicolon] {
 		p.expect(.left_paren)
-		p.complete(task.marker, .asm_constraint)
-		return
+		return p.complete(marker, .asm_constraint)
 	}
 	if current == .left_paren {
 		p.bump()
-		p.tasks << Task{ ...task, step: .asm_constraint_end }
-		p.tasks << Task{ step: .expression }
-		return
+		expr := Expression{}
+		return p.call(expr, Parser.expression, marker, Parser.asm_constraint_end)
 	}
-	p.tasks << Task{ ...task, context: .line }
-	p.asm_token()
+	return p.call(0, Parser.asm_token, marker, Parser.asm_constraint)
+}
+
+fn (mut p Parser) asm_constraint(marker int, _ Parsed) Parsed {
+	if p.line_break {
+		p.expect(.left_paren)
+		return p.complete(marker, .asm_constraint)
+	}
+	return p.asm_constraint_start(marker, Parsed{})
+}
+
+fn (mut p Parser) asm_constraint_end(marker int, _ Parsed) Parsed {
+	p.expect(.right_paren)
+	if p.current() == .kw_as {
+		p.bump()
+		p.expect(.identifier)
+	}
+	return p.complete(marker, .asm_constraint)
 }

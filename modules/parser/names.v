@@ -1,52 +1,46 @@
 module parser
 
-import modules.lexer
 import modules.syntax { Kind }
 
-fn (mut p Parser) name_list(kind Kind) {
+fn (mut p Parser) name_list(kind Kind) Parsed {
 	marker := p.start()
 	p.bump()
-	step := match kind {
-		.import_symbols { Step.import_symbols }
-		else { Step.names_first }
+	if kind == .import_symbols {
+		return p.import_symbols(marker)
 	}
-	p.tasks << Task{ step: step, marker: marker, kind: kind }
-}
-
-fn (mut p Parser) names(task Task) {
-	closing := lexer.Kind.right_bracket
-	empty := p.current() == closing && task.step == .names_first
-	if empty && task.kind != .closure_bindings {
+	if p.current() == .right_bracket && kind != .closure_bindings {
 		p.expect(.identifier)
 	}
-	boundary := match p.current() {
+	for !p.names_boundary() {
+		cursor := p.cursor
+		if kind == .closure_bindings {
+			p.closure_binding()
+		} else if p.current() == .caret {
+			p.lifetime()
+		} else if p.current() == .identifier {
+			p.bump()
+		} else {
+			p.report(.unexpected_token, .identifier)
+			p.bump()
+		}
+		if p.names_boundary() {
+			break
+		}
+		p.expect(.comma)
+		p.progress(cursor)
+	}
+	p.expect(.right_bracket)
+	return p.complete(marker, kind)
+}
+
+fn (mut p Parser) names_boundary() bool {
+	return match p.current() {
 		.left_paren, .right_paren, .right_bracket { true }
 		.left_brace, .right_brace { true }
 		.string_end, .interpolation_end { true }
 		.eof, .semicolon, .colon, .kw_else, .kw_or { true }
 		else { p.declaration_start() }
 	}
-	if boundary {
-		p.expect(closing)
-		p.complete(task.marker, task.kind)
-		return
-	}
-	if task.step == .name_separator {
-		p.expect(.comma)
-		p.tasks << Task{ ...task, step: .names }
-		return
-	}
-	if task.kind == .closure_bindings {
-		p.closure_binding()
-	} else if p.current() == .caret {
-		p.lifetime()
-	} else if p.current() == .identifier {
-		p.bump()
-	} else {
-		p.report(.unexpected_token, .identifier)
-		p.bump()
-	}
-	p.tasks << Task{ ...task, step: .name_separator }
 }
 
 fn (mut p Parser) closure_binding() {

@@ -80,15 +80,44 @@ fn (mut f Format) number() bool {
 	return false
 }
 
-fn (mut p Parser) format_parts(marker int) {
-	if p.current() in [.interpolation_end, .eof] {
-		p.complete(marker, .format_spec)
-		return
+fn (mut p Parser) format_spec(_ int, _ Parsed) Parsed {
+	marker := p.start()
+	start := p.input.token(p.cursor).end
+	mut index := p.cursor + 1
+	mut depth := 0
+	for p.input.kinds[index] != .eof {
+		kind := p.input.kinds[index]
+		if kind == .interpolation_end && depth == 0 {
+			break
+		}
+		match kind {
+			.interpolation_start { depth++ }
+			.interpolation_end { depth-- }
+			else {}
+		}
+		index++
 	}
-	p.tasks << Task{ step: .format_parts, marker: marker }
-	if p.current() == .left_paren {
-		p.atom(p.start())
-		return
+	end := p.input.token(index).start
+	mut format := Format{
+		input:  p.input
+		cursor: start
+		end:    end
+		index:  p.cursor + 1
+	}
+	if !format.valid() {
+		p.diagnostics << Diagnostic{.invalid_format, .eof, start, end}
 	}
 	p.bump()
+	return p.tail_call(marker, Parser.format_parts)
+}
+
+fn (mut p Parser) format_parts(marker int, _ Parsed) Parsed {
+	if p.current() in [.interpolation_end, .eof] {
+		return p.complete(marker, .format_spec)
+	}
+	if p.current() == .left_paren {
+		return p.call(p.start(), Parser.atom, marker, Parser.format_parts)
+	}
+	p.bump()
+	return p.tail_call(marker, Parser.format_parts)
 }

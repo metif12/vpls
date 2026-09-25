@@ -3,88 +3,81 @@ module parser
 import modules.syntax
 import modules.lexer
 
-fn (mut p Parser) expression(task Task) {
+struct Expression {
+	power Power
+	rules ExprRules
+}
+
+fn (mut p Parser) expression(expr Expression, _ Parsed) Parsed {
+	return p.call(expr, Parser.expression_head, expr, Parser.tail)
+}
+
+fn (mut p Parser) expression_head(expr Expression, _ Parsed) Parsed {
 	marker := p.start()
-	p.tasks << Task{ ...task, step: .tail }
 	if p.declaration_start() && p.current() != .kw_type {
 		p.report(.expected_expression, .eof)
-		p.complete(marker, .missing)
-		return
+		return p.complete(marker, .missing)
 	}
 	current := p.current()
-	prefix := match current {
-		.plus, .minus, .star, .power { true }
-		.logical_and, .bang, .bit_not { true }
-		else { false }
-	}
-	launch := current in [.kw_spawn, .kw_go]
-	address := current in [.ampersand, .arrow]
-	if !address && !prefix && !launch {
-		p.primary(marker, task.context)
-		return
-	}
 	power := match current {
+		.plus, .minus, .star, .power,
+		.logical_and, .bang, .bit_not {
+			Power.prefix
+		}
 		.ampersand, .arrow { Power.address }
 		.kw_spawn, .kw_go { Power.lowest }
-		else { Power.prefix }
+		else { return p.primary(marker, expr.rules) }
 	}
 	p.bump()
 	kind := match current {
 		.kw_spawn, .kw_go { syntax.Kind.launch_expression }
 		else { syntax.Kind.prefix_expression }
 	}
-	finish := Task{ step: .complete, marker: marker, kind: kind }
-	p.tasks << finish
-	p.tasks << Task{ ...task, power: power }
+	operand := Expression{power, expr.rules}
+	return p.call(operand, Parser.expression, Node{marker, kind}, Parser.finish)
 }
 
-fn (mut p Parser) primary(marker int, context Context) {
+fn (mut p Parser) primary(marker int, rules ExprRules) Parsed {
 	if p.contextual_call() || p.current() == .kw_type {
 		p.bump()
-		p.complete(marker, .name)
-		return
+		return p.complete(marker, .name)
 	}
 	if p.token_word(p.cursor, 'sql') && p.peek() == .identifier {
-		p.sql_start(marker)
-		return
+		return p.sql_start(marker)
 	}
-	if context == .pattern && p.definite_type() {
-		p.tasks << Task{ step: .complete, marker: marker, kind: .type_expression }
-		p.tasks << Task{ step: .type_expression }
-		return
+	if rules.pattern && p.definite_type() {
+		node := Node{marker, .type_expression}
+		return p.call(TypeMode.normal, Parser.parse_type, node, Parser.finish)
 	}
 	if p.current() == .identifier {
 		container := p.type_head()
 		mapping := container == .map_type && p.peek() == .left_bracket
 		channel := container == .channel_type && p.peek() != .left_paren
 		if mapping || channel {
-			p.type_value(marker)
-			return
+			return p.type_value(marker)
 		}
 	}
-	current := p.current()
-	match current {
-		.kw_asm { p.assembly(marker) }
-		.left_bracket { p.array_expression(marker) }
-		.left_brace { p.braced_expression(marker) }
-		.question { p.type_value(marker) }
-		.dollar { p.comptime_start(Task{ marker: marker }) }
-		.kw_struct, .kw_union { p.anonymous_value(marker) }
-		.kw_if { p.if_expression(marker) }
-		.kw_lock, .kw_rlock { p.lock_expression(marker) }
-		.kw_select { p.select_expression(marker) }
-		.pipe, .logical_or { p.lambda_expression(marker) }
+	match p.current() {
+		.kw_asm { return p.assembly(marker) }
+		.left_bracket { return p.array_expression(marker) }
+		.left_brace { return p.braced_expression(marker) }
+		.question { return p.type_value(marker) }
+		.dollar { return p.comptime_start(Scoped{marker, Scope{}}, Parsed{}) }
+		.kw_struct, .kw_union { return p.anonymous_value(marker) }
+		.kw_if { return p.if_expression(marker) }
+		.kw_match { return p.match_expression(marker) }
+		.kw_lock, .kw_rlock { return p.lock_expression(marker) }
+		.kw_select { return p.select_expression(marker) }
+		.pipe, .logical_or { return p.lambda_expression(marker) }
 		.kw_sizeof, .kw_typeof, .kw_isreftype, .kw_offsetof,
 		.kw_dump, .kw_likely, .kw_unlikely {
-			p.builtin_expression(marker)
+			return p.builtin_expression(marker)
 		}
-		else {
-			p.atom(marker)
-		}
+		else { return p.atom(marker, Parsed{}) }
 	}
 }
 
-fn (mut p Parser) atom(marker int) {
+fn (mut p Parser) atom(marker int, _ Parsed) Parsed {
 	current := p.current()
 	kind := match current {
 		.identifier, .kw_shared { syntax.Kind.name }
@@ -94,7 +87,6 @@ fn (mut p Parser) atom(marker int) {
 		.string_start { syntax.Kind.string_expression }
 		.kw_unsafe { syntax.Kind.unsafe_expression }
 		.kw_fn { syntax.Kind.function_expression }
-		.kw_match { syntax.Kind.match_expression }
 		.dot { syntax.Kind.member_expression }
 		.eof, .right_paren, .right_bracket, .right_brace { syntax.Kind.missing }
 		.left_brace, .kw_else, .kw_or { syntax.Kind.missing }
@@ -106,190 +98,200 @@ fn (mut p Parser) atom(marker int) {
 		p.report(.expected_expression, .eof)
 	}
 	if kind == .missing {
-		p.complete(marker, kind)
-		return
+		return p.complete(marker, kind)
 	}
 	p.bump()
-	if kind == .match_expression && p.current() == .kw_mut {
-		p.bump()
-	}
-	step := match kind {
-		.match_expression { Step.match_body }
-		.group_expression { Step.parentheses_end }
-		.string_expression { Step.string_parts }
-		else { Step.complete }
-	}
-	if step != .complete || kind == .unsafe_expression {
-		p.tasks << Task{ step: step, marker: marker, kind: kind }
-	}
-	context := if step == .match_body { Context.head } else { Context.nested }
-	operand := Task{ step: .expression, context: context }
 	match kind {
-		.member_expression { p.member(marker) }
-		.function_expression { p.function_expression(marker) }
-		.match_expression, .group_expression { p.tasks << operand }
-		.unsafe_expression { p.block() }
-		.string_expression {}
-		else { p.complete(marker, kind) }
+		.member_expression { return p.member(marker, Parsed{}) }
+		.function_expression { return p.function_expression(marker) }
+		.group_expression {
+			node := Node{marker, kind}
+			return p.call(Expression{}, Parser.expression, node, Parser.parentheses_end)
+		}
+		.unsafe_expression {
+			return p.call(0, Parser.block, Node{marker, kind}, Parser.finish)
+		}
+		.string_expression { return p.tail_call(marker, Parser.string_parts) }
+		else { return p.complete(marker, kind) }
 	}
 }
 
-fn (mut p Parser) tail(task Task) {
-	if task.context == .field && p.current().is_keyword() && p.peek() == .colon {
-		return
+fn (mut p Parser) tail(expr Expression, result Parsed) Parsed {
+	if !result.present {
+		panic('expression did not return a node')
 	}
-	if task.context == .field && p.line_break && p.current() == .dot {
-		name := p.significant_after(p.cursor)
-		next := p.significant_after(name)
-		if p.input.kinds[next] == .colon {
-			return
-		}
-	}
-	if task.context == .sql && p.sql_operator(task) {
-		return
+	left := result
+	rules := expr.rules
+	if rules.fields && p.field_boundary() {
+		return left
 	}
 	current := p.current()
+	if rules.sql && p.sql_operation(expr) {
+		return p.sql_operator(expr, left)
+	}
 	mut continued := match current {
 		.kw_or, .dot, .logical_and, .logical_or, .pipe { true }
 		.less, .less_equal, .greater, .greater_equal { true }
 		.equal, .not_equal { true }
 		else { false }
 	}
-	if current == .left_paren && p.events[p.last].kind == .name {
+	if current == .left_paren && p.events[left.index].kind == .name {
 		first := p.significant_after(p.cursor)
 		next := p.significant_after(first)
 		continued = p.input.kinds[next] == .colon
 	}
-	if task.context !in [.nested, .sql] && p.line_break && !continued {
-		return
+	if rules.lines == .statement && p.line_break && !continued {
+		return left
 	}
-	if task.context == .iterator && current == .kw_in {
-		return
+	if rules.stop_in && current == .kw_in {
+		return left
 	}
 	mut operator := current
 	if current == .bang {
 		next := p.input.kinds[p.cursor + 1]
 		operator = if next in [.kw_in, .kw_is] { next } else { current }
 	}
-	binding := Binding.infix(operator) or {
-		p.postfix(task)
-		return
+	binding := Binding.infix(operator) or { return p.postfix(expr, left) }
+	if u8(binding.left) < u8(expr.power) {
+		return left
 	}
-	if u8(binding.left) < u8(task.power) {
-		return
-	}
-	marker := p.precede()
+	marker := p.precede(left)
 	p.bump()
 	if current == .bang {
 		p.bump()
 	}
-	operation := match operator {
-		.arrow { Task{ step: .expression, kind: .send_expression } }
-		.kw_is { Task{ step: .type_expression, kind: .type_test_expression } }
-		.kw_as { Task{ step: .type_expression, kind: .cast_expression } }
-		else { Task{ step: .expression, kind: .binary_expression } }
+	kind := match operator {
+		.arrow { syntax.Kind.send_expression }
+		.kw_is { syntax.Kind.type_test_expression }
+		.kw_as { syntax.Kind.cast_expression }
+		else { syntax.Kind.binary_expression }
 	}
-	finish := Task{ step: .complete, marker: marker, kind: operation.kind }
-	operand := Task{ ...task, step: operation.step, power: binding.right }
-	p.tasks << Task{ ...task, step: .tail }
-	p.tasks << finish
+	node := Node{marker, kind}
+	if operator in [.kw_is, .kw_as] {
+		return p.wrapped(TypeMode.normal, Parser.parse_type,
+			node, expr, Parser.tail)
+	}
+	operand := Expression{binding.right, rules}
 	if operator == .kw_in {
-		p.tasks << Task{ ...task, step: .in_range }
+		return p.wrapped(operand, Parser.membership_operand,
+			node, expr, Parser.tail)
 	}
-	p.tasks << operand
+	return p.wrapped(operand, Parser.expression, node, expr, Parser.tail)
 }
 
-fn (mut p Parser) postfix(task Task) {
+fn (mut p Parser) field_boundary() bool {
+	if p.current().is_keyword() && p.peek() == .colon {
+		return true
+	}
+	if !p.line_break || p.current() != .dot {
+		return false
+	}
+	name := p.significant_after(p.cursor)
+	next := p.significant_after(name)
+	return p.input.kinds[next] == .colon
+}
+
+fn (mut p Parser) postfix(expr Expression, left Parsed) Parsed {
 	kind := p.current()
-	if kind == .kw_or && u8(task.power) > u8(Power.handler) {
-		return
+	if kind == .kw_or && u8(expr.power) > u8(Power.handler) {
+		return left
 	}
 	if kind == .left_brace {
-		if task.context in [.head, .iterator, .pattern] && !p.constructor_head() {
-			return
+		if expr.rules.braces == .control && !p.constructor_head() {
+			return left
 		}
-		previous := p.events[p.last].kind
+		previous := p.events[left.index].kind
 		if previous !in [.name, .member_expression, .bracket_application] {
-			return
+			return left
 		}
-		p.tasks << Task{ ...task, step: .tail }
-		p.construction(p.precede(), .struct_expression)
-		return
+		node := Node{p.precede(left), .struct_expression}
+		return p.call(node, Parser.construction, expr, Parser.tail)
 	}
 	match kind {
 		.left_paren, .left_bracket, .gated_left_bracket {}
 		.dot, .question, .bang, .increment, .decrement {}
 		.kw_or {}
-		else { return }
+		else { return left }
 	}
-	marker := p.precede()
+	marker := p.precede(left)
 	p.bump()
-	p.tasks << Task{ ...task, step: .tail }
-	if kind == .dot {
-		p.member(marker)
-		return
+	match kind {
+		.dot {
+			return p.call(marker, Parser.member, expr, Parser.tail)
+		}
+		.left_paren {
+			return p.call(marker, Parser.arguments, expr, Parser.tail)
+		}
+		.left_bracket, .gated_left_bracket {
+			return p.call(marker, Parser.index_start, expr, Parser.tail)
+		}
+		.kw_or {
+			node := Node{marker, .or_expression}
+			return p.wrapped(0, Parser.block, node, expr, Parser.tail)
+		}
+		else {
+			completed := p.complete(marker, .postfix_expression)
+			return p.continue_with(expr, Parser.tail, completed)
+		}
 	}
-	if kind in [.left_paren, .left_bracket, .gated_left_bracket] {
-		call := kind == .left_paren
-		step := if call { Step.arguments } else { Step.index_start }
-		p.tasks << Task{ step: step, marker: marker }
-		return
-	}
-	if kind != .kw_or {
-		p.complete(marker, .postfix_expression)
-		return
-	}
-	finish := Task{ step: .complete, marker: marker, kind: .or_expression }
-	p.tasks << finish
-	p.block()
 }
 
-fn (mut p Parser) member(marker int) {
-	if p.current() == .dollar {
-		p.bump()
-		finish := Task{
-			step:   .parentheses_end
-			marker: marker
-			kind:   .comptime_member
-		}
-		if p.current() == .left_paren {
-			p.bump()
-			p.tasks << finish
-			p.tasks << Task{ step: .expression }
-			return
-		}
-		p.expect(.identifier)
-		p.complete(marker, .comptime_member)
-		return
+fn (mut p Parser) member(marker int, _ Parsed) Parsed {
+	comptime := p.current() == .dollar
+	node := Node{
+		marker: marker
+		kind:   if comptime { .comptime_member } else { .member_expression }
 	}
-	if p.current().is_keyword() {
+	if comptime {
+		p.bump()
+	}
+	if comptime && p.current() == .left_paren {
+		p.bump()
+		return p.call(Expression{}, Parser.expression, node, Parser.parentheses_end)
+	}
+	if !comptime && p.current().is_keyword() {
 		p.bump()
 	} else {
 		p.expect(.identifier)
 	}
-	p.complete(marker, .member_expression)
+	return p.complete(node.marker, node.kind)
 }
 
-fn (mut p Parser) range_expression(expected lexer.Kind) {
+fn (mut p Parser) range_tail(inclusive bool, result Parsed) Parsed {
+	if !result.present {
+		panic('range did not receive a node')
+	}
+	left := result
+	expected := if inclusive { lexer.Kind.ellipsis } else { lexer.Kind.range }
 	kind := p.current()
 	if p.line_break || kind !in [.range, .ellipsis] {
-		return
+		return left
 	}
 	if kind != expected {
 		p.report(.unexpected_token, expected)
 	}
-	marker := p.precede()
+	marker := p.precede(left)
 	p.bump()
-	p.tasks << Task{ step: .complete, marker: marker, kind: .range_expression }
-	p.tasks << Task{ step: .expression, context: .head }
+	expr := Expression{ rules: head_expression }
+	node := Node{marker, .range_expression}
+	return p.call(expr, Parser.expression, node, Parser.finish)
 }
 
-fn (mut p Parser) in_range(task Task) {
-	if p.current() != .range || p.line_break {
-		return
+fn (mut p Parser) membership_operand(expr Expression, _ Parsed) Parsed {
+	return p.call(expr, Parser.expression, expr, Parser.in_range)
+}
+
+fn (mut p Parser) in_range(expr Expression, result Parsed) Parsed {
+	if !result.present {
+		panic('membership operand did not return a node')
 	}
-	marker := p.precede()
+	left := result
+	if p.current() != .range || p.line_break {
+		return left
+	}
+	marker := p.precede(left)
 	p.bump()
-	p.tasks << Task{ step: .complete, marker: marker, kind: .range_expression }
-	p.tasks << Task{ ...task, step: .expression, power: .sum }
+	operand := Expression{Power.sum, expr.rules}
+	node := Node{marker, .range_expression}
+	return p.call(operand, Parser.expression, node, Parser.finish)
 }

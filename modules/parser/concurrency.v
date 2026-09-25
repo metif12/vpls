@@ -1,99 +1,99 @@
 module parser
 
-import modules.syntax { Kind }
-
-fn (mut p Parser) lock_expression(marker int) {
-	p.tasks << Task{ step: .complete, marker: marker, kind: .lock_expression }
-	p.tasks << Task{ step: .block_start }
-	p.lock_group()
+fn (mut p Parser) lock_expression(marker int) Parsed {
+	node := Node{marker, .lock_expression}
+	return p.call(0, Parser.lock_group, node, Parser.block_finish)
 }
 
-fn (mut p Parser) lock_group() {
+fn (mut p Parser) lock_group(_ int, _ Parsed) Parsed {
 	clause := p.start()
 	p.bump()
 	if p.current() == .left_brace {
-		p.complete(clause, .lock_clause)
-		return
+		return p.complete(clause, .lock_clause)
 	}
-	p.tasks << Task{ step: .lock_clause, marker: clause }
+	return p.lock_clause(clause, Parsed{})
 }
 
-fn (mut p Parser) lock_clause(task Task) {
-	if task.step == .lock_clause {
-		p.tasks << Task{ ...task, step: .lock_separator }
-		p.tasks << Task{ step: .expression, context: .head }
-		return
-	}
+fn (mut p Parser) lock_clause(marker int, _ Parsed) Parsed {
+	expr := Expression{ rules: head_expression }
+	return p.call(expr, Parser.expression, marker, Parser.lock_separator)
+}
+
+fn (mut p Parser) lock_separator(marker int, _ Parsed) Parsed {
 	if p.current() == .comma {
 		p.bump()
-		p.tasks << Task{ ...task, step: .lock_clause }
-		return
+		return p.tail_call(marker, Parser.lock_clause)
 	}
-	p.complete(task.marker, .lock_clause)
+	clause := p.complete(marker, .lock_clause)
 	mixed := p.current() == .semicolon && p.peek() in [.kw_lock, .kw_rlock]
 	if mixed {
 		p.bump()
-		p.lock_group()
+		return p.tail_call(0, Parser.lock_group)
 	}
+	return clause
 }
 
-fn (mut p Parser) select_expression(marker int) {
+fn (mut p Parser) select_expression(marker int) Parsed {
 	p.bump()
 	if p.current() != .left_brace {
 		p.expect(.left_brace)
-		p.complete(marker, .select_expression)
-		return
+		return p.complete(marker, .select_expression)
 	}
-	p.tasks << Task{ step: .complete, marker: marker, kind: .select_expression }
 	body := p.start()
 	p.bump()
-	p.tasks << Task{ step: .select_branches, marker: body }
+	node := Node{marker, .select_expression}
+	return p.call(body, Parser.select_branches, node, Parser.finish)
 }
 
-fn (mut p Parser) select_branches(marker int) {
+fn (mut p Parser) select_branches(marker int, _ Parsed) Parsed {
 	current := p.current()
-	closing := match current {
-		.right_brace, .right_paren, .right_bracket, .eof { true }
-		.interpolation_end, .string_end { true }
-		else { p.declaration_start() }
-	}
-	if closing {
+	if p.branch_boundary() {
 		p.expect(.right_brace)
-		p.complete(marker, .select_body)
-		return
+		return p.complete(marker, .select_body)
 	}
-	p.tasks << Task{ step: .select_branches, marker: marker }
 	if current == .semicolon {
 		p.bump()
-		return
+		return p.tail_call(marker, Parser.select_branches)
 	}
 	if current in [.comma, .colon, .range] {
 		invalid := p.start()
 		p.report(.unexpected_token, .eof)
 		p.bump()
 		p.complete(invalid, .error)
-		return
+		return p.tail_call(marker, Parser.select_branches)
 	}
-	branch := p.start()
-	p.tasks << Task{ step: .complete, marker: branch, kind: .select_branch }
-	p.tasks << Task{ step: .block_start }
-	if current == .kw_else {
-		p.bump()
-		return
-	}
-	header := p.start()
-	p.tasks << Task{ step: .select_value, marker: header }
-	p.tasks << Task{ step: .expression, context: .head }
+	sequence := Sequence[Node]{Node{marker, .select_body}, p.cursor}
+	return p.call(0, Parser.select_branch, sequence, Parser.select_next)
 }
 
-fn (mut p Parser) select_value(marker int) {
-	mut kind := Kind.condition_clause
-	if assignment := p.assignment_kind() {
-		kind = assignment
+fn (mut p Parser) select_branch(_ int, _ Parsed) Parsed {
+	branch := Node{p.start(), .select_branch}
+	if p.current() == .kw_else {
 		p.bump()
-		p.tasks << Task{ step: .complete, marker: marker, kind: kind }
-		p.tasks << Task{ step: .expression, context: .head }
-		return
+		return p.call(0, Parser.block, branch, Parser.finish)
 	}
-	p.complete(marker, kind)
+	return p.call(0, Parser.select_header, branch, Parser.block_finish)
+}
+
+fn (mut p Parser) select_header(_ int, _ Parsed) Parsed {
+	marker := p.start()
+	expr := Expression{ rules: head_expression }
+	return p.call(expr, Parser.expression, marker, Parser.select_value)
+}
+
+fn (mut p Parser) select_value(marker int, _ Parsed) Parsed {
+	if assignment := p.assignment_kind() {
+		p.bump()
+		expr := Expression{ rules: head_expression }
+		node := Node{marker, assignment}
+		return p.call(expr, Parser.expression, node, Parser.finish)
+	}
+	return p.complete(marker, .condition_clause)
+}
+
+fn (mut p Parser) select_next(list Sequence[Node], _ Parsed) Parsed {
+	if !p.branch_boundary() {
+		p.progress(list.cursor)
+	}
+	return p.tail_call(list.state.marker, Parser.select_branches)
 }

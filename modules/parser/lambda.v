@@ -1,61 +1,58 @@
 module parser
 
-fn (mut p Parser) lambda_expression(marker int) {
-	finish := Task{ step: .complete, marker: marker, kind: .lambda_expression }
-	p.tasks << finish
-	p.tasks << Task{ step: .lambda_body }
+fn (mut p Parser) lambda_expression(marker int) Parsed {
 	parameters := p.start()
 	empty := p.current() == .logical_or
 	p.bump()
 	if empty {
 		p.complete(parameters, .lambda_parameters)
-		return
+	} else {
+		p.lambda_parameters(parameters)
 	}
-	p.tasks << Task{ step: .lambda_first, marker: parameters }
+	node := Node{marker, .lambda_expression}
+	if p.current() == .left_brace {
+		return p.call(0, Parser.block, node, Parser.finish)
+	}
+	expr := Expression{ rules: line_expression }
+	return p.call(expr, Parser.expression, node, Parser.finish)
 }
 
-fn (mut p Parser) lambda_parts(task Task) {
-	current := p.current()
-	body := task.step == .lambda_body
-	if body && current == .left_brace {
-		p.block()
-		return
+fn (mut p Parser) lambda_parameters(marker int) {
+	mut required := false
+	for !p.lambda_boundary() {
+		item := p.start()
+		current := p.current()
+		if current == .kw_mut {
+			p.bump()
+		}
+		named := p.current() == .identifier
+		if !named {
+			p.expect(.identifier)
+		}
+		if named || current != .kw_mut {
+			p.bump()
+		}
+		p.complete(item, .lambda_parameter)
+		required = false
+		if p.lambda_boundary() {
+			break
+		}
+		p.expect(.comma)
+		required = true
 	}
-	if body {
-		p.tasks << Task{ step: .expression, context: .line }
-		return
+	if required && p.current() == .pipe {
+		p.expect(.identifier)
 	}
-	boundary := match current {
+	p.expect(.pipe)
+	p.complete(marker, .lambda_parameters)
+}
+
+fn (mut p Parser) lambda_boundary() bool {
+	return match p.current() {
 		.left_brace, .right_brace { true }
 		.right_paren, .right_bracket { true }
 		.interpolation_end, .string_end { true }
 		.pipe, .eof, .semicolon, .kw_else { true }
 		else { p.declaration_start() }
 	}
-	if current == .pipe && task.step == .lambda_names {
-		p.expect(.identifier)
-	}
-	if boundary {
-		p.expect(.pipe)
-		p.complete(task.marker, .lambda_parameters)
-		return
-	}
-	if task.step == .lambda_separator {
-		p.expect(.comma)
-		p.tasks << Task{ ...task, step: .lambda_names }
-		return
-	}
-	marker := p.start()
-	if current == .kw_mut {
-		p.bump()
-	}
-	named := p.current() == .identifier
-	if !named {
-		p.expect(.identifier)
-	}
-	if named || current != .kw_mut {
-		p.bump()
-	}
-	p.complete(marker, .lambda_parameter)
-	p.tasks << Task{ ...task, step: .lambda_separator }
 }

@@ -1,96 +1,105 @@
 module parser
 
 import modules.syntax
+import modules.lexer
 
-fn (mut p Parser) delimited(task Task) {
-	if task.step == .interpolation_end && p.current() == .colon {
-		p.tasks << Task{ ...task, step: .interpolation_close }
-		p.format_spec()
-		return
-	}
-	match task.step {
-		.arguments, .argument_end { p.arguments(task) }
-		.index_start { p.index_start(task.marker) }
-		.index_end { p.index_end(task.marker) }
-		.slice_end { p.slice_end(task.marker) }
-		.string_parts { p.string_parts(task.marker) }
-		.format_parts { p.format_parts(task.marker) }
-		.parentheses_end {
-			p.expect(.right_paren)
-			p.complete(task.marker, task.kind)
-		}
-		.interpolation_end, .interpolation_close {
-			p.expect(.interpolation_end)
-			p.complete(task.marker, .interpolation)
-		}
-		else {}
-	}
+struct Delimited {
+	marker  int
+	closing lexer.Kind
 }
 
-fn (mut p Parser) arguments(task Task) {
-	marker := task.marker
+fn (mut p Parser) parentheses_end(node Node, _ Parsed) Parsed {
+	p.expect(.right_paren)
+	return p.complete(node.marker, node.kind)
+}
+
+fn (mut p Parser) interpolation_end(marker int, _ Parsed) Parsed {
+	if p.current() == .colon {
+		return p.call(0, Parser.format_spec, marker, Parser.interpolation_close)
+	}
+	return p.interpolation_close(marker, Parsed{})
+}
+
+fn (mut p Parser) interpolation_close(marker int, _ Parsed) Parsed {
+	p.expect(.interpolation_end)
+	return p.complete(marker, .interpolation)
+}
+
+fn (mut p Parser) arguments(marker int, _ Parsed) Parsed {
 	word := p.current() == .identifier || p.current().is_keyword()
-	named_field := word && p.peek() == .colon
-	closing := !named_field && match p.current() {
+	named := word && p.peek() == .colon
+	if p.arguments_end(named) {
+		p.expect(.right_paren)
+		return p.complete(marker, .call_expression)
+	}
+	node := Node{marker, .call_expression}
+	next := Sequence[Node]{node, p.cursor}
+	return p.call(named, Parser.argument, next, Parser.argument_end)
+}
+
+fn (mut p Parser) arguments_end(named bool) bool {
+	if named {
+		return false
+	}
+	return match p.current() {
 		.right_paren, .eof, .right_bracket, .right_brace { true }
 		.kw_else, .kw_or { true }
 		.interpolation_end, .string_end, .semicolon, .colon, .range { true }
 		else { p.declaration_start() && p.current() != .kw_type }
 	}
-	if closing {
+}
+
+fn (mut p Parser) argument_end(list Sequence[Node], _ Parsed) Parsed {
+	word := p.current() == .identifier || p.current().is_keyword()
+	named := word && p.peek() == .colon
+	if p.arguments_end(named) {
 		p.expect(.right_paren)
-		p.complete(marker, .call_expression)
-		return
+		return p.complete(list.state.marker, .call_expression)
 	}
-	if task.step == .argument_end {
-		if !p.line_break || !named_field {
-			p.expect(.comma)
-		}
-		p.tasks << Task{ step: .arguments, marker: marker }
-		return
+	if !p.line_break || !named {
+		p.expect(.comma)
 	}
-	p.tasks << Task{ step: .argument_end, marker: marker }
-	if named_field {
-		argument := p.start()
-		p.bump()
-		p.bump()
-		p.tasks << Task{
-			step:   .complete
-			marker: argument
-			kind:   .field_initializer
-		}
-		p.tasks << Task{ step: .expression }
-		return
-	}
-	shared := p.current() == .kw_shared && p.peek() == .identifier
-	if shared || p.current() in [.kw_mut, .ellipsis] {
-		argument := p.start()
-		if p.current() != .ellipsis {
-			p.bump()
-		}
-		if p.current() == .ellipsis {
-			p.bump()
-		}
-		p.tasks << Task{ step: .complete, marker: argument, kind: .argument }
-	}
-	p.tasks << Task{ step: .expression }
+	p.progress(list.cursor)
+	return p.tail_call(list.state.marker, Parser.arguments)
 }
 
-fn (mut p Parser) index_start(marker int) {
+fn (mut p Parser) argument(named bool, _ Parsed) Parsed {
+	if named {
+		marker := p.start()
+		p.bump()
+		p.bump()
+		node := Node{marker, .field_initializer}
+		return p.call(Expression{}, Parser.expression, node, Parser.finish)
+	}
+	sharing := p.current() == .kw_shared && p.peek() == .identifier
+	if !sharing && p.current() !in [.kw_mut, .ellipsis] {
+		return p.tail_call(Expression{}, Parser.expression)
+	}
+	marker := p.start()
+	if p.current() != .ellipsis {
+		p.bump()
+	}
+	if p.current() == .ellipsis {
+		p.bump()
+	}
+	return p.call(Expression{}, Parser.expression,
+		Node{marker, .argument}, Parser.finish)
+}
+
+fn (mut p Parser) index_start(marker int, _ Parsed) Parsed {
 	if p.current() == .range {
-		p.index_end(marker)
-		return
+		return p.index_end(marker, Parsed{})
 	}
-	p.tasks << Task{ step: .index_end, marker: marker }
-	step := if p.definite_type() { Step.type_expression } else { Step.expression }
-	p.tasks << Task{ step: step }
+	if p.definite_type() {
+		return p.call(TypeMode.normal, Parser.parse_type, marker, Parser.index_end)
+	}
+	return p.call(Expression{}, Parser.expression, marker, Parser.index_end)
 }
 
-fn (mut p Parser) index_end(marker int) {
+fn (mut p Parser) index_end(marker int, _ Parsed) Parsed {
 	if p.current() == .comma {
 		p.bump()
-		p.index_start(marker)
-		return
+		return p.tail_call(marker, Parser.index_start)
 	}
 	if p.current() != .range {
 		p.expect(.right_bracket)
@@ -98,73 +107,42 @@ fn (mut p Parser) index_end(marker int) {
 			.left_paren, .left_brace { syntax.Kind.bracket_application }
 			else { syntax.Kind.index_expression }
 		}
-		p.complete(marker, kind)
-		return
+		return p.complete(marker, kind)
 	}
 	p.bump()
-	p.tasks << Task{ step: .slice_end, marker: marker }
 	if p.current() !in [.right_bracket, .comma] {
-		p.tasks << Task{ step: .expression }
+		return p.call(Expression{}, Parser.expression, marker, Parser.slice_end)
 	}
+	return p.slice_end(marker, Parsed{})
 }
 
-fn (mut p Parser) format_spec() {
-	marker := p.start()
-	start := p.input.token(p.cursor).end
-	mut index := p.cursor + 1
-	mut depth := 0
-	for p.input.kinds[index] != .eof {
-		kind := p.input.kinds[index]
-		if kind == .interpolation_end && depth == 0 {
-			break
-		}
-		match kind {
-			.interpolation_start { depth++ }
-			.interpolation_end { depth-- }
-			else {}
-		}
-		index++
-	}
-	end := p.input.token(index).start
-	mut format := Format{
-		input:  p.input
-		cursor: start
-		end:    end
-		index:  p.cursor + 1
-	}
-	if !format.valid() {
-		p.diagnostics << Diagnostic{.invalid_format, .eof, start, end}
-	}
-	p.bump()
-	p.tasks << Task{ step: .format_parts, marker: marker }
-}
-
-fn (mut p Parser) string_parts(marker int) {
+fn (mut p Parser) string_parts(marker int, _ Parsed) Parsed {
 	if p.current() in [.string_end, .eof] {
 		p.expect(.string_end)
-		p.complete(marker, .string_expression)
-		return
+		return p.complete(marker, .string_expression)
 	}
-	p.tasks << Task{ step: .string_parts, marker: marker }
 	if p.current() == .interpolation_start {
-		nested := p.start()
-		p.bump()
-		p.tasks << Task{ step: .interpolation_end, marker: nested }
-		p.tasks << Task{ step: .expression }
-		return
+		return p.call(0, Parser.interpolation, marker, Parser.string_parts)
 	}
 	if p.current() != .string_text {
 		p.report(.unexpected_token, .string_end)
 	}
 	p.bump()
+	return p.tail_call(marker, Parser.string_parts)
 }
 
-fn (mut p Parser) slice_end(marker int) {
+fn (mut p Parser) interpolation(_ int, _ Parsed) Parsed {
+	marker := p.start()
+	p.bump()
+	expr := Expression{}
+	return p.call(expr, Parser.expression, marker, Parser.interpolation_end)
+}
+
+fn (mut p Parser) slice_end(marker int, _ Parsed) Parsed {
 	if p.current() == .comma {
 		p.bump()
-		p.index_start(marker)
-		return
+		return p.tail_call(marker, Parser.index_start)
 	}
 	p.expect(.right_bracket)
-	p.complete(marker, .slice_expression)
+	return p.complete(marker, .slice_expression)
 }

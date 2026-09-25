@@ -11,5 +11,5 @@ fn (b Benchmark) run_grammar() ! {
 		' rows := sql db { select from Item where id > 1 limit 8 }!\n' +
 		' asm amd64 { mov rax, value ; =r (result) ; r (items[0]) }\n' +
 		'}\n'
-	b.parse_sample(source.repeat(1000), .file)!
+	b.parse_sample(source.repeat(1000), .file, true)!
 }

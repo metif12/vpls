@@ -2,98 +2,89 @@ module parser
 
 import modules.syntax { Kind }
 
-fn (mut p Parser) body(task Task) {
-	if task.step == .statement_end {
-		continued := task.kind == .assignment_statement && p.current() == .identifier
-		if !continued {
-			p.separator()
-		}
-		p.complete(task.marker, task.kind)
-		return
-	}
-	match task.step {
-		.block_items { p.block_items(task.marker) }
-		.statement { p.statement() }
-		.statement_value { p.statement_value(task) }
-		.values, .value_end { p.values(task) }
-		.assert_message { p.assert_message(task.marker) }
-		.block_start { p.block() }
-		.for_head { p.for_head(task) }
-		.for_condition { p.for_condition(task.marker) }
-		.for_update { p.for_update(task.marker) }
-		.for_range { p.for_range(task.marker) }
-		else {}
-	}
+struct Values {
+	marker int
+	rules  ExprRules
 }
 
-fn (mut p Parser) block() {
+struct Statement {
+	node      Node
+	rules     ExprRules
+	separated bool
+}
+
+fn (mut p Parser) statement_end(node Node, _ Parsed) Parsed {
+	continued := node.kind == .assignment_statement && p.current() == .identifier
+	if !continued {
+		p.separator()
+	}
+	return p.complete(node.marker, node.kind)
+}
+
+fn (mut p Parser) block(_ int, _ Parsed) Parsed {
 	marker := p.start()
 	if p.current() != .left_brace {
 		p.expect(.left_brace)
-		p.complete(marker, .block)
-		return
+		return p.complete(marker, .block)
 	}
 	p.bump()
-	p.tasks << Task{ step: .block_items, marker: marker }
+	return p.tail_call(marker, Parser.block_items)
 }
 
-fn (mut p Parser) block_items(marker int) {
+fn (mut p Parser) block_items(marker int, _ Parsed) Parsed {
 	if p.block_boundary() {
 		p.expect(.right_brace)
-		p.complete(marker, .block)
-		return
+		return p.complete(marker, .block)
 	}
-	p.tasks << Task{ step: .block_items, marker: marker }
 	if p.current() == .semicolon {
 		p.bump()
-		return
+		return p.tail_call(marker, Parser.block_items)
 	}
-	p.tasks << Task{ step: .statement }
+	sequence := Sequence[Node]{Node{marker, .block}, p.cursor}
+	return p.call(0, Parser.statement, sequence, Parser.block_next)
 }
 
-fn (mut p Parser) statement() {
+fn (mut p Parser) block_next(list Sequence[Node], _ Parsed) Parsed {
+	if !p.block_boundary() {
+		p.progress(list.cursor)
+	}
+	return p.tail_call(list.state.marker, Parser.block_items)
+}
+
+fn (mut p Parser) statement(_ int, _ Parsed) Parsed {
 	current := p.current()
 	if current == .left_brace && !p.map_literal_start() {
-		p.block()
-		return
+		return p.block(0, Parsed{})
 	}
 	marker := p.start()
 	local_type := current in [.kw_struct, .kw_union, .kw_enum, .kw_type]
 	if local_type && p.peek() == .identifier {
-		p.file_declaration(marker)
-		return
+		return p.file_declaration(marker, Parsed{})
 	}
 	if current == .dollar && p.peek() in [.kw_if, .kw_for] {
-		p.comptime_start(Task{ marker: marker })
-		return
+		return p.comptime_start(Scoped{marker, Scope{}}, Parsed{})
 	}
 	if current in [.directive, .semicolon] {
 		p.bump()
-		p.complete(marker, .directive)
-		return
+		return p.complete(marker, .directive)
 	}
-	if current == .kw_for {
-		p.for_statement(marker)
-		return
-	}
-	if current == .kw_defer {
-		p.defer_statement(marker)
-		return
-	}
-	if current == .kw_assert {
-		p.bump()
-		p.tasks << Task{ step: .assert_message, marker: marker }
-		p.tasks << Task{ step: .expression, context: .line }
-		return
+	match current {
+		.kw_for { return p.for_statement(marker) }
+		.kw_defer { return p.defer_statement(marker) }
+		.kw_assert {
+			p.bump()
+			expr := Expression{ rules: line_expression }
+			return p.call(expr, Parser.expression, marker, Parser.assert_message)
+		}
+		else {}
 	}
 	if current == .identifier && p.peek() == .colon {
-		p.labeled_statement(marker)
-		return
+		return p.labeled_statement(marker)
 	}
-	p.simple_statement(marker)
+	return p.simple_statement(marker)
 }
 
-fn (mut p Parser) simple_statement(marker int) {
+fn (mut p Parser) simple_statement(marker int) Parsed {
 	current := p.current()
 	mut kind := match current {
 		.kw_return { Kind.return_statement }
@@ -111,35 +102,31 @@ fn (mut p Parser) simple_statement(marker int) {
 		kind = .expression_statement
 	}
 	if kind in [.break_statement, .continue_statement, .goto_statement] {
-		p.jump_statement(marker, kind)
-		return
+		return p.jump_statement(marker, kind)
 	}
 	if kind == .error {
 		p.report(.unexpected_token, .eof)
 		p.bump()
-		p.complete(marker, kind)
-		return
-	}
-	if kind == .return_statement {
-		p.bump()
+		return p.complete(marker, kind)
 	}
 	if kind == .local_declaration {
-		p.local_declaration(marker)
-		return
+		return p.local_declaration(marker)
 	}
-	step := match kind {
-		.return_statement { Step.statement_end }
-		else { Step.statement_value }
+	expr := Expression{ rules: line_expression }
+	node := Node{marker, kind}
+	if kind == .return_statement {
+		p.bump()
+		ended := p.line_break || p.current() in [.right_brace, .semicolon, .eof]
+		if ended {
+			return p.statement_end(node, Parsed{})
+		}
+		return p.call(expr, Parser.values, node, Parser.statement_end)
 	}
-	p.tasks << Task{ step: step, marker: marker, kind: kind, context: .line }
-	ended := p.line_break || p.current() in [.right_brace, .semicolon, .eof]
-	if kind == .return_statement && ended {
-		return
-	}
-	p.tasks << Task{ step: .values, context: .line }
+	statement := Statement{node, line_expression, true}
+	return p.call(expr, Parser.values, statement, Parser.statement_value)
 }
 
-fn (mut p Parser) local_declaration(marker int) {
+fn (mut p Parser) local_declaration(marker int) Parsed {
 	for {
 		current := p.current()
 		modifier := current in [.kw_mut, .kw_static, .kw_volatile]
@@ -148,50 +135,51 @@ fn (mut p Parser) local_declaration(marker int) {
 		}
 		p.bump()
 	}
-	finish := Task{
-		step:    .statement_value
-		marker:  marker
-		kind:    .local_declaration
-		context: .line
-	}
-	p.tasks << finish
-	p.tasks << Task{ step: .values, context: .line }
+	node := Node{marker, .local_declaration}
+	statement := Statement{node, line_expression, true}
+	expr := Expression{ rules: line_expression }
+	return p.call(expr, Parser.values, statement, Parser.statement_value)
 }
 
-fn (mut p Parser) values(task Task) {
-	marker := if task.step == .values { p.start() } else { task.marker }
-	boundary := task.context !in [.nested, .sql] && p.line_break
-	ended := p.current() != .comma || boundary
-	if task.step == .value_end && ended {
-		p.complete(marker, .expression_list)
-		return
-	}
-	if task.step == .value_end {
-		p.bump()
-	}
+fn (mut p Parser) values(expr Expression, _ Parsed) Parsed {
+	return p.value_items(Values{p.start(), expr.rules}, Parsed{})
+}
+
+fn (mut p Parser) value_items(values Values, _ Parsed) Parsed {
 	if p.current() == .kw_mut {
 		p.bump()
 	}
-	p.tasks << Task{ ...task, step: .value_end, marker: marker }
-	p.tasks << Task{ step: .expression, context: task.context }
+	expr := Expression{ rules: values.rules }
+	return p.call(expr, Parser.expression, values, Parser.value_end)
 }
 
-fn (mut p Parser) statement_value(task Task) {
-	step := match task.context {
-		.nested, .head { Step.complete }
-		else { Step.statement_end }
+fn (mut p Parser) value_end(values Values, _ Parsed) Parsed {
+	boundary := values.rules.lines == .statement && p.line_break
+	if p.current() != .comma || boundary {
+		return p.complete(values.marker, .expression_list)
 	}
+	p.bump()
+	return p.tail_call(values, Parser.value_items)
+}
+
+fn (mut p Parser) statement_value(stmt Statement, _ Parsed) Parsed {
+	mut node := stmt.node
 	if kind := p.assignment_kind() {
 		p.bump()
-		finish := Task{ ...task, step: step, kind: kind }
-		p.tasks << finish
-		p.tasks << Task{ step: .values, context: task.context }
-		return
+		node = Node{node.marker, kind}
+		expr := Expression{ rules: stmt.rules }
+		if stmt.separated {
+			return p.call(expr, Parser.values, node, Parser.statement_end)
+		}
+		return p.call(expr, Parser.values, node, Parser.finish)
 	}
-	if task.kind == .local_declaration {
+	if node.kind == .local_declaration {
 		p.expect(.declare)
 	}
-	p.tasks << Task{ ...task, step: step }
+	if stmt.separated {
+		return p.statement_end(node, Parsed{})
+	}
+	return p.complete(node.marker, node.kind)
 }
 
 fn (p &Parser) assignment_kind() ?Kind {

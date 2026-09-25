@@ -1,50 +1,50 @@
 module parser
 
-fn (mut p Parser) global_declaration(marker int) {
+fn (mut p Parser) global_declaration(marker int) Parsed {
 	p.bump()
-	grouped := p.current() == .left_paren
-	step := if grouped { Step.statement_end } else { Step.complete }
-	finish := Task{ step: step, marker: marker, kind: .global_declaration }
-	p.tasks << finish
-	if !grouped {
-		p.global_binding()
-		return
+	node := Node{marker, .global_declaration}
+	if p.current() != .left_paren {
+		return p.call(0, Parser.global_binding, node, Parser.finish)
 	}
 	list := p.start()
 	p.bump()
-	p.tasks << Task{ step: .global_items, marker: list }
+	return p.call(list, Parser.global_items, node, Parser.statement_end)
 }
 
-fn (mut p Parser) global_items(marker int) {
+fn (mut p Parser) global_items(marker int, _ Parsed) Parsed {
 	if p.global_boundary() {
 		p.expect(.right_paren)
-		p.complete(marker, .global_list)
-		return
+		return p.complete(marker, .global_list)
 	}
-	p.tasks << Task{ step: .global_items, marker: marker }
 	current := p.current()
 	if current == .semicolon {
 		p.bump()
-		return
+		return p.tail_call(marker, Parser.global_items)
 	}
 	named := current == .identifier || current.is_keyword()
 	if current == .attribute_start || named {
-		p.global_binding()
-		return
+		sequence := Sequence[Node]{Node{marker, .global_list}, p.cursor}
+		return p.call(0, Parser.global_binding, sequence, Parser.global_next)
 	}
 	invalid := p.start()
 	p.report(.unexpected_token, .identifier)
 	p.bump()
 	p.complete(invalid, .error)
+	return p.tail_call(marker, Parser.global_items)
 }
 
-fn (mut p Parser) global_binding() {
-	marker := p.start()
-	p.tasks << Task{ step: .global_binding, marker: marker }
-	p.attribute_sequence(Task{ step: .attribute_sequence })
+fn (mut p Parser) global_next(list Sequence[Node], _ Parsed) Parsed {
+	if !p.global_boundary() {
+		p.progress(list.cursor)
+	}
+	return p.tail_call(list.state.marker, Parser.global_items)
 }
 
-fn (mut p Parser) global_binding_at(marker int) {
+fn (mut p Parser) global_binding(_ int, _ Parsed) Parsed {
+	return p.call(false, Parser.attributes, p.start(), Parser.global_binding_at)
+}
+
+fn (mut p Parser) global_binding_at(marker int, _ Parsed) Parsed {
 	for p.current() in [.kw_pub, .kw_mut, .kw_const, .kw_volatile] {
 		if p.global_boundary() {
 			break
@@ -66,25 +66,25 @@ fn (mut p Parser) global_binding_at(marker int) {
 		p.bump()
 	}
 	p.complete(name, .declaration_name)
-	finish := Task{
-		step:   .statement_end
-		marker: marker
-		kind:   .global_binding
-	}
-	p.tasks << finish
-	p.tasks << Task{ step: .attribute_sequence, context: .line }
+	node := Node{marker, .global_binding}
 	if !p.line_break && p.current() == .assign {
-		p.initializer()
-		return
+		return p.global_initializer(node, Parsed{})
 	}
-	p.tasks << Task{ step: .initializer }
 	if p.line_break {
 		p.report(.expected_type, .eof)
-		missing := p.start()
-		p.complete(missing, .missing)
-		return
+		p.complete(p.start(), .missing)
+		return p.global_initializer(node, Parsed{})
 	}
-	p.tasks << Task{ step: .type_expression }
+	mode := TypeMode.normal
+	return p.call(mode, Parser.parse_type, node, Parser.global_initializer)
+}
+
+fn (mut p Parser) global_initializer(node Node, _ Parsed) Parsed {
+	return p.call(0, Parser.initializer, node, Parser.global_attributes)
+}
+
+fn (mut p Parser) global_attributes(node Node, _ Parsed) Parsed {
+	return p.call(true, Parser.attributes, node, Parser.statement_end)
 }
 
 fn (mut p Parser) global_boundary() bool {

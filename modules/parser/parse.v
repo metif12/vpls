@@ -3,6 +3,16 @@ module parser
 import modules.lexer { Lexed }
 import modules.syntax { Event, Tree }
 
+struct Parsed {
+	index   int
+	present bool
+}
+
+struct Node {
+	marker int
+	kind   syntax.Kind
+}
+
 pub enum EntryPoint as u8 {
 	file
 	expression
@@ -41,8 +51,7 @@ mut:
 	next        int
 	line_break  bool
 	events      []Event
-	tasks       []Task
-	last        int
+	machine     Machine
 	diagnostics []Diagnostic
 }
 
@@ -65,16 +74,12 @@ pub fn (entry EntryPoint) parse(input &Lexed) !&Parse {
 	}
 	root := p.start()
 	p.trivia()
-	step := match entry {
-		.file { Step.file_items }
-		.expression { Step.expression }
-		.type_expression { Step.type_expression }
+	match entry {
+		.file { p.machine.push(0, Parser.file_items) }
+		.expression { p.machine.push(Expression{}, Parser.expression) }
+		.type_expression { p.machine.push(TypeMode.normal, Parser.parse_type) }
 	}
-	p.tasks << Task{ step: step }
-	for p.tasks.len > 0 {
-		task := p.tasks.pop()
-		p.run(task)
-	}
+	p.drive()
 	mut remainder := ?int(none)
 	if p.current() != .eof {
 		p.report(.unexpected_token, .eof)
@@ -102,18 +107,20 @@ fn (mut p Parser) start() int {
 	return index
 }
 
-fn (mut p Parser) complete(marker int, kind syntax.Kind) {
+fn (mut p Parser) complete(marker int, kind syntax.Kind) Parsed {
+	assert p.events[marker].action == .pending
 	mut event := &p.events[marker]
 	event.action = .start
 	event.kind = kind
 	p.events << Event{ action: .finish }
-	p.last = marker
+	return Parsed{marker, true}
 }
 
-fn (mut p Parser) precede() int {
-	left := p.last
+fn (mut p Parser) precede(left Parsed) int {
+	assert left.present
+	assert p.events[left.index].parent == 0
 	marker := p.start()
-	p.events[left].parent = marker - left
+	p.events[left.index].parent = marker - left.index
 	return marker
 }
 

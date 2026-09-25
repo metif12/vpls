@@ -65,6 +65,7 @@ fn main() {
 		Campaign.runtime_expression() or { panic(err) }
 		Campaign.extended_declarations() or { panic(err) }
 		Campaign.grammar_expression() or { panic(err) }
+		Campaign.recovery_sequence() or { panic(err) }
 		if (iteration + 1) % 10000 == 0 {
 			println('completed=${iteration + 1}')
 		}
@@ -86,4 +87,5 @@ fn main() {
 	println('${iterations} runtime expressions and their mutations passed')
 	println('${iterations} extended declarations and their mutations passed')
 	println('${iterations} composed grammar expressions and mutations passed')
+	println('${iterations} recovery token sequences passed')
 }

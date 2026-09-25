@@ -1,20 +1,33 @@
 module parser
 
-fn (mut p Parser) comptime_start(task Task) {
+import modules.syntax
+
+struct Scoped {
+	marker int
+	scope  Scope
+}
+
+enum Site as u8 {
+	block
+	file
+	member
+}
+
+struct Scope {
+	site  Site
+	owner syntax.Kind
+}
+
+fn (mut p Parser) comptime_start(scoped Scoped, _ Parsed) Parsed {
 	p.expect(.dollar)
+	expr := Expression{ rules: head_expression }
 	if p.current() == .kw_match {
-		p.tasks << Task{ ...task, step: .complete, kind: .comptime_expression }
-		marker := p.start()
-		p.bump()
-		p.tasks << Task{ ...task, step: .match_body, marker: marker }
-		p.tasks << Task{ step: .expression, context: .head }
-		return
+		node := Node{scoped.marker, .comptime_expression}
+		return p.call(scoped.scope, Parser.comptime_match, node, Parser.finish)
 	}
 	if p.current() == .kw_if {
 		p.bump()
-		p.tasks << Task{ ...task, step: .comptime_body }
-		p.tasks << Task{ step: .expression, context: .head }
-		return
+		return p.call(expr, Parser.expression, scoped, Parser.comptime_if_body)
 	}
 	if p.current() == .kw_for {
 		p.bump()
@@ -24,74 +37,89 @@ fn (mut p Parser) comptime_start(task Task) {
 			p.expect(.identifier)
 		}
 		p.expect(.kw_in)
-		p.tasks << Task{ ...task, step: .complete, kind: .comptime_for }
-		p.tasks << Task{ ...task, step: .comptime_body, marker: -1 }
-		p.tasks << Task{ step: .expression, context: .head }
-		return
+		return p.call(expr, Parser.expression, scoped, Parser.comptime_for_body)
 	}
 	if p.current() == .identifier || p.current().is_keyword() {
 		p.bump()
 	} else {
 		p.expect(.identifier)
 	}
-	p.complete(task.marker, .comptime_expression)
+	return p.complete(scoped.marker, .comptime_expression)
 }
 
-fn (mut p Parser) comptime_parts(task Task) {
-	match task.step {
-		.comptime_body { p.comptime_body(task) }
-		.comptime_else { p.comptime_else(task) }
-		.comptime_items { p.comptime_items(task) }
-		else {}
-	}
+fn (mut p Parser) comptime_match(scope Scope, _ Parsed) Parsed {
+	marker := p.start()
+	p.bump()
+	expr := Expression{ rules: head_expression }
+	scoped := Scoped{marker, scope}
+	return p.call(expr, Parser.expression, scoped, Parser.match_body)
 }
 
-fn (mut p Parser) comptime_body(task Task) {
-	if task.marker >= 0 {
-		p.tasks << Task{ ...task, step: .comptime_else }
-	}
+fn (mut p Parser) comptime_if_body(scoped Scoped, _ Parsed) Parsed {
+	return p.call(scoped.scope, Parser.comptime_body, scoped, Parser.comptime_else)
+}
+
+fn (mut p Parser) comptime_for_body(scoped Scoped, _ Parsed) Parsed {
+	node := Node{scoped.marker, .comptime_for}
+	return p.call(scoped.scope, Parser.comptime_body, node, Parser.finish)
+}
+
+fn (mut p Parser) comptime_body(scope Scope, _ Parsed) Parsed {
 	marker := p.start()
 	if p.current() != .left_brace {
 		p.expect(.left_brace)
-		p.complete(marker, .comptime_block)
-		return
+		return p.complete(marker, .comptime_block)
 	}
 	p.bump()
-	p.tasks << Task{ ...task, step: .comptime_items, marker: marker }
+	return p.tail_call(Scoped{marker, scope}, Parser.comptime_items)
 }
 
-fn (mut p Parser) comptime_items(task Task) {
-	nested_boundary := task.context == .nested && p.block_boundary()
-	if nested_boundary || p.current() in [.right_brace, .eof, .kw_else] {
+fn (mut p Parser) comptime_items(scoped Scoped, _ Parsed) Parsed {
+	if p.comptime_boundary(scoped.scope) {
 		p.expect(.right_brace)
-		p.complete(task.marker, .comptime_block)
-		return
+		return p.complete(scoped.marker, .comptime_block)
 	}
-	p.tasks << task
+	sequence := Sequence[Scoped]{scoped, p.cursor}
+	return p.call(scoped.scope, Parser.scoped_item, sequence, Parser.comptime_next)
+}
+
+fn (mut p Parser) scoped_item(scope Scope, _ Parsed) Parsed {
 	if p.current() == .dollar && p.peek() in [.kw_if, .kw_for, .kw_match] {
-		p.comptime_start(Task{ ...task, marker: p.start() })
-		return
+		return p.comptime_start(Scoped{p.start(), scope}, Parsed{})
 	}
-	match task.context {
-		.file { p.file_items_once() }
-		.member { p.member_items_once(task.kind) }
-		else { p.statement() }
+	match scope.site {
+		.file { return p.file_items_once(0, Parsed{}) }
+		.member { return p.member_items_once(scope, Parsed{}) }
+		.block { return p.statement(0, Parsed{}) }
 	}
 }
 
-fn (mut p Parser) comptime_else(task Task) {
+fn (mut p Parser) comptime_else(scoped Scoped, _ Parsed) Parsed {
 	if p.current() == .dollar && p.peek() == .kw_else {
 		p.bump()
 	}
 	if p.current() != .kw_else {
-		p.complete(task.marker, .comptime_if)
-		return
+		return p.complete(scoped.marker, .comptime_if)
 	}
 	p.bump()
-	p.tasks << Task{ ...task, step: .complete, kind: .comptime_if }
+	node := Node{scoped.marker, .comptime_if}
 	if p.current() == .dollar {
-		p.comptime_start(Task{ ...task, marker: p.start() })
-		return
+		nested := Scoped{p.start(), scoped.scope}
+		return p.call(nested, Parser.comptime_start, node, Parser.finish)
 	}
-	p.comptime_body(Task{ ...task, marker: -1 })
+	return p.call(scoped.scope, Parser.comptime_body, node, Parser.finish)
+}
+
+fn (mut p Parser) comptime_boundary(scope Scope) bool {
+	if scope.site == .block && p.block_boundary() {
+		return true
+	}
+	return p.current() in [.right_brace, .eof, .kw_else]
+}
+
+fn (mut p Parser) comptime_next(list Sequence[Scoped], _ Parsed) Parsed {
+	if !p.comptime_boundary(list.state.scope) {
+		p.progress(list.cursor)
+	}
+	return p.tail_call(list.state, Parser.comptime_items)
 }

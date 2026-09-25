@@ -1,45 +1,22 @@
 module parser
 
-fn (mut p Parser) declaration(task Task) {
-	match task.step {
-		.file_items { p.file_items() }
-		.file_declaration { p.file_declaration(task.marker) }
-		.function_name { p.function_name(task) }
-		.function_generics { p.function_generics(task) }
-		.function_parameters { p.function_parameters(task) }
-		.function_return { p.function_return(task) }
-		.function_body { p.function_body(task) }
-		.alias_value, .alias_end { p.alias(task) }
-		.import_symbols { p.import_symbols(task.marker) }
-		.names_first, .names, .name_separator { p.names(task) }
-		.member_declaration { p.member_declaration(task) }
-		.global_binding { p.global_binding_at(task.marker) }
-		.global_items { p.global_items(task.marker) }
-		.attribute_sequence { p.attribute_sequence(task) }
-		.attribute_items, .attribute_separator { p.attribute_list(task) }
-		.aggregate_body { p.aggregate_body(task) }
-		.aggregate_bases { p.aggregate_bases(task) }
-		.implements_items, .implements_separator { p.implements_items(task) }
-		.member_items { p.member_items(task) }
-		.initializer { p.initializer() }
-		else {}
+fn (mut p Parser) file_items(_ int, _ Parsed) Parsed {
+	if p.current() == .eof {
+		return Parsed{}
 	}
+	return p.call(0, Parser.file_items_once, p.cursor, Parser.file_next)
 }
 
-fn (mut p Parser) file_items() {
-	current := p.current()
-	if current == .eof {
-		return
-	}
-	p.tasks << Task{ step: .file_items }
-	p.file_items_once()
+fn (mut p Parser) file_next(cursor int, _ Parsed) Parsed {
+	p.progress(cursor)
+	return p.tail_call(0, Parser.file_items)
 }
 
-fn (mut p Parser) file_items_once() {
+fn (mut p Parser) file_items_once(_ int, _ Parsed) Parsed {
 	current := p.current()
 	if current == .semicolon {
 		p.bump()
-		return
+		return Parsed{}
 	}
 	script := match current {
 		.identifier, .kw_mut, .kw_static { true }
@@ -49,38 +26,31 @@ fn (mut p Parser) file_items_once() {
 		else { false }
 	}
 	if script && !(current == .identifier && p.peek() == .identifier) {
-		p.statement()
-		return
+		return p.statement(0, Parsed{})
 	}
 	marker := p.start()
 	if current == .dollar {
 		if p.peek() in [.kw_if, .kw_for, .kw_match] {
-			p.comptime_start(Task{ marker: marker, context: .file })
-			return
+			scope := Scope{ site: .file }
+			return p.comptime_start(Scoped{marker, scope}, Parsed{})
 		}
-		finish := Task{
-			step:   .statement_end
-			marker: marker
-			kind:   .expression_statement
-		}
-		p.tasks << finish
-		p.tasks << Task{ step: .expression, context: .line }
-		return
+		node := Node{marker, .expression_statement}
+		expr := Expression{ rules: line_expression }
+		return p.call(expr, Parser.expression, node, Parser.statement_end)
 	}
 	match current {
 		.directive {
 			p.bump()
-			p.complete(marker, .directive)
+			return p.complete(marker, .directive)
 		}
 		.attribute_start {
-			p.tasks << Task{ step: .file_declaration, marker: marker }
-			p.attribute_sequence(Task{ step: .attribute_sequence })
+			return p.call(false, Parser.attributes, marker, Parser.file_declaration)
 		}
-		else { p.file_declaration(marker) }
+		else { return p.file_declaration(marker, Parsed{}) }
 	}
 }
 
-fn (mut p Parser) file_declaration(marker int) {
+fn (mut p Parser) file_declaration(marker int, _ Parsed) Parsed {
 	public := p.current() == .kw_pub
 	if public {
 		p.bump()
@@ -90,74 +60,58 @@ fn (mut p Parser) file_declaration(marker int) {
 		p.report(.expected_declaration, .eof)
 	}
 	if public && current == .directive {
-		p.recover_declaration(marker)
-		return
+		return p.recover_declaration(marker)
 	}
 	match current {
 		.directive {
 			p.bump()
-			p.complete(marker, .directive)
+			return p.complete(marker, .directive)
 		}
-		.kw_module { p.module_declaration(marker) }
-		.kw_const { p.const_declaration(marker) }
-		.kw_import { p.import_declaration(marker) }
-		.kw_type { p.type_declaration(marker) }
-		.kw_fn { p.function_declaration(marker) }
-		.kw_global { p.global_declaration(marker) }
+		.kw_module { return p.module_declaration(marker) }
+		.kw_const { return p.const_declaration(marker) }
+		.kw_import { return p.import_declaration(marker) }
+		.kw_type { return p.type_declaration(marker) }
+		.kw_fn { return p.function_declaration(marker) }
+		.kw_global { return p.global_declaration(marker) }
 		.kw_struct, .kw_union, .kw_enum, .kw_interface {
-			p.aggregate_declaration(marker)
+			return p.aggregate_declaration(marker)
 		}
-		else { p.recover_declaration(marker) }
+		else { return p.recover_declaration(marker) }
 	}
 }
 
-fn (mut p Parser) module_declaration(marker int) {
+fn (mut p Parser) module_declaration(marker int) Parsed {
 	p.bump()
 	p.expect(.identifier)
-	finish := Task{
-		step:   .statement_end
-		marker: marker
-		kind:   .module_declaration
-	}
-	p.tasks << finish
+	return p.statement_end(Node{marker, .module_declaration}, Parsed{})
 }
 
-fn (mut p Parser) const_declaration(marker int) {
+fn (mut p Parser) const_declaration(marker int) Parsed {
 	p.bump()
 	foreign := p.foreign_name()
 	name := p.start()
 	p.expect(.identifier)
 	p.type_qualification()
 	p.complete(name, .declaration_name)
+	node := Node{marker, .const_declaration}
 	if foreign {
-		finish := Task{
-			step:   .statement_end
-			marker: marker
-			kind:   .const_declaration
-		}
-		p.tasks << finish
-		p.tasks << Task{ step: .type_expression }
-		return
+		return p.call(TypeMode.normal, Parser.parse_type, node, Parser.statement_end)
 	}
 	p.expect(.assign)
-	finish := Task{
-		step:   .statement_end
-		marker: marker
-		kind:   .const_declaration
-	}
-	p.tasks << finish
-	p.tasks << Task{ step: .expression, context: .line }
+	expr := Expression{ rules: line_expression }
+	return p.call(expr, Parser.expression, node, Parser.statement_end)
 }
 
-fn (mut p Parser) initializer() {
+fn (mut p Parser) initializer(_ int, _ Parsed) Parsed {
 	if p.line_break || p.current() != .assign {
-		return
+		return Parsed{}
 	}
 	p.bump()
-	p.tasks << Task{ step: .expression, context: .line }
+	expr := Expression{ rules: line_expression }
+	return p.tail_call(expr, Parser.expression)
 }
 
-fn (mut p Parser) recover_declaration(marker int) {
+fn (mut p Parser) recover_declaration(marker int) Parsed {
 	p.report(.expected_declaration, .eof)
 	if p.current() != .eof {
 		p.bump()
@@ -170,67 +124,54 @@ fn (mut p Parser) recover_declaration(marker int) {
 	if p.current() == .semicolon {
 		p.bump()
 	}
-	p.complete(marker, .error)
+	return p.complete(marker, .error)
 }
 
-fn (mut p Parser) type_declaration(marker int) {
+fn (mut p Parser) type_declaration(marker int) Parsed {
 	p.bump()
 	name := p.start()
 	p.expect(.identifier)
 	p.type_qualification()
 	p.complete(name, .declaration_name)
-	p.tasks << Task{ step: .alias_value, marker: marker }
 	if p.current() == .left_bracket {
 		p.name_list(.generic_parameters)
 	}
+	p.expect(.assign)
+	return p.call(TypeMode.normal, Parser.parse_type, marker, Parser.alias_value)
 }
 
-fn (mut p Parser) alias(task Task) {
-	if task.step == .alias_value {
-		p.expect(.assign)
-		p.tasks << Task{ ...task, step: .alias_end }
-		p.tasks << Task{ step: .type_expression }
-		return
-	}
-	if p.current() != .pipe && task.kind == .sum_type {
-		p.complete(task.marker, .sum_type)
-		return
-	}
+fn (mut p Parser) alias_value(marker int, result Parsed) Parsed {
 	if p.current() != .pipe {
-		p.separator()
-		p.complete(task.marker, .type_declaration)
-		return
+		return p.statement_end(Node{marker, .type_declaration}, Parsed{})
 	}
-	finish := Task{
-		step:   .statement_end
-		marker: task.marker
-		kind:   .type_declaration
+	if !result.present {
+		panic('type alias did not return a node')
 	}
-	mut continuation := task
-	if task.kind != .sum_type {
-		p.tasks << finish
-		continuation = Task{ ...task, marker: p.precede(), kind: .sum_type }
+	left := result
+	sum := p.precede(left)
+	node := Node{marker, .type_declaration}
+	return p.call(sum, Parser.alias_items, node, Parser.statement_end)
+}
+
+fn (mut p Parser) alias_items(marker int, _ Parsed) Parsed {
+	if p.current() != .pipe {
+		return p.complete(marker, .sum_type)
 	}
 	p.bump()
-	p.tasks << continuation
-	p.tasks << Task{ step: .type_expression }
+	return p.call(TypeMode.normal, Parser.parse_type, marker, Parser.alias_items)
 }
 
-fn (mut p Parser) parameter_declaration() {
-	if p.current() == .ellipsis {
-		marker := p.start()
-		p.tasks << Task{ step: .complete, marker: marker, kind: .parameter }
-		p.tasks << Task{ step: .type_expression }
-		return
-	}
+fn (mut p Parser) parameter_declaration() Parsed {
 	marker := p.start()
+	node := Node{marker, .parameter}
+	if p.current() == .ellipsis {
+		return p.call(TypeMode.normal, Parser.parse_type, node, Parser.finish)
+	}
 	if p.current() in [.kw_mut, .kw_shared, .kw_atomic] {
 		p.bump()
 	}
 	if p.current() == .identifier && p.peek() == .right_paren {
-		p.tasks << Task{ step: .complete, marker: marker, kind: .parameter }
-		p.tasks << Task{ step: .type_expression }
-		return
+		return p.call(TypeMode.normal, Parser.parse_type, node, Parser.finish)
 	}
 	mut name := p.start()
 	if p.current() == .kw_type {
@@ -245,6 +186,5 @@ fn (mut p Parser) parameter_declaration() {
 		p.expect(.identifier)
 	}
 	p.complete(name, .parameter_name)
-	p.tasks << Task{ step: .complete, marker: marker, kind: .parameter }
-	p.tasks << Task{ step: .type_expression }
+	return p.call(TypeMode.normal, Parser.parse_type, node, Parser.finish)
 }

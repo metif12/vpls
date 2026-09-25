@@ -2,51 +2,62 @@ module parser
 
 import modules.syntax { Kind }
 
-fn (mut p Parser) array_expression(marker int) {
+fn (mut p Parser) array_expression(marker int) Parsed {
 	p.bump()
-	p.tasks << Task{ step: .array_items, marker: marker }
+	return p.tail_call(Node{marker, .array_initializer}, Parser.array_items)
 }
 
-fn (mut p Parser) array_items(task Task) {
-	current := p.current()
-	boundary := match current {
+fn (mut p Parser) array_items(node Node, _ Parsed) Parsed {
+	if p.array_boundary() {
+		p.expect(.right_bracket)
+		return p.array_suffix(node)
+	}
+	sequence := Sequence[Node]{node, p.cursor}
+	return p.call(0, Parser.array_item, sequence, Parser.array_separator)
+}
+
+fn (mut p Parser) array_boundary() bool {
+	return match p.current() {
 		.right_bracket, .right_paren, .right_brace, .eof { true }
 		.kw_else, .kw_or, .interpolation_end, .string_end { true }
-		else { false }
+		else { p.declaration_start() }
 	}
-	if boundary || p.declaration_start() {
+}
+
+fn (mut p Parser) array_separator(list Sequence[Node], _ Parsed) Parsed {
+	if p.array_boundary() {
 		p.expect(.right_bracket)
-		p.array_suffix(task)
-		return
+		return p.array_suffix(list.state)
 	}
-	if task.step == .array_separator {
-		if p.current() == .comma || !p.line_break {
-			p.expect(.comma)
-		}
-		p.tasks << Task{ ...task, step: .array_items, kind: .array_literal }
-		return
+	if p.current() == .comma || !p.line_break {
+		p.expect(.comma)
 	}
-	p.tasks << Task{ ...task, step: .array_separator }
+	p.progress(list.cursor)
+	node := Node{list.state.marker, .array_literal}
+	return p.tail_call(node, Parser.array_items)
+}
+
+fn (mut p Parser) array_item(_ int, _ Parsed) Parsed {
+	current := p.current()
 	if current == .ellipsis {
 		marker := p.start()
 		p.bump()
-		p.tasks << Task{ step: .complete, marker: marker, kind: .update_expression }
-		p.tasks << Task{ step: .expression }
-		return
+		node := Node{marker, .update_expression}
+		return p.call(Expression{}, Parser.expression, node, Parser.finish)
 	}
 	if current == .range {
 		p.bump()
-		return
+		return Parsed{}
 	}
 	if current in [.comma, .semicolon, .colon] {
 		p.report(.expected_expression, .eof)
 		p.bump()
-		return
+		return Parsed{}
 	}
-	p.tasks << Task{ step: .expression }
+	return p.tail_call(Expression{}, Parser.expression)
 }
 
-fn (mut p Parser) array_suffix(task Task) {
+fn (mut p Parser) array_suffix(node Node) Parsed {
 	mut typed := p.type_start() && p.current() !in [.bang, .left_paren]
 	if p.current() == .left_bracket {
 		typed = p.bracket_type_at(p.cursor)
@@ -55,130 +66,130 @@ fn (mut p Parser) array_suffix(task Task) {
 		previous := p.input.token(p.cursor - 1)
 		typed = previous.kind == .right_bracket
 	}
-	if task.kind == .array_literal || p.line_break || !typed {
-		p.complete(task.marker, .array_literal)
-		return
+	if node.kind == .array_literal || p.line_break || !typed {
+		return p.complete(node.marker, .array_literal)
 	}
-	p.tasks << Task{
-		step:   .typed_value
-		marker: task.marker
-		kind:   .array_initializer
-	}
-	p.tasks << Task{ step: .type_expression, context: .type_literal }
+	return p.call(TypeMode.literal, Parser.parse_type, node, Parser.typed_value)
 }
 
-fn (mut p Parser) type_value(marker int) {
+fn (mut p Parser) type_value(marker int) Parsed {
 	kind := match p.type_head() {
 		.map_type { Kind.map_expression }
 		.channel_type { Kind.channel_expression }
 		else { Kind.type_expression }
 	}
-	p.tasks << Task{ step: .typed_value, marker: marker, kind: kind }
-	p.tasks << Task{ step: .type_expression }
+	node := Node{marker, kind}
+	return p.call(TypeMode.normal, Parser.parse_type, node, Parser.typed_value)
 }
 
-fn (mut p Parser) typed_value(task Task) {
+fn (mut p Parser) typed_value(node Node, _ Parsed) Parsed {
 	if p.current() == .left_brace {
-		p.construction(task.marker, task.kind)
-		return
+		return p.construction(node, Parsed{})
 	}
-	if task.kind == .array_initializer && p.current() == .left_bracket {
-		p.tasks << Task{ ...task, step: .complete }
+	if node.kind == .array_initializer && p.current() == .left_bracket {
 		marker := p.start()
 		p.bump()
-		p.tasks << Task{
-			step:   .array_items
-			marker: marker
-			kind:   .array_literal
-		}
-		return
+		items := Node{marker, .array_literal}
+		return p.call(items, Parser.array_items, node, Parser.finish)
 	}
-	p.complete(task.marker, task.kind)
+	return p.complete(node.marker, node.kind)
 }
 
-fn (mut p Parser) braced_expression(marker int) {
+fn (mut p Parser) braced_expression(marker int) Parsed {
 	first := p.peek()
 	next := p.significant_after(p.next)
 	query := first == .kw_if
 		|| (first == .identifier && p.input.kinds[next] != .colon)
 	kind := if query { Kind.query_expression } else { Kind.map_expression }
-	p.construction(marker, kind)
+	return p.construction(Node{marker, kind}, Parsed{})
 }
 
-fn (mut p Parser) construction(marker int, kind Kind) {
-	p.tasks << Task{ step: .complete, marker: marker, kind: kind }
+fn (mut p Parser) construction(node Node, _ Parsed) Parsed {
 	body := p.start()
 	p.expect(.left_brace)
-	p.tasks << Task{ step: .construction_items, marker: body, kind: kind }
+	return p.call(Node{body, node.kind}, Parser.construct_items,
+		node, Parser.finish)
 }
 
-fn (mut p Parser) construction_items(task Task) {
+fn (mut p Parser) construct_boundary() bool {
 	current := p.current()
-	boundary := match current {
+	word := current == .identifier || current.is_keyword()
+	if word && p.peek() == .colon {
+		return false
+	}
+	return match current {
 		.right_brace, .right_bracket, .right_paren, .eof { true }
 		.kw_else, .kw_or, .interpolation_end, .string_end { true }
-		else { false }
+		else { p.declaration_start() }
 	}
-	word := current == .identifier || current.is_keyword()
-	named_field := word && p.peek() == .colon
-	if !named_field && (boundary || p.declaration_start()) {
+}
+
+fn (mut p Parser) construct_items(node Node, _ Parsed) Parsed {
+	if p.construct_boundary() {
 		p.expect(.right_brace)
-		p.complete(task.marker, .construction_body)
-		return
+		return p.complete(node.marker, .construction_body)
 	}
-	if task.step == .construction_separator {
-		if current in [.comma, .semicolon] {
-			p.bump()
-		} else if !p.line_break && !named_field {
-			p.expect(.comma)
-		}
-		p.tasks << Task{ ...task, step: .construction_items }
-		return
+	sequence := Sequence[Node]{node, p.cursor}
+	return p.call(node, Parser.construct_item,
+		sequence, Parser.construct_next)
+}
+
+fn (mut p Parser) construct_next(list Sequence[Node], _ Parsed) Parsed {
+	if p.construct_boundary() {
+		p.expect(.right_brace)
+		return p.complete(list.state.marker, .construction_body)
 	}
-	p.tasks << Task{ ...task, step: .construction_separator }
+	current := p.current()
+	word := current == .identifier || current.is_keyword()
+	named := word && p.peek() == .colon
+	if current in [.comma, .semicolon] {
+		p.bump()
+	} else if !p.line_break && !named {
+		p.expect(.comma)
+	}
+	p.progress(list.cursor)
+	return p.tail_call(list.state, Parser.construct_items)
+}
+
+fn (mut p Parser) construct_item(owner Node, _ Parsed) Parsed {
 	marker := p.start()
+	current := p.current()
+	expr := Expression{ rules: field_expression }
 	if current == .ellipsis {
 		p.bump()
-		p.tasks << Task{ step: .complete, marker: marker, kind: .update_expression }
-		p.tasks << Task{ step: .expression, context: .field }
-		return
+		node := Node{marker, .update_expression}
+		return p.call(expr, Parser.expression, node, Parser.finish)
 	}
 	if current in [.comma, .colon, .semicolon, .range] {
 		p.report(.expected_expression, .eof)
 		p.bump()
-		p.complete(marker, .error)
-		return
+		return p.complete(marker, .error)
 	}
-	if named_field {
+	word := current == .identifier || current.is_keyword()
+	if word && p.peek() == .colon {
 		p.bump()
 		p.bump()
-		kind := match task.kind {
+		kind := match owner.kind {
 			.map_expression { Kind.map_entry }
 			else { Kind.field_initializer }
 		}
-		p.tasks << Task{ step: .complete, marker: marker, kind: kind }
-		p.tasks << Task{ step: .expression, context: .field }
-		return
+		return p.call(expr, Parser.expression, Node{marker, kind}, Parser.finish)
 	}
-	p.tasks << Task{ step: .entry_value, marker: marker, kind: task.kind }
-	p.tasks << Task{ step: .expression, context: .field }
+	node := Node{marker, owner.kind}
+	return p.call(expr, Parser.expression, node, Parser.entry_value)
 }
 
-fn (mut p Parser) entry_value(task Task) {
-	if task.step == .entry_end {
-		p.complete(task.marker, .map_entry)
-		return
-	}
+fn (mut p Parser) entry_value(node Node, _ Parsed) Parsed {
 	if p.current() != .colon {
-		if task.kind == .map_expression {
+		if node.kind == .map_expression {
 			p.expect(.colon)
 		}
-		p.complete(task.marker, .field_initializer)
-		return
+		return p.complete(node.marker, .field_initializer)
 	}
 	p.bump()
-	p.tasks << Task{ ...task, step: .entry_end }
-	p.tasks << Task{ step: .expression, context: .field }
+	expr := Expression{ rules: field_expression }
+	entry := Node{node.marker, .map_entry}
+	return p.call(expr, Parser.expression, entry, Parser.finish)
 }
 
 fn (mut p Parser) definite_type() bool {
@@ -194,7 +205,7 @@ fn (mut p Parser) definite_type() bool {
 	}
 }
 
-fn (mut p Parser) anonymous_value(marker int) {
+fn (mut p Parser) anonymous_value(marker int) Parsed {
 	brace := p.peek()
 	first := p.significant_after(p.next)
 	next := p.significant_after(first)
@@ -202,9 +213,8 @@ fn (mut p Parser) anonymous_value(marker int) {
 	word := first_kind == .identifier || first_kind.is_keyword()
 	typed := word && p.input.kinds[next] !in [.colon, .comma, .right_brace]
 	if brace == .left_brace && typed && p.input.kinds[first] != .right_brace {
-		p.type_value(marker)
-		return
+		return p.type_value(marker)
 	}
 	p.bump()
-	p.construction(marker, .struct_expression)
+	return p.construction(Node{marker, .struct_expression}, Parsed{})
 }

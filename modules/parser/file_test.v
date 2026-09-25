@@ -112,6 +112,7 @@ fn test_statement_line_boundaries_and_nested_continuations() {
 		'fn f() !\n{ return }\nfn g() {}',
 		'type Job = thread\nfn next() {}',
 		'fn f() { g()\r h()\r\n return }',
+		'fn f() { a\n + b }',
 	]
 	for source in sources {
 		parsed := Parse.file(Lexed.new(source))!
@@ -119,7 +120,6 @@ fn test_statement_line_boundaries_and_nested_continuations() {
 	}
 	invalid := [
 		'fn f() { a\n = 1 }',
-		'fn f() { a\n + b }',
 		'fn f() { g() h() }',
 		'fn f() { return a\n , b }',
 	]

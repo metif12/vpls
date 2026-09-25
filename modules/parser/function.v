@@ -1,6 +1,6 @@
 module parser
 
-import modules.syntax
+import modules.syntax { Kind }
 
 fn (mut p Parser) function_declaration(marker int) {
 	p.bump()
@@ -24,10 +24,36 @@ fn (mut p Parser) function_name(task Task) {
 		next = Task{ ...next, kind: .foreign_function }
 	}
 	name := p.start()
-	p.expect(.identifier)
-	p.type_qualification()
-	p.complete(name, .declaration_name)
+	operator := p.operator_name()
+	if operator && p.events[p.last].kind != .receiver {
+		p.report(.expected_declaration, .identifier)
+	}
+	if !operator {
+		p.expect(.identifier)
+		p.type_qualification()
+	}
+	kind := if operator { Kind.operator_name } else { Kind.declaration_name }
+	p.complete(name, kind)
 	p.function_generics(next)
+}
+
+fn (mut p Parser) operator_name() bool {
+	current := p.current()
+	match current {
+		.plus, .minus, .star, .slash, .percent, .power, .pipe, .caret {}
+		.equal, .not_equal, .less, .less_equal, .greater, .greater_equal {}
+		.left_bracket {}
+		else { return false }
+	}
+	p.bump()
+	if current != .left_bracket {
+		return true
+	}
+	p.expect(.right_bracket)
+	if p.current() == .assign {
+		p.bump()
+	}
+	return true
 }
 
 fn (mut p Parser) function_expression(marker int) {
@@ -53,9 +79,9 @@ fn (mut p Parser) function_parameters(task Task) {
 	marker := p.start()
 	p.expect(.left_paren)
 	kind := if task.kind in [.foreign_function, .interface_method] {
-		syntax.Kind.parameter_list
+		Kind.parameter_list
 	} else {
-		syntax.Kind.declaration_parameters
+		Kind.declaration_parameters
 	}
 	p.tasks << Task{ ...task, step: .function_return }
 	p.tasks << Task{ step: .type_list, marker: marker, kind: kind }

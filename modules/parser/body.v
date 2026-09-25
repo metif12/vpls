@@ -65,27 +65,25 @@ fn (mut p Parser) statement() {
 		return
 	}
 	if current == .identifier && p.peek() == .colon {
-		p.bump()
-		p.bump()
-		finish := Task{
-			step:   .complete
-			marker: marker
-			kind:   .labeled_statement
-		}
-		p.tasks << finish
-		p.tasks << Task{ step: .statement }
+		p.labeled_statement(marker)
 		return
 	}
-	kind := match current {
+	mut kind := match current {
 		.kw_return { Kind.return_statement }
 		.kw_break { Kind.break_statement }
 		.kw_continue { Kind.continue_statement }
-		.kw_mut { Kind.local_declaration }
+		.kw_goto { Kind.goto_statement }
+		.kw_mut, .kw_static, .kw_shared, .kw_atomic, .kw_volatile {
+			Kind.local_declaration
+		}
 		.right_paren, .right_bracket, .comma, .colon, .range { Kind.error }
 		.string_end, .interpolation_end { Kind.error }
 		else { Kind.expression_statement }
 	}
-	if kind in [.break_statement, .continue_statement] {
+	if current == .kw_shared && p.peek() != .identifier {
+		kind = .expression_statement
+	}
+	if kind in [.break_statement, .continue_statement, .goto_statement] {
 		p.jump_statement(marker, kind)
 		return
 	}
@@ -95,8 +93,12 @@ fn (mut p Parser) statement() {
 		p.complete(marker, kind)
 		return
 	}
-	if kind in [.return_statement, .local_declaration] {
+	if kind == .return_statement {
 		p.bump()
+	}
+	if kind == .local_declaration {
+		p.local_declaration(marker)
+		return
 	}
 	step := match kind {
 		.return_statement { Step.statement_end }
@@ -107,6 +109,25 @@ fn (mut p Parser) statement() {
 	if kind == .return_statement && ended {
 		return
 	}
+	p.tasks << Task{ step: .values, context: .line }
+}
+
+fn (mut p Parser) local_declaration(marker int) {
+	for {
+		current := p.current()
+		modifier := current in [.kw_mut, .kw_static, .kw_volatile]
+		if !modifier && current !in [.kw_shared, .kw_atomic] {
+			break
+		}
+		p.bump()
+	}
+	finish := Task{
+		step:    .statement_value
+		marker:  marker
+		kind:    .local_declaration
+		context: .line
+	}
+	p.tasks << finish
 	p.tasks << Task{ step: .values, context: .line }
 }
 

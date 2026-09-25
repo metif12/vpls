@@ -10,6 +10,18 @@ enum Step as u8 {
 	attribute_separator
 	global_items
 	if_condition
+	guard_names
+	builtin_end
+	builtin_type_end
+	offset_field
+	lambda_names
+	lambda_first
+	lambda_separator
+	lambda_body
+	lock_clause
+	lock_separator
+	select_branches
+	select_value
 	if_else
 	match_body
 	match_branches
@@ -22,6 +34,9 @@ enum Step as u8 {
 	for_range
 	block_start
 	aggregate_body
+	aggregate_bases
+	implements_items
+	implements_separator
 	member_items
 	initializer
 	function_name
@@ -96,6 +111,14 @@ fn (mut p Parser) run(task Task) {
 		.global_items { p.global_items(task.marker) }
 		.expression { p.expression(task) }
 		.if_condition { p.if_condition(task.marker) }
+		.guard_names { p.guard_names(task.marker) }
+		.builtin_end, .builtin_type_end, .offset_field { p.builtin_end(task) }
+		.lambda_names, .lambda_first, .lambda_separator, .lambda_body {
+			p.lambda_parts(task)
+		}
+		.lock_clause, .lock_separator { p.lock_clause(task) }
+		.select_branches { p.select_branches(task.marker) }
+		.select_value { p.select_value(task.marker) }
 		.if_else { p.if_else(task.marker) }
 		.match_body, .match_branches, .match_patterns,
 		.match_separator, .match_range {
@@ -107,6 +130,8 @@ fn (mut p Parser) run(task Task) {
 		.for_range { p.for_range(task.marker) }
 		.block_start { p.block() }
 		.aggregate_body { p.aggregate_body(task) }
+		.aggregate_bases { p.aggregate_bases(task) }
+		.implements_items, .implements_separator { p.implements_items(task) }
 		.member_items { p.member_items(task) }
 		.initializer { p.initializer() }
 		.tail { p.tail(task) }

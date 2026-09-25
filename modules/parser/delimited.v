@@ -19,6 +19,17 @@ fn (mut p Parser) arguments(task Task) {
 		return
 	}
 	p.tasks << Task{ step: .argument_end, marker: marker }
+	shared := p.current() == .kw_shared && p.peek() == .identifier
+	if shared || p.current() in [.kw_mut, .ellipsis] {
+		argument := p.start()
+		if p.current() != .ellipsis {
+			p.bump()
+		}
+		if p.current() == .ellipsis {
+			p.bump()
+		}
+		p.tasks << Task{ step: .complete, marker: argument, kind: .argument }
+	}
 	p.tasks << Task{ step: .expression }
 }
 

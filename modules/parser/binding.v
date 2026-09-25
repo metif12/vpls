@@ -4,6 +4,7 @@ import modules.lexer
 
 enum Power as u8 {
 	lowest
+	send
 	logical_or
 	logical_and
 	comparison
@@ -25,6 +26,7 @@ fn Binding.infix(operator lexer.Kind) ?Binding {
 	comparison := Binding{.comparison, .sum}
 	product := Binding{.product, .power}
 	return match operator {
+		.arrow { Binding{.send, .logical_or} }
 		.logical_or { Binding{.logical_or, .logical_and} }
 		.logical_and { Binding{.logical_and, .comparison} }
 		.equal, .not_equal { comparison }

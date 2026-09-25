@@ -12,6 +12,7 @@ fn (b Benchmark) run_parser() ! {
 	types := 'fn(' + (parameter + ',\n').repeat(2000) + ')'
 	b.parse_sample(types, .type_expression)!
 	b.run_files()!
+	b.run_runtime()!
 }
 
 fn (b Benchmark) run_files() ! {

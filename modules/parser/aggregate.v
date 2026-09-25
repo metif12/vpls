@@ -1,6 +1,7 @@
 module parser
 
 import modules.syntax { Kind }
+import modules.lexer
 
 fn (mut p Parser) aggregate_declaration(marker int) {
 	mut kind := match p.current() {
@@ -21,7 +22,7 @@ fn (mut p Parser) aggregate_declaration(marker int) {
 	p.expect(.identifier)
 	p.type_qualification()
 	p.complete(name, .declaration_name)
-	p.tasks << Task{ step: .aggregate_body, marker: marker, kind: kind }
+	p.tasks << Task{ step: .aggregate_bases, marker: marker, kind: kind }
 	if kind == .enum_declaration && p.current() == .kw_as {
 		p.bump()
 		p.tasks << Task{ step: .type_expression }
@@ -93,7 +94,8 @@ fn (mut p Parser) member_section() bool {
 		else { return false }
 	}
 	next := p.peek()
-	combined := p.current() == .kw_pub && next == .kw_mut
+	module_mut := next == .identifier && p.token_word(p.next, 'module_mut')
+	combined := p.current() == .kw_pub && (next == .kw_mut || module_mut)
 	if next != .colon && !combined {
 		return false
 	}
@@ -110,6 +112,16 @@ fn (mut p Parser) member_section() bool {
 fn (mut p Parser) field_declaration(marker int, owner Kind) {
 	finish := Task{ step: .statement_end, marker: marker, kind: .embedded_type }
 	attributes := Task{ step: .attribute_sequence, context: .line }
+	qualifier := p.current() == .kw_volatile && p.peek() == .identifier
+	following := if qualifier {
+		p.next_on_line(p.next) or { lexer.Kind.eof }
+	} else {
+		lexer.Kind.eof
+	}
+	match following {
+		.eof, .semicolon, .right_brace, .assign, .attribute_start {}
+		else { p.bump() }
+	}
 	next := p.peek()
 	token := p.input.token(p.cursor)
 	first := p.input.source[token.start]
@@ -133,13 +145,14 @@ fn (mut p Parser) field_declaration(marker int, owner Kind) {
 		return
 	}
 	p.complete(name, .declaration_name)
-	if owner == .interface_declaration && p.current() == .left_paren {
+	method_start := p.current() in [.left_paren, .left_bracket]
+	if owner == .interface_declaration && method_start {
 		method := Task{
 			step:   .function_parameters
 			marker: marker
 			kind:   .interface_method
 		}
-		p.tasks << method
+		p.function_generics(method)
 		return
 	}
 	for p.current() == .comma {

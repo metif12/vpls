@@ -25,6 +25,24 @@ pub enum Kind as u8 {
 	function_declaration
 	foreign_function
 	function_expression
+	launch_expression
+	send_expression
+	lock_expression
+	lock_clause
+	select_expression
+	select_body
+	select_branch
+	lambda_expression
+	lambda_parameters
+	lambda_parameter
+	builtin_expression
+	type_argument
+	argument
+	guard_bindings
+	guard_binding
+	goto_statement
+	operator_name
+	implements_clause
 	closure_bindings
 	closure_binding
 	struct_declaration

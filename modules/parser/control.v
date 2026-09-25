@@ -5,19 +5,47 @@ import modules.syntax { Kind }
 fn (mut p Parser) if_expression(marker int) {
 	p.bump()
 	p.tasks << Task{ step: .if_condition, marker: marker }
-	p.tasks << Task{ step: .expression, context: .line }
+	p.guard_operand()
 }
 
 fn (mut p Parser) if_condition(marker int) {
+	if !p.line_break && p.current() == .comma {
+		bindings := p.precede()
+		p.tasks << Task{ step: .if_condition, marker: marker }
+		p.tasks << Task{ step: .guard_names, marker: bindings }
+		return
+	}
 	p.tasks << Task{ step: .if_else, marker: marker }
 	p.tasks << Task{ step: .block_start }
 	if p.line_break || p.current() != .declare {
+		if p.events[p.last].kind in [.guard_bindings, .guard_binding] {
+			p.expect(.declare)
+		}
 		return
 	}
 	guard := p.precede()
 	p.bump()
 	p.tasks << Task{ step: .complete, marker: guard, kind: .guard_expression }
 	p.tasks << Task{ step: .expression, context: .line }
+}
+
+fn (mut p Parser) guard_operand() {
+	if p.current() == .kw_mut {
+		marker := p.start()
+		p.bump()
+		p.tasks << Task{ step: .complete, marker: marker, kind: .guard_binding }
+	}
+	p.tasks << Task{ step: .expression, context: .line }
+}
+
+fn (mut p Parser) guard_names(marker int) {
+	if p.line_break || p.current() != .comma {
+		p.complete(marker, .guard_bindings)
+		return
+	}
+	p.bump()
+	p.tasks << Task{ step: .guard_names, marker: marker }
+	p.guard_operand()
 }
 
 fn (mut p Parser) if_else(marker int) {
@@ -108,7 +136,17 @@ fn (mut p Parser) jump_statement(marker int, kind Kind) {
 		label := p.start()
 		p.bump()
 		p.complete(label, .label_reference)
+	} else if kind == .goto_statement {
+		p.report(.expected_token, .identifier)
+		p.complete(p.start(), .missing)
 	}
 	p.separator()
 	p.complete(marker, kind)
+}
+
+fn (mut p Parser) labeled_statement(marker int) {
+	p.bump()
+	p.bump()
+	p.tasks << Task{ step: .complete, marker: marker, kind: .labeled_statement }
+	p.tasks << Task{ step: .statement }
 }

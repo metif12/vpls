@@ -181,3 +181,36 @@ fn (mut p Parser) declaration_start() bool {
 		else { false }
 	}
 }
+
+fn (p &Parser) token_word(index int, word string) bool {
+	token := p.input.token(index)
+	if token.kind != .identifier || token.end - token.start != word.len {
+		return false
+	}
+	for offset, byte in word {
+		if p.input.source[token.start + offset] != byte {
+			return false
+		}
+	}
+	return true
+}
+
+fn (p &Parser) next_on_line(index int) ?lexer.Kind {
+	mut next := index + 1
+	if next >= p.input.kinds.len {
+		return none
+	}
+	mut kind := p.input.kinds[next]
+	for kind.is_trivia() {
+		next++
+		kind = p.input.kinds[next]
+	}
+	mut offset := p.input.token(index).end
+	end := p.input.token(next).start
+	mut same_line := true
+	for offset < end && same_line {
+		same_line = p.input.source[offset] !in [`\n`, `\r`]
+		offset++
+	}
+	return if same_line { kind } else { none }
+}

@@ -4,12 +4,12 @@ import json2
 import modules.rpc { Integer }
 import modules.text { Edit }
 
-struct Position {
+struct InputPosition {
 	line      string @[raw; required]
 	character string @[raw; required]
 }
 
-fn (p Position) position() !text.Position {
+fn (p InputPosition) position() !text.Position {
 	line := Integer.parse(p.line)!
 	character := Integer.parse(p.character)!
 	if line < 0 || character < 0 {
@@ -18,9 +18,9 @@ fn (p Position) position() !text.Position {
 	return text.Position{int(line), int(character)}
 }
 
-struct Range {
-	start Position @[required]
-	end   Position @[required]
+struct InputRange {
+	start InputPosition @[required]
+	end   InputPosition @[required]
 }
 
 pub struct DocumentIdentifier {
@@ -79,7 +79,7 @@ pub fn (p DidChangeParams) edits() ![]Edit {
 
 fn (c ContentChange) edit() !Edit {
 	raw := c.range or { return Edit{ text: c.text } }
-	range := json2.decode[lsp.Range](raw, strict: true)!
+	range := json2.decode[lsp.InputRange](raw, strict: true)!
 	start := range.start.position()!
 	end := range.end.position()!
 	return Edit{text.Range{start, end}, c.text}

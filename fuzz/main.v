@@ -10,27 +10,8 @@ struct Campaign {
 }
 
 fn main() {
-	if os.args.len == 3 && os.args[1] == '--fixture-corpus' {
-		Campaign.grammar_corpus(os.args[2], ['.vv']) or { panic(err) }
-		return
-	}
-	if os.args.len == 3 && os.args[1] == '--grammar-corpus' {
-		Campaign.grammar_corpus(os.args[2], ['.v', '.vsh']) or { panic(err) }
-		return
-	}
-	if os.args.len == 3 && os.args[1] == '--source-corpus' {
-		Campaign.source_corpus(os.args[2]) or { panic(err) }
-		return
-	}
-	if os.args.len == 3 && os.args[1] == '--replay-source' {
-		source := os.read_file(os.args[2]) or { panic(err) }
-		Campaign.inspect_source(source)
-		return
-	}
-	if os.args.len == 3 && os.args[1] == '--replay' {
-		rand.seed([u32(0), 0])
-		bytes := os.read_bytes(os.args[2]) or { panic(err) }
-		Campaign{}.inspect(bytes)
+	handled := Campaign.command(os.args) or { panic(err) }
+	if handled {
 		return
 	}
 	iterations := if os.args.len > 1 {
@@ -66,6 +47,7 @@ fn main() {
 		Campaign.extended_declarations() or { panic(err) }
 		Campaign.grammar_expression() or { panic(err) }
 		Campaign.recovery_sequence() or { panic(err) }
+		Campaign.diagnostic_edits() or { panic(err) }
 		if (iteration + 1) % 10000 == 0 {
 			println('completed=${iteration + 1}')
 		}
@@ -88,4 +70,5 @@ fn main() {
 	println('${iterations} extended declarations and their mutations passed')
 	println('${iterations} composed grammar expressions and mutations passed')
 	println('${iterations} recovery token sequences passed')
+	println('${iterations * diagnostic_edit_steps} diagnostic edits passed')
 }

@@ -9,7 +9,18 @@ pub:
 
 pub struct ClientCapabilities {
 pub:
-	general ?GeneralCapabilities
+	general       ?GeneralCapabilities
+	text_document ?TextDocumentCapabilities @[json: 'textDocument']
+}
+
+pub struct TextDocumentCapabilities {
+pub:
+	diagnostic ?DiagnosticClientCapabilities
+}
+
+pub struct DiagnosticClientCapabilities {
+pub:
+	dynamic_registration bool @[json: 'dynamicRegistration']
 }
 
 pub struct GeneralCapabilities {
@@ -45,17 +56,27 @@ pub:
 
 pub struct ServerCapabilities {
 pub:
-	position_encoding  string      @[json: 'positionEncoding']
-	text_document_sync SyncOptions @[json: 'textDocumentSync']
+	position_encoding   string             @[json: 'positionEncoding']
+	text_document_sync  SyncOptions        @[json: 'textDocumentSync']
+	diagnostic_provider ?DiagnosticOptions @[json: 'diagnosticProvider']
 }
 
-pub fn ServerCapabilities.for_encoding(encoding Encoding) ServerCapabilities {
-	name := match encoding {
+pub fn (c ClientCapabilities) negotiate() ServerCapabilities {
+	name := match c.encoding() {
 		.utf8 { 'utf-8' }
 		.utf16 { 'utf-16' }
 		.utf32 { 'utf-32' }
 	}
-	return ServerCapabilities{ position_encoding: name }
+	mut provider := ?DiagnosticOptions(none)
+	if document := c.text_document {
+		if _ := document.diagnostic {
+			provider = DiagnosticOptions{}
+		}
+	}
+	return ServerCapabilities{
+		position_encoding:   name
+		diagnostic_provider: provider
+	}
 }
 
 pub struct SyncOptions {

@@ -1,20 +1,21 @@
 module server
 
 import modules.lsp
-import modules.rpc { Notification }
+import modules.rpc { Fault, Notification }
 import modules.text { Encoding }
-import modules.vfs { View }
+import modules.vfs { FileId, View }
 
 struct Documents {
 mut:
 	store    &vfs.Store
 	encoding Encoding = .utf16
 	lost     map[string]i32
+	analyses map[FileId]?Analyzed
 }
 
 fn (d &Documents) view(uri string) !View {
 	if uri in d.lost {
-		return error('document requires full synchronization')
+		return Fault{.content_modified, 'document requires full synchronization'}
 	}
 	id := d.store.id(uri) or { return error('unknown document') }
 	return d.store.view(id)
@@ -41,6 +42,8 @@ fn (mut d Documents) synchronize(note Notification) ! {
 			uri := params.text_document.uri
 			d.store.close(uri)!
 			d.lost.delete(uri)
+			id := d.store.id(uri) or { return }
+			d.forget(id)
 		}
 		else {}
 	}
@@ -52,6 +55,11 @@ fn (mut d Documents) change(params lsp.DidChangeParams) ! {
 	view := d.store.view(id)!
 	committed := view.version or { return error('document is not open') }
 	observed := d.lost[uri] or { committed }
+	defer {
+		if uri in d.lost {
+			d.forget(id)
+		}
+	}
 	version := params.text_document.version() or {
 		d.lost[uri] = observed
 		return err
@@ -73,4 +81,8 @@ fn (mut d Documents) change(params lsp.DidChangeParams) ! {
 		return err
 	}
 	d.lost.delete(uri)
+	updated := d.store.view(id)!
+	if voidptr(updated.text) != voidptr(view.text) {
+		d.forget(id)
+	}
 }

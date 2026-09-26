@@ -1,0 +1,25 @@
+module main
+
+import os
+import rand
+
+fn Campaign.command(args []string) !bool {
+	if args.len != 3 {
+		return false
+	}
+	path := args[2]
+	if args[1] == '--replay' {
+		rand.seed([u32(0), 0])
+		Campaign{}.inspect(os.read_bytes(path)!)
+		return true
+	}
+	match args[1] {
+		'--replay-source' { Campaign.inspect_source(os.read_file(path)!) }
+		'--diagnostic-corpus' { Campaign.diagnostic_corpus(path)! }
+		'--fixture-corpus' { Campaign.grammar_corpus(path, ['.vv'])! }
+		'--grammar-corpus' { Campaign.grammar_corpus(path, ['.v', '.vsh'])! }
+		'--source-corpus' { Campaign.source_corpus(path)! }
+		else { return false }
+	}
+	return true
+}

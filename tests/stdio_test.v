@@ -26,31 +26,37 @@ fn (mut c Client) send(body string) {
 
 fn (mut c Client) response() !map[string]json2.Any {
 	watch := time.new_stopwatch()
-	for watch.elapsed() < 3 * time.second {
-		if c.process.is_pending(.stdout) {
-			c.pending += c.process.stdout_read()
-		}
-		if end := c.pending.index('\r\n\r\n') {
-			length := strconv.atoi(c.pending[..end].all_after(':').trim_space())!
-			start := end + 4
-			if c.pending.len >= start + length {
-				body := c.pending[start..start + length]
-				c.pending = c.pending[start + length..]
-				return json2.decode[map[string]json2.Any](body)!
-			}
-		}
-		time.sleep(time.millisecond)
+	for !c.pending.contains('\r\n\r\n') {
+		c.read(watch)!
+	}
+	header := c.pending.all_before('\r\n\r\n')
+	length := strconv.atoi(header.all_after(':').trim_space())!
+	start := header.len + 4
+	end := start + length
+	for c.pending.len < end {
+		c.read(watch)!
+	}
+	body := c.pending[start..end]
+	c.pending = c.pending[end..]
+	return json2.decode[map[string]json2.Any](body)!
+}
+
+fn (mut c Client) read(watch time.StopWatch) ! {
+	for ; watch.elapsed() < 3 * time.second; time.sleep(time.millisecond) {
+		chunk := c.process.pipe_read(.stdout) or { continue }
+		c.pending += chunk
+		return
 	}
 	return error('server did not respond while stdin remained open')
 }
 
 fn (mut c Client) wait() !int {
 	watch := time.new_stopwatch()
-	for c.process.is_alive() {
-		if watch.elapsed() > 3 * time.second {
-			return error('server did not exit')
-		}
+	for c.process.is_alive() && watch.elapsed() < 3 * time.second {
 		time.sleep(time.millisecond)
+	}
+	if c.process.is_alive() {
+		return error('server did not exit')
 	}
 	c.process.wait()
 	return c.process.code
@@ -130,4 +136,45 @@ fn test_exit_without_shutdown_is_unsuccessful() {
 	client.send('{"jsonrpc":"2.0","method":"exit"}')
 	assert client.wait()! == 1
 	assert client.process.stdout_slurp() == ''
+}
+
+fn test_stdio_diagnostics_full_and_unchanged() {
+	mut client := Client.start()
+	defer { client.close() }
+	init := '{"jsonrpc":"2.0","id":1,"method":"initialize",' +
+		'"params":{"capabilities":{"textDocument":{"diagnostic":{}}}}}'
+	client.send(init)
+	initialized := client.response()!
+	result := initialized['result']! as map[string]json2.Any
+	capabilities := result['capabilities']! as map[string]json2.Any
+	provider := capabilities['diagnosticProvider']! as map[string]json2.Any
+	assert provider['identifier']! as string == 'vpl.syntax'
+	assert !provider['interFileDependencies']!.bool()
+	assert !provider['workspaceDiagnostics']!.bool()
+	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	open := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
+		'"params":{"textDocument":{"uri":"untitled:x","languageId":"v",' +
+		'"version":1,"text":"fn f() {"}}}'
+	client.send(open)
+	pull := '{"jsonrpc":"2.0","id":2,"method":"textDocument/diagnostic",' +
+		'"params":{"textDocument":{"uri":"untitled:x"}}}'
+	client.send(pull)
+	first := client.response()!
+	full := first['result']! as map[string]json2.Any
+	assert full['kind']! as string == 'full'
+	assert (full['items']! as []json2.Any).len == 1
+	id := json2.encode(full['resultId']! as string)
+	repeat := '{"jsonrpc":"2.0","id":3,"method":"textDocument/diagnostic",' +
+		'"params":{"textDocument":{"uri":"untitled:x"},' +
+		'"previousResultId":${id}}}'
+	client.send(repeat)
+	second := client.response()!
+	unchanged := second['result']! as map[string]json2.Any
+	assert unchanged['kind']! as string == 'unchanged'
+	assert 'items' !in unchanged
+	client.send('{"jsonrpc":"2.0","id":4,"method":"shutdown"}')
+	client.response()!
+	client.send('{"jsonrpc":"2.0","method":"exit"}')
+	assert client.wait()! == 0
+	assert client.process.stderr_slurp() == ''
 }

@@ -11,6 +11,7 @@ pub enum Code {
 	invalid_params   = -32602
 	internal_error   = -32603
 	not_initialized  = -32002
+	content_modified = -32801
 }
 
 pub struct Fault {

@@ -1,9 +1,9 @@
 module main
 
+import modules.server { Server, Session }
 import os
 import io { Reader, Writer }
 import modules.rpc { Codec }
-import modules.server { Server, Session }
 import modules.stdio
 import modules.transport
 import modules.vfs { Store }

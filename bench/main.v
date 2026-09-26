@@ -24,6 +24,7 @@ fn main() {
 	benchmark.run_text() or { panic(err) }
 	benchmark.run_lexer()
 	benchmark.run_parser() or { panic(err) }
+	benchmark.run_diagnostics() or { panic(err) }
 }
 
 fn (b Benchmark) run() ! {
@@ -32,34 +33,40 @@ fn (b Benchmark) run() ! {
 		'"position":{"line":10,"character":3}}}'
 	codec := Codec{}
 	response := Response.success(Id(i32(42)), '中文😀')
-	mut decode_samples := []i64{}
-	mut encode_samples := []i64{}
-	mut frame_samples := []i64{}
+	mut decode_samples := []i64{len: 8}
+	mut encode_samples := []i64{len: 8}
+	mut frame_samples := []i64{len: 8}
 	mut checksum := 0
-	for sample in 0 .. 8 {
+	for sample in 0 .. decode_samples.len {
 		mut watch := time.new_stopwatch()
-		for _ in 0 .. b.iterations {
-			message := codec.decode(body)! as Request
-			checksum += message.method.len
-		}
-		decode_elapsed := watch.elapsed().nanoseconds()
+		checksum += b.decode_batch(codec, body)!
+		decode_samples[sample] = watch.elapsed().nanoseconds()
 		watch.restart()
-		for _ in 0 .. b.iterations {
-			checksum += response.encode().len
-		}
-		encode_elapsed := watch.elapsed().nanoseconds()
-		frame_elapsed := b.framing(body)!
-		if sample == 0 {
-			continue
-		}
-		decode_samples << decode_elapsed
-		encode_samples << encode_elapsed
-		frame_samples << frame_elapsed
+		checksum += b.encode_batch(response)
+		encode_samples[sample] = watch.elapsed().nanoseconds()
+		frame_samples[sample] = b.framing(body)!
 	}
-	b.report('decode', decode_samples)
-	b.report('encode', encode_samples)
-	b.report('framing', frame_samples)
+	b.report('decode', decode_samples[1..])
+	b.report('encode', encode_samples[1..])
+	b.report('framing', frame_samples[1..])
 	println('checksum=${checksum}; iterations/sample=${b.iterations}')
+}
+
+fn (b Benchmark) decode_batch(codec Codec, body string) !int {
+	mut checksum := 0
+	for _ in 0 .. b.iterations {
+		message := codec.decode(body)! as Request
+		checksum += message.method.len
+	}
+	return checksum
+}
+
+fn (b Benchmark) encode_batch(response Response) int {
+	mut checksum := 0
+	for _ in 0 .. b.iterations {
+		checksum += response.encode().len
+	}
+	return checksum
 }
 
 fn (b Benchmark) framing(body string) !i64 {

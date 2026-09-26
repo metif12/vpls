@@ -61,6 +61,9 @@ fn (mut s Session) request(request Request) Response {
 		s.state = .shutdown
 		return Response.success(request.id, json2.Null{})
 	}
+	if request.method == 'textDocument/diagnostic' {
+		return s.diagnostic(request)
+	}
 	fault := Fault{.method_not_found, 'unknown method: ${request.method}'}
 	return Response.failure(request.id, fault)
 }
@@ -78,7 +81,7 @@ fn (mut s Session) initialize(request Request) Response {
 		return Response.failure(request.id, fault)
 	}
 	s.documents.encoding = initialized.capabilities.encoding()
-	capabilities := lsp.ServerCapabilities.for_encoding(s.documents.encoding)
+	capabilities := initialized.capabilities.negotiate()
 	info := lsp.ServerInfo{'vpl', '0.1.0'}
 	result := lsp.InitializeResult{capabilities, info}
 	s.state = .initializing

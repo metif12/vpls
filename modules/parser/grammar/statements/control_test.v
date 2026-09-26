@@ -212,3 +212,26 @@ fn test_deep_control_flow_uses_task_storage() {
 	missing := 'if ready {'.repeat(depth) + '1'
 	assert Parse.expression(Lexed.new(missing))!.diagnostics.len == depth
 }
+
+fn test_multi_binding_and_mutable_guards_preserve_binding_order() {
+	sources := [
+		'if a, b := fetch() { consume(a, b) }',
+		'if mut a, mut b := fetch() { consume(a, b) } else {}',
+		'if mut value := fetch() { consume(value) }',
+		'if a,\n b :=\n fetch() {}',
+	]
+	for source in sources {
+		parsed := Parse.expression(Lexed.new(source))!
+		assert parsed.diagnostics.len == 0, source
+		shape := Shape.new(parsed.tree, [.guard_expression])
+		assert shape.kinds.filter(it == .guard_expression).len == 1
+	}
+	source := 'if mut a, b := fetch() {}'
+	parsed := Parse.expression(Lexed.new(source))!
+	shape := Shape.new(parsed.tree, [.guard_bindings, .guard_binding])
+	assert shape.texts[.guard_bindings] == ['mut a, b']
+	assert shape.texts[.guard_binding] == ['mut a']
+	for invalid in ['if a, b {}', 'if mut a {}', 'if a, := fetch() {}'] {
+		assert Parse.expression(Lexed.new(invalid))!.diagnostics.len > 0
+	}
+}

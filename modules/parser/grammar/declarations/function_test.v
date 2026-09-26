@@ -172,3 +172,47 @@ fn test_long_capture_list_keeps_individual_bindings() {
 	shape := Shape.new(parsed.tree, [])
 	assert shape.kinds.filter(it == .closure_binding).len == count
 }
+
+fn test_operator_method_names_preserve_tokens() {
+	operators := [
+		'+',
+		'-',
+		'*',
+		'/',
+		'%',
+		'**',
+		'==',
+		'!=',
+		'<',
+		'<=',
+		'>',
+		'>=',
+		'|',
+		'^',
+		'[]',
+		'[]=',
+	]
+	for operator in operators {
+		signature := 'fn (value Item) ${operator} (other Item) Item'
+		source := signature + ' { return value }'
+		parsed := Parse.file(Lexed.new(source))!
+		assert parsed.diagnostics.len == 0, operator
+		shape := Shape.new(parsed.tree, [.operator_name])
+		assert shape.texts[.operator_name] == [operator]
+		assert shape.kinds.contains(.receiver)
+	}
+	for source in ['fn +(value int) {}', 'fn (a Item) +=(b Item) {}'] {
+		assert Parse.file(Lexed.new(source))!.diagnostics.len > 0
+	}
+}
+
+fn test_anonymous_parameters_accept_nested_types() {
+	sources := [
+		'fn (int, []string, fn (int) int) {}',
+		'fn (shared values []int, value T) {}',
+	]
+	for source in sources {
+		parsed := Parse.expression(Lexed.new(source))!
+		assert parsed.diagnostics.len == 0, '${source}: ${parsed.diagnostics}'
+	}
+}

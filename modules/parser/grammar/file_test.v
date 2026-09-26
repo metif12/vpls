@@ -299,3 +299,37 @@ fn test_declaration_recovery_stops_before_bare_directives() {
 	assert items.next()?.kind == .directive
 	assert items.next()?.text() == 'fn next() {}'
 }
+
+fn test_declaration_extension_recovery_preserves_later_function() {
+	prefixes := [
+		'struct Item implements',
+		'struct Item implements Reader,',
+		'interface Item { read[T',
+		'fn (a Item) + (',
+		'fn work() { if a, b :=',
+		'fn work() { static mut',
+	]
+	for prefix in prefixes {
+		source := prefix + '\nfn next() {}'
+		parsed := Parse.file(Lexed.new(source))!
+		assert parsed.diagnostics.len > 0, prefix
+		mut children := parsed.tree.root().children()
+		children.next()?
+		assert children.next()?.text() == 'fn next() {}', prefix
+	}
+}
+
+fn test_scripts_forward_signatures_and_local_types() {
+	source := 'const C.LIMIT int\nfn declared(value int) int\n' +
+		'@[use_once]\n#include <header.h>\n' +
+		'mut values := []int{}\nvalues << 1\n' +
+		'fn main() { struct Local { a int b int }\n' +
+		'assert 2 in 1 .. 4\nmut ok := false\nok ||= true\n' +
+		'type := 33\nassert type == 33 }'
+	assert Parse.file(Lexed.new(source))!.diagnostics.len == 0
+	broken := '__global (value = fn () {\nstruct Local {}'
+	parsed := Parse.file(Lexed.new(broken))!
+	assert parsed.diagnostics.len > 0
+	shape := Shape.new(parsed.tree, [.struct_declaration])
+	assert shape.texts[.struct_declaration] == ['struct Local {}']
+}

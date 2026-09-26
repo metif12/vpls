@@ -176,3 +176,30 @@ fn test_member_newlines_defaults_and_unexpected_tokens() {
 		assert parsed.tree.root().text() == source
 	}
 }
+
+fn test_aggregate_extensions_share_type_and_signature_parsing() {
+	source := 'struct Item[T] implements Reader[T], pkg.Writer {\n' +
+		'pub module_mut:\n volatile state int @[custom]\n}\n' +
+		'interface Reader { read[T](value T) !T @[custom] }'
+	parsed := Parse.file(Lexed.new(source))!
+	assert parsed.diagnostics.len == 0
+	text_kinds := [Kind.implements_clause, .member_section, .interface_method]
+	shape := Shape.new(parsed.tree, text_kinds)
+	clause := 'implements Reader[T], pkg.Writer'
+	assert shape.texts[.implements_clause] == [clause]
+	assert shape.texts[.member_section] == ['pub module_mut:']
+	assert shape.texts[.interface_method] == ['read[T](value T) !T @[custom]']
+	assert shape.kinds.filter(it == .generic_parameters).len == 2
+	union_source := 'union Value implements Reader { volatile data int }'
+	assert Parse.file(Lexed.new(union_source))!.diagnostics.len == 0
+}
+
+fn test_volatile_name_and_modifier_have_distinct_field_names() {
+	source := 'struct Item { volatile int\n volatile state int\n' +
+		' volatile int = 1\n volatile int @[custom]\n}'
+	parsed := Parse.file(Lexed.new(source))!
+	assert parsed.diagnostics.len == 0
+	shape := Shape.new(parsed.tree, [.declaration_name])
+	expected := ['Item', 'volatile', 'state', 'volatile', 'volatile']
+	assert shape.texts[.declaration_name] == expected
+}

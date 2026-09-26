@@ -206,3 +206,24 @@ fn test_deep_types_use_the_existing_task_stack() {
 		assert diagnostic.start == source.len
 	}
 }
+
+fn test_lifetimes_and_parenthesized_types_are_structured() {
+	types := [
+		'&^a Item',
+		'Box[^a, T]',
+		'(int, string)',
+		'fn (int, value string, ...u8) !(int, string)',
+		'map',
+		'chan',
+	]
+	for source in types {
+		parsed := Parse.type_expression(Lexed.new(source))!
+		assert parsed.diagnostics.len == 0, source
+	}
+	source := 'fn borrow[^a, T](value &^a T) &^a T { return value }'
+	parsed := Parse.file(Lexed.new(source))!
+	assert parsed.diagnostics.len == 0
+	shape := Shape.new(parsed.tree, [.lifetime])
+	assert shape.texts[.lifetime] == ['^a', '^a', '^a']
+	assert shape.kinds.filter(it == .lifetime_type).len == 2
+}

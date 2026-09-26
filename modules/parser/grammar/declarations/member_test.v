@@ -133,3 +133,21 @@ fn test_deep_member_attributes_use_existing_task_storage() {
 	broken := prefix + 'value int @[leaf'
 	assert Parse.file(Lexed.new(broken))!.diagnostics.len == depth + 2
 }
+
+fn test_prefix_metadata_and_contextual_member_names() {
+	source := 'struct Item {\n@[required]\ntype int\n' +
+		'@[custom]\nData [4]u8\n}\n' +
+		'__global (\n@[weak]\nvalue int = 1 @[mark]\n)\n' +
+		'interface Reader { content []Item\nread[T](value T) T }\n' +
+		'fn (item Item) select() int { return item.type }'
+	parsed := Parse.file(Lexed.new(source))!
+	assert parsed.diagnostics.len == 0, parsed.diagnostics.str()
+	shape := Shape.new(parsed.tree, [.attribute, .field_declaration])
+	assert shape.texts[.attribute] == ['required', 'custom', 'weak', 'mark']
+	expected := [
+		'@[required]\ntype int',
+		'@[custom]\nData [4]u8',
+		'content []Item',
+	]
+	assert shape.texts[.field_declaration] == expected
+}

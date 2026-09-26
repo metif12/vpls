@@ -4,6 +4,18 @@ import modules.lexer { Lexed }
 import modules.syntax { Kind }
 import modules.testkit.syntaxshape { Shape }
 
+fn test_match_patterns_accept_types_and_values() {
+	sources := [
+		'match value { []int {} map[string]int {} fn (int) int {} else {} }',
+		'match value { Value {} &Item {} else {} }',
+		'match [1, 2]! { [1, 2]! {} else {} }',
+	]
+	for source in sources {
+		parsed := Parse.expression(Lexed.new(source))!
+		assert parsed.diagnostics.len == 0, '${source}: ${parsed.diagnostics}'
+	}
+}
+
 fn test_match_preserves_subject_patterns_and_branch_blocks() {
 	expected := [
 		Kind.match_expression,

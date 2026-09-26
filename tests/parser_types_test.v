@@ -8,12 +8,15 @@ fn test_parser_type_contracts() {
 		os.rmdir_all(directory)!
 	}
 	os.mkdir_all(directory)!
-	for name in os.ls(@VMODROOT + '/modules/parser')! {
-		if !name.ends_with('.v') || name.ends_with('_test.v') {
+	source := @VMODROOT + '/modules/parser'
+	os.cp(source + '/v.mod', directory + '/v.mod')!
+	for path in os.walk_ext(source, '.v') {
+		if path.ends_with('_test.v') {
 			continue
 		}
-		os.cp(@VMODROOT + '/modules/parser/' + name,
-			directory + '/' + name)!
+		target := directory + path[source.len..]
+		os.mkdir_all(os.dir(target))!
+		os.cp(path, target)!
 	}
 	mut sources := map[string]string{}
 	sources['valid'] = 'next := p.read(Expression{}, Parser.expression,' +

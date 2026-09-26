@@ -21,24 +21,24 @@ const attribute_argument_rule = AttributeRule{
 	item:      .attribute_argument
 }
 
-fn (mut p Parser) attributes(trailing bool, _ Parsed) Parsed {
+fn (mut p Parser) attributes(trailing bool) Dispatch {
 	if trailing && p.line_break {
-		return Parsed{}
+		return p.advance()
 	}
 	for !trailing && p.current() == .semicolon {
 		p.bump()
 	}
 	if p.current() != .attribute_start {
-		return Parsed{}
+		return p.advance()
 	}
 	return p.call(false, Parser.attribute_group, trailing, Parser.attributes)
 }
 
-fn (mut p Parser) attribute_group(args bool, _ Parsed) Parsed {
-	marker := p.start()
+fn (mut p Parser) attribute_group(args bool) Dispatch {
+	marker := p.events.start()
 	p.bump()
 	kind := if args { Kind.attribute_arguments } else { Kind.attribute_list }
-	return p.tail_call(Node{marker, kind}, Parser.attribute_items)
+	return p.queue(Node{marker, kind}, Parser.attribute_items)
 }
 
 fn (node Node) attribute_rule() AttributeRule {
@@ -49,7 +49,7 @@ fn (node Node) attribute_rule() AttributeRule {
 	}
 }
 
-fn (mut p Parser) attribute_items(node Node, _ Parsed) Parsed {
+fn (mut p Parser) attribute_items(node Node) Dispatch {
 	rule := node.attribute_rule()
 	if p.attribute_boundary(rule) {
 		if p.current() == rule.closing && rule.item == .attribute {
@@ -58,21 +58,21 @@ fn (mut p Parser) attribute_items(node Node, _ Parsed) Parsed {
 		p.expect(rule.closing)
 		return p.complete(node.marker, node.kind)
 	}
-	sequence := Sequence[Node]{node, p.cursor}
+	p.repeat(node, Parser.attribute_next)
 	args := rule.item == .attribute_argument
-	return p.call(args, Parser.attribute_item, sequence, Parser.attribute_next)
+	return p.queue(args, Parser.attribute_item)
 }
 
-fn (mut p Parser) attribute_next(list Sequence[Node], _ Parsed) Parsed {
-	node := list.state
+fn (mut p Parser) attribute_next(list Node, checkpoint Checkpoint) Dispatch {
+	node := list
 	rule := node.attribute_rule()
 	if p.attribute_boundary(rule) {
 		p.expect(rule.closing)
 		return p.complete(node.marker, node.kind)
 	}
 	p.expect(rule.separator)
-	p.progress(list.cursor)
-	return p.tail_call(node, Parser.attribute_items)
+	p.progress(checkpoint)
+	return p.queue(node, Parser.attribute_items)
 }
 
 fn (mut p Parser) attribute_boundary(rule AttributeRule) bool {
@@ -99,16 +99,16 @@ fn (mut p Parser) attribute_boundary(rule AttributeRule) bool {
 	}
 }
 
-fn (mut p Parser) attribute_item(args bool, _ Parsed) Parsed {
-	marker := p.start()
+fn (mut p Parser) attribute_item(args bool) Dispatch {
+	marker := p.events.start()
 	current := p.current()
 	kind := if args { Kind.attribute_argument } else { Kind.attribute }
 	node := Node{marker, kind}
 	if !args && current == .kw_if {
-		condition := Node{p.start(), .attribute_condition}
+		condition := Node{p.events.start(), .attribute_condition}
 		p.bump()
 		expr := Expression{}
-		return p.wrapped(expr, Parser.expression, condition, node, Parser.finish)
+		return p.wrap_then(expr, Parser.expression, condition, node, Parser.finish)
 	}
 	identifier := current == .identifier
 	named := if args {

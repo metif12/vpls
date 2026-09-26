@@ -1,9 +1,11 @@
 module parser
 
-fn (mut p Parser) defer_statement(marker int) Parsed {
+import modules.syntax { Marker }
+
+fn (mut p Parser) defer_statement(marker Marker) Dispatch {
 	p.bump()
 	if p.current() == .left_paren {
-		mode := p.start()
+		mode := p.events.start()
 		p.bump()
 		if p.current() == .identifier {
 			p.report(.unexpected_token, .kw_fn)
@@ -12,19 +14,19 @@ fn (mut p Parser) defer_statement(marker int) Parsed {
 			p.expect(.kw_fn)
 		}
 		p.expect(.right_paren)
-		p.complete(mode, .defer_mode)
+		p.events.complete(mode, .defer_mode)
 		for p.current() == .semicolon {
 			p.bump()
 		}
 	}
 	node := Node{marker, .defer_statement}
-	return p.call(0, Parser.block, node, Parser.finish)
+	return p.then(Parser.block, node, Parser.finish)
 }
 
-fn (mut p Parser) assert_message(marker int, _ Parsed) Parsed {
+fn (mut p Parser) assert_message(marker Marker) Dispatch {
 	node := Node{marker, .assert_statement}
 	if p.line_break || p.current() != .comma {
-		return p.statement_end(node, Parsed{})
+		return p.statement_end(node)
 	}
 	p.bump()
 	expr := Expression{ rules: line_expression }

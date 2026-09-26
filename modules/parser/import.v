@@ -1,13 +1,15 @@
 module parser
 
-fn (mut p Parser) import_declaration(marker int) Parsed {
+import modules.syntax { Marker }
+
+fn (mut p Parser) import_declaration(marker Marker) Dispatch {
 	p.bump()
 	p.import_spec()
-	return p.statement_end(Node{marker, .import_declaration}, Parsed{})
+	return p.statement_end(Node{marker, .import_declaration})
 }
 
-fn (mut p Parser) import_spec() Parsed {
-	marker := p.start()
+fn (mut p Parser) import_spec() {
+	marker := p.events.start()
 	if p.current() != .identifier {
 		if p.current() == .eof || p.declaration_start() {
 			p.expect(.identifier)
@@ -15,23 +17,24 @@ fn (mut p Parser) import_spec() Parsed {
 			p.report(.unexpected_token, .identifier)
 			p.bump()
 		}
-		return p.complete(marker, .error)
+		p.events.complete(marker, .error)
+		return
 	}
 	p.bump()
 	p.type_qualification()
 	if p.current() == .kw_as {
-		alias := p.start()
+		alias := p.events.start()
 		p.bump()
 		p.expect(.identifier)
-		p.complete(alias, .import_alias)
+		p.events.complete(alias, .import_alias)
 	}
 	if p.current() == .left_brace {
 		p.name_list(.import_symbols)
 	}
-	return p.complete(marker, .import_spec)
+	p.events.complete(marker, .import_spec)
 }
 
-fn (mut p Parser) import_symbols(marker int) Parsed {
+fn (mut p Parser) import_symbols(marker Marker) {
 	for {
 		closing := p.current() in [.right_brace, .eof]
 		boundary := p.line_break && p.declaration_start()
@@ -48,5 +51,5 @@ fn (mut p Parser) import_symbols(marker int) Parsed {
 		}
 	}
 	p.expect(.right_brace)
-	return p.complete(marker, .import_symbols)
+	p.events.complete(marker, .import_symbols)
 }

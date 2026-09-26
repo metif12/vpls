@@ -1,218 +1,188 @@
 module parser
 
-struct Resume[T] {
-	state T
-	run   fn (mut Parser, T, Parsed) Parsed @[required]
+import modules.syntax { Completed, Kind, Marker }
+
+type Rule[T] = fn (mut Parser, T) Dispatch
+
+type NodeRule[T] = fn (mut Parser, T, syntax.Completed) Dispatch
+
+struct Dispatch {
+	run fn (mut Parser) Dispatch @[required]
 }
 
-enum Storage as u8 {
-	marker
-	node
-	expression
-	values
-	statement
-	types
-	type_mode
-	scoped
-	scope
-	delimited
-	sequence
-	scoped_sequence
-	type_sequence
-	type_operand
-	flag
+struct Invocation[T] {
+	state T       @[required]
+	run   Rule[T] @[required]
 }
 
-struct Machine {
-mut:
-	invoking         bool
-	order            []Storage
-	markers          []Resume[int]
-	nodes            []Resume[Node]
-	expressions      []Resume[Expression]
-	values           []Resume[Values]
-	statements       []Resume[Statement]
-	types            []Resume[TypeList]
-	modes            []Resume[TypeMode]
-	scoped           []Resume[Scoped]
-	scopes           []Resume[Scope]
-	delimited        []Resume[Delimited]
-	sequences        []Resume[Sequence[Node]]
-	scoped_sequences []Resume[Sequence[Scoped]]
-	type_sequences   []Resume[Sequence[TypeList]]
-	operands         []Resume[TypeOperand]
-	flags            []Resume[bool]
+struct Receiver[T] {
+	state T           @[required]
+	run   NodeRule[T] @[required]
 }
 
-fn (mut m Machine) push[T](state T,
-	run fn (mut Parser, T, Parsed) Parsed) {
-	frame := Resume[T]{state, run}
-	$if T is int {
-		m.markers << frame
-		m.order << .marker
-	} $else $if T is Node {
-		m.nodes << frame
-		m.order << .node
-	} $else $if T is Expression {
-		m.expressions << frame
-		m.order << .expression
-	} $else $if T is Values {
-		m.values << frame
-		m.order << .values
-	} $else $if T is Statement {
-		m.statements << frame
-		m.order << .statement
-	} $else $if T is TypeList {
-		m.types << frame
-		m.order << .types
-	} $else $if T is TypeMode {
-		m.modes << frame
-		m.order << .type_mode
-	} $else $if T is Scoped {
-		m.scoped << frame
-		m.order << .scoped
-	} $else $if T is Scope {
-		m.scopes << frame
-		m.order << .scope
-	} $else $if T is Delimited {
-		m.delimited << frame
-		m.order << .delimited
-	} $else $if T is Sequence[Node] {
-		m.sequences << frame
-		m.order << .sequence
-	} $else $if T is Sequence[Scoped] {
-		m.scoped_sequences << frame
-		m.order << .scoped_sequence
-	} $else $if T is Sequence[TypeList] {
-		m.type_sequences << frame
-		m.order << .type_sequence
-	} $else $if T is TypeOperand {
-		m.operands << frame
-		m.order << .type_operand
-	} $else $if T is bool {
-		m.flags << frame
-		m.order << .flag
-	} $else {
-		$compile_error('unsupported continuation payload')
-	}
+struct Delivery[T] {
+	state T           @[required]
+	node  Completed   @[required]
+	run   NodeRule[T] @[required]
+}
+
+struct Reception {
+	depth int
+	bind  fn (mut Parser, Completed) Dispatch @[required]
+}
+
+fn (mut p Parser) queue[T](state T,
+	entry Rule[T]) Dispatch {
+	frame := Invocation[T]{state, entry}
+	return p.enqueue(frame)
+}
+
+fn (mut p Parser) enqueue[T](frame T) Dispatch {
+	mut pool := p.machine.pool[T]()
+	pool.items << frame
+	return Dispatch{dispatch[T]}
+}
+
+fn dispatch[T](mut p Parser) Dispatch {
+	mut pool := p.machine.pool[T]()
+	frame := pool.items.pop()
+	return frame.run(mut p, frame.state)
+}
+
+fn (mut p Parser) wait[T](state T, resume Rule[T]) {
+	next := p.queue(state, resume)
+	p.machine.order << next
+}
+
+fn (mut p Parser) listen[T](state T, resume NodeRule[T]) {
+	frame := Receiver[T]{state, resume}
+	p.subscribe(frame)
+}
+
+fn (mut p Parser) subscribe[T](frame T) {
+	mut pool := p.machine.pool[T]()
+	pool.items << frame
+	reception := Reception{p.machine.order.len, bind[T]}
+	p.machine.receptions << reception
+}
+
+fn bind[T](mut p Parser, node Completed) Dispatch {
+	mut pool := p.machine.pool[T]()
+	frame := pool.items.pop()
+	return p.continue_with(frame.state, frame.run, node)
 }
 
 fn (mut p Parser) call[A, B](state A,
-	entry fn (mut Parser, A, Parsed) Parsed, parent B,
-	resume fn (mut Parser, B, Parsed) Parsed) Parsed {
-	p.machine.push(parent, resume)
-	return p.invoke(state, entry, Parsed{})
+	entry Rule[A], parent B, resume Rule[B]) Dispatch {
+	p.wait(parent, resume)
+	return p.queue(state, entry)
 }
 
-fn (mut p Parser) tail_call[T](state T,
-	entry fn (mut Parser, T, Parsed) Parsed) Parsed {
-	return p.invoke(state, entry, Parsed{})
+fn (mut p Parser) then[T](entry fn (mut Parser) Dispatch,
+	parent T, resume Rule[T]) Dispatch {
+	p.wait(parent, resume)
+	return Dispatch{entry}
 }
 
-fn (mut p Parser) drive() {
-	mut result := Parsed{}
-	for p.machine.order.len > 0 {
-		storage := p.machine.order.pop()
-		result = p.resume(storage, result)
-	}
+fn (mut p Parser) read[A, B](state A,
+	entry Rule[A], parent B,
+	resume NodeRule[B]) Dispatch {
+	p.listen(parent, resume)
+	return p.queue(state, entry)
 }
 
-fn (mut p Parser) resume(storage Storage, result Parsed) Parsed {
-	match storage {
-		.marker {
-			frame := p.machine.markers.pop()
-			return frame.run(mut p, frame.state, result)
-		}
-		.node {
-			frame := p.machine.nodes.pop()
-			return frame.run(mut p, frame.state, result)
-		}
-		.expression {
-			frame := p.machine.expressions.pop()
-			return frame.run(mut p, frame.state, result)
-		}
-		.values {
-			frame := p.machine.values.pop()
-			return frame.run(mut p, frame.state, result)
-		}
-		.statement {
-			frame := p.machine.statements.pop()
-			return frame.run(mut p, frame.state, result)
-		}
-		.types {
-			frame := p.machine.types.pop()
-			return frame.run(mut p, frame.state, result)
-		}
-		.type_mode {
-			frame := p.machine.modes.pop()
-			return frame.run(mut p, frame.state, result)
-		}
-		.scoped {
-			frame := p.machine.scoped.pop()
-			return frame.run(mut p, frame.state, result)
-		}
-		.scope {
-			frame := p.machine.scopes.pop()
-			return frame.run(mut p, frame.state, result)
-		}
-		.delimited {
-			frame := p.machine.delimited.pop()
-			return frame.run(mut p, frame.state, result)
-		}
-		.sequence {
-			frame := p.machine.sequences.pop()
-			return frame.run(mut p, frame.state, result)
-		}
-		.scoped_sequence {
-			frame := p.machine.scoped_sequences.pop()
-			return frame.run(mut p, frame.state, result)
-		}
-		.type_sequence {
-			frame := p.machine.type_sequences.pop()
-			return frame.run(mut p, frame.state, result)
-		}
-		.type_operand {
-			frame := p.machine.operands.pop()
-			return frame.run(mut p, frame.state, result)
-		}
-		.flag {
-			frame := p.machine.flags.pop()
-			return frame.run(mut p, frame.state, result)
-		}
-	}
-}
-
-fn (mut p Parser) finish(node Node, _ Parsed) Parsed {
-	return p.complete(node.marker, node.kind)
+fn (mut p Parser) read_entry[T](entry fn (mut Parser) Dispatch,
+	parent T, resume NodeRule[T]) Dispatch {
+	p.listen(parent, resume)
+	return Dispatch{entry}
 }
 
 fn (mut p Parser) wrapped[A, B](state A,
-	entry fn (mut Parser, A, Parsed) Parsed, node Node,
-	parent B, resume fn (mut Parser, B, Parsed) Parsed) Parsed {
-	p.machine.push(parent, resume)
-	return p.call(state, entry, node, Parser.finish)
+	entry Rule[A], node Node,
+	parent B, resume NodeRule[B]) Dispatch {
+	p.listen(parent, resume)
+	p.wait(node, Parser.finish)
+	return p.queue(state, entry)
+}
+
+fn (mut p Parser) wrap_then[A, B](state A,
+	entry Rule[A], node Node,
+	parent B, resume Rule[B]) Dispatch {
+	p.wait(parent, resume)
+	p.wait(node, Parser.finish)
+	return p.queue(state, entry)
+}
+
+fn (mut p Parser) enclosed[T](entry fn (mut Parser) Dispatch,
+	node Node, parent T,
+	resume NodeRule[T]) Dispatch {
+	p.listen(parent, resume)
+	p.wait(node, Parser.finish)
+	return Dispatch{entry}
 }
 
 fn (mut p Parser) continue_with[T](state T,
-	resume fn (mut Parser, T, Parsed) Parsed, value Parsed) Parsed {
-	return p.invoke(state, resume, value)
+	resume NodeRule[T], node Completed) Dispatch {
+	frame := Delivery[T]{state, node, resume}
+	return p.deliver(frame)
+}
+
+fn (mut p Parser) deliver[T](frame T) Dispatch {
+	mut pool := p.machine.pool[T]()
+	pool.items << frame
+	return Dispatch{deliver[T]}
+}
+
+fn deliver[T](mut p Parser) Dispatch {
+	mut pool := p.machine.pool[T]()
+	frame := pool.items.pop()
+	return frame.run(mut p, frame.state, frame.node)
 }
 
 fn (mut p Parser) call_with[A, B](state A,
-	entry fn (mut Parser, A, Parsed) Parsed, result Parsed,
-	parent B, resume fn (mut Parser, B, Parsed) Parsed) Parsed {
-	p.machine.push(parent, resume)
-	return p.invoke(state, entry, result)
+	entry NodeRule[A], node Completed,
+	parent B, resume Rule[B]) Dispatch {
+	p.wait(parent, resume)
+	return p.continue_with(state, entry, node)
 }
 
-fn (mut p Parser) invoke[T](state T,
-	entry fn (mut Parser, T, Parsed) Parsed, input Parsed) Parsed {
-	if p.machine.invoking {
-		p.machine.push(state, entry)
-		return input
+fn (mut p Parser) finish(node Node) Dispatch {
+	return p.complete(node.marker, node.kind)
+}
+
+fn (mut p Parser) complete(marker Marker, kind Kind) Dispatch {
+	node := p.events.complete(marker, kind)
+	return p.emit(node)
+}
+
+fn (mut p Parser) emit(node Completed) Dispatch {
+	if p.machine.receptions.len == 0 {
+		return p.advance()
 	}
-	p.machine.invoking = true
-	result := entry(mut p, state, input)
-	p.machine.invoking = false
-	return result
+	reception := p.machine.receptions.last()
+	if reception.depth != p.machine.order.len {
+		return p.advance()
+	}
+	p.machine.receptions.pop()
+	return reception.bind(mut p, node)
+}
+
+fn (mut p Parser) advance() Dispatch {
+	if p.machine.order.len == 0 {
+		return Dispatch{Parser.stop}
+	}
+	return p.machine.order.pop()
+}
+
+fn (mut p Parser) stop() Dispatch {
+	return Dispatch{Parser.stop}
+}
+
+fn (mut p Parser) drive(first Dispatch) {
+	mut next := first
+	for next.run != Parser.stop {
+		next = next.run(mut p)
+	}
+	assert p.machine.order.len == 0
+	assert p.machine.receptions.len == 0
 }

@@ -1,27 +1,26 @@
 module parser
 
 import modules.lexer { Lexed }
-import modules.syntax { Kind, Tree }
+import modules.syntax { Kind }
 import modules.testkit.syntaxmodel { SyntaxModel }
 import modules.testkit.syntaxshape { Shape }
 
 fn test_completed_handle_survives_missing_nodes() {
 	input := Lexed.new('x')
 	mut p := Parser{ input: input }
-	root := p.start()
-	marker := p.start()
+	root := p.events.start()
+	marker := p.events.start()
 	p.bump()
-	left := p.complete(marker, .name)
+	left := p.events.complete(marker, .name)
 	p.expect(.identifier)
-	outer := p.precede(left)
-	p.complete(outer, .group_expression)
+	outer := p.events.precede(left)
+	p.events.complete(outer, .group_expression)
 	p.bump()
-	p.complete(root, .root)
-	tree := Tree.build(input.source, p.events)!
+	p.events.complete(root, .root)
+	tree := p.events.build(input.source)!
 	shape := Shape.new(tree, [])
 	expected := [Kind.group_expression, .name, .missing]
 	assert shape.kinds == expected
-	assert p.events[left.index].parent == outer - left.index
 }
 
 fn test_nested_rules_restore_outer_expression_boundaries() {
@@ -125,24 +124,23 @@ fn verify_recovery_steps(source string) {
 	input := Lexed.new(source)
 	for entry in [EntryPoint.file, .expression, .type_expression]! {
 		mut p := Parser{ input: input }
-		p.start()
+		p.events.start()
 		p.trivia()
-		match entry {
-			.file { p.machine.push(0, Parser.file_items) }
-			.expression { p.machine.push(Expression{}, Parser.expression) }
-			.type_expression { p.machine.push(TypeMode.normal, Parser.parse_type) }
+		mut next := match entry {
+			.file { Dispatch{Parser.file_items} }
+			.expression { p.queue(Expression{}, Parser.expression) }
+			.type_expression { p.queue(TypeMode.normal, Parser.parse_type) }
 		}
-		mut result := Parsed{}
 		mut steps := 0
 		limit := (input.kinds.len + 1) * 64
-		for p.machine.order.len > 0 {
+		for next.run != Parser.stop {
 			assert steps < limit, '${entry}: ${source}'
 			cursor := p.cursor
-			storage := p.machine.order.pop()
-			result = p.resume(storage, result)
-			assert !p.machine.invoking
+			next = next.run(mut p)
 			assert p.cursor >= cursor
 			steps++
 		}
+		assert p.machine.order.len == 0
+		assert p.machine.receptions.len == 0
 	}
 }

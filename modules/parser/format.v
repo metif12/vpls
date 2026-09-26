@@ -1,5 +1,6 @@
 module parser
 
+import modules.syntax { Marker }
 import modules.lexer { Lexed }
 
 struct Format {
@@ -80,8 +81,8 @@ fn (mut f Format) number() bool {
 	return false
 }
 
-fn (mut p Parser) format_spec(_ int, _ Parsed) Parsed {
-	marker := p.start()
+fn (mut p Parser) format_spec() Dispatch {
+	marker := p.events.start()
 	start := p.input.token(p.cursor).end
 	mut index := p.cursor + 1
 	mut depth := 0
@@ -108,16 +109,16 @@ fn (mut p Parser) format_spec(_ int, _ Parsed) Parsed {
 		p.diagnostics << Diagnostic{.invalid_format, .eof, start, end}
 	}
 	p.bump()
-	return p.tail_call(marker, Parser.format_parts)
+	return p.queue(marker, Parser.format_parts)
 }
 
-fn (mut p Parser) format_parts(marker int, _ Parsed) Parsed {
+fn (mut p Parser) format_parts(marker Marker) Dispatch {
 	if p.current() in [.interpolation_end, .eof] {
 		return p.complete(marker, .format_spec)
 	}
 	if p.current() == .left_paren {
-		return p.call(p.start(), Parser.atom, marker, Parser.format_parts)
+		return p.call(p.events.start(), Parser.atom, marker, Parser.format_parts)
 	}
 	p.bump()
-	return p.tail_call(marker, Parser.format_parts)
+	return p.queue(marker, Parser.format_parts)
 }

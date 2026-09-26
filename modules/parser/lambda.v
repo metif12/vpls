@@ -1,26 +1,28 @@
 module parser
 
-fn (mut p Parser) lambda_expression(marker int) Parsed {
-	parameters := p.start()
+import modules.syntax { Marker }
+
+fn (mut p Parser) lambda_expression(marker Marker) Dispatch {
+	parameters := p.events.start()
 	empty := p.current() == .logical_or
 	p.bump()
 	if empty {
-		p.complete(parameters, .lambda_parameters)
+		p.events.complete(parameters, .lambda_parameters)
 	} else {
 		p.lambda_parameters(parameters)
 	}
 	node := Node{marker, .lambda_expression}
 	if p.current() == .left_brace {
-		return p.call(0, Parser.block, node, Parser.finish)
+		return p.then(Parser.block, node, Parser.finish)
 	}
 	expr := Expression{ rules: line_expression }
 	return p.call(expr, Parser.expression, node, Parser.finish)
 }
 
-fn (mut p Parser) lambda_parameters(marker int) {
+fn (mut p Parser) lambda_parameters(marker Marker) {
 	mut required := false
 	for !p.lambda_boundary() {
-		item := p.start()
+		item := p.events.start()
 		current := p.current()
 		if current == .kw_mut {
 			p.bump()
@@ -32,7 +34,7 @@ fn (mut p Parser) lambda_parameters(marker int) {
 		if named || current != .kw_mut {
 			p.bump()
 		}
-		p.complete(item, .lambda_parameter)
+		p.events.complete(item, .lambda_parameter)
 		required = false
 		if p.lambda_boundary() {
 			break
@@ -44,7 +46,7 @@ fn (mut p Parser) lambda_parameters(marker int) {
 		p.expect(.identifier)
 	}
 	p.expect(.pipe)
-	p.complete(marker, .lambda_parameters)
+	p.events.complete(marker, .lambda_parameters)
 }
 
 fn (mut p Parser) lambda_boundary() bool {

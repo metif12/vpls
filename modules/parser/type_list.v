@@ -1,5 +1,6 @@
 module parser
 
+import modules.syntax { Completed, Marker }
 import modules.lexer
 
 struct TypeList {
@@ -12,31 +13,29 @@ enum ParameterNames as u8 {
 	optional_names
 }
 
-fn (mut p Parser) type_list(list TypeList, _ Parsed) Parsed {
-	if p.type_list_boundary(list) {
-		required := list.node.kind !in [.parameter_list, .declaration_parameters]
-		if required {
-			p.report(.expected_type, .eof)
-			p.complete(p.start(), .missing)
-		}
-		return p.close_type_list(list)
+fn (mut p Parser) type_list(list TypeList) Dispatch {
+	if !p.type_list_boundary(list) {
+		return p.type_items(list)
 	}
-	return p.type_items(list, Parsed{})
+	if list.node.kind !in [.parameter_list, .declaration_parameters] {
+		p.report(.expected_type, .eof)
+		p.events.complete(p.events.start(), .missing)
+	}
+	return p.close_type_list(list)
 }
 
-fn (mut p Parser) type_items(list TypeList, _ Parsed) Parsed {
+fn (mut p Parser) type_items(list TypeList) Dispatch {
 	if p.type_list_boundary(list) {
 		return p.close_type_list(list)
 	}
-	next := Sequence[TypeList]{list, p.cursor}
+	p.repeat(list, Parser.type_next)
 	if list.node.kind in [.parameter_list, .declaration_parameters, .receiver] {
-		return p.call(list, Parser.type_parameter, next, Parser.type_next)
+		return p.queue(list, Parser.type_parameter)
 	}
-	return p.call(TypeMode.normal, Parser.parse_type, next, Parser.type_next)
+	return p.queue(TypeMode.normal, Parser.parse_type)
 }
 
-fn (mut p Parser) type_next(sequence Sequence[TypeList], _ Parsed) Parsed {
-	list := sequence.state
+fn (mut p Parser) type_next(list TypeList, checkpoint Checkpoint) Dispatch {
 	if p.type_list_boundary(list) {
 		return p.close_type_list(list)
 	}
@@ -44,8 +43,8 @@ fn (mut p Parser) type_next(sequence Sequence[TypeList], _ Parsed) Parsed {
 		p.report(.unexpected_token, .right_paren)
 	}
 	p.expect(.comma)
-	p.progress(sequence.cursor)
-	return p.tail_call(list, Parser.type_items)
+	p.progress(checkpoint)
+	return p.queue(list, Parser.type_items)
 }
 
 fn (mut p Parser) type_list_boundary(list TypeList) bool {
@@ -64,7 +63,7 @@ fn (mut p Parser) type_list_boundary(list TypeList) bool {
 	}
 }
 
-fn (mut p Parser) close_type_list(list TypeList) Parsed {
+fn (mut p Parser) close_type_list(list TypeList) Dispatch {
 	closing := if list.node.kind == .generic_type {
 		lexer.Kind.right_bracket
 	} else {
@@ -74,38 +73,34 @@ fn (mut p Parser) close_type_list(list TypeList) Parsed {
 	return p.complete(list.node.marker, list.node.kind)
 }
 
-fn (mut p Parser) type_parameter(list TypeList, _ Parsed) Parsed {
+fn (mut p Parser) type_parameter(list TypeList) Dispatch {
 	if list.parameters == .named {
 		return p.parameter_declaration()
 	}
-	marker := p.start()
+	marker := p.events.start()
 	shared := p.current() in [.kw_shared, .kw_atomic] && p.peek() == .identifier
 	if p.current() == .kw_mut || shared {
 		p.bump()
 	}
 	array_name := p.current() == .identifier && p.peek() == .left_bracket
 	if array_name && p.type_head() == .named_type && p.bracket_type_at(p.next) {
-		binding := p.start()
+		binding := p.events.start()
 		p.bump()
-		candidate := p.complete(binding, .named_type)
+		candidate := p.events.complete(binding, .named_type)
 		return p.parameter_end(marker, candidate)
 	}
-	return p.call(TypeMode.normal, Parser.parse_type, marker, Parser.parameter_end)
+	return p.read(TypeMode.normal, Parser.parse_type, marker, Parser.parameter_end)
 }
 
-fn (mut p Parser) parameter_end(marker int, result Parsed) Parsed {
-	if !result.present {
-		panic('parameter type did not return a node')
-	}
-	candidate := result
-	previous := p.events[candidate.index]
-	first := p.events[candidate.index + 1]
-	named := previous.kind == .named_type && first.token == .identifier
+fn (mut p Parser) parameter_end(marker Marker, candidate Completed) Dispatch {
+	previous := p.events.kind(candidate)
+	first := p.events.first_token(candidate)
+	named := previous == .named_type && first == .identifier
 	has_type := !p.line_break && p.type_start()
 	if !named || !has_type {
 		return p.complete(marker, .parameter)
 	}
-	p.events[candidate.index].kind = .parameter_name
+	p.events.rename(candidate, .parameter_name)
 	node := Node{marker, .parameter}
 	return p.call(TypeMode.normal, Parser.parse_type, node, Parser.finish)
 }

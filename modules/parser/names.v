@@ -2,17 +2,18 @@ module parser
 
 import modules.syntax { Kind }
 
-fn (mut p Parser) name_list(kind Kind) Parsed {
-	marker := p.start()
+fn (mut p Parser) name_list(kind Kind) {
+	marker := p.events.start()
 	p.bump()
 	if kind == .import_symbols {
-		return p.import_symbols(marker)
+		p.import_symbols(marker)
+		return
 	}
 	if p.current() == .right_bracket && kind != .closure_bindings {
 		p.expect(.identifier)
 	}
 	for !p.names_boundary() {
-		cursor := p.cursor
+		cursor := p.checkpoint()
 		if kind == .closure_bindings {
 			p.closure_binding()
 		} else if p.current() == .caret {
@@ -30,7 +31,7 @@ fn (mut p Parser) name_list(kind Kind) Parsed {
 		p.progress(cursor)
 	}
 	p.expect(.right_bracket)
-	return p.complete(marker, kind)
+	p.events.complete(marker, kind)
 }
 
 fn (mut p Parser) names_boundary() bool {
@@ -44,8 +45,8 @@ fn (mut p Parser) names_boundary() bool {
 }
 
 fn (mut p Parser) closure_binding() {
-	marker := p.start()
-	cursor := p.cursor
+	marker := p.events.start()
+	cursor := p.checkpoint()
 	if p.current() == .kw_mut {
 		p.bump()
 	}
@@ -57,8 +58,8 @@ fn (mut p Parser) closure_binding() {
 	if !named {
 		p.expect(.identifier)
 	}
-	if named || p.cursor == cursor {
+	if named || p.cursor == cursor.index {
 		p.bump()
 	}
-	p.complete(marker, .closure_binding)
+	p.events.complete(marker, .closure_binding)
 }

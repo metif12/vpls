@@ -1,22 +1,24 @@
 module parser
 
-fn (mut p Parser) file_items(_ int, _ Parsed) Parsed {
+import modules.syntax { Completed, Marker }
+
+fn (mut p Parser) file_items() Dispatch {
 	if p.current() == .eof {
-		return Parsed{}
+		return p.advance()
 	}
-	return p.call(0, Parser.file_items_once, p.cursor, Parser.file_next)
+	return p.then(Parser.file_items_once, p.checkpoint(), Parser.file_next)
 }
 
-fn (mut p Parser) file_next(cursor int, _ Parsed) Parsed {
+fn (mut p Parser) file_next(cursor Checkpoint) Dispatch {
 	p.progress(cursor)
-	return p.tail_call(0, Parser.file_items)
+	return Dispatch{Parser.file_items}
 }
 
-fn (mut p Parser) file_items_once(_ int, _ Parsed) Parsed {
+fn (mut p Parser) file_items_once() Dispatch {
 	current := p.current()
 	if current == .semicolon {
 		p.bump()
-		return Parsed{}
+		return p.advance()
 	}
 	script := match current {
 		.identifier, .kw_mut, .kw_static { true }
@@ -26,13 +28,13 @@ fn (mut p Parser) file_items_once(_ int, _ Parsed) Parsed {
 		else { false }
 	}
 	if script && !(current == .identifier && p.peek() == .identifier) {
-		return p.statement(0, Parsed{})
+		return p.statement()
 	}
-	marker := p.start()
+	marker := p.events.start()
 	if current == .dollar {
 		if p.peek() in [.kw_if, .kw_for, .kw_match] {
 			scope := Scope{ site: .file }
-			return p.comptime_start(Scoped{marker, scope}, Parsed{})
+			return p.comptime_start(Scoped{marker, scope})
 		}
 		node := Node{marker, .expression_statement}
 		expr := Expression{ rules: line_expression }
@@ -46,11 +48,11 @@ fn (mut p Parser) file_items_once(_ int, _ Parsed) Parsed {
 		.attribute_start {
 			return p.call(false, Parser.attributes, marker, Parser.file_declaration)
 		}
-		else { return p.file_declaration(marker, Parsed{}) }
+		else { return p.file_declaration(marker) }
 	}
 }
 
-fn (mut p Parser) file_declaration(marker int, _ Parsed) Parsed {
+fn (mut p Parser) file_declaration(marker Marker) Dispatch {
 	public := p.current() == .kw_pub
 	if public {
 		p.bump()
@@ -80,19 +82,19 @@ fn (mut p Parser) file_declaration(marker int, _ Parsed) Parsed {
 	}
 }
 
-fn (mut p Parser) module_declaration(marker int) Parsed {
+fn (mut p Parser) module_declaration(marker Marker) Dispatch {
 	p.bump()
 	p.expect(.identifier)
-	return p.statement_end(Node{marker, .module_declaration}, Parsed{})
+	return p.statement_end(Node{marker, .module_declaration})
 }
 
-fn (mut p Parser) const_declaration(marker int) Parsed {
+fn (mut p Parser) const_declaration(marker Marker) Dispatch {
 	p.bump()
 	foreign := p.foreign_name()
-	name := p.start()
+	name := p.events.start()
 	p.expect(.identifier)
 	p.type_qualification()
-	p.complete(name, .declaration_name)
+	p.events.complete(name, .declaration_name)
 	node := Node{marker, .const_declaration}
 	if foreign {
 		return p.call(TypeMode.normal, Parser.parse_type, node, Parser.statement_end)
@@ -102,16 +104,16 @@ fn (mut p Parser) const_declaration(marker int) Parsed {
 	return p.call(expr, Parser.expression, node, Parser.statement_end)
 }
 
-fn (mut p Parser) initializer(_ int, _ Parsed) Parsed {
+fn (mut p Parser) initializer() Dispatch {
 	if p.line_break || p.current() != .assign {
-		return Parsed{}
+		return p.advance()
 	}
 	p.bump()
 	expr := Expression{ rules: line_expression }
-	return p.tail_call(expr, Parser.expression)
+	return p.queue(expr, Parser.expression)
 }
 
-fn (mut p Parser) recover_declaration(marker int) Parsed {
+fn (mut p Parser) recover_declaration(marker Marker) Dispatch {
 	p.report(.expected_declaration, .eof)
 	if p.current() != .eof {
 		p.bump()
@@ -127,33 +129,29 @@ fn (mut p Parser) recover_declaration(marker int) Parsed {
 	return p.complete(marker, .error)
 }
 
-fn (mut p Parser) type_declaration(marker int) Parsed {
+fn (mut p Parser) type_declaration(marker Marker) Dispatch {
 	p.bump()
-	name := p.start()
+	name := p.events.start()
 	p.expect(.identifier)
 	p.type_qualification()
-	p.complete(name, .declaration_name)
+	p.events.complete(name, .declaration_name)
 	if p.current() == .left_bracket {
 		p.name_list(.generic_parameters)
 	}
 	p.expect(.assign)
-	return p.call(TypeMode.normal, Parser.parse_type, marker, Parser.alias_value)
+	return p.read(TypeMode.normal, Parser.parse_type, marker, Parser.alias_value)
 }
 
-fn (mut p Parser) alias_value(marker int, result Parsed) Parsed {
+fn (mut p Parser) alias_value(marker Marker, left Completed) Dispatch {
 	if p.current() != .pipe {
-		return p.statement_end(Node{marker, .type_declaration}, Parsed{})
+		return p.statement_end(Node{marker, .type_declaration})
 	}
-	if !result.present {
-		panic('type alias did not return a node')
-	}
-	left := result
-	sum := p.precede(left)
+	sum := p.events.precede(left)
 	node := Node{marker, .type_declaration}
 	return p.call(sum, Parser.alias_items, node, Parser.statement_end)
 }
 
-fn (mut p Parser) alias_items(marker int, _ Parsed) Parsed {
+fn (mut p Parser) alias_items(marker Marker) Dispatch {
 	if p.current() != .pipe {
 		return p.complete(marker, .sum_type)
 	}
@@ -161,8 +159,8 @@ fn (mut p Parser) alias_items(marker int, _ Parsed) Parsed {
 	return p.call(TypeMode.normal, Parser.parse_type, marker, Parser.alias_items)
 }
 
-fn (mut p Parser) parameter_declaration() Parsed {
-	marker := p.start()
+fn (mut p Parser) parameter_declaration() Dispatch {
+	marker := p.events.start()
 	node := Node{marker, .parameter}
 	if p.current() == .ellipsis {
 		return p.call(TypeMode.normal, Parser.parse_type, node, Parser.finish)
@@ -173,18 +171,18 @@ fn (mut p Parser) parameter_declaration() Parsed {
 	if p.current() == .identifier && p.peek() == .right_paren {
 		return p.call(TypeMode.normal, Parser.parse_type, node, Parser.finish)
 	}
-	mut name := p.start()
+	mut name := p.events.start()
 	if p.current() == .kw_type {
 		p.bump()
 	} else {
 		p.expect(.identifier)
 	}
 	for p.current() == .comma {
-		p.complete(name, .parameter_name)
+		p.events.complete(name, .parameter_name)
 		p.bump()
-		name = p.start()
+		name = p.events.start()
 		p.expect(.identifier)
 	}
-	p.complete(name, .parameter_name)
+	p.events.complete(name, .parameter_name)
 	return p.call(TypeMode.normal, Parser.parse_type, node, Parser.finish)
 }

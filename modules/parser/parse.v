@@ -1,15 +1,10 @@
 module parser
 
 import modules.lexer { Lexed }
-import modules.syntax { Event, Tree }
-
-struct Parsed {
-	index   int
-	present bool
-}
+import modules.syntax { Builder, Marker, Tree }
 
 struct Node {
-	marker int
+	marker Marker @[required]
 	kind   syntax.Kind
 }
 
@@ -50,7 +45,7 @@ mut:
 	cursor      int
 	next        int
 	line_break  bool
-	events      []Event
+	events      Builder
 	machine     Machine
 	diagnostics []Diagnostic
 }
@@ -70,30 +65,26 @@ pub fn Parse.type_expression(input &Lexed) !&Parse {
 pub fn (entry EntryPoint) parse(input &Lexed) !&Parse {
 	mut p := Parser{
 		input:  input
-		events: []Event{cap: input.kinds.len * 3}
+		events: Builder.new(input.kinds.len * 3)
 	}
-	root := p.start()
+	root := p.events.start()
 	p.trivia()
-	match entry {
-		.file { p.machine.push(0, Parser.file_items) }
-		.expression { p.machine.push(Expression{}, Parser.expression) }
-		.type_expression { p.machine.push(TypeMode.normal, Parser.parse_type) }
-	}
-	p.drive()
-	mut remainder := ?int(none)
+	p.drive(match entry {
+		.file { Dispatch{Parser.file_items} }
+		.expression { p.queue(Expression{}, Parser.expression) }
+		.type_expression { p.queue(TypeMode.normal, Parser.parse_type) }
+	})
 	if p.current() != .eof {
 		p.report(.unexpected_token, .eof)
-		remainder = p.start()
-	}
-	for p.current() != .eof {
-		p.bump()
-	}
-	if marker := remainder {
-		p.complete(marker, .error)
+		remainder := p.events.start()
+		for p.current() != .eof {
+			p.bump()
+		}
+		p.events.complete(remainder, .error)
 	}
 	p.bump()
-	p.complete(root, .root)
-	tree := Tree.build(input.source, p.events)!
+	p.events.complete(root, .root)
+	tree := p.events.build(input.source)!
 	return &Parse{tree, input.diagnostics, p.diagnostics}
 }
 
@@ -101,33 +92,10 @@ fn (p &Parser) current() lexer.Kind {
 	return p.input.kinds[p.cursor]
 }
 
-fn (mut p Parser) start() int {
-	index := p.events.len
-	p.events << Event{ action: .pending }
-	return index
-}
-
-fn (mut p Parser) complete(marker int, kind syntax.Kind) Parsed {
-	assert p.events[marker].action == .pending
-	mut event := &p.events[marker]
-	event.action = .start
-	event.kind = kind
-	p.events << Event{ action: .finish }
-	return Parsed{marker, true}
-}
-
-fn (mut p Parser) precede(left Parsed) int {
-	assert left.present
-	assert p.events[left.index].parent == 0
-	marker := p.start()
-	p.events[left.index].parent = marker - left.index
-	return marker
-}
-
 fn (mut p Parser) bump() {
 	token := p.input.token(p.cursor)
 	width := token.end - token.start
-	p.events << Event{ action: .token, token: token.kind, width: width }
+	p.events.token(token.kind, width)
 	p.cursor++
 	p.trivia()
 }
@@ -144,7 +112,7 @@ fn (mut p Parser) trivia() {
 		scan := token.kind == .whitespace && !p.line_break
 		p.line_break = p.line_break || (scan && gap.contains_any('\r\n'))
 		width := token.end - token.start
-		p.events << Event{ action: .token, token: token.kind, width: width }
+		p.events.token(token.kind, width)
 		p.cursor++
 		token = p.input.token(p.cursor)
 	}
@@ -162,8 +130,8 @@ fn (mut p Parser) expect(kind lexer.Kind) {
 		return
 	}
 	p.report(.expected_token, kind)
-	marker := p.start()
-	p.complete(marker, .missing)
+	marker := p.events.start()
+	p.events.complete(marker, .missing)
 }
 
 fn (mut p Parser) peek() lexer.Kind {

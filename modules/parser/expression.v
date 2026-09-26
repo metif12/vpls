@@ -1,6 +1,6 @@
 module parser
 
-import modules.syntax
+import modules.syntax { Completed, Marker }
 import modules.lexer
 
 struct Expression {
@@ -8,12 +8,9 @@ struct Expression {
 	rules ExprRules
 }
 
-fn (mut p Parser) expression(expr Expression, _ Parsed) Parsed {
-	return p.call(expr, Parser.expression_head, expr, Parser.tail)
-}
-
-fn (mut p Parser) expression_head(expr Expression, _ Parsed) Parsed {
-	marker := p.start()
+fn (mut p Parser) expression(expr Expression) Dispatch {
+	p.listen(expr, Parser.tail)
+	marker := p.events.start()
 	if p.declaration_start() && p.current() != .kw_type {
 		p.report(.expected_expression, .eof)
 		return p.complete(marker, .missing)
@@ -37,7 +34,7 @@ fn (mut p Parser) expression_head(expr Expression, _ Parsed) Parsed {
 	return p.call(operand, Parser.expression, Node{marker, kind}, Parser.finish)
 }
 
-fn (mut p Parser) primary(marker int, rules ExprRules) Parsed {
+fn (mut p Parser) primary(marker Marker, rules ExprRules) Dispatch {
 	if p.contextual_call() || p.current() == .kw_type {
 		p.bump()
 		return p.complete(marker, .name)
@@ -62,7 +59,7 @@ fn (mut p Parser) primary(marker int, rules ExprRules) Parsed {
 		.left_bracket { return p.array_expression(marker) }
 		.left_brace { return p.braced_expression(marker) }
 		.question { return p.type_value(marker) }
-		.dollar { return p.comptime_start(Scoped{marker, Scope{}}, Parsed{}) }
+		.dollar { return p.comptime_start(Scoped{marker, Scope{}}) }
 		.kw_struct, .kw_union { return p.anonymous_value(marker) }
 		.kw_if { return p.if_expression(marker) }
 		.kw_match { return p.match_expression(marker) }
@@ -73,11 +70,11 @@ fn (mut p Parser) primary(marker int, rules ExprRules) Parsed {
 		.kw_dump, .kw_likely, .kw_unlikely {
 			return p.builtin_expression(marker)
 		}
-		else { return p.atom(marker, Parsed{}) }
+		else { return p.atom(marker) }
 	}
 }
 
-fn (mut p Parser) atom(marker int, _ Parsed) Parsed {
+fn (mut p Parser) atom(marker Marker) Dispatch {
 	current := p.current()
 	kind := match current {
 		.identifier, .kw_shared { syntax.Kind.name }
@@ -102,28 +99,24 @@ fn (mut p Parser) atom(marker int, _ Parsed) Parsed {
 	}
 	p.bump()
 	match kind {
-		.member_expression { return p.member(marker, Parsed{}) }
+		.member_expression { return p.member(marker) }
 		.function_expression { return p.function_expression(marker) }
 		.group_expression {
 			node := Node{marker, kind}
 			return p.call(Expression{}, Parser.expression, node, Parser.parentheses_end)
 		}
 		.unsafe_expression {
-			return p.call(0, Parser.block, Node{marker, kind}, Parser.finish)
+			return p.then(Parser.block, Node{marker, kind}, Parser.finish)
 		}
-		.string_expression { return p.tail_call(marker, Parser.string_parts) }
+		.string_expression { return p.queue(marker, Parser.string_parts) }
 		else { return p.complete(marker, kind) }
 	}
 }
 
-fn (mut p Parser) tail(expr Expression, result Parsed) Parsed {
-	if !result.present {
-		panic('expression did not return a node')
-	}
-	left := result
+fn (mut p Parser) tail(expr Expression, left Completed) Dispatch {
 	rules := expr.rules
 	if rules.fields && p.field_boundary() {
-		return left
+		return p.emit(left)
 	}
 	current := p.current()
 	if rules.sql && p.sql_operation(expr) {
@@ -135,16 +128,16 @@ fn (mut p Parser) tail(expr Expression, result Parsed) Parsed {
 		.equal, .not_equal { true }
 		else { false }
 	}
-	if current == .left_paren && p.events[left.index].kind == .name {
+	if current == .left_paren && p.events.kind(left) == .name {
 		first := p.significant_after(p.cursor)
 		next := p.significant_after(first)
 		continued = p.input.kinds[next] == .colon
 	}
 	if rules.lines == .statement && p.line_break && !continued {
-		return left
+		return p.emit(left)
 	}
 	if rules.stop_in && current == .kw_in {
-		return left
+		return p.emit(left)
 	}
 	mut operator := current
 	if current == .bang {
@@ -153,9 +146,9 @@ fn (mut p Parser) tail(expr Expression, result Parsed) Parsed {
 	}
 	binding := Binding.infix(operator) or { return p.postfix(expr, left) }
 	if u8(binding.left) < u8(expr.power) {
-		return left
+		return p.emit(left)
 	}
-	marker := p.precede(left)
+	marker := p.events.precede(left)
 	p.bump()
 	if current == .bang {
 		p.bump()
@@ -191,52 +184,52 @@ fn (mut p Parser) field_boundary() bool {
 	return p.input.kinds[next] == .colon
 }
 
-fn (mut p Parser) postfix(expr Expression, left Parsed) Parsed {
+fn (mut p Parser) postfix(expr Expression, left Completed) Dispatch {
 	kind := p.current()
 	if kind == .kw_or && u8(expr.power) > u8(Power.handler) {
-		return left
+		return p.emit(left)
 	}
 	if kind == .left_brace {
 		if expr.rules.braces == .control && !p.constructor_head() {
-			return left
+			return p.emit(left)
 		}
-		previous := p.events[left.index].kind
+		previous := p.events.kind(left)
 		if previous !in [.name, .member_expression, .bracket_application] {
-			return left
+			return p.emit(left)
 		}
-		node := Node{p.precede(left), .struct_expression}
-		return p.call(node, Parser.construction, expr, Parser.tail)
+		node := Node{p.events.precede(left), .struct_expression}
+		return p.read(node, Parser.construction, expr, Parser.tail)
 	}
 	match kind {
 		.left_paren, .left_bracket, .gated_left_bracket {}
 		.dot, .question, .bang, .increment, .decrement {}
 		.kw_or {}
-		else { return left }
+		else { return p.emit(left) }
 	}
-	marker := p.precede(left)
+	marker := p.events.precede(left)
 	p.bump()
 	match kind {
 		.dot {
-			return p.call(marker, Parser.member, expr, Parser.tail)
+			return p.read(marker, Parser.member, expr, Parser.tail)
 		}
 		.left_paren {
-			return p.call(marker, Parser.arguments, expr, Parser.tail)
+			return p.read(marker, Parser.arguments, expr, Parser.tail)
 		}
 		.left_bracket, .gated_left_bracket {
-			return p.call(marker, Parser.index_start, expr, Parser.tail)
+			return p.read(marker, Parser.index_start, expr, Parser.tail)
 		}
 		.kw_or {
 			node := Node{marker, .or_expression}
-			return p.wrapped(0, Parser.block, node, expr, Parser.tail)
+			return p.enclosed(Parser.block, node, expr, Parser.tail)
 		}
 		else {
-			completed := p.complete(marker, .postfix_expression)
+			completed := p.events.complete(marker, .postfix_expression)
 			return p.continue_with(expr, Parser.tail, completed)
 		}
 	}
 }
 
-fn (mut p Parser) member(marker int, _ Parsed) Parsed {
+fn (mut p Parser) member(marker Marker) Dispatch {
 	comptime := p.current() == .dollar
 	node := Node{
 		marker: marker
@@ -257,39 +250,31 @@ fn (mut p Parser) member(marker int, _ Parsed) Parsed {
 	return p.complete(node.marker, node.kind)
 }
 
-fn (mut p Parser) range_tail(inclusive bool, result Parsed) Parsed {
-	if !result.present {
-		panic('range did not receive a node')
-	}
-	left := result
+fn (mut p Parser) range_tail(inclusive bool, left Completed) Dispatch {
 	expected := if inclusive { lexer.Kind.ellipsis } else { lexer.Kind.range }
 	kind := p.current()
 	if p.line_break || kind !in [.range, .ellipsis] {
-		return left
+		return p.emit(left)
 	}
 	if kind != expected {
 		p.report(.unexpected_token, expected)
 	}
-	marker := p.precede(left)
+	marker := p.events.precede(left)
 	p.bump()
 	expr := Expression{ rules: head_expression }
 	node := Node{marker, .range_expression}
 	return p.call(expr, Parser.expression, node, Parser.finish)
 }
 
-fn (mut p Parser) membership_operand(expr Expression, _ Parsed) Parsed {
-	return p.call(expr, Parser.expression, expr, Parser.in_range)
+fn (mut p Parser) membership_operand(expr Expression) Dispatch {
+	return p.read(expr, Parser.expression, expr, Parser.in_range)
 }
 
-fn (mut p Parser) in_range(expr Expression, result Parsed) Parsed {
-	if !result.present {
-		panic('membership operand did not return a node')
-	}
-	left := result
+fn (mut p Parser) in_range(expr Expression, left Completed) Dispatch {
 	if p.current() != .range || p.line_break {
-		return left
+		return p.emit(left)
 	}
-	marker := p.precede(left)
+	marker := p.events.precede(left)
 	p.bump()
 	operand := Expression{Power.sum, expr.rules}
 	node := Node{marker, .range_expression}

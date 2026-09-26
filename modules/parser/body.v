@@ -1,9 +1,9 @@
 module parser
 
-import modules.syntax { Kind }
+import modules.syntax { Marker, Kind }
 
 struct Values {
-	marker int
+	marker Marker @[required]
 	rules  ExprRules
 }
 
@@ -13,7 +13,7 @@ struct Statement {
 	separated bool
 }
 
-fn (mut p Parser) statement_end(node Node, _ Parsed) Parsed {
+fn (mut p Parser) statement_end(node Node) Dispatch {
 	continued := node.kind == .assignment_statement && p.current() == .identifier
 	if !continued {
 		p.separator()
@@ -21,48 +21,48 @@ fn (mut p Parser) statement_end(node Node, _ Parsed) Parsed {
 	return p.complete(node.marker, node.kind)
 }
 
-fn (mut p Parser) block(_ int, _ Parsed) Parsed {
-	marker := p.start()
+fn (mut p Parser) block() Dispatch {
+	marker := p.events.start()
 	if p.current() != .left_brace {
 		p.expect(.left_brace)
 		return p.complete(marker, .block)
 	}
 	p.bump()
-	return p.tail_call(marker, Parser.block_items)
+	return p.queue(marker, Parser.block_items)
 }
 
-fn (mut p Parser) block_items(marker int, _ Parsed) Parsed {
+fn (mut p Parser) block_items(marker Marker) Dispatch {
 	if p.block_boundary() {
 		p.expect(.right_brace)
 		return p.complete(marker, .block)
 	}
 	if p.current() == .semicolon {
 		p.bump()
-		return p.tail_call(marker, Parser.block_items)
+		return p.queue(marker, Parser.block_items)
 	}
-	sequence := Sequence[Node]{Node{marker, .block}, p.cursor}
-	return p.call(0, Parser.statement, sequence, Parser.block_next)
+	p.repeat(Node{marker, .block}, Parser.block_next)
+	return Dispatch{Parser.statement}
 }
 
-fn (mut p Parser) block_next(list Sequence[Node], _ Parsed) Parsed {
+fn (mut p Parser) block_next(list Node, checkpoint Checkpoint) Dispatch {
 	if !p.block_boundary() {
-		p.progress(list.cursor)
+		p.progress(checkpoint)
 	}
-	return p.tail_call(list.state.marker, Parser.block_items)
+	return p.queue(list.marker, Parser.block_items)
 }
 
-fn (mut p Parser) statement(_ int, _ Parsed) Parsed {
+fn (mut p Parser) statement() Dispatch {
 	current := p.current()
 	if current == .left_brace && !p.map_literal_start() {
-		return p.block(0, Parsed{})
+		return p.block()
 	}
-	marker := p.start()
+	marker := p.events.start()
 	local_type := current in [.kw_struct, .kw_union, .kw_enum, .kw_type]
 	if local_type && p.peek() == .identifier {
-		return p.file_declaration(marker, Parsed{})
+		return p.file_declaration(marker)
 	}
 	if current == .dollar && p.peek() in [.kw_if, .kw_for] {
-		return p.comptime_start(Scoped{marker, Scope{}}, Parsed{})
+		return p.comptime_start(Scoped{marker, Scope{}})
 	}
 	if current in [.directive, .semicolon] {
 		p.bump()
@@ -84,7 +84,7 @@ fn (mut p Parser) statement(_ int, _ Parsed) Parsed {
 	return p.simple_statement(marker)
 }
 
-fn (mut p Parser) simple_statement(marker int) Parsed {
+fn (mut p Parser) simple_statement(marker Marker) Dispatch {
 	current := p.current()
 	mut kind := match current {
 		.kw_return { Kind.return_statement }
@@ -118,7 +118,7 @@ fn (mut p Parser) simple_statement(marker int) Parsed {
 		p.bump()
 		ended := p.line_break || p.current() in [.right_brace, .semicolon, .eof]
 		if ended {
-			return p.statement_end(node, Parsed{})
+			return p.statement_end(node)
 		}
 		return p.call(expr, Parser.values, node, Parser.statement_end)
 	}
@@ -126,7 +126,7 @@ fn (mut p Parser) simple_statement(marker int) Parsed {
 	return p.call(expr, Parser.values, statement, Parser.statement_value)
 }
 
-fn (mut p Parser) local_declaration(marker int) Parsed {
+fn (mut p Parser) local_declaration(marker Marker) Dispatch {
 	for {
 		current := p.current()
 		modifier := current in [.kw_mut, .kw_static, .kw_volatile]
@@ -141,11 +141,11 @@ fn (mut p Parser) local_declaration(marker int) Parsed {
 	return p.call(expr, Parser.values, statement, Parser.statement_value)
 }
 
-fn (mut p Parser) values(expr Expression, _ Parsed) Parsed {
-	return p.value_items(Values{p.start(), expr.rules}, Parsed{})
+fn (mut p Parser) values(expr Expression) Dispatch {
+	return p.value_items(Values{p.events.start(), expr.rules})
 }
 
-fn (mut p Parser) value_items(values Values, _ Parsed) Parsed {
+fn (mut p Parser) value_items(values Values) Dispatch {
 	if p.current() == .kw_mut {
 		p.bump()
 	}
@@ -153,16 +153,16 @@ fn (mut p Parser) value_items(values Values, _ Parsed) Parsed {
 	return p.call(expr, Parser.expression, values, Parser.value_end)
 }
 
-fn (mut p Parser) value_end(values Values, _ Parsed) Parsed {
+fn (mut p Parser) value_end(values Values) Dispatch {
 	boundary := values.rules.lines == .statement && p.line_break
 	if p.current() != .comma || boundary {
 		return p.complete(values.marker, .expression_list)
 	}
 	p.bump()
-	return p.tail_call(values, Parser.value_items)
+	return p.queue(values, Parser.value_items)
 }
 
-fn (mut p Parser) statement_value(stmt Statement, _ Parsed) Parsed {
+fn (mut p Parser) statement_value(stmt Statement) Dispatch {
 	mut node := stmt.node
 	if kind := p.assignment_kind() {
 		p.bump()
@@ -177,7 +177,7 @@ fn (mut p Parser) statement_value(stmt Statement, _ Parsed) Parsed {
 		p.expect(.declare)
 	}
 	if stmt.separated {
-		return p.statement_end(node, Parsed{})
+		return p.statement_end(node)
 	}
 	return p.complete(node.marker, node.kind)
 }

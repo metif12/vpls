@@ -10,4 +10,7 @@ fn (b Benchmark) run_recovery() ! {
 	b.parse_sample(missing, .expression, false)!
 	b.parse_sample(types, .type_expression, true)!
 	b.parse_sample(mixed, .expression, true)!
+	closure := 'fn [capture] () int { return '.repeat(1000)
+	closed := closure + 'value' + ' }'.repeat(1000)
+	b.parse_sample(closed, .expression, true)!
 }

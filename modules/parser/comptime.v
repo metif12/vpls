@@ -1,9 +1,9 @@
 module parser
 
-import modules.syntax
+import modules.syntax { Marker }
 
 struct Scoped {
-	marker int
+	marker Marker @[required]
 	scope  Scope
 }
 
@@ -18,7 +18,7 @@ struct Scope {
 	owner syntax.Kind
 }
 
-fn (mut p Parser) comptime_start(scoped Scoped, _ Parsed) Parsed {
+fn (mut p Parser) comptime_start(scoped Scoped) Dispatch {
 	p.expect(.dollar)
 	expr := Expression{ rules: head_expression }
 	if p.current() == .kw_match {
@@ -47,54 +47,54 @@ fn (mut p Parser) comptime_start(scoped Scoped, _ Parsed) Parsed {
 	return p.complete(scoped.marker, .comptime_expression)
 }
 
-fn (mut p Parser) comptime_match(scope Scope, _ Parsed) Parsed {
-	marker := p.start()
+fn (mut p Parser) comptime_match(scope Scope) Dispatch {
+	marker := p.events.start()
 	p.bump()
 	expr := Expression{ rules: head_expression }
 	scoped := Scoped{marker, scope}
 	return p.call(expr, Parser.expression, scoped, Parser.match_body)
 }
 
-fn (mut p Parser) comptime_if_body(scoped Scoped, _ Parsed) Parsed {
+fn (mut p Parser) comptime_if_body(scoped Scoped) Dispatch {
 	return p.call(scoped.scope, Parser.comptime_body, scoped, Parser.comptime_else)
 }
 
-fn (mut p Parser) comptime_for_body(scoped Scoped, _ Parsed) Parsed {
+fn (mut p Parser) comptime_for_body(scoped Scoped) Dispatch {
 	node := Node{scoped.marker, .comptime_for}
 	return p.call(scoped.scope, Parser.comptime_body, node, Parser.finish)
 }
 
-fn (mut p Parser) comptime_body(scope Scope, _ Parsed) Parsed {
-	marker := p.start()
+fn (mut p Parser) comptime_body(scope Scope) Dispatch {
+	marker := p.events.start()
 	if p.current() != .left_brace {
 		p.expect(.left_brace)
 		return p.complete(marker, .comptime_block)
 	}
 	p.bump()
-	return p.tail_call(Scoped{marker, scope}, Parser.comptime_items)
+	return p.queue(Scoped{marker, scope}, Parser.comptime_items)
 }
 
-fn (mut p Parser) comptime_items(scoped Scoped, _ Parsed) Parsed {
+fn (mut p Parser) comptime_items(scoped Scoped) Dispatch {
 	if p.comptime_boundary(scoped.scope) {
 		p.expect(.right_brace)
 		return p.complete(scoped.marker, .comptime_block)
 	}
-	sequence := Sequence[Scoped]{scoped, p.cursor}
-	return p.call(scoped.scope, Parser.scoped_item, sequence, Parser.comptime_next)
+	p.repeat(scoped, Parser.comptime_next)
+	return p.queue(scoped.scope, Parser.scoped_item)
 }
 
-fn (mut p Parser) scoped_item(scope Scope, _ Parsed) Parsed {
+fn (mut p Parser) scoped_item(scope Scope) Dispatch {
 	if p.current() == .dollar && p.peek() in [.kw_if, .kw_for, .kw_match] {
-		return p.comptime_start(Scoped{p.start(), scope}, Parsed{})
+		return p.comptime_start(Scoped{p.events.start(), scope})
 	}
 	match scope.site {
-		.file { return p.file_items_once(0, Parsed{}) }
-		.member { return p.member_items_once(scope, Parsed{}) }
-		.block { return p.statement(0, Parsed{}) }
+		.file { return p.file_items_once() }
+		.member { return p.member_items_once(scope) }
+		.block { return p.statement() }
 	}
 }
 
-fn (mut p Parser) comptime_else(scoped Scoped, _ Parsed) Parsed {
+fn (mut p Parser) comptime_else(scoped Scoped) Dispatch {
 	if p.current() == .dollar && p.peek() == .kw_else {
 		p.bump()
 	}
@@ -104,7 +104,7 @@ fn (mut p Parser) comptime_else(scoped Scoped, _ Parsed) Parsed {
 	p.bump()
 	node := Node{scoped.marker, .comptime_if}
 	if p.current() == .dollar {
-		nested := Scoped{p.start(), scoped.scope}
+		nested := Scoped{p.events.start(), scoped.scope}
 		return p.call(nested, Parser.comptime_start, node, Parser.finish)
 	}
 	return p.call(scoped.scope, Parser.comptime_body, node, Parser.finish)
@@ -117,9 +117,9 @@ fn (mut p Parser) comptime_boundary(scope Scope) bool {
 	return p.current() in [.right_brace, .eof, .kw_else]
 }
 
-fn (mut p Parser) comptime_next(list Sequence[Scoped], _ Parsed) Parsed {
-	if !p.comptime_boundary(list.state.scope) {
-		p.progress(list.cursor)
+fn (mut p Parser) comptime_next(list Scoped, checkpoint Checkpoint) Dispatch {
+	if !p.comptime_boundary(list.scope) {
+		p.progress(checkpoint)
 	}
-	return p.tail_call(list.state, Parser.comptime_items)
+	return p.queue(list, Parser.comptime_items)
 }

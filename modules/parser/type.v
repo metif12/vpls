@@ -1,6 +1,7 @@
 module parser
 
-import modules.syntax { Kind }
+import modules.syntax { Marker, Kind }
+import modules.lexer
 
 struct TypeOperand {
 	node Node
@@ -12,8 +13,8 @@ enum TypeMode as u8 {
 	literal
 }
 
-fn (mut p Parser) parse_type(mode TypeMode, _ Parsed) Parsed {
-	marker := p.start()
+fn (mut p Parser) parse_type(mode TypeMode) Dispatch {
+	marker := p.events.start()
 	if p.current() == .caret {
 		p.lifetime()
 		node := Node{marker, .lifetime_type}
@@ -28,7 +29,7 @@ fn (mut p Parser) parse_type(mode TypeMode, _ Parsed) Parsed {
 			else { Kind.union_type }
 		}
 		p.bump()
-		return p.aggregate_body(Node{marker, kind}, Parsed{})
+		return p.aggregate_body(Node{marker, kind})
 	}
 	if p.declaration_start() {
 		p.report(.expected_type, .eof)
@@ -79,23 +80,23 @@ fn (mut p Parser) parse_type(mode TypeMode, _ Parsed) Parsed {
 	if kind in [.parenthesized_type, .function_type, .typeof_type] {
 		return p.type_parentheses(marker, kind)
 	}
-	return p.type_prefix(marker, kind, mode)
+	return p.type_prefix(Node{marker, kind}, mode)
 }
 
-fn (mut p Parser) type_array(marker int, mode TypeMode) Parsed {
+fn (mut p Parser) type_array(marker Marker, mode TypeMode) Dispatch {
 	p.bump()
 	if p.current() == .right_bracket {
-		return p.type_prefix(marker, .array_type, mode)
+		return p.type_prefix(Node{marker, .array_type}, mode)
 	}
 	operand := TypeOperand{Node{marker, .fixed_array_type}, mode}
 	if p.current() == .range {
 		p.bump()
-		return p.type_element(operand, Parsed{})
+		return p.type_element(operand)
 	}
 	return p.call(Expression{}, Parser.expression, operand, Parser.type_element)
 }
 
-fn (mut p Parser) type_parentheses(marker int, kind Kind) Parsed {
+fn (mut p Parser) type_parentheses(marker Marker, kind Kind) Dispatch {
 	if kind == .typeof_type {
 		p.bump()
 		p.expect(.left_paren)
@@ -105,7 +106,7 @@ fn (mut p Parser) type_parentheses(marker int, kind Kind) Parsed {
 	mut list_kind := kind
 	if kind == .function_type {
 		p.bump()
-		list_marker = p.start()
+		list_marker = p.events.start()
 		list_kind = .parameter_list
 	}
 	p.expect(.left_paren)
@@ -115,33 +116,33 @@ fn (mut p Parser) type_parentheses(marker int, kind Kind) Parsed {
 		node := Node{marker, kind}
 		return p.call(list, Parser.type_list, node, Parser.function_return)
 	}
-	return p.tail_call(list, Parser.type_list)
+	return p.queue(list, Parser.type_list)
 }
 
-fn (mut p Parser) typeof_end(marker int, _ Parsed) Parsed {
+fn (mut p Parser) typeof_end(marker Marker) Dispatch {
 	p.expect(.right_paren)
 	p.type_qualification()
 	return p.complete(marker, .typeof_type)
 }
 
-fn (mut p Parser) type_prefix(marker int, kind Kind, mode TypeMode) Parsed {
+fn (mut p Parser) type_prefix(node Node, mode TypeMode) Dispatch {
 	p.bump()
-	optional := match kind {
+	optional := match node.kind {
 		.option_type, .result_type { true }
 		.thread_type, .channel_type, .variadic_type { true }
 		else { false }
 	}
 	ended := p.line_break || p.declaration_start()
 	if optional && (ended || !p.type_start()) {
-		return p.complete(marker, kind)
+		return p.finish(node)
 	}
-	return p.call(mode, Parser.parse_type, Node{marker, kind}, Parser.finish)
+	return p.call(mode, Parser.parse_type, node, Parser.finish)
 }
 
-fn (mut p Parser) type_name(marker int, mode TypeMode) Parsed {
+fn (mut p Parser) type_name(marker Marker, mode TypeMode) Dispatch {
 	kind := p.type_head()
 	if kind in [.channel_type, .thread_type] {
-		return p.type_prefix(marker, kind, mode)
+		return p.type_prefix(Node{marker, kind}, mode)
 	}
 	p.bump()
 	if kind == .map_type && p.current() != .left_bracket {
@@ -158,21 +159,21 @@ fn (mut p Parser) type_name(marker int, mode TypeMode) Parsed {
 		else { Kind.named_type }
 	}
 	p.type_qualification()
-	left := p.complete(marker, name)
+	left := p.events.complete(marker, name)
 	if p.current() != .left_bracket {
-		return left
+		return p.emit(left)
 	}
 	if mode == .literal && !p.generic_before_literal() {
-		return left
+		return p.emit(left)
 	}
-	generic := p.precede(left)
+	generic := p.events.precede(left)
 	p.bump()
 	generic_node := Node{generic, .generic_type}
 	list := TypeList{ node: generic_node, parameters: .optional_names }
-	return p.tail_call(list, Parser.type_list)
+	return p.queue(list, Parser.type_list)
 }
 
-fn (mut p Parser) type_element(operand TypeOperand, _ Parsed) Parsed {
+fn (mut p Parser) type_element(operand TypeOperand) Dispatch {
 	p.expect(.right_bracket)
 	return p.call(operand.mode, Parser.parse_type, operand.node, Parser.finish)
 }
@@ -191,11 +192,9 @@ fn (p &Parser) type_head() Kind {
 fn (mut p Parser) type_qualification() {
 	for p.current() == .dot {
 		p.bump()
-		if p.current().is_keyword() {
-			p.bump()
-		} else {
-			p.expect(.identifier)
-		}
+		kind := p.current()
+		expected := if kind.is_keyword() { kind } else { lexer.Kind.identifier }
+		p.expect(expected)
 	}
 }
 

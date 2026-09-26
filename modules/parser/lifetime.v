@@ -1,10 +1,10 @@
 module parser
 
 fn (mut p Parser) lifetime() {
-	marker := p.start()
+	marker := p.events.start()
 	p.bump()
 	if p.current() == .identifier {
 		p.bump()
 	}
-	p.complete(marker, .lifetime)
+	p.events.complete(marker, .lifetime)
 }

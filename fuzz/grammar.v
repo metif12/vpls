@@ -17,6 +17,7 @@ const grammar_openings = [
 	'fn (int) { return ',
 	'sql db { select from Item where id == ',
 	'asm amd64 { nop ; =r (',
+	'fn [capture, mut total] () int { return ',
 ]
 
 const grammar_closings = [
@@ -29,6 +30,7 @@ const grammar_closings = [
 	'}',
 	'}',
 	') }',
+	'}',
 ]
 
 const grammar_kinds = [
@@ -41,6 +43,7 @@ const grammar_kinds = [
 	.function_expression,
 	.sql_expression,
 	.asm_constraint,
+	.function_expression,
 ]
 
 fn Campaign.grammar_expression() ! {

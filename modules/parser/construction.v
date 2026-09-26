@@ -1,19 +1,19 @@
 module parser
 
-import modules.syntax { Kind }
+import modules.syntax { Marker, Kind }
 
-fn (mut p Parser) array_expression(marker int) Parsed {
+fn (mut p Parser) array_expression(marker Marker) Dispatch {
 	p.bump()
-	return p.tail_call(Node{marker, .array_initializer}, Parser.array_items)
+	return p.queue(Node{marker, .array_initializer}, Parser.array_items)
 }
 
-fn (mut p Parser) array_items(node Node, _ Parsed) Parsed {
+fn (mut p Parser) array_items(node Node) Dispatch {
 	if p.array_boundary() {
 		p.expect(.right_bracket)
 		return p.array_suffix(node)
 	}
-	sequence := Sequence[Node]{node, p.cursor}
-	return p.call(0, Parser.array_item, sequence, Parser.array_separator)
+	p.repeat(node, Parser.array_separator)
+	return Dispatch{Parser.array_item}
 }
 
 fn (mut p Parser) array_boundary() bool {
@@ -24,40 +24,40 @@ fn (mut p Parser) array_boundary() bool {
 	}
 }
 
-fn (mut p Parser) array_separator(list Sequence[Node], _ Parsed) Parsed {
+fn (mut p Parser) array_separator(list Node, checkpoint Checkpoint) Dispatch {
 	if p.array_boundary() {
 		p.expect(.right_bracket)
-		return p.array_suffix(list.state)
+		return p.array_suffix(list)
 	}
 	if p.current() == .comma || !p.line_break {
 		p.expect(.comma)
 	}
-	p.progress(list.cursor)
-	node := Node{list.state.marker, .array_literal}
-	return p.tail_call(node, Parser.array_items)
+	p.progress(checkpoint)
+	node := Node{list.marker, .array_literal}
+	return p.queue(node, Parser.array_items)
 }
 
-fn (mut p Parser) array_item(_ int, _ Parsed) Parsed {
+fn (mut p Parser) array_item() Dispatch {
 	current := p.current()
 	if current == .ellipsis {
-		marker := p.start()
+		marker := p.events.start()
 		p.bump()
 		node := Node{marker, .update_expression}
 		return p.call(Expression{}, Parser.expression, node, Parser.finish)
 	}
 	if current == .range {
 		p.bump()
-		return Parsed{}
+		return p.advance()
 	}
 	if current in [.comma, .semicolon, .colon] {
 		p.report(.expected_expression, .eof)
 		p.bump()
-		return Parsed{}
+		return p.advance()
 	}
-	return p.tail_call(Expression{}, Parser.expression)
+	return p.queue(Expression{}, Parser.expression)
 }
 
-fn (mut p Parser) array_suffix(node Node) Parsed {
+fn (mut p Parser) array_suffix(node Node) Dispatch {
 	mut typed := p.type_start() && p.current() !in [.bang, .left_paren]
 	if p.current() == .left_bracket {
 		typed = p.bracket_type_at(p.cursor)
@@ -72,7 +72,7 @@ fn (mut p Parser) array_suffix(node Node) Parsed {
 	return p.call(TypeMode.literal, Parser.parse_type, node, Parser.typed_value)
 }
 
-fn (mut p Parser) type_value(marker int) Parsed {
+fn (mut p Parser) type_value(marker Marker) Dispatch {
 	kind := match p.type_head() {
 		.map_type { Kind.map_expression }
 		.channel_type { Kind.channel_expression }
@@ -82,12 +82,12 @@ fn (mut p Parser) type_value(marker int) Parsed {
 	return p.call(TypeMode.normal, Parser.parse_type, node, Parser.typed_value)
 }
 
-fn (mut p Parser) typed_value(node Node, _ Parsed) Parsed {
+fn (mut p Parser) typed_value(node Node) Dispatch {
 	if p.current() == .left_brace {
-		return p.construction(node, Parsed{})
+		return p.construction(node)
 	}
 	if node.kind == .array_initializer && p.current() == .left_bracket {
-		marker := p.start()
+		marker := p.events.start()
 		p.bump()
 		items := Node{marker, .array_literal}
 		return p.call(items, Parser.array_items, node, Parser.finish)
@@ -95,17 +95,17 @@ fn (mut p Parser) typed_value(node Node, _ Parsed) Parsed {
 	return p.complete(node.marker, node.kind)
 }
 
-fn (mut p Parser) braced_expression(marker int) Parsed {
+fn (mut p Parser) braced_expression(marker Marker) Dispatch {
 	first := p.peek()
 	next := p.significant_after(p.next)
 	query := first == .kw_if
 		|| (first == .identifier && p.input.kinds[next] != .colon)
 	kind := if query { Kind.query_expression } else { Kind.map_expression }
-	return p.construction(Node{marker, kind}, Parsed{})
+	return p.construction(Node{marker, kind})
 }
 
-fn (mut p Parser) construction(node Node, _ Parsed) Parsed {
-	body := p.start()
+fn (mut p Parser) construction(node Node) Dispatch {
+	body := p.events.start()
 	p.expect(.left_brace)
 	return p.call(Node{body, node.kind}, Parser.construct_items,
 		node, Parser.finish)
@@ -124,20 +124,19 @@ fn (mut p Parser) construct_boundary() bool {
 	}
 }
 
-fn (mut p Parser) construct_items(node Node, _ Parsed) Parsed {
+fn (mut p Parser) construct_items(node Node) Dispatch {
 	if p.construct_boundary() {
 		p.expect(.right_brace)
 		return p.complete(node.marker, .construction_body)
 	}
-	sequence := Sequence[Node]{node, p.cursor}
-	return p.call(node, Parser.construct_item,
-		sequence, Parser.construct_next)
+	p.repeat(node, Parser.construct_next)
+	return p.queue(node, Parser.construct_item)
 }
 
-fn (mut p Parser) construct_next(list Sequence[Node], _ Parsed) Parsed {
+fn (mut p Parser) construct_next(list Node, checkpoint Checkpoint) Dispatch {
 	if p.construct_boundary() {
 		p.expect(.right_brace)
-		return p.complete(list.state.marker, .construction_body)
+		return p.complete(list.marker, .construction_body)
 	}
 	current := p.current()
 	word := current == .identifier || current.is_keyword()
@@ -147,12 +146,12 @@ fn (mut p Parser) construct_next(list Sequence[Node], _ Parsed) Parsed {
 	} else if !p.line_break && !named {
 		p.expect(.comma)
 	}
-	p.progress(list.cursor)
-	return p.tail_call(list.state, Parser.construct_items)
+	p.progress(checkpoint)
+	return p.queue(list, Parser.construct_items)
 }
 
-fn (mut p Parser) construct_item(owner Node, _ Parsed) Parsed {
-	marker := p.start()
+fn (mut p Parser) construct_item(owner Node) Dispatch {
+	marker := p.events.start()
 	current := p.current()
 	expr := Expression{ rules: field_expression }
 	if current == .ellipsis {
@@ -179,7 +178,7 @@ fn (mut p Parser) construct_item(owner Node, _ Parsed) Parsed {
 	return p.call(expr, Parser.expression, node, Parser.entry_value)
 }
 
-fn (mut p Parser) entry_value(node Node, _ Parsed) Parsed {
+fn (mut p Parser) entry_value(node Node) Dispatch {
 	if p.current() != .colon {
 		if node.kind == .map_expression {
 			p.expect(.colon)
@@ -205,7 +204,7 @@ fn (mut p Parser) definite_type() bool {
 	}
 }
 
-fn (mut p Parser) anonymous_value(marker int) Parsed {
+fn (mut p Parser) anonymous_value(marker Marker) Dispatch {
 	brace := p.peek()
 	first := p.significant_after(p.next)
 	next := p.significant_after(first)
@@ -216,5 +215,5 @@ fn (mut p Parser) anonymous_value(marker int) Parsed {
 		return p.type_value(marker)
 	}
 	p.bump()
-	return p.construction(Node{marker, .struct_expression}, Parsed{})
+	return p.construction(Node{marker, .struct_expression})
 }

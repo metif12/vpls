@@ -1,28 +1,35 @@
 module parser
 
-import modules.syntax { Kind }
+import modules.syntax { Marker, Kind }
 
-fn (mut p Parser) function_declaration(marker int) Parsed {
+struct Function {
+	node     Node
+	receiver bool
+}
+
+fn (mut p Parser) function_declaration(marker Marker) Dispatch {
 	p.bump()
 	node := Node{marker, .function_declaration}
 	if p.current() != .left_paren {
-		return p.function_name(node, Parsed{})
+		return p.function_name(Function{node, false})
 	}
-	receiver := p.start()
+	receiver := p.events.start()
 	p.bump()
 	receiver_node := Node{receiver, .receiver}
 	list := TypeList{ node: receiver_node, parameters: .optional_names }
-	return p.call(list, Parser.type_list, node, Parser.function_name)
+	function := Function{node, true}
+	return p.call(list, Parser.type_list, function, Parser.function_name)
 }
 
-fn (mut p Parser) function_name(node Node, receiver Parsed) Parsed {
+fn (mut p Parser) function_name(function Function) Dispatch {
+	node := function.node
 	mut next := node
 	if p.foreign_name() {
 		next = Node{node.marker, .foreign_function}
 	}
-	name := p.start()
+	name := p.events.start()
 	operator := p.operator_name()
-	if operator && !receiver.present {
+	if operator && !function.receiver {
 		p.report(.expected_declaration, .identifier)
 	}
 	if !operator {
@@ -34,27 +41,27 @@ fn (mut p Parser) function_name(node Node, receiver Parsed) Parsed {
 		p.type_qualification()
 	}
 	kind := if operator { Kind.operator_name } else { Kind.declaration_name }
-	p.complete(name, kind)
-	return p.function_generics(next, Parsed{})
+	p.events.complete(name, kind)
+	return p.function_generics(next)
 }
 
-fn (mut p Parser) function_expression(marker int) Parsed {
+fn (mut p Parser) function_expression(marker Marker) Dispatch {
 	node := Node{marker, .function_expression}
 	if p.current() == .left_bracket {
 		p.name_list(.closure_bindings)
 	}
-	return p.function_generics(node, Parsed{})
+	return p.function_generics(node)
 }
 
-fn (mut p Parser) function_generics(node Node, _ Parsed) Parsed {
+fn (mut p Parser) function_generics(node Node) Dispatch {
 	if p.current() == .left_bracket {
 		p.name_list(.generic_parameters)
 	}
-	return p.function_parameters(node, Parsed{})
+	return p.function_parameters(node)
 }
 
-fn (mut p Parser) function_parameters(node Node, _ Parsed) Parsed {
-	marker := p.start()
+fn (mut p Parser) function_parameters(node Node) Dispatch {
+	marker := p.events.start()
 	p.expect(.left_paren)
 	kind := if node.kind in [.foreign_function, .interface_method] {
 		Kind.parameter_list
@@ -71,7 +78,7 @@ fn (mut p Parser) function_parameters(node Node, _ Parsed) Parsed {
 	return p.call(list, Parser.type_list, node, Parser.function_return)
 }
 
-fn (mut p Parser) function_return(node Node, _ Parsed) Parsed {
+fn (mut p Parser) function_return(node Node) Dispatch {
 	returns := !p.line_break && !p.declaration_start() && p.type_start()
 	if node.kind == .function_type {
 		if returns {
@@ -83,15 +90,15 @@ fn (mut p Parser) function_return(node Node, _ Parsed) Parsed {
 		return p.call(TypeMode.normal, Parser.parse_type,
 			node, Parser.function_body)
 	}
-	return p.function_body(node, Parsed{})
+	return p.function_body(node)
 }
 
-fn (mut p Parser) function_body(node Node, _ Parsed) Parsed {
+fn (mut p Parser) function_body(node Node) Dispatch {
 	if node.kind == .interface_method {
 		return p.call(true, Parser.attributes, node, Parser.statement_end)
 	}
 	if p.current() == .left_brace {
-		return p.call(0, Parser.block, node, Parser.finish)
+		return p.then(Parser.block, node, Parser.finish)
 	}
 	if node.kind == .function_expression {
 		p.expect(.left_brace)
@@ -102,8 +109,13 @@ fn (mut p Parser) function_body(node Node, _ Parsed) Parsed {
 fn (mut p Parser) operator_name() bool {
 	current := p.current()
 	match current {
-		.plus, .minus, .star, .slash, .percent, .power, .pipe, .caret {}
-		.equal, .not_equal, .less, .less_equal, .greater, .greater_equal {}
+		.plus, .minus {}
+		.star, .slash, .percent {}
+		.power {}
+		.pipe, .caret {}
+		.equal, .not_equal {}
+		.less, .less_equal {}
+		.greater, .greater_equal {}
 		.left_bracket {}
 		else { return false }
 	}

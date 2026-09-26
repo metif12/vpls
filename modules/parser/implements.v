@@ -1,26 +1,28 @@
 module parser
 
-fn (mut p Parser) aggregate_bases(node Node, _ Parsed) Parsed {
+import modules.syntax { Marker }
+
+fn (mut p Parser) aggregate_bases(node Node) Dispatch {
 	if !p.token_word(p.cursor, 'implements') {
-		return p.aggregate_body(node, Parsed{})
+		return p.aggregate_body(node)
 	}
 	if node.kind !in [.struct_declaration, .union_declaration] {
 		p.report(.unexpected_token, .left_brace)
 	}
-	marker := p.start()
+	marker := p.events.start()
 	p.bump()
 	return p.call(marker, Parser.implements_items, node, Parser.aggregate_body)
 }
 
-fn (mut p Parser) implements_items(marker int, _ Parsed) Parsed {
+fn (mut p Parser) implements_items(marker Marker) Dispatch {
 	return p.call(TypeMode.normal, Parser.parse_type,
 		marker, Parser.implements_separator)
 }
 
-fn (mut p Parser) implements_separator(marker int, _ Parsed) Parsed {
+fn (mut p Parser) implements_separator(marker Marker) Dispatch {
 	if p.current() != .comma {
 		return p.complete(marker, .implements_clause)
 	}
 	p.bump()
-	return p.tail_call(marker, Parser.implements_items)
+	return p.queue(marker, Parser.implements_items)
 }

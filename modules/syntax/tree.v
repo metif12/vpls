@@ -179,9 +179,9 @@ pub:
 
 @[noinit]
 pub struct Element {
-	tree  &Tree
 	index int
 pub:
+	tree  &Tree
 	kind  Kind
 	token lexer.Kind
 	start int
@@ -233,6 +233,19 @@ pub fn (e Element) children() Walk {
 		index:  e.index + 1
 		offset: e.start
 	}
+}
+
+pub fn (e Element) lookup(kind Kind) ?Element {
+	mut children := e.children()
+	return children.seek(kind)
+}
+
+pub fn (mut w Walk) seek(kind Kind) ?Element {
+	mut node := w.next()?
+	for node.kind != kind {
+		node = w.next()?
+	}
+	return node
 }
 
 pub fn (mut w Walk) next() ?Element {

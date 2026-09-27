@@ -29,6 +29,14 @@ fn test_forward_parents_build_relative_tree() {
 	assert children.next() == none
 	assert root_children.next()?.token == .eof
 	assert root_children.next() == none
+	assert tree.root().lookup(.name) == none
+	assert binary.lookup(.name)?.text() == 'a'
+	mut selected := binary.children()
+	assert selected.seek(.name)?.text() == 'a'
+	assert selected.next()?.token == .plus
+	assert selected.seek(.name)?.text() == 'b'
+	assert selected.seek(.name) == none
+	assert selected.next() == none
 	assert events[1].parent == 3
 	assert Tree.build('a+b', events)!.root().text() == 'a+b'
 }

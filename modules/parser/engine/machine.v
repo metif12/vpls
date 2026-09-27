@@ -180,7 +180,8 @@ fn (mut p Parser) stop() Dispatch {
 
 fn (mut p Parser) drive(first Dispatch) {
 	mut next := first
-	for next.run != Parser.stop {
+	stop := Dispatch{Parser.stop}
+	for next.run != stop.run {
 		next = next.run(mut p)
 	}
 	assert p.machine.order.len == 0

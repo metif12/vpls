@@ -29,6 +29,7 @@ fn main() {
 	benchmark.run_ast() or { panic(err) }
 	benchmark.run_selections() or { panic(err) }
 	benchmark.run_folding() or { panic(err) }
+	benchmark.run_items() or { panic(err) }
 }
 
 fn (b Benchmark) run() ! {

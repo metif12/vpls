@@ -133,7 +133,8 @@ fn verify_recovery_steps(source string) {
 		}
 		mut steps := 0
 		limit := (input.kinds.len + 1) * 64
-		for next.run != Parser.stop {
+		stop := Dispatch{Parser.stop}
+		for next.run != stop.run {
 			assert steps < limit, '${entry}: ${source}'
 			cursor := p.cursor
 			next = next.run(mut p)

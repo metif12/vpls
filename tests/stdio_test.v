@@ -138,6 +138,48 @@ fn test_exit_without_shutdown_is_unsuccessful() {
 	assert client.process.stdout_slurp() == ''
 }
 
+fn test_stdio_hierarchical_symbols_and_edits() {
+	mut client := Client.start()
+	defer { client.close() }
+	init := '{"jsonrpc":"2.0","id":1,"method":"initialize",' +
+		'"params":{"capabilities":{"textDocument":{"documentSymbol":' +
+		'{"hierarchicalDocumentSymbolSupport":true}}}}}'
+	client.send(init)
+	initialized := client.response()!
+	result := initialized['result']! as map[string]json2.Any
+	capabilities := result['capabilities']! as map[string]json2.Any
+	assert capabilities['documentSymbolProvider']!.bool()
+	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	open := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
+		'"params":{"textDocument":{"uri":"untitled:x","languageId":"v",' +
+		'"version":1,"text":"struct Item { field int }"}}}'
+	client.send(open)
+	pull := '{"jsonrpc":"2.0","id":2,"method":"textDocument/documentSymbol",' +
+		'"params":{"textDocument":{"uri":"untitled:x"}}}'
+	client.send(pull)
+	first := client.response()!
+	roots := first['result']! as []json2.Any
+	root := roots[0] as map[string]json2.Any
+	assert root['name']! as string == 'Item'
+	children := root['children']! as []json2.Any
+	child := children[0] as map[string]json2.Any
+	assert child['name']! as string == 'field'
+	assert 'selectionRange' in child
+	change := '{"jsonrpc":"2.0","method":"textDocument/didChange",' +
+		'"params":{"textDocument":{"uri":"untitled:x","version":2},' +
+		'"contentChanges":[{"text":"fn fresh() {}"}]}}'
+	client.send(change)
+	client.send(pull)
+	second := client.response()!
+	items := second['result']! as []json2.Any
+	updated := items[0] as map[string]json2.Any
+	assert updated['name']! as string == 'fresh'
+	client.send('{"jsonrpc":"2.0","id":3,"method":"shutdown"}')
+	client.response()!
+	client.send('{"jsonrpc":"2.0","method":"exit"}')
+	assert client.wait()! == 0
+}
+
 fn test_stdio_diagnostics_full_and_unchanged() {
 	mut client := Client.start()
 	defer { client.close() }

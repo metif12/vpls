@@ -64,7 +64,10 @@ struct NotificationPacket {
 }
 
 pub fn (n Notification) encode() string {
-	packet := NotificationPacket{ method: n.method, params: n.params }
+	packet := NotificationPacket{
+		method: n.method
+		params: n.params
+	}
 	return json2.encode(packet)
 }
 
@@ -92,14 +95,16 @@ pub fn Response.success[T](id Id, value T) Response {
 	}
 }
 
-pub fn Response.failure(id ?Id, fault Fault) Response {
-	return Response{
-		id:      id
-		outcome: RemoteError{
-			code:    i32(fault.code())
-			message: fault.message
-		}
+pub fn Response.failure(id ?Id, fault IError) Response {
+	code := match fault {
+		Fault { fault.code() }
+		else { int(Code.internal_error) }
 	}
+	remote := RemoteError{
+		code:    i32(code)
+		message: fault.msg()
+	}
+	return Response{id, remote}
 }
 
 struct SuccessPacket {
@@ -115,20 +120,16 @@ struct FailurePacket {
 }
 
 pub fn (r Response) encode() string {
-	match r.outcome {
-		Payload {
-			packet := SuccessPacket{
-				id:     r.id
-				result: r.outcome
-			}
-			return json2.encode(packet)
+	if r.outcome is Payload {
+		packet := SuccessPacket{
+			id:     r.id
+			result: r.outcome
 		}
-		RemoteError {
-			packet := FailurePacket{
-				id:    r.id
-				error: r.outcome
-			}
-			return json2.encode(packet)
-		}
+		return json2.encode(packet)
 	}
+	packet := FailurePacket{
+		id:    r.id
+		error: r.outcome as RemoteError
+	}
+	return json2.encode(packet)
 }

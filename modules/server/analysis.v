@@ -49,6 +49,16 @@ fn (mut d Documents) forget(id FileId) {
 	d.analyses.delete(id)
 }
 
+fn (mut s Session) analysis(uri string) !Analyzed {
+	view := s.documents.view(uri) or {
+		if err is Fault {
+			return err
+		}
+		return Fault{.invalid_params, err.msg()}
+	}
+	return s.documents.analyze(view)
+}
+
 fn (mut s Session) diagnostic(request Request) Response {
 	fault := Fault{.invalid_params, 'expected document diagnostic parameters'}
 	payload := request.params or {
@@ -61,16 +71,8 @@ fn (mut s Session) diagnostic(request Request) Response {
 	if identifier != lsp.syntax_diagnostics {
 		return Response.failure(request.id, fault)
 	}
-	view := s.documents.view(params.text_document.uri) or {
-		failure := if err is Fault {
-			err
-		} else {
-			Fault{.invalid_params, err.msg()}
-		}
-		return Response.failure(request.id, failure)
-	}
-	analyzed := s.documents.analyze(view) or {
-		return Response.failure(request.id, Fault{.internal_error, err.msg()})
+	analyzed := s.analysis(params.text_document.uri) or {
+		return Response.failure(request.id, err)
 	}
 	previous := params.previous_result_id or { '' }
 	if previous == analyzed.result_id {
@@ -78,7 +80,7 @@ fn (mut s Session) diagnostic(request Request) Response {
 		return Response.success(request.id, report)
 	}
 	report := analyzed.report(s.documents.encoding) or {
-		return Response.failure(request.id, Fault{.internal_error, err.msg()})
+		return Response.failure(request.id, err)
 	}
 	return Response.success(request.id, report)
 }

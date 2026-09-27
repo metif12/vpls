@@ -48,6 +48,7 @@ fn main() {
 		Campaign.grammar_expression() or { panic(err) }
 		Campaign.recovery_sequence() or { panic(err) }
 		Campaign.diagnostic_edits() or { panic(err) }
+		Campaign.document_symbols() or { panic(err) }
 		if (iteration + 1) % 10000 == 0 {
 			println('completed=${iteration + 1}')
 		}
@@ -71,4 +72,5 @@ fn main() {
 	println('${iterations} composed grammar expressions and mutations passed')
 	println('${iterations} recovery token sequences passed')
 	println('${iterations * diagnostic_edit_steps} diagnostic edits passed')
+	println('${iterations} symbol outlines and truncations passed')
 }

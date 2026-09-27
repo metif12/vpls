@@ -1,7 +1,7 @@
 module main
 
 import modules.server { Silent }
-import modules.rpc { Id, Notification, Request }
+import modules.rpc { Code, Id, Notification, RemoteError, Request }
 import modules.testkit.editor { Client }
 
 fn test_document_sync_converts_negotiated_coordinates() {
@@ -20,10 +20,11 @@ fn test_document_sync_converts_negotiated_coordinates() {
 	for encoding, end in ends {
 		mut client := Client.start(encoding)!
 		assert client.notify('textDocument/didOpen', open)! is Silent
-		before := client.session.document('file:///main.v')!
+		id := client.store.id('file:///main.v')?
+		before := client.store.view(id)!
 		params := change.replace('\${end}', end.str())
 		assert client.notify('textDocument/didChange', params)! is Silent
-		after := client.session.document('file:///main.v')!
+		after := client.store.view(id)!
 		assert after.text.content == 'aé\nxZ\r\n中'
 		assert after.version? == 3
 		assert after.id == before.id
@@ -37,25 +38,28 @@ fn test_invalid_batches_and_stale_versions_preserve_document() {
 	open := '{"textDocument":{"uri":"untitled:x","languageId":"v",' +
 		'"version":10,"text":"abc"}}'
 	client.notify('textDocument/didOpen', open)!
-	before := client.session.document('untitled:x')!
+	id := client.store.id('untitled:x')?
+	before := client.store.view(id)!
 	stale := '{"textDocument":{"uri":"untitled:x","version":9},' +
 		'"contentChanges":[{"text":"stale"}]}'
 	assert client.notify('textDocument/didChange', stale)! is Notification
-	assert client.session.document('untitled:x')! == before
+	assert client.store.view(id)! == before
 	change := '{"textDocument":{"uri":"untitled:x","version":11},' +
 		'"contentChanges":[{"text":"😀"},{"range":' +
 		'{"start":{"line":0,"character":1},' +
 		'"end":{"line":0,"character":2}},"text":"x"}]}'
 	rejected := client.notify('textDocument/didChange', change)! as Notification
 	assert rejected.method == 'window/logMessage'
-	if _ := client.session.document('untitled:x') {
-		assert false
-	}
+	params := '{"textDocument":{"uri":"untitled:x"}}'
+	response := client.request('textDocument/diagnostic', params)!
+	failure := response.outcome as RemoteError
+	assert failure.code == int(Code.content_modified)
+	assert client.store.view(id)! == before
 	assert before.text.content == 'abc'
 	full := '{"textDocument":{"uri":"untitled:x","version":12},' +
 		'"contentChanges":[{"text":"recovered"}]}'
 	assert client.notify('textDocument/didChange', full)! is Silent
-	assert client.session.document('untitled:x')!.text.content == 'recovered'
+	assert client.store.view(id)!.text.content == 'recovered'
 }
 
 fn test_missing_change_text_requires_newer_full_synchronization() {
@@ -63,12 +67,14 @@ fn test_missing_change_text_requires_newer_full_synchronization() {
 	open := '{"textDocument":{"uri":"untitled:x","languageId":"v",' +
 		'"version":1,"text":"abc"}}'
 	client.notify('textDocument/didOpen', open)!
+	id := client.store.id('untitled:x')?
 	broken := '{"textDocument":{"uri":"untitled:x","version":2},' +
 		'"contentChanges":[{}]}'
 	assert client.notify('textDocument/didChange', broken)! is Notification
-	if _ := client.session.document('untitled:x') {
-		assert false
-	}
+	params := '{"textDocument":{"uri":"untitled:x"}}'
+	response := client.request('textDocument/diagnostic', params)!
+	failure := response.outcome as RemoteError
+	assert failure.code == int(Code.content_modified)
 	delta := '{"textDocument":{"uri":"untitled:x","version":3},' +
 		'"contentChanges":[{"range":{"start":{"line":0,"character":0},' +
 		'"end":{"line":0,"character":1}},"text":"x"}]}'
@@ -79,7 +85,7 @@ fn test_missing_change_text_requires_newer_full_synchronization() {
 	full := '{"textDocument":{"uri":"untitled:x","version":4},' +
 		'"contentChanges":[{"text":"current"}]}'
 	assert client.notify('textDocument/didChange', full)! is Silent
-	assert client.session.document('untitled:x')!.text.content == 'current'
+	assert client.store.view(id)!.text.content == 'current'
 }
 
 fn test_close_reopen_and_shutdown_obey_lifecycle() {
@@ -87,16 +93,16 @@ fn test_close_reopen_and_shutdown_obey_lifecycle() {
 	open := '{"textDocument":{"uri":"untitled:x","languageId":"v",' +
 		'"version":1,"text":"unsaved"}}'
 	client.notify('textDocument/didOpen', open)!
-	before := client.session.document('untitled:x')!
+	id := client.store.id('untitled:x')?
 	close := '{"textDocument":{"uri":"untitled:x"}}'
 	client.notify('textDocument/didClose', close)!
-	if _ := client.session.document('untitled:x') {
+	if _ := client.store.view(id) {
 		assert false
 	}
 	client.notify('textDocument/didOpen', open)!
-	assert client.session.document('untitled:x')!.id == before.id
+	assert client.store.id('untitled:x')? == id
 	shutdown := Request{Id(i32(2)), 'shutdown', none}
 	client.session.handle(shutdown)
 	assert client.notify('textDocument/didClose', close)! is Silent
-	assert client.session.document('untitled:x')!.text.content == 'unsaved'
+	assert client.store.view(id)!.text.content == 'unsaved'
 }

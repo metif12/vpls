@@ -20,7 +20,7 @@ check: test fuzz
 test: unit integration
 
 unit: | $(BUILD)/tmp
-	$(V) $(VFLAGS) test modules
+	$(V) $(VFLAGS) test modules bench
 
 integration: all
 	$(V) $(VFLAGS) test tests

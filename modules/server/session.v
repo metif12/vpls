@@ -3,7 +3,7 @@ module server
 import json2
 import modules.lsp
 import modules.rpc { Fault, Message, Notification, Request, Response }
-import modules.vfs { View }
+import modules.vfs
 
 enum State {
 	uninitialized
@@ -15,8 +15,9 @@ enum State {
 @[heap; noinit]
 pub struct Session {
 mut:
-	state     State
-	documents Documents
+	state          State
+	documents      Documents
+	symbol_options lsp.SymbolOptions
 }
 
 pub fn Session.new(documents &vfs.Store) &Session {
@@ -64,6 +65,9 @@ fn (mut s Session) request(request Request) Response {
 	if request.method == 'textDocument/diagnostic' {
 		return s.diagnostic(request)
 	}
+	if request.method == 'textDocument/documentSymbol' {
+		return s.document_symbols(request)
+	}
 	fault := Fault{.method_not_found, 'unknown method: ${request.method}'}
 	return Response.failure(request.id, fault)
 }
@@ -81,6 +85,10 @@ fn (mut s Session) initialize(request Request) Response {
 		return Response.failure(request.id, fault)
 	}
 	s.documents.encoding = initialized.capabilities.encoding()
+	if document := initialized.capabilities.text_document {
+		options := document.document_symbol or { lsp.SymbolCapabilities{} }
+		s.symbol_options = options.options()
+	}
 	capabilities := initialized.capabilities.negotiate()
 	info := lsp.ServerInfo{'vpl', '0.1.0'}
 	result := lsp.InitializeResult{capabilities, info}
@@ -104,8 +112,4 @@ fn (mut s Session) notification(note Notification) Action {
 		return Notification{'window/logMessage', rpc.Payload.from(message)}
 	}
 	return Silent{}
-}
-
-pub fn (s &Session) document(uri string) !View {
-	return s.documents.view(uri)
 }

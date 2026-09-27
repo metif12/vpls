@@ -1,7 +1,7 @@
 module server
 
 import io
-import modules.rpc { Codec, Fault, Notification, Response }
+import modules.rpc { Codec, Notification, Response }
 
 pub interface Connection {
 mut:
@@ -28,18 +28,10 @@ pub fn Server.new(connection Connection, codec Codec, session &Session) &Server 
 pub fn (mut s Server) run() !int {
 	for {
 		body := s.connection.receive() or {
-			if err is io.Eof {
-				return 1
-			}
-			return err
+			return if err is io.Eof { 1 } else { err }
 		}
 		message := s.codec.decode(body) or {
-			fault := if err is Fault {
-				err
-			} else {
-				Fault{.internal_error, err.msg()}
-			}
-			response := Response.failure(none, fault)
+			response := Response.failure(none, err)
 			s.connection.send(response.encode())!
 			continue
 		}

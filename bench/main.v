@@ -25,6 +25,7 @@ fn main() {
 	benchmark.run_lexer()
 	benchmark.run_parser() or { panic(err) }
 	benchmark.run_diagnostics() or { panic(err) }
+	benchmark.run_symbols() or { panic(err) }
 }
 
 fn (b Benchmark) run() ! {

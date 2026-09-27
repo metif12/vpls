@@ -14,11 +14,16 @@ pub mut:
 }
 
 pub fn Client.start(encoding string) !&Client {
+	capabilities := '{"general":' +
+		'{"positionEncodings":[${json2.encode(encoding)}]},' +
+		'"textDocument":{"diagnostic":{}}}'
+	return Client.initialize(capabilities)
+}
+
+pub fn Client.initialize(capabilities string) !&Client {
 	store := Store.new()
 	mut client := &Client{store, Session.new(store)}
-	params := '{"capabilities":{"general":' +
-		'{"positionEncodings":[${json2.encode(encoding)}]},' +
-		'"textDocument":{"diagnostic":{}}}}'
+	params := '{"capabilities":${capabilities}}'
 	response := client.request('initialize', params)!
 	assert response.outcome is Payload
 	client.notify('initialized', '{}')!

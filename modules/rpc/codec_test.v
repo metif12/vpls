@@ -21,11 +21,7 @@ fn test_notification_is_only_absence_of_id() {
 	assert message is Notification
 	for id in ['null', 'true', '[]', '{}', '1.5', '1e2', '2147483648'] {
 		text := '{"jsonrpc":"2.0","method":"x","id":${id}}'
-		Codec{}.decode(text) or {
-			assert err.code() == int(Code.invalid_request), text
-			continue
-		}
-		assert false, text
+		Codec{}.assert_rejected(text, .invalid_request)
 	}
 }
 
@@ -55,15 +51,13 @@ fn test_json_grammar_is_checked_before_envelopes() {
 		'{"id":1,"\\u0069d":2}',
 	]
 	for text in invalid {
-		Codec{}.decode(text) or {
-			assert err.code() == int(Code.parse_error), text
-			continue
-		}
-		assert false, text
+		Codec{}.assert_rejected(text, .parse_error)
 	}
 }
 
 fn test_well_formed_json_with_invalid_envelopes() {
+	duplicate := '{"jsonrpc":"2.0","id":1,"error":' +
+		'{"code":1,"code":2,"message":"x"}}'
 	invalid := [
 		'null',
 		'[]',
@@ -80,17 +74,12 @@ fn test_well_formed_json_with_invalid_envelopes() {
 		'{"jsonrpc":"2.0","id":1,"result":null,"error":{}}',
 		'{"jsonrpc":"2.0","id":null,"result":null}',
 		'{"jsonrpc":"2.0","id":1,"error":{"code":1}}',
-		'{"jsonrpc":"2.0","id":1,"error":' +
-			'{"code":1,"code":2,"message":"x"}}',
+		duplicate,
 		'{"jsonrpc":"2.0","id":1,"error":{"code":1.5,"message":"x"}}',
 		'{"jsonrpc":"2.0","id":1,"error":{"code":2147483648,"message":"x"}}',
 	]
 	for text in invalid {
-		Codec{}.decode(text) or {
-			assert err.code() == int(Code.invalid_request), text
-			continue
-		}
-		assert false, text
+		Codec{}.assert_rejected(text, .invalid_request)
 	}
 }
 
@@ -166,4 +155,25 @@ fn test_unknown_fields_and_scalar_results() {
 		payload := response.outcome as Payload
 		assert payload.text == result
 	}
+}
+
+fn test_failure_maps_internal_errors_and_preserves_protocol_faults() {
+	plain := Response.failure(Id(i32(1)), error('failed analysis'))
+	internal := plain.outcome as RemoteError
+	assert internal.code == int(Code.internal_error)
+	assert internal.message == 'failed analysis'
+	fault := Fault{.content_modified, 'stale document'}
+	response := Response.failure(Id(i32(2)), fault)
+	decoded := Codec{}.decode(response.encode())! as Response
+	remote := decoded.outcome as RemoteError
+	assert remote.code == int(Code.content_modified)
+	assert remote.message == 'stale document'
+}
+
+fn (c Codec) assert_rejected(text string, expected Code) {
+	c.decode(text) or {
+		assert err.code() == int(expected), text
+		return
+	}
+	assert false, text
 }

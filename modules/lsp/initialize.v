@@ -15,7 +15,8 @@ pub:
 
 pub struct TextDocumentCapabilities {
 pub:
-	diagnostic ?DiagnosticClientCapabilities
+	diagnostic      ?DiagnosticClientCapabilities
+	document_symbol ?SymbolCapabilities @[json: 'documentSymbol']
 }
 
 pub struct DiagnosticClientCapabilities {
@@ -31,13 +32,13 @@ pub:
 pub fn (c ClientCapabilities) encoding() Encoding {
 	general := c.general or { return .utf16 }
 	encodings := general.position_encodings or { return .utf16 }
+	position_encodings := {
+		'utf-8':  Encoding.utf8
+		'utf-16': Encoding.utf16
+		'utf-32': Encoding.utf32
+	}
 	for encoding in encodings {
-		match encoding {
-			'utf-8' { return .utf8 }
-			'utf-16' { return .utf16 }
-			'utf-32' { return .utf32 }
-			else {}
-		}
+		return position_encodings[encoding] or { continue }
 	}
 	return .utf16
 }
@@ -59,6 +60,7 @@ pub:
 	position_encoding   string             @[json: 'positionEncoding']
 	text_document_sync  SyncOptions        @[json: 'textDocumentSync']
 	diagnostic_provider ?DiagnosticOptions @[json: 'diagnosticProvider']
+	document_symbols    bool = true              @[json: 'documentSymbolProvider']
 }
 
 pub fn (c ClientCapabilities) negotiate() ServerCapabilities {

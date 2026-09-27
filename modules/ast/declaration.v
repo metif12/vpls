@@ -1,6 +1,6 @@
 module ast
 
-import modules.syntax { Element }
+import modules.syntax { Element, Kind }
 
 pub enum DeclarationKind as u8 {
 	function
@@ -24,7 +24,17 @@ pub:
 }
 
 pub fn Declaration.cast(node Element) ?Declaration {
-	declaration := Declaration{node, match node.kind {
+	kind := DeclarationKind.from(node.kind)?
+	method := kind == .function && node.lookup(.receiver) != none
+	return Declaration{node, if method { .method } else { kind }}
+}
+
+pub fn (d Declaration) names() Children[Name] {
+	return Children.new[Name](d.syntax)
+}
+
+pub fn DeclarationKind.from(kind Kind) ?DeclarationKind {
+	return match kind {
 		.interface_method { DeclarationKind.method }
 		.function_declaration, .foreign_function { .function }
 		.struct_declaration, .foreign_struct { .structure }
@@ -37,13 +47,5 @@ pub fn Declaration.cast(node Element) ?Declaration {
 		.const_declaration { .constant }
 		.global_binding { .global }
 		else { return none }
-	}}
-	if declaration.kind != .function || node.lookup(.receiver) == none {
-		return declaration
 	}
-	return Declaration{node, .method}
-}
-
-pub fn (d Declaration) names() Children[Name] {
-	return Children.new[Name](d.syntax)
 }

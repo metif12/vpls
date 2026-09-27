@@ -53,6 +53,7 @@ fn main() {
 		Campaign.selection_ranges() or { panic(err) }
 		Campaign.folding_ranges() or { panic(err) }
 		Campaign.declaration_items() or { panic(err) }
+		Campaign.module_resolution() or { panic(err) }
 		if (iteration + 1) % 10000 == 0 {
 			println('completed=${iteration + 1}')
 		}
@@ -81,4 +82,5 @@ fn main() {
 	println('${iterations * 2} selection batches and coordinate reports passed')
 	println('${iterations * 2} folding reports and source mutations passed')
 	println('${iterations} declaration snapshots and mutations passed')
+	println('${iterations} module scopes, imports and mutations passed')
 }

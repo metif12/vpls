@@ -10,18 +10,16 @@ fn (mut p Parser) import_declaration(marker Marker) Dispatch {
 
 fn (mut p Parser) import_spec() {
 	marker := p.events.start()
-	if p.current() != .identifier {
-		if p.current() == .eof || p.declaration_start() {
-			p.expect(.identifier)
-		} else {
-			p.report(.unexpected_token, .identifier)
-			p.bump()
-		}
+	if !p.module_name() {
 		p.events.complete(marker, .error)
 		return
 	}
-	p.bump()
-	p.type_qualification()
+	for p.current() == .dot {
+		p.bump()
+		if !p.module_name() {
+			break
+		}
+	}
 	if p.current() == .kw_as {
 		alias := p.events.start()
 		p.bump()
@@ -52,4 +50,20 @@ fn (mut p Parser) import_symbols(marker Marker) {
 	}
 	p.expect(.right_brace)
 	p.events.complete(marker, .import_symbols)
+}
+
+fn (mut p Parser) module_name() bool {
+	boundary := p.line_break && p.declaration_start()
+	word := p.current() == .identifier || p.current().is_keyword()
+	if boundary || !word {
+		p.expect(.identifier)
+		return false
+	}
+	token := p.input.token(p.cursor)
+	escaped := p.input.source[token.start] == `@`
+	if escaped {
+		p.report(.unexpected_token, .identifier)
+	}
+	p.bump()
+	return !escaped
 }

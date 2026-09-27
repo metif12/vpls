@@ -6,15 +6,16 @@ import strings
 
 @[noinit]
 pub struct ItemId {
-	file   FileId
 	serial u64
+pub:
+	file FileId
 }
 
 @[heap; noinit]
 pub struct Index {
-	file  FileId
 	slots map[u64]int
 pub:
+	file    FileId
 	surface Surface
 	ids     []ItemId
 }
@@ -38,7 +39,7 @@ mut:
 }
 
 pub fn Registry.new(file FileId) Registry {
-	index := &Index{file, map[u64]int{}, Surface{}, []ItemId{}}
+	index := &Index{map[u64]int{}, file, Surface{}, []ItemId{}}
 	return Registry{ file: file, previous: index }
 }
 
@@ -61,7 +62,7 @@ pub fn (mut r Registry) update(surface Surface) !&Index {
 		ids << id
 		slots[id.serial] = slot
 	}
-	index := &Index{r.file, slots, surface, ids}
+	index := &Index{slots, r.file, surface, ids}
 	r.next = next
 	r.previous = index
 	return index
@@ -77,7 +78,7 @@ fn (r &Registry) match_id(key string, next u64,
 	if next == max_u64 {
 		return error('declaration identity space exhausted')
 	}
-	return ItemId{r.file, next}
+	return ItemId{next, r.file}
 }
 
 const identity_containers = [

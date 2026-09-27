@@ -2,6 +2,13 @@ module hir
 
 import modules.syntax { Kind }
 
+@[flag]
+pub enum Modifiers as u8 {
+	exported
+	conditional
+	method
+}
+
 pub struct Item {
 pub:
 	kind      Kind
@@ -9,6 +16,7 @@ pub:
 	receiver  string
 	parent    int = -1
 	signature string
+	modifiers Modifiers
 }
 
 pub struct Span {
@@ -29,6 +37,7 @@ pub struct Surface {
 pub:
 	items   []Item
 	origins []Origin
+	imports map[int]Import
 }
 
 const item_kinds = [

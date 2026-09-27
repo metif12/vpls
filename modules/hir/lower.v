@@ -9,27 +9,32 @@ mut:
 	walk Walk
 }
 
+struct Lowering {
+mut:
+	items   []Item
+	origins []Origin
+	imports map[int]Import
+}
+
 pub fn Surface.lower(tree &Tree) Surface {
-	mut items := []Item{}
-	mut origins := []Origin{}
+	mut lowering := Lowering{}
 	mut scopes := [Scope{-1, tree.root().children()}]
 	for scopes.len > 0 {
 		mut scope := scopes.pop()
 		node := scope.walk.next() or { continue }
 		scopes << scope
-		next := scope.lower(node, mut items, mut origins) or { continue }
+		next := lowering.collect(node, scope.parent) or { continue }
 		scopes << next
 	}
-	return Surface{items, origins}
+	return Surface{lowering.items, lowering.origins, lowering.imports}
 }
 
-fn (scope Scope) lower(node Element, mut items []Item,
-	mut origins []Origin) ?Scope {
+fn (mut l Lowering) collect(node Element, parent int) ?Scope {
 	if node.kind in [.token, .block, .function_expression] {
 		return none
 	}
 	if node.kind !in item_kinds {
-		return Scope{scope.parent, node.children()}
+		return Scope{parent, node.children()}
 	}
 	mut names := []string{}
 	mut spans := []Span{}
@@ -48,11 +53,15 @@ fn (scope Scope) lower(node Element, mut items []Item,
 		kind:      node.kind
 		names:     names
 		receiver:  Signature.receiver(node)
-		parent:    scope.parent
+		parent:    parent
 		signature: Signature.encode(node, true)
+		modifiers: Modifiers.read(node)
 	}
-	next := Scope{items.len, node.children()}
-	items << Item{ ...item }
-	origins << Origin{ ...origin }
+	next := Scope{l.items.len, node.children()}
+	if imported := Import.lower(node) {
+		l.imports[l.items.len] = imported
+	}
+	l.items << Item{ ...item }
+	l.origins << Origin{ ...origin }
 	return next
 }

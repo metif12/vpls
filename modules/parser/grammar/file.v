@@ -84,7 +84,7 @@ fn (mut p Parser) file_declaration(marker Marker) Dispatch {
 
 fn (mut p Parser) module_declaration(marker Marker) Dispatch {
 	p.bump()
-	p.expect(.identifier)
+	p.module_name()
 	return p.statement_end(Node{marker, .module_declaration})
 }
 

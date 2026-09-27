@@ -60,7 +60,9 @@ pub:
 	position_encoding   string             @[json: 'positionEncoding']
 	text_document_sync  SyncOptions        @[json: 'textDocumentSync']
 	diagnostic_provider ?DiagnosticOptions @[json: 'diagnosticProvider']
-	document_symbols    bool = true              @[json: 'documentSymbolProvider']
+
+	document_symbols bool = true @[json: 'documentSymbolProvider']
+	selection_ranges bool = true @[json: 'selectionRangeProvider']
 }
 
 pub fn (c ClientCapabilities) negotiate() ServerCapabilities {

@@ -68,6 +68,9 @@ fn (mut s Session) request(request Request) Response {
 	if request.method == 'textDocument/documentSymbol' {
 		return s.document_symbols(request)
 	}
+	if request.method == 'textDocument/selectionRange' {
+		return s.selection_ranges(request)
+	}
 	fault := Fault{.method_not_found, 'unknown method: ${request.method}'}
 	return Response.failure(request.id, fault)
 }

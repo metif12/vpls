@@ -18,6 +18,7 @@ fn Campaign.command(args []string) !bool {
 		'--diagnostic-corpus' { Campaign.diagnostic_corpus(path)! }
 		'--symbol-corpus' { Campaign.symbol_corpus(path)! }
 		'--ast-corpus' { Campaign.ast_corpus(path)! }
+		'--selection-corpus' { Campaign.selection_corpus(path)! }
 		'--fixture-corpus' { Campaign.grammar_corpus(path, ['.vv'])! }
 		'--grammar-corpus' { Campaign.grammar_corpus(path, ['.v', '.vsh'])! }
 		'--source-corpus' { Campaign.source_corpus(path)! }

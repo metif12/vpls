@@ -50,6 +50,7 @@ fn main() {
 		Campaign.diagnostic_edits() or { panic(err) }
 		Campaign.document_symbols() or { panic(err) }
 		Campaign.typed_views() or { panic(err) }
+		Campaign.selection_ranges() or { panic(err) }
 		if (iteration + 1) % 10000 == 0 {
 			println('completed=${iteration + 1}')
 		}
@@ -75,4 +76,5 @@ fn main() {
 	println('${iterations * diagnostic_edit_steps} diagnostic edits passed')
 	println('${iterations} symbol outlines and truncations passed')
 	println('${iterations} typed signatures and mutations passed')
+	println('${iterations * 2} selection batches and coordinate reports passed')
 }

@@ -4,12 +4,12 @@ import json2
 import modules.rpc { Integer }
 import modules.text { Edit }
 
-struct InputPosition {
+pub struct InputPosition {
 	line      string @[raw; required]
 	character string @[raw; required]
 }
 
-fn (p InputPosition) position() !text.Position {
+pub fn (p InputPosition) position() !text.Position {
 	line := Integer.parse(p.line)!
 	character := Integer.parse(p.character)!
 	if line < 0 || character < 0 {

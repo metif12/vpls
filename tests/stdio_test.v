@@ -4,6 +4,7 @@ import json2
 import os
 import strconv
 import time
+import modules.text { Position, Range }
 
 struct Client {
 mut:
@@ -85,6 +86,7 @@ fn test_stdio_interactive_lifecycle() {
 	result := initialized['result']! as map[string]json2.Any
 	capabilities := result['capabilities']! as map[string]json2.Any
 	assert capabilities['positionEncoding']! as string == 'utf-16'
+	assert capabilities['selectionRangeProvider']!.bool()
 	sync := capabilities['textDocumentSync']! as map[string]json2.Any
 	assert sync['openClose']!.bool()
 	assert sync['change']!.int() == 2
@@ -215,6 +217,46 @@ fn test_stdio_diagnostics_full_and_unchanged() {
 	assert unchanged['kind']! as string == 'unchanged'
 	assert 'items' !in unchanged
 	client.send('{"jsonrpc":"2.0","id":4,"method":"shutdown"}')
+	client.response()!
+	client.send('{"jsonrpc":"2.0","method":"exit"}')
+	assert client.wait()! == 0
+	assert client.process.stderr_slurp() == ''
+}
+
+fn test_stdio_selection_ranges_follow_incremental_edits() {
+	mut client := Client.start()
+	defer { client.close() }
+	init := '{"jsonrpc":"2.0","id":1,"method":"initialize",' +
+		'"params":{"capabilities":{}}}'
+	client.send(init)
+	client.response()!
+	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	open := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
+		'"params":{"textDocument":{"uri":"untitled:x","languageId":"v",' +
+		'"version":1,"text":"fn f(){foo}"}}}'
+	client.send(open)
+	request := '{"jsonrpc":"2.0","id":2,' +
+		'"method":"textDocument/selectionRange",' +
+		'"params":{"textDocument":{"uri":"untitled:x"},' +
+		'"positions":[{"line":0,"character":8}]}}'
+	client.send(request)
+	first := client.response()!
+	items := first['result']! as []json2.Any
+	item := items[0] as map[string]json2.Any
+	range := json2.decode[Range](json2.encode(item['range']!))!
+	assert range == Range{Position{0, 7}, Position{0, 10}}
+	change := '{"jsonrpc":"2.0","method":"textDocument/didChange",' +
+		'"params":{"textDocument":{"uri":"untitled:x","version":2},' +
+		'"contentChanges":[{"range":{"start":{"line":0,"character":7},' +
+		'"end":{"line":0,"character":10}},"text":"bar_baz"}]}}'
+	client.send(change)
+	client.send(request)
+	second := client.response()!
+	updated := second['result']! as []json2.Any
+	fresh := updated[0] as map[string]json2.Any
+	selected := json2.decode[Range](json2.encode(fresh['range']!))!
+	assert selected == Range{Position{0, 7}, Position{0, 14}}
+	client.send('{"jsonrpc":"2.0","id":3,"method":"shutdown"}')
 	client.response()!
 	client.send('{"jsonrpc":"2.0","method":"exit"}')
 	assert client.wait()! == 0

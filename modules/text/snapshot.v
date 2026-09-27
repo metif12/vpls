@@ -22,6 +22,16 @@ pub fn (s &Snapshot) line_count() int {
 	return s.index.lines.len
 }
 
+pub fn (s &Snapshot) is_multiline(start int, end int) !bool {
+	s.boundary(start)!
+	s.boundary(end)!
+	if start > end {
+		return error('reversed byte range')
+	}
+	after := s.index.line_at(start) + 1
+	return after < s.index.lines.len && end >= s.index.lines[after].start
+}
+
 pub fn (s &Snapshot) offset(position Position, encoding Encoding) !int {
 	if position.line < 0 || position.character < 0 {
 		return error('negative text position')

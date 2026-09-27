@@ -235,6 +235,16 @@ pub fn (e Element) children() Walk {
 	}
 }
 
+pub fn (e Element) walk() Walk {
+	return Walk{
+		tree:   e.tree
+		end:    e.tree.entries[e.index].next
+		deep:   true
+		index:  e.index
+		offset: e.start
+	}
+}
+
 pub fn (e Element) lookup(kind Kind) ?Element {
 	mut children := e.children()
 	return children.seek(kind)

@@ -18,6 +18,7 @@ mut:
 	state          State
 	documents      Documents
 	symbol_options lsp.SymbolOptions
+	fold_options   lsp.FoldingOptions
 }
 
 pub fn Session.new(documents &vfs.Store) &Session {
@@ -71,6 +72,9 @@ fn (mut s Session) request(request Request) Response {
 	if request.method == 'textDocument/selectionRange' {
 		return s.selection_ranges(request)
 	}
+	if request.method == 'textDocument/foldingRange' {
+		return s.folding_ranges(request)
+	}
 	fault := Fault{.method_not_found, 'unknown method: ${request.method}'}
 	return Response.failure(request.id, fault)
 }
@@ -87,11 +91,16 @@ fn (mut s Session) initialize(request Request) Response {
 	initialized := params.decode[lsp.InitializeParams]() or {
 		return Response.failure(request.id, fault)
 	}
-	s.documents.encoding = initialized.capabilities.encoding()
 	if document := initialized.capabilities.text_document {
+		folds := document.folding_range or { lsp.FoldingCapabilities{} }
+		s.fold_options = folds.options() or {
+			invalid := Fault{.invalid_params, err.msg()}
+			return Response.failure(request.id, invalid)
+		}
 		options := document.document_symbol or { lsp.SymbolCapabilities{} }
 		s.symbol_options = options.options()
 	}
+	s.documents.encoding = initialized.capabilities.encoding()
 	capabilities := initialized.capabilities.negotiate()
 	info := lsp.ServerInfo{'vpl', '0.1.0'}
 	result := lsp.InitializeResult{capabilities, info}

@@ -16,7 +16,8 @@ pub:
 pub struct TextDocumentCapabilities {
 pub:
 	diagnostic      ?DiagnosticClientCapabilities
-	document_symbol ?SymbolCapabilities @[json: 'documentSymbol']
+	document_symbol ?SymbolCapabilities  @[json: 'documentSymbol']
+	folding_range   ?FoldingCapabilities @[json: 'foldingRange']
 }
 
 pub struct DiagnosticClientCapabilities {
@@ -63,6 +64,7 @@ pub:
 
 	document_symbols bool = true @[json: 'documentSymbolProvider']
 	selection_ranges bool = true @[json: 'selectionRangeProvider']
+	folding_ranges   bool = true @[json: 'foldingRangeProvider']
 }
 
 pub fn (c ClientCapabilities) negotiate() ServerCapabilities {

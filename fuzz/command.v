@@ -19,6 +19,7 @@ fn Campaign.command(args []string) !bool {
 		'--symbol-corpus' { Campaign.symbol_corpus(path)! }
 		'--ast-corpus' { Campaign.ast_corpus(path)! }
 		'--selection-corpus' { Campaign.selection_corpus(path)! }
+		'--folding-corpus' { Campaign.folding_corpus(path)! }
 		'--fixture-corpus' { Campaign.grammar_corpus(path, ['.vv'])! }
 		'--grammar-corpus' { Campaign.grammar_corpus(path, ['.v', '.vsh'])! }
 		'--source-corpus' { Campaign.source_corpus(path)! }

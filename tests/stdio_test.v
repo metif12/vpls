@@ -87,6 +87,7 @@ fn test_stdio_interactive_lifecycle() {
 	capabilities := result['capabilities']! as map[string]json2.Any
 	assert capabilities['positionEncoding']! as string == 'utf-16'
 	assert capabilities['selectionRangeProvider']!.bool()
+	assert capabilities['foldingRangeProvider']!.bool()
 	sync := capabilities['textDocumentSync']! as map[string]json2.Any
 	assert sync['openClose']!.bool()
 	assert sync['change']!.int() == 2
@@ -261,4 +262,40 @@ fn test_stdio_selection_ranges_follow_incremental_edits() {
 	client.send('{"jsonrpc":"2.0","method":"exit"}')
 	assert client.wait()! == 0
 	assert client.process.stderr_slurp() == ''
+}
+
+fn test_stdio_folding_ranges_follow_incremental_edits() {
+	mut client := Client.start()
+	defer { client.close() }
+	init := '{"jsonrpc":"2.0","id":1,"method":"initialize",' +
+		'"params":{"capabilities":{"textDocument":{"foldingRange":' +
+		'{"lineFoldingOnly":true}}}}}'
+	client.send(init)
+	client.response()!
+	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	open := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
+		'"params":{"textDocument":{"uri":"untitled:x","languageId":"v",' +
+		'"version":1,"text":"fn f(){\\nwork()\\n}\\n"}}}'
+	client.send(open)
+	request := '{"jsonrpc":"2.0","id":2,"method":"textDocument/foldingRange",' +
+		'"params":{"textDocument":{"uri":"untitled:x"}}}'
+	client.send(request)
+	first := client.response()!
+	items := first['result']! as []json2.Any
+	item := items[0] as map[string]json2.Any
+	assert item['startLine']!.int() == 0
+	assert item['endLine']!.int() == 1
+	assert 'startCharacter' !in item
+	change := '{"jsonrpc":"2.0","method":"textDocument/didChange",' +
+		'"params":{"textDocument":{"uri":"untitled:x","version":2},' +
+		'"contentChanges":[{"range":{"start":{"line":1,"character":0},' +
+		'"end":{"line":2,"character":0}},"text":""}]}}'
+	client.send(change)
+	client.send(request)
+	second := client.response()!
+	assert (second['result']! as []json2.Any).len == 0
+	client.send('{"jsonrpc":"2.0","id":3,"method":"shutdown"}')
+	client.response()!
+	client.send('{"jsonrpc":"2.0","method":"exit"}')
+	assert client.wait()! == 0
 }

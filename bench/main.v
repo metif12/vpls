@@ -31,6 +31,7 @@ fn main() {
 	benchmark.run_folding() or { panic(err) }
 	benchmark.run_items() or { panic(err) }
 	benchmark.run_resolve() or { panic(err) }
+	benchmark.run_type_refs() or { panic(err) }
 }
 
 fn (b Benchmark) run() ! {

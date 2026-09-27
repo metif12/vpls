@@ -54,6 +54,7 @@ fn main() {
 		Campaign.folding_ranges() or { panic(err) }
 		Campaign.declaration_items() or { panic(err) }
 		Campaign.module_resolution() or { panic(err) }
+		Campaign.type_references() or { panic(err) }
 		if (iteration + 1) % 10000 == 0 {
 			println('completed=${iteration + 1}')
 		}
@@ -83,4 +84,5 @@ fn main() {
 	println('${iterations * 2} folding reports and source mutations passed')
 	println('${iterations} declaration snapshots and mutations passed')
 	println('${iterations} module scopes, imports and mutations passed')
+	println('${iterations} type reference graphs and mutations passed')
 }

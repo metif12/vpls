@@ -169,6 +169,20 @@ fn test_type_operand_iterators_keep_their_position_and_storage() {
 	assert copy.next() == none
 }
 
+fn test_type_identifiers_iterate_once_in_dependency_order() {
+	refs := type_refs('map[string][]int')
+	mut ids := refs.ids()
+	mut copy := ids
+	for index, node in refs.nodes {
+		id := ids.next()?
+		assert id.index == index
+		assert refs.get(id) == node
+	}
+	assert ids.next() == none
+	assert ids.next() == none
+	assert copy.next()? == TypeId{0}
+}
+
 fn test_wide_function_types_keep_parameter_order_and_source_ranges() {
 	count := 10000
 	mut names := []string{cap: count}

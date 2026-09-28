@@ -65,6 +65,22 @@ pub struct TypeId {
 	index int
 }
 
+@[noinit]
+pub struct TypeIds {
+	end int
+mut:
+	index int
+}
+
+pub fn (mut t TypeIds) next() ?TypeId {
+	if t.index >= t.end {
+		return none
+	}
+	id := TypeId{t.index}
+	t.index++
+	return id
+}
+
 pub struct TypeOperand {
 pub:
 	typ  TypeId
@@ -106,6 +122,10 @@ pub struct TypeRefs {
 
 pub fn (t &TypeRefs) root() TypeId {
 	return TypeId{t.nodes.len - 1}
+}
+
+pub fn (t &TypeRefs) ids() TypeIds {
+	return TypeIds{ end: t.nodes.len }
 }
 
 pub fn (t &TypeRefs) get(id TypeId) TypeRef {

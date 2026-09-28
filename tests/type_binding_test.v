@@ -288,8 +288,8 @@ fn test_type_definition_targets_retain_their_bound_world_after_edits() {
 	before := world.bind_types(context, binding_signature(store, app_file)!)
 	item := before.names[0].reference
 	parameter := before.parameters[0].reference
-	item_target := before.definition(item)?
-	parameter_target := before.definition(parameter)?
+	item_target := before.target(item)?
+	parameter_target := before.target(parameter)?
 	assert item_target.owner.file == lib_file
 	assert parameter_target.owner == app.ids.last()
 	lib_changed := '// 中😀\n' + lib_source
@@ -307,20 +307,73 @@ fn test_type_definition_targets_retain_their_bound_world_after_edits() {
 	current_refs := binding_signature(store, app_file)!
 	after := current_world.bind_types(current_context, current_refs)
 	assert after.parameters.len() == 0
-	assert after.definition(after.names[0].reference) == none
+	assert after.target(after.names[0].reference) == none
 	new_reference := after.names[1].reference
-	new_item := after.definition(new_reference)?
+	new_item := after.target(new_reference)?
 	assert new_item.owner == item_target.owner
 	assert new_item.selection != item_target.selection
 	span := new_item.selection
 	assert lib_changed[span.start..span.end] == 'Item'
 	without_lib := World.new([ModuleInput{'app', [updated_app]}])!
 	unavailable := without_lib.bind_types(current_context, current_refs)
-	assert unavailable.definition(unavailable.names[1].reference) == none
+	assert unavailable.target(unavailable.names[1].reference) == none
 	store.close(lib_uri)!
 	store.close(app_uri)!
-	assert before.definition(item)? == item_target
-	assert before.definition(parameter)? == parameter_target
+	assert before.target(item)? == item_target
+	assert before.target(parameter)? == parameter_target
 	old_span := before.references.origin(item)
 	assert old_span != after.references.origin(new_reference)
+}
+
+fn test_type_position_navigation_tracks_utf16_edits_and_repairs() {
+	mut store := Store.new()
+	lib_source := 'pub struct Item {}'
+	lib_id := store.set_disk('file:///lib/item.v', lib_source)!
+	uri := 'untitled:type-position'
+	source := 'import lib as api\nfn f[T](x T, v api. /* 中😀 */ Item) {}'
+	file := store.open(uri, 1, source)!
+	mut lib_registry := Registry.new(lib_id)
+	mut app_registry := Registry.new(file)
+	library := binding_index(store, lib_id, mut lib_registry)!
+	app := binding_index(store, file, mut app_registry)!
+	lib := ModuleInput{'lib', [library]}
+	world := World.new([lib, ModuleInput{'app', [app]}])!
+	context := TypeContext.from(app, app.ids.last())!
+	refs := binding_signature(store, file)!
+	before := world.bind_types(context, refs)
+	offset := source.index('Item')?
+	snapshot := store.view(file)!.text
+	position := snapshot.position(offset, .utf16)!
+	point := snapshot.offset(position, .utf16)!
+	link := before.definition_at(point)?
+	assert link.source.selection.start == offset
+	assert link.target.owner == library.ids[0]
+	assert snapshot.content == source
+	broken := '// 中😀\n' + source.replace('Item', '')
+	store.change(uri, 2, [Edit{ text: broken }], .utf16)!
+	recovering := binding_index(store, file, mut app_registry)!
+	assert recovering.ids == app.ids
+	broken_world := World.new([lib, ModuleInput{'app', [recovering]}])!
+	broken_context := TypeContext.from(recovering, recovering.ids.last())!
+	broken_refs := binding_signature(store, file)!
+	missing := broken_world.bind_types(broken_context, broken_refs)
+	assert missing.definition_at(broken.index('api. /*')?) == none
+	repaired := broken.replace('/* 中😀 */ ', '/* 中😀 */ @Item')
+	store.change(uri, 3, [Edit{ text: repaired }], .utf16)!
+	updated := binding_index(store, file, mut app_registry)!
+	assert updated.ids == app.ids
+	after_world := World.new([lib, ModuleInput{'app', [updated]}])!
+	after_context := TypeContext.from(updated, updated.ids.last())!
+	after_refs := binding_signature(store, file)!
+	after := after_world.bind_types(after_context, after_refs)
+	current := store.view(file)!.text
+	new_offset := repaired.index('@Item')?
+	new_position := current.position(new_offset, .utf16)!
+	new_point := current.offset(new_position, .utf16)!
+	new_link := after.definition_at(new_point)?
+	assert new_link.source.selection != link.source.selection
+	assert new_link.target == link.target
+	store.close(uri)!
+	assert before.definition_at(point)? == link
+	assert after.definition_at(new_point)? == new_link
 }

@@ -1,6 +1,13 @@
 module resolve
 
-import modules.hir { ItemId, Span, TypeId }
+import modules.hir { ItemId, Span, TypeId, TypeName }
+
+@[noinit]
+pub struct DefinitionLink {
+pub:
+	source TypeName         @[required]
+	target DefinitionTarget @[required]
+}
 
 @[noinit]
 pub struct DefinitionTarget {
@@ -14,7 +21,13 @@ pub fn (t DefinitionTarget) range() Span {
 	return t.extent
 }
 
-pub fn (b &TypeBindings) definition(reference TypeId) ?DefinitionTarget {
+pub fn (b &TypeBindings) definition_at(offset int) ?DefinitionLink {
+	source := b.references.name_at(offset)?
+	target := b.target(source.reference)?
+	return DefinitionLink{source, target}
+}
+
+pub fn (b &TypeBindings) target(reference TypeId) ?DefinitionTarget {
 	if parameter := TypeBinding.find(b.parameters.values, reference) {
 		origin := b.context.parameter(parameter).origin?
 		return b.world.target(origin.owner, origin.range)

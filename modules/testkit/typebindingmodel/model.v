@@ -21,7 +21,7 @@ pub fn (m Model) verify(bindings TypeBindings) int {
 	mut references := []TypeId{}
 	for binding in bindings.builtins.iter() {
 		references << binding.reference
-		assert bindings.definition(binding.reference) == none
+		assert bindings.target(binding.reference) == none
 	}
 	for binding in bindings.parameters.iter() {
 		references << binding.reference
@@ -42,7 +42,7 @@ pub fn (m Model) verify(bindings TypeBindings) int {
 	mut count := 0
 	for id in bindings.references.ids() {
 		if bindings.references.get(id).kind != .named {
-			assert bindings.definition(id) == none
+			assert bindings.target(id) == none
 			continue
 		}
 		assert id.str() in seen
@@ -55,10 +55,10 @@ pub fn (m Model) verify(bindings TypeBindings) int {
 		parameter := context.parameter(binding.target)
 		assert parameter.name == expected
 		origin := parameter.origin or {
-			assert bindings.definition(binding.reference) == none
+			assert bindings.target(binding.reference) == none
 			continue
 		}
-		target := bindings.definition(binding.reference) or {
+		target := bindings.target(binding.reference) or {
 			panic('missing parameter target')
 		}
 		assert target.owner == origin.owner
@@ -74,7 +74,7 @@ pub fn (m Model) verify(bindings TypeBindings) int {
 	for binding in bindings.names.iter() {
 		m.target(binding)
 		resolved := binding.target.definition()
-		actual := bindings.definition(binding.reference)
+		actual := bindings.target(binding.reference)
 		assert (actual != none) == (resolved != none)
 		target := actual or { continue }
 		id := resolved or { panic('missing definition') }

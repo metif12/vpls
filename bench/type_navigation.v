@@ -23,6 +23,7 @@ fn (b Benchmark) run_type_navigation() ! {
 		refs := TypeRefs.lower(typ)
 		bindings := world.bind_types(context, refs)
 		b.measure_navigation(bindings, size)
+		b.measure_hits(bindings, source, size)
 	}
 }
 
@@ -36,10 +37,30 @@ fn (b Benchmark) measure_navigation(bindings &TypeBindings, size int) {
 		mut sampling := Sampling{ iterations: b.iterations }
 		mut checksum := 0
 		for sampling.next() {
-			target := bindings.definition(reference) or { continue }
+			target := bindings.target(reference) or { continue }
 			checksum += target.selection.end
 		}
 		b.report('navigation/${size}/${name}', sampling.elapsed[1..])
 		println('navigation/${size}/${name} checksum=${checksum}')
+	}
+}
+
+fn (b Benchmark) measure_hits(bindings &TypeBindings, source string, size int) {
+	item := source.last_index('Item') or { panic('missing benchmark type') }
+	parameter := source.last_index('T') or { panic('missing parameter type') }
+	points := {
+		'declaration': item
+		'parameter':   parameter
+		'punctuation': source.len - 1
+	}
+	for name, offset in points {
+		mut sampling := Sampling{ iterations: b.iterations }
+		mut checksum := 0
+		for sampling.next() {
+			link := bindings.definition_at(offset) or { continue }
+			checksum += link.target.selection.end
+		}
+		b.report('type-hits/${size}/${name}', sampling.elapsed[1..])
+		println('type-hits/${size}/${name} checksum=${checksum}')
 	}
 }

@@ -420,7 +420,7 @@ fn test_type_navigation_returns_declaration_ranges_without_alias_expansion() {
 	bindings := world.bind_types(context, refs)
 	for binding in bindings.names.iter() {
 		id := binding.target.definition()?
-		target := bindings.definition(binding.reference)?
+		target := bindings.target(binding.reference)?
 		assert target.owner == id.item
 		assert target.range() == index.origin(id.item)?.range
 		span := target.selection
@@ -446,7 +446,7 @@ fn test_type_navigation_uses_import_and_prelude_definition_files() {
 	expected := [FileId(1), 1, 3]
 	for slot, file in expected {
 		binding := bindings.names[slot]
-		target := bindings.definition(binding.reference)?
+		target := bindings.target(binding.reference)?
 		assert target.owner.file == file
 		id := binding.target.definition()?
 		assert target.selection == world.selection(id)?
@@ -462,7 +462,7 @@ fn test_type_navigation_preserves_parameter_shadowing_and_escaping() {
 	expected := [index.ids.last(), index.ids[0], index.ids.last()]
 	for slot, owner in expected {
 		binding := bindings.parameters[slot]
-		target := bindings.definition(binding.reference)?
+		target := bindings.target(binding.reference)?
 		assert target.owner == owner
 		assert target.range() == index.origin(owner)?.range
 		span := target.selection
@@ -480,7 +480,7 @@ fn test_type_navigation_rejects_uncertain_and_non_type_bindings() {
 	refs := type_input('(Clash, value, Conditional, Missing, T, int, C.FILE)')
 	bindings := world.bind_types(context, refs)
 	for id in refs.ids() {
-		assert bindings.definition(id) == none
+		assert bindings.target(id) == none
 	}
 	for binding in bindings.names.iter() {
 		assert binding.target.definition() == none
@@ -498,7 +498,7 @@ fn test_navigation_binary_search_handles_gaps_and_all_reference_positions() {
 	for id in refs.ids() {
 		node := refs.get(id)
 		expected := node.kind == .named && node.text in ['Item', 'T']
-		target := bindings.definition(id)
+		target := bindings.target(id)
 		assert (target != none) == expected
 		found += int(target != none)
 	}
@@ -549,5 +549,48 @@ fn test_parameter_navigation_without_a_loaded_source_has_no_target() {
 	refs := type_input('T')
 	bindings := world.bind_types(context, refs)
 	assert bindings.parameters.len() == 1
-	assert bindings.definition(refs.root()) == none
+	assert bindings.target(refs.root()) == none
+}
+
+fn test_definition_links_select_only_the_terminal_type_name() {
+	library := type_index(1, 'pub struct Item {}')
+	client := type_index(2, 'import lib as api\nfn f[T]() {}')
+	inputs := [ModuleInput{'app', [client]}, ModuleInput{'lib', [library]}]
+	world := World.new(inputs)!
+	context := TypeContext.from(client, client.ids.last())!
+	source := '(api. /* Item */ @Item, @T, int, T.Member)'
+	bindings := world.bind_types(context, type_input(source))
+	expected := {
+		'@Item': library.ids[0]
+		'@T':    client.ids.last()
+	}
+	for spelling, owner in expected {
+		start := source.index(spelling)?
+		link := bindings.definition_at(start)?
+		assert link.target.owner == owner
+		assert link.source.selection.start == start
+		assert link.source.selection.end == start + spelling.len
+		assert link.target == bindings.target(link.source.reference)?
+		for offset in start .. start + spelling.len {
+			assert bindings.definition_at(offset)? == link
+		}
+	}
+	absent := ['api', 'Item */', 'int', 'T.Member', 'Member']
+	for spelling in absent {
+		assert bindings.definition_at(source.index(spelling)?) == none
+	}
+	assert bindings.definition_at(-1) == none
+	assert bindings.definition_at(source.len) == none
+	assert bindings.definition_at(max_int) == none
+}
+
+fn test_definition_links_do_not_guess_missing_or_ambiguous_targets() {
+	index := type_index(1, 'struct Clash {}\nconst Clash = 1')
+	world := World.new([ModuleInput{'app', [index]}])!
+	context := TypeContext.new(index.file, ['T'])!
+	source := '(Missing, Clash, T, C.FILE, T.Member, int)'
+	bindings := world.bind_types(context, type_input(source))
+	for offset in 0 .. source.len {
+		assert bindings.definition_at(offset) == none
+	}
 }

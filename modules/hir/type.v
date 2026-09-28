@@ -125,6 +125,7 @@ pub struct TypeRefs {
 	nodes   []TypeRef
 	edges   []TypeOperand
 	origins []Span
+	names   []TypeName
 }
 
 pub fn (t &TypeRefs) root() TypeId {

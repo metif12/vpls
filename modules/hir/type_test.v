@@ -235,3 +235,109 @@ fn test_deep_type_lowering_and_recovery_do_not_use_native_recursion() {
 		assert refs.origin(refs.root()) == Span{0, source.len}
 	}
 }
+
+fn test_type_name_hits_exclude_qualifiers_trivia_and_punctuation() {
+	source := 'map[string] /* 中😀 */ api. /* Item */ @Item[T] '
+	refs := type_refs(source)
+	starts := {
+		'string': source.index('string')?
+		'@Item':  source.index('@Item')?
+		'T':      source.index('[T]')? + 1
+	}
+	mut expected := map[int]string{}
+	for spelling, start in starts {
+		for offset in start .. start + spelling.len {
+			expected[offset] = spelling
+		}
+	}
+	for offset in -1 .. source.len + 2 {
+		if spelling := expected[offset] {
+			hit := refs.name_at(offset)?
+			span := hit.selection
+			assert source[span.start..span.end] == spelling
+			assert refs.get(hit.reference).kind == .named
+			continue
+		}
+		assert refs.name_at(offset) == none
+	}
+	selected := refs.name_at(starts['@Item'])?
+	assert refs.get(selected.reference).text == 'api.@Item'
+	assert selected.selection != refs.origin(selected.reference)
+}
+
+fn test_type_name_hits_follow_token_boundaries_for_keywords_and_recovery() {
+	cases := {
+		'@type':      '@type'
+		'pkg.type':   'type'
+		'\$T':        'T'
+		'\$struct':   'struct'
+		'none':       'none'
+		'nil':        'nil'
+		'pkg.':       ''
+		'pkg. /*x*/': ''
+		'[]':         ''
+	}
+	for source, spelling in cases {
+		refs := type_refs(source)
+		if spelling.len == 0 {
+			assert refs.names.len == 0, source
+			continue
+		}
+		start := source.last_index(spelling)?
+		hit := refs.name_at(start)?
+		assert hit.selection == Span{start, start + spelling.len}
+		assert refs.name_at(hit.selection.end) == none
+		assert refs.names.len == 1
+	}
+	broken := type_refs('Box[Item')
+	assert broken.name_at(0)?.reference == TypeId{0}
+	assert broken.name_at(4)?.reference == TypeId{1}
+	assert broken.name_at(8) == none
+}
+
+fn test_type_name_index_stays_sparse_for_deep_and_grouped_types() {
+	depth := 10000
+	deep := type_refs('[]'.repeat(depth) + 'Item')
+	assert deep.names.len == 1
+	assert deep.name_at(depth * 2)?.reference == TypeId{0}
+	assert deep.name_at(depth * 2 - 1) == none
+	mut names := []string{cap: depth}
+	for slot in 0 .. depth {
+		names << 'value${slot}'
+	}
+	source := 'fn f(' + names.join(', ') + ' []Item) {}'
+	parsed := Parse.file(Lexed.new(source))!
+	mut functions := Children.new[ast.Function](parsed.tree.root())
+	refs := TypeRefs.lower(functions.next()?)
+	assert refs.names.len == 1
+	start := source.index('Item')?
+	assert refs.name_at(start)?.selection == Span{start, start + 4}
+	assert refs.name_at(source.index('value9999')?) == none
+}
+
+fn test_type_name_index_ignores_opaque_types_and_function_bodies() {
+	source := 'fn f[T](x T, cb fn(int) bool) !T {' +
+		' hidden := fn(value BodyType) Result {} }'
+	parsed := Parse.file(Lexed.new(source))!
+	mut functions := Children.new[ast.Function](parsed.tree.root())
+	refs := TypeRefs.lower(functions.next()?)
+	assert refs.names.len == 4
+	excluded := ['f[T]', '[T]', 'x T', 'cb fn', 'fn(int)', 'BodyType', 'Result']
+	for spelling in excluded {
+		assert refs.name_at(source.index(spelling)?) == none, spelling
+	}
+	for opaque in ['typeof(value).elem', 'struct { value Item }'] {
+		table := type_refs(opaque)
+		assert table.names.len == 0
+	}
+}
+
+fn test_name_lookup_retains_owned_ranges_after_input_scope_ends() {
+	refs := type_refs('pkg. /* comment */ Item')
+	start := refs.origin(refs.root()).end - 4
+	hit := refs.name_at(start)?
+	copy := refs
+	assert copy.name_at(start)? == hit
+	assert refs.name_at(-max_int) == none
+	assert refs.name_at(max_int) == none
+}

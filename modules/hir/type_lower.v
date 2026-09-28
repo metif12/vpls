@@ -17,6 +17,7 @@ mut:
 	nodes   []TypeRef
 	edges   []TypeOperand
 	origins []Span
+	names   []TypeName
 	pending []TypeOperand
 }
 
@@ -30,7 +31,12 @@ pub fn TypeRefs.lower[T](view T) TypeRefs {
 	for stack.len > 0 {
 		lowering.advance(mut stack)
 	}
-	return TypeRefs{lowering.nodes, lowering.edges, lowering.origins}
+	return TypeRefs{
+		nodes:   lowering.nodes
+		edges:   lowering.edges
+		origins: lowering.origins
+		names:   lowering.names
+	}
 }
 
 fn (mut l TypeLowering) advance(mut stack []TypeFrame) {
@@ -147,6 +153,10 @@ fn (mut l TypeLowering) append(frame &TypeFrame, kind TypeKind, text string) {
 	}
 	l.origins << Span{frame.node.start, end}
 	l.pending << TypeOperand{id, frame.role}
+	if kind == .named {
+		name := TypeName.lower(frame.node, id) or { return }
+		l.names << name
+	}
 }
 
 fn TypeLowering.text(node Element) string {

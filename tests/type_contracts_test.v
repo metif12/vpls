@@ -8,10 +8,12 @@ fn test_type_binding_targets_and_reference_handles_are_not_interchangeable() {
 	header := [
 		'module main',
 		'import modules.ast { Function, Parameter, TypeRef }',
-		'import modules.hir { Item, ParameterList, TypeId, TypeRefs }',
+		'import modules.hir {',
+		'Item, ParameterList, TypeId, TypeRefs, TypeName',
+		'}',
 		'import modules.resolve {',
 		'Builtin, DefinitionTarget, ParameterId, TypeBinding, TypeBindings,',
-		'TypeResolution',
+		'TypeResolution, DefinitionLink',
 		'}',
 		'fn contract(mut b TypeBindings, typ TypeId, parameter ParameterId,',
 		'item Item, function Function, syntax TypeRef,',
@@ -22,7 +24,9 @@ fn test_type_binding_targets_and_reference_handles_are_not_interchangeable() {
 		'_ = TypeRefs.lower(syntax)',
 		'_ = TypeBinding[Builtin]{typ, .int_}',
 		'_ = TypeBinding[ParameterId]{typ, parameter}',
-		'_ = b.definition(typ)',
+		'_ = b.target(typ)',
+		'_ = b.definition_at(0)',
+		'_ = b.references.name_at(0)',
 		'_ = b.names[0].target.status()',
 		'_ = b.names[0].target.candidates[0].id',
 		'entry := b.context.parameter(parameter)',
@@ -60,11 +64,15 @@ fn test_type_binding_targets_and_reference_handles_are_not_interchangeable() {
 		'element':    'b.names[0].reference = typ'
 		'status':     'r := TypeResolution{state: .bound}\nprintln(r.status())'
 		'target':     't := resolve.DefinitionTarget{}\nprintln(t.range())'
-		'navigate':   '_ = b.definition(parameter)'
+		'target_id':  '_ = b.target(parameter)'
 		'world':      '_ = b.world'
 		'backing':    '_ = b.names.values'
 		'candidates': '_ = b.names[0].target.candidates.values'
 		'rewrite':    rewrite
+		'offset':     '_ = b.definition_at(typ)'
+		'name':       'n := hir.TypeName{}\nprintln(n)'
+		'link':       'l := resolve.DefinitionLink{}\nprintln(l)'
+		'name_index': '_ = b.references.names'
 	}
 	expected := {
 		'valid':      ''
@@ -81,11 +89,15 @@ fn test_type_binding_targets_and_reference_handles_are_not_interchangeable() {
 		'element':    'immutable'
 		'status':     'TypeLookup'
 		'target':     'must be initialized'
-		'navigate':   'TypeId'
+		'target_id':  'TypeId'
 		'world':      'not public'
 		'backing':    'not public'
 		'candidates': 'not public'
 		'rewrite':    'TypeLookup'
+		'offset':     'int'
+		'name':       'must be initialized'
+		'link':       'must be initialized'
+		'name_index': 'not public'
 	}
 	probe := directory + '/contract.v'
 	output := directory + '/contract'

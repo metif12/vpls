@@ -45,6 +45,7 @@ pub fn (m Model) verify(refs TypeRefs) int {
 		}
 	}
 	assert seen.len == slots.len
+	m.names(refs)
 	return seen.len
 }
 
@@ -111,9 +112,7 @@ fn (m Model) parameters(function ast.Function, refs TypeRefs) {
 	}
 	mut actual := 0
 	for operand in refs.operands(refs.root()) {
-		if operand.role == .parameter_type {
-			actual++
-		}
+		actual += int(operand.role == .parameter_type)
 	}
 	assert actual == expected
 }
@@ -128,4 +127,57 @@ pub fn Model.signatures(tree &Tree) (int, int) {
 		roots++
 	}
 	return roots, nodes
+}
+
+fn (m Model) names(refs TypeRefs) {
+	mut named := map[int]TypeId{}
+	for id in refs.ids() {
+		if refs.get(id).kind == .named {
+			named[refs.origin(id).start] = id
+		}
+	}
+	mut checked := 0
+	for node in m.root.walk() {
+		if node.kind !in [.named_type, .qualified_type] {
+			continue
+		}
+		id := named[node.start] or { continue }
+		span := refs.origin(id)
+		if node.end != span.end {
+			continue
+		}
+		m.name(node, id, refs)
+		checked++
+	}
+	assert checked == named.len
+	root := refs.origin(refs.root())
+	assert refs.name_at(root.start - 1) == none
+	assert refs.name_at(root.end) == none
+}
+
+fn (m Model) name(node Element, id TypeId, refs TypeRefs) {
+	mut last := node
+	for child in node.children() {
+		if child.kind == .token && !child.token.is_trivia() {
+			last = child
+		}
+	}
+	word := last.token == .identifier || last.token.is_keyword()
+	for child in node.children() {
+		if child.kind != .token || child.start == child.end {
+			continue
+		}
+		expected := word && child.start == last.start
+		at_start := refs.name_at(child.start)
+		at_end := refs.name_at(child.end - 1)
+		assert (at_start != none) == expected
+		assert at_start == at_end
+	}
+	if !word {
+		return
+	}
+	hit := refs.name_at(last.start) or { panic('missing type name') }
+	assert hit.reference == id
+	assert hit.selection.start == last.start
+	assert hit.selection.end == last.end
 }

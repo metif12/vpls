@@ -5,6 +5,7 @@ import modules.hir { Index, ParameterList, Registry, Surface, TypeRefs }
 import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.resolve { ModuleInput, TypeContext, World }
+import modules.testkit.typebindingmodel
 import modules.text { Edit }
 import modules.vfs { FileId, Store }
 
@@ -42,7 +43,7 @@ fn test_type_bindings_follow_visibility_edits_and_keep_old_targets() {
 	before := world.bind_types(context, binding_refs(store, app_id)!)
 	target := before.names[0].target.candidates[0].id
 	span := world.selection(target)?
-	assert before.names[0].target.status == .bound
+	assert before.names[0].target.status() == .bound
 	changed := '// 中😀\nstruct Item {}'
 	store.change(lib_uri, 2, [Edit{ text: changed }], .utf16)!
 	updated := binding_index(store, lib_id, mut lib_registry)!
@@ -50,15 +51,15 @@ fn test_type_bindings_follow_visibility_edits_and_keep_old_targets() {
 	replacement := ModuleInput{'lib', [updated]}
 	after_world := World.new([replacement, app])!
 	after := after_world.bind_types(context, before.references)
-	assert after.names[0].target.status == .missing
-	assert after.names[0].target.candidates.len == 0
-	assert before.names[0].target.status == .bound
+	assert after.names[0].target.status() == .missing
+	assert after.names[0].target.candidates.len() == 0
+	assert before.names[0].target.status() == .bound
 	assert world.selection(target)? == span
 	assert after_world.selection(target)? != span
 	store.close(lib_uri)!
 	removed_world := World.new([app])!
 	removed := removed_world.bind_types(context, before.references)
-	assert removed.names[0].target.status == .incomplete
+	assert removed.names[0].target.status() == .incomplete
 	assert before.context.parameter(before.parameters[0].target).name == 'T'
 }
 
@@ -89,13 +90,14 @@ fn test_generic_edits_update_environments_and_keep_old_parameter_targets() {
 	updated := TypeContext.from(after, owner)!
 	after_world := World.new([ModuleInput{'app', [after]}])!
 	rebound := after_world.bind_types(updated, binding_refs(store, file)!)
-	assert rebound.parameters.len == 0
-	assert rebound.names[0].target.status == .bound
-	assert rebound.names[0].target.candidates[0].id.item == before.ids[0]
+	assert rebound.parameters.len() == 0
+	assert rebound.names[0].target.status() == .bound
+	resolved := rebound.names[0].target.definition()?
+	assert resolved.item == before.ids[0]
 	retained := bound.context.parameter(parameter)
 	assert retained.name == 'T'
 	assert retained.origin? == origin
-	assert world.bind_types(context, refs) == bound
+	typebindingmodel.assert_equal(world.bind_types(context, refs), bound)
 }
 
 fn test_repairing_generic_syntax_enables_item_context_construction() {
@@ -118,7 +120,7 @@ fn test_repairing_generic_syntax_enables_item_context_construction() {
 	context := TypeContext.from(after, before.ids[0])!
 	world := World.new([ModuleInput{'app', [after]}])!
 	bindings := world.bind_types(context, binding_refs(store, file)!)
-	assert bindings.parameters.len == 1
+	assert bindings.parameters.len() == 1
 	id := bindings.parameters[0].target
 	parameter := context.parameter(id)
 	assert parameter.name == 'U'
@@ -137,7 +139,7 @@ fn test_loading_prelude_retries_unresolved_types_in_a_new_world() {
 	context := TypeContext.new(app_id, [])!
 	refs := binding_refs(store, app_id)!
 	before := world.bind_types(context, refs)
-	assert before.names[0].target.status == .incomplete
+	assert before.names[0].target.status() == .incomplete
 	uri := 'file:///builtin/error.v'
 	file := store.set_disk(uri, 'pub interface IError { msg() string }')!
 	mut registry := Registry.new(file)
@@ -145,10 +147,10 @@ fn test_loading_prelude_retries_unresolved_types_in_a_new_world() {
 	input := ModuleInput{'builtin', [prelude]}
 	updated := World.new([app, input])!
 	after := updated.bind_types(context, refs)
-	assert after.names[0].target.status == .bound
+	assert after.names[0].target.status() == .bound
 	assert after.names[0].target.candidates[0].id.item.file == file
-	assert before.names[0].target.status == .incomplete
-	assert before.builtins == after.builtins
+	assert before.names[0].target.status() == .incomplete
+	typebindingmodel.assert_entries(before.builtins, after.builtins)
 }
 
 fn test_repairing_a_type_name_updates_its_binding_and_source_map() {
@@ -166,8 +168,8 @@ fn test_repairing_a_type_name_updates_its_binding_and_source_map() {
 	world := World.new([input, library])!
 	context := TypeContext.new(app_id, [])!
 	before := world.bind_types(context, binding_refs(store, app_id)!)
-	assert before.names[0].target.status == .invalid
-	assert before.deferred.len == 1
+	assert before.names[0].target.status() == .invalid
+	assert before.deferred.len() == 1
 	old_span := before.references.origin(before.names[0].reference)
 	changed := '// 中😀\n' + source.replace('api.', 'api.Item')
 	store.change(uri, 2, [Edit{ text: changed }], .utf16)!
@@ -176,8 +178,8 @@ fn test_repairing_a_type_name_updates_its_binding_and_source_map() {
 	replacement := ModuleInput{'app', [updated]}
 	after_world := World.new([replacement, library])!
 	after := after_world.bind_types(context, binding_refs(store, app_id)!)
-	assert after.names[0].target.status == .bound
-	assert after.deferred.len == 0
+	assert after.names[0].target.status() == .bound
+	assert after.deferred.len() == 0
 	span := after.references.origin(after.names[0].reference)
 	assert changed[span.start..span.end].trim_space() == 'api.Item'
 	assert span != old_span
@@ -213,12 +215,14 @@ fn test_full_method_signatures_bind_in_the_declaration_environment() {
 	context := TypeContext.from(app, owner)!
 	refs := binding_signature(store, file)!
 	before := world.bind_types(context, refs)
-	assert before.names.len == 2
-	assert before.names.all(it.target.status == .bound)
-	assert before.builtins.len == 1
-	assert before.parameters.len == 2
-	assert before.deferred.len == 0
-	for parameter in before.parameters {
+	assert before.names.len() == 2
+	for binding in before.names.iter() {
+		assert binding.target.status() == .bound
+	}
+	assert before.builtins.len() == 1
+	assert before.parameters.len() == 2
+	assert before.deferred.len() == 0
+	for parameter in before.parameters.iter() {
 		assert context.parameter(parameter.target).origin?.owner == owner
 	}
 	body_edit := source.replace('return OtherBody{}', 'broken := fn(')
@@ -233,12 +237,14 @@ fn test_full_method_signatures_bind_in_the_declaration_environment() {
 	after_world := World.new([replacement, ModuleInput{'lib', [lib]}])!
 	after_context := TypeContext.from(updated, owner)!
 	after := after_world.bind_types(after_context, after_refs)
-	assert before.names.last().target.candidates[0].id.name == 'Item'
-	assert after.names.last().target.candidates[0].id.name == 'Other'
-	span := after.references.origin(after.names.last().reference)
+	old_result := before.names[before.names.len() - 1]
+	assert old_result.target.candidates[0].id.name == 'Item'
+	new_result := after.names[after.names.len() - 1]
+	assert new_result.target.candidates[0].id.name == 'Other'
+	span := after.references.origin(new_result.reference)
 	assert changed[span.start..span.end].trim_space() == 'api.Other'
 	store.close(uri)!
-	assert before == world.bind_types(context, refs)
+	typebindingmodel.assert_equal(before, world.bind_types(context, refs))
 }
 
 fn test_full_signature_repair_preserves_slots_and_rebinds_missing_types() {
@@ -250,8 +256,8 @@ fn test_full_signature_repair_preserves_slots_and_rebinds_missing_types() {
 	world := World.new([ModuleInput{'app', [index]}])!
 	context := TypeContext.from(index, index.ids[0])!
 	before := world.bind_types(context, binding_signature(store, file)!)
-	assert before.deferred.len == 2
-	assert before.builtins.len == 0
+	assert before.deferred.len() == 2
+	assert before.builtins.len() == 0
 	repaired := 'fn f(left, right int) !bool { return true }'
 	store.change(uri, 2, [Edit{ text: repaired }], .utf16)!
 	updated := binding_index(store, file, mut registry)!
@@ -260,7 +266,61 @@ fn test_full_signature_repair_preserves_slots_and_rebinds_missing_types() {
 	after_context := TypeContext.from(updated, updated.ids[0])!
 	after_refs := binding_signature(store, file)!
 	after := after_world.bind_types(after_context, after_refs)
-	assert after.deferred.len == 0
-	assert after.builtins.len == 2
-	assert before.deferred.len == 2
+	assert after.deferred.len() == 0
+	assert after.builtins.len() == 2
+	assert before.deferred.len() == 2
+}
+
+fn test_type_definition_targets_retain_their_bound_world_after_edits() {
+	mut store := Store.new()
+	lib_uri := 'untitled:navigation-lib'
+	app_uri := 'untitled:navigation-app'
+	lib_source := 'pub struct Item {}'
+	app_source := 'import lib as api\nfn f[T](value T) api.Item {}'
+	lib_file := store.open(lib_uri, 1, lib_source)!
+	app_file := store.open(app_uri, 1, app_source)!
+	mut lib_registry := Registry.new(lib_file)
+	mut app_registry := Registry.new(app_file)
+	lib := binding_index(store, lib_file, mut lib_registry)!
+	app := binding_index(store, app_file, mut app_registry)!
+	world := World.new([ModuleInput{'app', [app]}, ModuleInput{'lib', [lib]}])!
+	context := TypeContext.from(app, app.ids.last())!
+	before := world.bind_types(context, binding_signature(store, app_file)!)
+	item := before.names[0].reference
+	parameter := before.parameters[0].reference
+	item_target := before.definition(item)?
+	parameter_target := before.definition(parameter)?
+	assert item_target.owner.file == lib_file
+	assert parameter_target.owner == app.ids.last()
+	lib_changed := '// 中😀\n' + lib_source
+	app_changed := '// 中😀\n' + app_source.replace('[T]', '[U]')
+	store.change(lib_uri, 2, [Edit{ text: lib_changed }], .utf16)!
+	store.change(app_uri, 2, [Edit{ text: app_changed }], .utf16)!
+	updated_lib := binding_index(store, lib_file, mut lib_registry)!
+	updated_app := binding_index(store, app_file, mut app_registry)!
+	inputs := [
+		ModuleInput{'app', [updated_app]},
+		ModuleInput{'lib', [updated_lib]},
+	]
+	current_world := World.new(inputs)!
+	current_context := TypeContext.from(updated_app, app.ids.last())!
+	current_refs := binding_signature(store, app_file)!
+	after := current_world.bind_types(current_context, current_refs)
+	assert after.parameters.len() == 0
+	assert after.definition(after.names[0].reference) == none
+	new_reference := after.names[1].reference
+	new_item := after.definition(new_reference)?
+	assert new_item.owner == item_target.owner
+	assert new_item.selection != item_target.selection
+	span := new_item.selection
+	assert lib_changed[span.start..span.end] == 'Item'
+	without_lib := World.new([ModuleInput{'app', [updated_app]}])!
+	unavailable := without_lib.bind_types(current_context, current_refs)
+	assert unavailable.definition(unavailable.names[1].reference) == none
+	store.close(lib_uri)!
+	store.close(app_uri)!
+	assert before.definition(item)? == item_target
+	assert before.definition(parameter)? == parameter_target
+	old_span := before.references.origin(item)
+	assert old_span != after.references.origin(new_reference)
 }

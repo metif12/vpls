@@ -4,14 +4,22 @@ import modules.hir { TypeId, TypeRefs }
 import modules.vfs { FileId }
 
 pub fn (w &World) bind_types(context TypeContext, refs TypeRefs) TypeBindings {
-	mut bindings := TypeBindings{ context: context, references: refs }
+	mut binder := TypeBinder{ world: w, context: context, references: refs }
 	for id in refs.ids() {
-		bindings.bind(w, id)
+		binder.bind(id)
 	}
-	return bindings
+	return TypeBindings{
+		world:      w
+		context:    context
+		references: refs
+		builtins:   Entries.from(binder.builtins)
+		parameters: Entries.from(binder.parameters)
+		names:      Entries.from(binder.names)
+		deferred:   Entries.from(binder.deferred)
+	}
 }
 
-fn (mut b TypeBindings) bind(world &World, id TypeId) {
+fn (mut b TypeBinder) bind(id TypeId) {
 	typ := b.references.get(id)
 	named := match typ.kind {
 		.named { true }
@@ -33,14 +41,14 @@ fn (mut b TypeBindings) bind(world &World, id TypeId) {
 		b.builtins << TypeBinding[Builtin]{id, builtin}
 		return
 	}
-	target := world.type_name(b.context, name)
+	target := b.world.type_name(b.context, name)
 	bound := TypeBinding[TypeResolution]{id, target}
 	b.names << TypeBinding[TypeResolution]{ ...bound }
 }
 
 fn (w &World) type_name(context &TypeContext, name string) TypeResolution {
 	if name.starts_with('$') {
-		return TypeResolution{ status: .comptime }
+		return TypeResolution{ state: .comptime }
 	}
 	dot := name.index_u8(`.`)
 	if dot < 0 {
@@ -50,13 +58,13 @@ fn (w &World) type_name(context &TypeContext, name string) TypeResolution {
 	member := name[dot + 1..].trim_string_left('@')
 	return match true {
 		alias.len == 0, member.len == 0 {
-			TypeResolution{ status: .invalid }
+			TypeResolution{ state: .invalid }
 		}
 		alias in ['C', 'JS'] {
-			TypeResolution{ status: .foreign }
+			TypeResolution{ state: .foreign }
 		}
 		alias in context.slots, member.contains('.') {
-			TypeResolution{ status: .dependent }
+			TypeResolution{ state: .dependent }
 		}
 		else {
 			TypeResolution.from(w.qualified(context.file, alias, member))

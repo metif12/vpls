@@ -48,9 +48,13 @@ fn Campaign.type_bindings() ! {
 	mut roots := Children.new[ast.TypeRef](parsed.tree.root())
 	typ := roots.next() or { return error('generated type has no root') }
 	bindings := world.bind_types(context, TypeRefs.lower(typ))
-	assert bindings.builtins.len == intrinsic
-	assert bindings.parameters.len == generic
-	assert bindings.names.map(it.target.status) == expected
+	assert bindings.builtins.len() == intrinsic
+	assert bindings.parameters.len() == generic
+	assert bindings.names.len() == expected.len
+	for slot, status in expected {
+		actual := bindings.names[slot].target.status()
+		assert actual == status
+	}
 	sources := {
 		FileId(1): library_source
 		FileId(2): client_source

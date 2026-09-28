@@ -55,10 +55,10 @@ fn Campaign.signatures() ! {
 	world := World.new([ModuleInput{'input', [index]}])!
 	context := TypeContext.from(index, index.ids.last())!
 	bindings := world.bind_types(context, refs)
-	assert bindings.parameters.len == if method { 3 } else { 2 }
-	assert bindings.names.len == if method { 1 } else { 0 }
-	assert bindings.builtins.len == 1
-	assert bindings.deferred.len == 0
+	assert bindings.parameters.len() == if method { 3 } else { 2 }
+	assert bindings.names.len() == if method { 1 } else { 0 }
+	assert bindings.builtins.len() == 1
+	assert bindings.deferred.len() == 0
 	mutated := Campaign.mutate(source.bytes())!.bytestr()
 	recovered := Parse.file(Lexed.new(mutated))!
 	Model.signatures(recovered.tree)

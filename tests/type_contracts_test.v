@@ -10,7 +10,8 @@ fn test_type_binding_targets_and_reference_handles_are_not_interchangeable() {
 		'import modules.ast { Function, Parameter, TypeRef }',
 		'import modules.hir { Item, ParameterList, TypeId, TypeRefs }',
 		'import modules.resolve {',
-		'Builtin, ParameterId, TypeBinding, TypeBindings',
+		'Builtin, DefinitionTarget, ParameterId, TypeBinding, TypeBindings,',
+		'TypeResolution',
 		'}',
 		'fn contract(mut b TypeBindings, typ TypeId, parameter ParameterId,',
 		'item Item, function Function, syntax TypeRef,',
@@ -19,8 +20,11 @@ fn test_type_binding_targets_and_reference_handles_are_not_interchangeable() {
 	valid := [
 		'_ = TypeRefs.lower(function)',
 		'_ = TypeRefs.lower(syntax)',
-		'b.builtins << TypeBinding[Builtin]{typ, .int_}',
-		'b.parameters << TypeBinding[ParameterId]{typ, parameter}',
+		'_ = TypeBinding[Builtin]{typ, .int_}',
+		'_ = TypeBinding[ParameterId]{typ, parameter}',
+		'_ = b.definition(typ)',
+		'_ = b.names[0].target.status()',
+		'_ = b.names[0].target.candidates[0].id',
 		'entry := b.context.parameter(parameter)',
 		'_ = entry.name',
 		'_ = entry.origin',
@@ -37,27 +41,51 @@ fn test_type_binding_targets_and_reference_handles_are_not_interchangeable() {
 		'mut entry := b.context.parameter(parameter)',
 		'entry.name = "X"',
 	].join('\n')
+	rewrite := [
+		'r := TypeResolution{...b.names[0].target, state: .bound}',
+		'println(r.status())',
+	].join('\n')
 	sources := {
-		'valid':     valid
-		'reference': 'b.builtins << TypeBinding[Builtin]{parameter, .int_}'
-		'bucket':    'b.builtins << TypeBinding[ParameterId]{typ, parameter}'
-		'parameter': 'b.context.parameter(typ)'
-		'mutable':   mutation
-		'storage':   storage
-		'unchecked': '_ = item.parameters.get(0)'
-		'syntax':    '_ = TypeRefs.lower(syntax.syntax)'
-		'view':      '_ = TypeRefs.lower(parameter_view)'
+		'valid':      valid
+		'reference':  '_ = TypeBinding[Builtin]{parameter, .int_}'
+		'bucket':     '_ = TypeBinding[Builtin]{typ, parameter}'
+		'parameter':  'b.context.parameter(typ)'
+		'mutable':    mutation
+		'storage':    storage
+		'unchecked':  '_ = item.parameters.get(0)'
+		'syntax':     '_ = TypeRefs.lower(syntax.syntax)'
+		'view':       '_ = TypeRefs.lower(parameter_view)'
+		'ordering':   'b.names.clear()'
+		'assign':     'mut entries := b.names\nentries[0] = entries[0]'
+		'element':    'b.names[0].reference = typ'
+		'status':     'r := TypeResolution{state: .bound}\nprintln(r.status())'
+		'target':     't := resolve.DefinitionTarget{}\nprintln(t.range())'
+		'navigate':   '_ = b.definition(parameter)'
+		'world':      '_ = b.world'
+		'backing':    '_ = b.names.values'
+		'candidates': '_ = b.names[0].target.candidates.values'
+		'rewrite':    rewrite
 	}
 	expected := {
-		'valid':     ''
-		'reference': 'TypeId'
-		'bucket':    'cannot append'
-		'parameter': 'ParameterId'
-		'mutable':   'immutable'
-		'storage':   'not public'
-		'unchecked': 'get'
-		'syntax':    'expected ast.TypeRef or ast.Function'
-		'view':      'expected ast.TypeRef or ast.Function'
+		'valid':      ''
+		'reference':  'TypeId'
+		'bucket':     'Builtin'
+		'parameter':  'ParameterId'
+		'mutable':    'immutable'
+		'storage':    'not public'
+		'unchecked':  'get'
+		'syntax':     'expected ast.TypeRef or ast.Function'
+		'view':       'expected ast.TypeRef or ast.Function'
+		'ordering':   'clear'
+		'assign':     '[]='
+		'element':    'immutable'
+		'status':     'TypeLookup'
+		'target':     'must be initialized'
+		'navigate':   'TypeId'
+		'world':      'not public'
+		'backing':    'not public'
+		'candidates': 'not public'
+		'rewrite':    'TypeLookup'
 	}
 	probe := directory + '/contract.v'
 	output := directory + '/contract'
@@ -65,8 +93,10 @@ fn test_type_binding_targets_and_reference_handles_are_not_interchangeable() {
 	flags := '-cc clang -gc none -nocache'
 	command := '${compiler} ${flags} -o ${os.quoted_path(output)} ' +
 		os.quoted_path(probe)
+	ending := '}\nfn main() { println(voidptr(contract)) }'
 	for name, body in sources {
-		os.write_file(probe, header + '\n' + body + '\n}\nfn main() {}')!
+		source := [header, body, ending].join('\n')
+		os.write_file(probe, source)!
 		result := os.execute(command)
 		assert (result.exit_code == 0) == (name == 'valid'), result.output
 		assert result.output.contains(expected[name]), result.output

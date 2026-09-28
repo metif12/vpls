@@ -68,6 +68,10 @@ pub struct TypeId {
 	index int
 }
 
+pub fn (a TypeId) < (b TypeId) bool {
+	return a.index < b.index
+}
+
 @[noinit]
 pub struct TypeIds {
 	end int

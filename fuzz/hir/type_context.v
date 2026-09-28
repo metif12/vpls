@@ -33,9 +33,9 @@ fn Campaign.type_contexts() ! {
 	mut roots := Children.new[ast.TypeRef](parsed.tree.root())
 	typ := roots.next() or { return error('missing generated type') }
 	bindings := world.bind_types(context, TypeRefs.lower(typ))
-	assert bindings.parameters.len == names.len + 1
-	assert bindings.builtins.len == 1
-	assert bindings.names.len == 0
+	assert bindings.parameters.len() == names.len + 1
+	assert bindings.builtins.len() == 1
+	assert bindings.names.len() == 0
 	first := bindings.parameters[0].target
 	origin := context.parameter(first).origin or {
 		return error('missing generated parameter origin')

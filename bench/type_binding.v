@@ -31,7 +31,7 @@ fn (b Benchmark) run_type_bindings() ! {
 		mut checksum := 0
 		for sampling.next() {
 			bindings := world.bind_types(context, refs)
-			checksum += bindings.names.len
+			checksum += bindings.names.len()
 		}
 		batch.report('type-bindings/${name}', sampling.elapsed[1..])
 		println('type-bindings/${name} checksum=${checksum}')

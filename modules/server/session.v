@@ -15,10 +15,11 @@ enum State {
 @[heap; noinit]
 pub struct Session {
 mut:
-	state          State
-	documents      Documents
-	symbol_options lsp.SymbolOptions
-	fold_options   lsp.FoldingOptions
+	state            State
+	documents        Documents
+	symbol_options   lsp.SymbolOptions
+	fold_options     lsp.FoldingOptions
+	definition_links bool
 }
 
 pub fn Session.new(documents &vfs.Store) &Session {
@@ -63,17 +64,13 @@ fn (mut s Session) request(request Request) Response {
 		s.state = .shutdown
 		return Response.success(request.id, json2.Null{})
 	}
-	if request.method == 'textDocument/diagnostic' {
-		return s.diagnostic(request)
-	}
-	if request.method == 'textDocument/documentSymbol' {
-		return s.document_symbols(request)
-	}
-	if request.method == 'textDocument/selectionRange' {
-		return s.selection_ranges(request)
-	}
-	if request.method == 'textDocument/foldingRange' {
-		return s.folding_ranges(request)
+	match request.method {
+		'textDocument/diagnostic' { return s.diagnostic(request) }
+		'textDocument/documentSymbol' { return s.document_symbols(request) }
+		'textDocument/selectionRange' { return s.selection_ranges(request) }
+		'textDocument/foldingRange' { return s.folding_ranges(request) }
+		'textDocument/definition' { return s.definition(request) }
+		else {}
 	}
 	fault := Fault{.method_not_found, 'unknown method: ${request.method}'}
 	return Response.failure(request.id, fault)
@@ -99,6 +96,8 @@ fn (mut s Session) initialize(request Request) Response {
 		}
 		options := document.document_symbol or { lsp.SymbolCapabilities{} }
 		s.symbol_options = options.options()
+		definition := document.definition or { lsp.DefinitionCapabilities{} }
+		s.definition_links = definition.link_support
 	}
 	s.documents.encoding = initialized.capabilities.encoding()
 	capabilities := initialized.capabilities.negotiate()

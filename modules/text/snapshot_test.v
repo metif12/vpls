@@ -17,14 +17,14 @@ fn test_unicode_positions_in_all_encodings() {
 fn test_empty_lines_and_all_line_endings() {
 	for content in ['', '\n', '\r', '\r\n', '\n\r', 'a\rb\nc\r\n'] {
 		snapshot := Snapshot.new(content)!
-		for line in 0 .. snapshot.line_count() {
+		for line in 0 .. snapshot.index.lines.len {
 			position := Position{line, 0}
 			offset := snapshot.offset(position, .utf16)!
 			assert snapshot.position(offset, .utf16)! == position
 		}
 	}
-	assert Snapshot.new('')!.line_count() == 1
-	assert Snapshot.new('a\rb\nc\r\n')!.line_count() == 4
+	assert Snapshot.new('')!.index.lines.len == 1
+	assert Snapshot.new('a\rb\nc\r\n')!.index.lines.len == 4
 }
 
 fn test_positions_clamp_beyond_line_end_and_eof() {
@@ -67,7 +67,7 @@ fn test_sequential_edits_preserve_old_snapshots() {
 fn test_reindex_handles_crlf_forming_and_splitting_at_edit_edges() {
 	for content in ['a\rb\nc', 'a\r\nb\nc', '\n\r\n', 'abc', ''] {
 		original := Snapshot.new(content)!
-		for row in 0 .. original.line_count() {
+		for row in 0 .. original.index.lines.len {
 			for inserted in ['', '\r', '\n', '\r\n', '😀\n\n'] {
 				position := Position{row, 0}
 				edit := Edit{Range{position, position}, inserted}

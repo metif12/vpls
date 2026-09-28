@@ -49,13 +49,17 @@ fn (mut d Documents) forget(id FileId) {
 	d.analyses.delete(id)
 }
 
-fn (mut s Session) analysis(uri string) !Analyzed {
-	view := s.documents.view(uri) or {
+fn (s &Session) document(uri string) !View {
+	return s.documents.view(uri) or {
 		if err is Fault {
 			return err
 		}
 		return Fault{.invalid_params, err.msg()}
 	}
+}
+
+fn (mut s Session) analysis(uri string) !Analyzed {
+	view := s.document(uri)!
 	return s.documents.analyze(view)
 }
 

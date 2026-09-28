@@ -1,0 +1,280 @@
+module server
+
+import json2
+import modules.analysis { Module }
+import modules.lsp { LocationLink }
+import modules.rpc { Codec, Payload, RemoteError, Response }
+import modules.text { Encoding, Position }
+import modules.vfs { FileId, Store }
+
+fn definition_at(mut session Session, uri string, position Position) Response {
+	params := '{"textDocument":{"uri":${json2.encode(uri)}},' +
+		'"position":${json2.encode(position)}}'
+	packet := '{"jsonrpc":"2.0","id":"中😀","method":' +
+		'"textDocument/definition","params":${params}}'
+	return session.handle(Codec{}.decode(packet) or { panic(err) }) as Response
+}
+
+fn test_definition_projects_cross_file_ranges_in_all_encodings() {
+	mut store := Store.new()
+	lib_content := '/* 中😀 */ pub struct Item {}'
+	app_content := '/* 中😀 */ import lib as api\nfn f() api.Item {}'
+	lib := store.set_disk('file:///lib%20types.v', lib_content)!
+	app := store.open('untitled:app', 1, app_content)!
+	mut session := Session.new(store)
+	session.state = .running
+	session.definition_links = true
+	inputs := [Module[FileId]{'lib', [lib]}, Module[FileId]{'app', [app]}]
+	session.set_modules(inputs)!
+	analyzed := session.analysis('untitled:app')!
+	view := store.view(app)!
+	for encoding in [Encoding.utf8, .utf16, .utf32] {
+		session.documents.encoding = encoding
+		offset := app_content.index('Item')?
+		point := view.text.position(offset, encoding)!
+		response := definition_at(mut session, view.uri, point)
+		payload := response.outcome as Payload
+		links := payload.decode[[]LocationLink]()!
+		assert links.len == 1
+		assert links[0].target_uri == 'file:///lib%20types.v'
+		assert links[0].origin_selection_range.start == point
+		lib_text := store.view(lib)!.text
+		start := lib_text.position(lib_content.index('Item')?, encoding)!
+		assert links[0].target_selection_range.start == start
+		assert links[0].target_range.end == lib_text.position(lib_content.len,
+			encoding)!
+	}
+	current := session.analysis(view.uri)!
+	assert voidptr(current.file) == voidptr(analyzed.file)
+	project := session.documents.type_project(view)!
+	assert voidptr(session.documents.type_project(view)!) == voidptr(project)
+	session.definition_links = false
+	point := view.text.position(app_content.index('Item')?, .utf32)!
+	response := definition_at(mut session, view.uri, point)
+	locations := (response.outcome as Payload).decode[[]lsp.Location]()!
+	assert locations.len == 1
+	assert locations[0].uri == 'file:///lib%20types.v'
+	assert locations[0].range.start.line == 0
+}
+
+fn test_definition_rebuilds_visibility_and_retains_old_project_results() {
+	mut store := Store.new()
+	lib := store.set_disk('file:///lib.v', 'pub struct Item {}')!
+	content := 'import lib\nfn f() lib.Item {}'
+	app := store.open('untitled:app', 1, content)!
+	mut session := Session.new(store)
+	session.state = .running
+	session.definition_links = true
+	inputs := [Module[FileId]{'app', [app]}, Module[FileId]{'lib', [lib]}]
+	session.set_modules(inputs)!
+	view := store.view(app)!
+	before := session.documents.type_project(view)!
+	offset := content.index('Item')?
+	link := before.definition(app, offset)?
+	store.open('file:///lib.v', 1, 'struct Item {}')!
+	point := view.text.position(offset, .utf16)!
+	hidden := definition_at(mut session, view.uri, point)
+	assert (hidden.outcome as Payload).to_json() == 'null'
+	after := session.documents.type_project(store.view(app)!)!
+	assert voidptr(after.source(app)?.document().text) ==
+		voidptr(before.source(app)?.document().text)
+	assert before.definition(app, offset)? == link
+	store.close('file:///lib.v')!
+	shown := definition_at(mut session, view.uri, point)
+	assert (shown.outcome as Payload).decode[[]LocationLink]()!.len == 1
+	store.remove_disk('file:///lib.v')
+	removed := definition_at(mut session, view.uri, point)
+	assert (removed.outcome as RemoteError).code == -32801
+	absent := [Module[FileId]{'app', [app]}, Module[FileId]{'lib', []}]
+	session.set_modules(absent)!
+	missing := definition_at(mut session, view.uri, point)
+	assert (missing.outcome as Payload).to_json() == 'null'
+	store.set_disk('file:///lib.v', 'pub struct Item {}')!
+	session.set_modules(inputs)!
+	definition_at(mut session, view.uri, point)
+	reloaded := session.documents.type_project(store.view(app)!)!
+	assert reloaded.definition(app, offset)?.target.owner != link.target.owner
+	assert before.definition(app, offset)? == link
+}
+
+fn test_definition_refuses_unsynchronized_dependencies_even_in_cached_world() {
+	mut store := Store.new()
+	lib := store.open('untitled:lib', 1, 'pub struct Item {}')!
+	content := 'import lib\nfn f() lib.Item {}'
+	app := store.open('untitled:app', 1, content)!
+	mut session := Session.new(store)
+	session.state = .running
+	inputs := [Module[FileId]{'lib', [lib]}, Module[FileId]{'app', [app]}]
+	session.set_modules(inputs)!
+	view := store.view(app)!
+	point := view.text.position(content.index('Item')?, .utf16)!
+	definition_at(mut session, view.uri, point)
+	bad := '{"jsonrpc":"2.0","method":"textDocument/didChange",' +
+		'"params":{"textDocument":{"uri":"untitled:lib","version":2},' +
+		'"contentChanges":[{"range":{"start":{"line":0,"character":4},' +
+		'"end":{"line":0,"character":0}},"text":"bad"}]}}'
+	session.handle(Codec{}.decode(bad)!)
+	failed := definition_at(mut session, view.uri, point)
+	assert (failed.outcome as RemoteError).code == -32801
+	mut other := Session.new(store)
+	other.state = .running
+	other.set_modules([Module[FileId]{'app', [app]}])!
+	assert definition_at(mut other, view.uri, point).outcome is Payload
+	repair := '{"jsonrpc":"2.0","method":"textDocument/didChange",' +
+		'"params":{"textDocument":{"uri":"untitled:lib","version":3},' +
+		'"contentChanges":[{"text":"pub struct Item {}"}]}}'
+	session.handle(Codec{}.decode(repair)!)
+	assert definition_at(mut session, view.uri, point).outcome is Payload
+}
+
+fn test_definition_configuration_is_owned_and_transactional() {
+	mut store := Store.new()
+	content := 'struct Item {}\nfn f() Item {}'
+	id := store.open('untitled:x', 1, content)!
+	mut session := Session.new(store)
+	session.state = .running
+	mut files := [id]
+	session.set_modules([Module[FileId]{'app', files}])!
+	files.clear()
+	assert session.documents.semantics.modules[0].files == [id]
+	view := store.view(id)!
+	before := session.documents.type_project(view)!
+	invalid := [Module[FileId]{'a', [id]}, Module[FileId]{'b', [id]}]
+	if _ := session.set_modules(invalid) {
+		assert false
+	}
+	assert voidptr(session.documents.type_project(view)!) == voidptr(before)
+	session.set_modules([]Module[FileId]{})!
+	standalone := session.documents.type_project(view)!
+	assert standalone.definition(id, content.last_index('Item')?) != none
+	assert before.definition(id, content.last_index('Item')?) != none
+}
+
+fn test_definition_returns_null_for_non_names_and_uncertain_bindings() {
+	mut store := Store.new()
+	content := 'struct Item {}\nstruct Item {}\n' +
+		'fn f[T](x T, a int, b Missing, c Item, d C.FILE) {}'
+	id := store.open('untitled:x', 1, content)!
+	mut session := Session.new(store)
+	session.state = .running
+	view := store.view(id)!
+	for word in ['struct', '[T]', 'int', 'Missing', 'c Item', 'FILE'] {
+		base := content.index(word)?
+		offset := if word == 'c Item' { base + 2 } else { base }
+		point := view.text.position(offset, .utf16)!
+		response := definition_at(mut session, view.uri, point)
+		assert (response.outcome as Payload).to_json() == 'null'
+	}
+	offset := content.index('x T')? + 2
+	point := view.text.position(offset, .utf16)!
+	response := definition_at(mut session, view.uri, point)
+	locations := (response.outcome as Payload).decode[[]lsp.Location]()!
+	assert locations.len == 1
+	target := view.text.position(content.index('[T]')? + 1, .utf16)!
+	assert locations[0].range.start == target
+}
+
+fn test_definition_validates_protocol_positions_and_lifecycle() {
+	mut store := Store.new()
+	store.open('untitled:x', 1, '/* 😀 */ fn f() int {}')!
+	mut session := Session.new(store)
+	point := Position{0, 0}
+	early := definition_at(mut session, 'untitled:x', point)
+	assert (early.outcome as RemoteError).code == -32002
+	session.state = .running
+	for position in [Position{-1, 0}, Position{0, -1}, Position{0, 4}] {
+		response := definition_at(mut session, 'untitled:x', position)
+		assert (response.outcome as RemoteError).code == -32602
+	}
+	beyond := definition_at(mut session, 'untitled:x', Position{99, 99})
+	assert (beyond.outcome as Payload).to_json() == 'null'
+	unknown := definition_at(mut session, 'untitled:unknown', point)
+	assert (unknown.outcome as RemoteError).code == -32602
+	positions := [
+		'null',
+		'{}',
+		'{"line":0.5,"character":0}',
+		'{"line":0,"character":2147483648}',
+	]
+	for position in positions {
+		packet := '{"jsonrpc":"2.0","id":1,"method":' +
+			'"textDocument/definition","params":{"textDocument":' +
+			'{"uri":"untitled:x"},"position":${position}}}'
+		response := session.handle(Codec{}.decode(packet)!) as Response
+		assert (response.outcome as RemoteError).code == -32602
+	}
+	session.state = .shutdown
+	late := definition_at(mut session, 'untitled:x', point)
+	assert (late.outcome as RemoteError).code == -32600
+}
+
+fn test_definition_close_drops_cached_project_without_reusing_ids() {
+	mut store := Store.new()
+	content := 'struct Item {}\nfn f() Item {}'
+	id := store.open('untitled:x', 1, content)!
+	mut session := Session.new(store)
+	session.state = .running
+	view := store.view(id)!
+	old := session.documents.type_project(view)!
+	offset := content.last_index('Item')?
+	before := old.definition(id, offset)?
+	closed := '{"jsonrpc":"2.0","method":"textDocument/didClose",' +
+		'"params":{"textDocument":{"uri":"untitled:x"}}}'
+	session.handle(Codec{}.decode(closed)!)
+	assert session.documents.semantics.cached == none
+	store.open(view.uri, 2, content)!
+	current := session.documents.type_project(store.view(id)!)!
+	assert current.definition(id, offset)?.target.owner != before.target.owner
+	assert old.definition(id, offset)? == before
+}
+
+fn test_definition_preserves_iterative_deep_type_navigation() {
+	mut store := Store.new()
+	content := 'fn f[T](x ' + '[]'.repeat(10000) + 'T) {}'
+	id := store.open('untitled:deep', 1, content)!
+	mut session := Session.new(store)
+	session.state = .running
+	point := store.view(id)!.text.position(content.last_index('T')?, .utf16)!
+	response := definition_at(mut session, 'untitled:deep', point)
+	locations := (response.outcome as Payload).decode[[]lsp.Location]()!
+	assert locations.len == 1
+	assert locations[0].range.start == Position{0, 5}
+}
+
+fn test_standalone_documents_do_not_share_implicit_module_membership() {
+	mut store := Store.new()
+	store.open('untitled:library', 1, 'struct Item {}')!
+	content := 'fn f() Item {}'
+	id := store.open('untitled:app', 1, content)!
+	mut session := Session.new(store)
+	session.state = .running
+	view := store.view(id)!
+	point := view.text.position(content.index('Item')?, .utf16)!
+	response := definition_at(mut session, view.uri, point)
+	assert (response.outcome as Payload).to_json() == 'null'
+	session.set_modules([Module[FileId]{'empty', []}])!
+	empty := definition_at(mut session, view.uri, point)
+	assert (empty.outcome as Payload).to_json() == 'null'
+}
+
+fn test_unavailable_member_cannot_make_an_ambiguous_type_look_unique() {
+	mut store := Store.new()
+	first := store.set_disk('file:///one.v', 'struct Item {}')!
+	second := store.set_disk('file:///two.v', 'struct Item {}')!
+	content := 'fn f() Item {}'
+	app := store.open('untitled:app', 1, content)!
+	mut session := Session.new(store)
+	session.state = .running
+	session.set_modules([Module[FileId]{'app', [first, second, app]}])!
+	view := store.view(app)!
+	point := view.text.position(content.index('Item')?, .utf16)!
+	ambiguous := definition_at(mut session, view.uri, point)
+	assert (ambiguous.outcome as Payload).to_json() == 'null'
+	store.remove_disk('file:///two.v')
+	unavailable := definition_at(mut session, view.uri, point)
+	assert (unavailable.outcome as RemoteError).code == -32801
+	session.set_modules([Module[FileId]{'app', [first, app]}])!
+	resolved := definition_at(mut session, view.uri, point)
+	locations := (resolved.outcome as Payload).decode[[]lsp.Location]()!
+	assert locations[0].uri == 'file:///one.v'
+}

@@ -61,6 +61,5 @@ pub fn (m TextModel) verify(snapshot &Snapshot) ! {
 		boundaries := m.boundaries(encoding)
 		assert boundaries.all(snapshot.offset(it.position, encoding)! == it.offset)
 		assert boundaries.all(snapshot.position(it.offset, encoding)! == it.position)
-		assert snapshot.line_count() == boundaries.last().position.line + 1
 	}
 }

@@ -13,12 +13,12 @@ fn (b Benchmark) run_text() ! {
 	mut creation := []i64{}
 	mut editing := []i64{}
 	mut positions := []i64{}
-	mut checksum := 0
+	mut checksum := i64(0)
 	for sample in 0 .. 8 {
 		mut watch := time.new_stopwatch()
 		for _ in 0 .. typing.iterations {
 			created := Snapshot.new(source)!
-			checksum += created.line_count()
+			checksum += created.content.len
 		}
 		create_time := watch.elapsed().nanoseconds()
 		watch.restart()

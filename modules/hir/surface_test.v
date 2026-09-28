@@ -285,3 +285,14 @@ fn test_incomplete_parameter_lists_are_not_published_as_valid_names() {
 	duplicate := lower('fn f[T, T]() {}').items[0].parameters as ParameterList
 	assert duplicate.values == ['T', 'T']
 }
+
+fn test_releasing_registry_history_does_not_reuse_declaration_ids() {
+	mut registry := Registry.new(FileId(21))
+	surface := lower('struct Item {}')
+	before := registry.update(surface)!
+	registry.clear()
+	assert registry.previous.ids.len == 0
+	after := registry.update(surface)!
+	assert before.ids[0] != after.ids[0]
+	assert before.item(before.ids[0])?.names == ['Item']
+}

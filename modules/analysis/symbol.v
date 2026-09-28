@@ -41,15 +41,6 @@ const symbol_containers = [
 	.fixed_array_type,
 ]!
 
-const symbol_owners = [
-	DeclarationKind.union_type,
-	.structure,
-	.enumeration,
-	.interface_type,
-	.type_alias,
-	.field,
-]!
-
 pub fn (f &File) symbols() []Symbol {
 	mut items := []Symbol{}
 	root := SymbolScope{-1, f.syntax.tree.root().children()}
@@ -77,7 +68,12 @@ fn SymbolScope.from(node Element, parent int, mut items []Symbol) ?SymbolScope {
 		text := name.text()
 		items << Symbol{text, kind, start, end, name.start, name.end, parent}
 	}
-	if kind !in symbol_owners || items.len != before + 1 {
+	owner := match kind {
+		.structure, .union_type, .enumeration, .interface_type { true }
+		.type_alias, .field { true }
+		else { false }
+	}
+	if !owner || items.len != before + 1 {
 		return none
 	}
 	return SymbolScope{before, node.children()}

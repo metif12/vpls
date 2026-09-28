@@ -16,13 +16,14 @@ mut:
 	overlay ?Document
 }
 
+@[noinit]
 pub struct View {
 pub:
-	id       FileId
-	uri      string
-	revision u64
+	id       FileId @[required]
+	uri      string @[required]
+	revision u64    @[required]
 	version  ?i32
-	text     &Snapshot
+	text     &Snapshot @[required]
 }
 
 @[heap; noinit]

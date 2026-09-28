@@ -1,10 +1,9 @@
 module server
 
 import modules.lsp
-import modules.rpc { Payload }
+import modules.rpc { Codec, Payload }
 import modules.text
 import modules.vfs { Store }
-import json2
 
 fn test_analysis_reuses_snapshot_across_unrelated_revisions() {
 	mut store := Store.new()
@@ -69,8 +68,10 @@ fn test_sync_evicts_changed_lost_and_closed_analysis() {
 	} {
 		raw := '{"textDocument":{"uri":"untitled:a","version":${version}},' +
 			'"contentChanges":${changes}}'
-		params := json2.decode[lsp.DidChangeParams](raw, strict: true)!
-		documents.change(params) or { assert version == 4 }
+		packet := '{"jsonrpc":"2.0","method":"textDocument/didChange",' +
+			'"params":${raw}}'
+		note := Codec{}.decode(packet)! as rpc.Notification
+		documents.synchronize(note) or { assert version == 4 }
 		if version == 2 {
 			cached := documents.analyses[id]!
 			assert voidptr(cached.file) == voidptr(first.file)
@@ -98,8 +99,10 @@ fn test_round_trip_edit_replaces_snapshot_even_when_text_is_equal() {
 	before := documents.analyze(store.view(id)!)!
 	raw := '{"textDocument":{"uri":"untitled:a","version":2},' +
 		'"contentChanges":[{"text":"fn f() {"},{"text":"fn f() {}"}]}'
-	params := json2.decode[lsp.DidChangeParams](raw, strict: true)!
-	documents.change(params)!
+	packet := '{"jsonrpc":"2.0","method":"textDocument/didChange",' +
+		'"params":${raw}}'
+	note := Codec{}.decode(packet)! as rpc.Notification
+	documents.synchronize(note)!
 	assert documents.analyses.len == 0
 	after := documents.analyze(store.view(id)!)!
 	assert voidptr(before.file.text) != voidptr(after.file.text)

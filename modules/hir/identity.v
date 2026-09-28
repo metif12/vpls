@@ -42,6 +42,7 @@ pub fn (i &Index) origin(id ItemId) ?Origin {
 
 @[noinit]
 pub struct Registry {
+pub:
 	file FileId
 mut:
 	next     u64 = 1
@@ -51,6 +52,10 @@ mut:
 pub fn Registry.new(file FileId) Registry {
 	index := &Index{map[u64]int{}, file, Surface{}, []ItemId{}}
 	return Registry{ file: file, previous: index }
+}
+
+pub fn (mut r Registry) clear() {
+	r.previous = &Index{ file: r.file }
 }
 
 pub fn (mut r Registry) update(surface Surface) !&Index {

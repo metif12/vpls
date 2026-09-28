@@ -18,10 +18,6 @@ pub fn Snapshot.new(content string) !&Snapshot {
 	return &Snapshot{index, content}
 }
 
-pub fn (s &Snapshot) line_count() int {
-	return s.index.lines.len
-}
-
 pub fn (s &Snapshot) is_multiline(start int, end int) !bool {
 	s.boundary(start)!
 	s.boundary(end)!

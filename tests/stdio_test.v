@@ -299,3 +299,54 @@ fn test_stdio_folding_ranges_follow_incremental_edits() {
 	client.send('{"jsonrpc":"2.0","method":"exit"}')
 	assert client.wait()! == 0
 }
+
+fn test_stdio_definition_links_follow_edits_and_close() {
+	mut client := Client.start()
+	defer { client.close() }
+	init := '{"jsonrpc":"2.0","id":1,"method":"initialize",' +
+		'"params":{"capabilities":{"textDocument":' +
+		'{"definition":{"linkSupport":true}}}}}'
+	client.send(init)
+	initialized := client.response()!
+	result := initialized['result']! as map[string]json2.Any
+	capabilities := result['capabilities']! as map[string]json2.Any
+	assert capabilities['definitionProvider']!.bool()
+	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	content := 'struct Item {}\nfn f() Item {}'
+	opened := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
+		'"params":{"textDocument":{"uri":"untitled:x","languageId":"v",' +
+		'"version":1,"text":${json2.encode(content)}}}}'
+	client.send(opened)
+	query := '{"jsonrpc":"2.0","id":"中😀","method":' +
+		'"textDocument/definition","params":{"textDocument":' +
+		'{"uri":"untitled:x"},"position":{"line":1,"character":7}}}'
+	client.send(query)
+	before := client.response()!
+	assert before['id']!.str() == '中😀'
+	links := before['result']! as []json2.Any
+	link := links[0] as map[string]json2.Any
+	assert link['targetUri']!.str() == 'untitled:x'
+	selected := json2.decode[Range](link['targetSelectionRange']!.json_str())!
+	assert selected == Range{Position{0, 7}, Position{0, 11}}
+	changed := '// 中😀\n' + content
+	edit := '{"jsonrpc":"2.0","method":"textDocument/didChange",' +
+		'"params":{"textDocument":{"uri":"untitled:x","version":2},' +
+		'"contentChanges":[{"text":${json2.encode(changed)}}]}}'
+	client.send(edit)
+	client.send(query.replace('"line":1', '"line":2'))
+	after := client.response()!
+	updated := (after['result']! as []json2.Any)[0] as map[string]json2.Any
+	shifted := json2.decode[Range](updated['targetSelectionRange']!.json_str())!
+	assert shifted == Range{Position{1, 7}, Position{1, 11}}
+	closed := '{"jsonrpc":"2.0","method":"textDocument/didClose",' +
+		'"params":{"textDocument":{"uri":"untitled:x"}}}'
+	client.send(closed)
+	client.send(query)
+	missing := client.response()!
+	fault := missing['error']! as map[string]json2.Any
+	assert fault['code']!.int() == -32602
+	client.send('{"jsonrpc":"2.0","id":3,"method":"shutdown"}')
+	client.response()!
+	client.send('{"jsonrpc":"2.0","method":"exit"}')
+	assert client.wait()! == 0
+}

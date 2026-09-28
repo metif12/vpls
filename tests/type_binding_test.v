@@ -1,7 +1,7 @@
 module main
 
 import modules.ast
-import modules.hir { Index, Registry, Surface, TypeRefs }
+import modules.hir { Index, ParameterList, Registry, Surface, TypeRefs }
 import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.resolve { ModuleInput, TypeContext, World }
@@ -38,7 +38,7 @@ fn test_type_bindings_follow_visibility_edits_and_keep_old_targets() {
 	lib := ModuleInput{'lib', [library]}
 	app := ModuleInput{'app', [client]}
 	world := World.new([lib, app])!
-	context := TypeContext.new(app_id, ['T'])!
+	context := TypeContext.from(client, client.ids.last())!
 	before := world.bind_types(context, binding_refs(store, app_id)!)
 	target := before.names[0].target.candidates[0].id
 	span := world.selection(target)?
@@ -59,7 +59,71 @@ fn test_type_bindings_follow_visibility_edits_and_keep_old_targets() {
 	removed_world := World.new([app])!
 	removed := removed_world.bind_types(context, before.references)
 	assert removed.names[0].target.status == .incomplete
-	assert before.context.parameter(before.parameters[0].target) == 'T'
+	assert before.context.parameter(before.parameters[0].target).name == 'T'
+}
+
+fn test_generic_edits_update_environments_and_keep_old_parameter_targets() {
+	mut store := Store.new()
+	uri := 'untitled:generics'
+	source := 'struct T {}\nstruct Box[T] { value T }'
+	file := store.open(uri, 1, source)!
+	mut registry := Registry.new(file)
+	before := binding_index(store, file, mut registry)!
+	before_names := before.surface.items[2].parameters as ParameterList
+	assert before_names.len() == 1
+	owner := before.ids.last()
+	context := TypeContext.from(before, owner)!
+	world := World.new([ModuleInput{'app', [before]}])!
+	refs := binding_refs(store, file)!
+	bound := world.bind_types(context, refs)
+	parameter := bound.parameters[0].target
+	origin := context.parameter(parameter).origin?
+	assert source[origin.range.start..origin.range.end] == 'T'
+	changed := '// 中😀\n' + source.replace('Box[T]', 'Box[U]')
+	store.change(uri, 2, [Edit{ text: changed }], .utf16)!
+	after := binding_index(store, file, mut registry)!
+	assert after.ids == before.ids
+	after_names := after.surface.items[2].parameters as ParameterList
+	assert after_names.get(0) == 'U'
+	assert before_names.get(0) == 'T'
+	updated := TypeContext.from(after, owner)!
+	after_world := World.new([ModuleInput{'app', [after]}])!
+	rebound := after_world.bind_types(updated, binding_refs(store, file)!)
+	assert rebound.parameters.len == 0
+	assert rebound.names[0].target.status == .bound
+	assert rebound.names[0].target.candidates[0].id.item == before.ids[0]
+	retained := bound.context.parameter(parameter)
+	assert retained.name == 'T'
+	assert retained.origin? == origin
+	assert world.bind_types(context, refs) == bound
+}
+
+fn test_repairing_generic_syntax_enables_item_context_construction() {
+	mut store := Store.new()
+	uri := 'untitled:generic-repair'
+	source := 'fn f[T U](value U) T {}'
+	file := store.open(uri, 1, source)!
+	mut registry := Registry.new(file)
+	before := binding_index(store, file, mut registry)!
+	mut rejected := false
+	TypeContext.from(before, before.ids[0]) or {
+		assert err.msg() == 'incomplete generic parameter list'
+		rejected = true
+	}
+	assert rejected
+	repaired := source.replace('T U', 'T, U')
+	store.change(uri, 2, [Edit{ text: repaired }], .utf16)!
+	after := binding_index(store, file, mut registry)!
+	assert before.ids == after.ids
+	context := TypeContext.from(after, before.ids[0])!
+	world := World.new([ModuleInput{'app', [after]}])!
+	bindings := world.bind_types(context, binding_refs(store, file)!)
+	assert bindings.parameters.len == 1
+	id := bindings.parameters[0].target
+	parameter := context.parameter(id)
+	assert parameter.name == 'U'
+	span := parameter.origin?.range
+	assert repaired[span.start..span.end] == 'U'
 }
 
 fn test_loading_prelude_retries_unresolved_types_in_a_new_world() {

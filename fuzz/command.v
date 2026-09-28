@@ -24,6 +24,7 @@ fn Campaign.command(args []string) !bool {
 		'--resolve-corpus' { Campaign.resolve_corpus(path)! }
 		'--type-corpus' { Campaign.type_corpus(path)! }
 		'--type-binding-corpus' { Campaign.type_binding_corpus(path)! }
+		'--type-context-corpus' { Campaign.type_context_corpus(path)! }
 		'--fixture-corpus' { Campaign.grammar_corpus(path, ['.vv'])! }
 		'--grammar-corpus' { Campaign.grammar_corpus(path, ['.v', '.vsh'])! }
 		'--source-corpus' { Campaign.source_corpus(path)! }

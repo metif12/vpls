@@ -1,7 +1,9 @@
 module typebindingmodel
 
 import modules.ast
-import modules.hir { TypeRefs }
+import modules.hir { Index, ParameterList, TypeRefs }
+import modules.lexer { Lexed }
+import modules.parser { Parse }
 import modules.resolve { TypeBinding, TypeBindings, TypeContext, World }
 import modules.syntax { Tree }
 import modules.vfs { FileId }
@@ -13,7 +15,8 @@ pub:
 }
 
 pub fn (m Model) verify(bindings TypeBindings) int {
-	assert bindings == m.world.bind_types(bindings.context, bindings.references)
+	context := bindings.context
+	assert bindings == m.world.bind_types(context, bindings.references)
 	mut references := bindings.builtins.map(it.reference)
 	references << bindings.parameters.map(it.reference)
 	references << bindings.names.map(it.reference)
@@ -39,12 +42,59 @@ pub fn (m Model) verify(bindings TypeBindings) int {
 	for binding in bindings.parameters {
 		spelling := bindings.references.get(binding.reference).text
 		expected := spelling.trim_string_left('@')
-		assert bindings.context.parameter(binding.target) == expected
+		parameter := context.parameter(binding.target)
+		assert parameter.name == expected
+		origin := parameter.origin or { continue }
+		source := m.sources[context.file]
+		span := origin.range
+		assert origin.owner.file == context.file
+		assert span.start >= 0 && span.end <= source.len
+		declaration := source[span.start..span.end]
+		assert declaration.trim_string_left('@') == expected
 	}
 	for binding in bindings.names {
 		m.target(binding)
 	}
 	return count
+}
+
+pub fn (m Model) contexts(index &Index) (int, int) {
+	mut accepted := 0
+	mut rejected := 0
+	for slot, owner in index.ids {
+		context := TypeContext.from(index, owner) or {
+			rejected++
+			continue
+		}
+		accepted++
+		names := Model.parameter_names(index, slot)
+		if names.len == 0 {
+			continue
+		}
+		probe := '(' + names.map('@' + it).join(',') + ')'
+		parsed := Parse.type_expression(Lexed.new(probe)) or { panic(err) }
+		mut roots := ast.Children.new[ast.TypeRef](parsed.tree.root())
+		typ := roots.next() or { panic('missing context probe') }
+		bindings := m.world.bind_types(context, TypeRefs.lower(typ))
+		assert m.verify(bindings) == names.len
+		assert bindings.parameters.len == names.len
+	}
+	return accepted, rejected
+}
+
+fn Model.parameter_names(index &Index, slot int) []string {
+	mut names := map[string]bool{}
+	mut current := slot
+	for current >= 0 {
+		item := index.surface.items[current]
+		parameters := item.parameters as ParameterList
+		for position in 0 .. parameters.len() {
+			name := parameters.get(position)
+			names[name.trim_string_left('@')] = true
+		}
+		current = item.parent
+	}
+	return names.keys()
 }
 
 fn (m Model) target(binding TypeBinding[resolve.TypeResolution]) {

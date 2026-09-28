@@ -216,3 +216,72 @@ fn test_grouped_foreign_and_generic_declarations_keep_names_and_receivers() {
 	assert named[2].receiver.len == 0
 	assert named[7].receiver.len == 0
 }
+
+fn test_generic_parameter_names_are_owned_by_their_declaration() {
+	empty := empty_parameters
+	sources := [
+		'fn f[T, @U](value T) U {}',
+		'struct Box[T, @U] { value T }',
+		'union Either[T, @U] { value T }',
+		'interface Map[T, @U] { apply(value T) U }',
+		'type Pair[T, @U] = map[T]U',
+		'fn C.convert[T, @U](value T) U',
+	]
+	for source in sources {
+		parsed := Parse.file(Lexed.new(source))!
+		assert parsed.diagnostics.len == 0, source
+		surface := Surface.lower(parsed.tree)
+		parameters := surface.items[0].parameters as ParameterList
+		assert parameters.values == ['T', '@U']
+		positions := surface.origins[0].parameters
+		assert positions.len == 2
+		assert source[positions[0].start..positions[0].end] == 'T'
+		assert source[positions[1].start..positions[1].end] == '@U'
+		assert surface.items[1..].all(it.parameters == empty)
+	}
+}
+
+fn test_generic_parameters_keep_positions_out_of_semantic_facts() {
+	source := 'struct Box[T, U] { value T }'
+	before := lower(source)
+	changed := '// 😀\n' + source.replace('T, U', 'T /* 中 */,\n U')
+	after := lower(changed)
+	assert before.items == after.items
+	assert before.origins[0].parameters != after.origins[0].parameters
+	mut registry := Registry.new(FileId(1))
+	first := registry.update(before)!
+	second := registry.update(after)!
+	assert first.ids == second.ids
+	assert first.item(first.ids[0])? == before.items[0]
+	assert second.item(first.ids[0])? == after.items[0]
+	assert first.surface.origins == before.origins
+}
+
+fn test_incomplete_parameter_lists_are_not_published_as_valid_names() {
+	cases := {
+		'fn f[T, U]() {}':  true
+		'fn f[T,]() {}':    true
+		'fn f[^a, T]() {}': true
+		'fn f[T U]() {}':   false
+		'fn f[T, U() {}':   false
+		'fn f[]() {}':      false
+		'fn f[T, 42]() {}': false
+		'fn f[^, T]() {}':  true
+	}
+	for source, complete in cases {
+		surface := lower(source)
+		parameters := surface.items[0].parameters
+		assert (parameters is ParameterList) == complete, source
+		positions := surface.origins[0].parameters
+		if parameters is ParameterError {
+			assert positions.len == 0
+			continue
+		}
+		names := parameters as ParameterList
+		assert names.len() == positions.len
+	}
+	lifetime := lower('fn f[^a, T]() {}').items[0].parameters as ParameterList
+	assert lifetime.values == ['T']
+	duplicate := lower('fn f[T, T]() {}').items[0].parameters as ParameterList
+	assert duplicate.values == ['T', 'T']
+}

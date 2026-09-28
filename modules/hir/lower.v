@@ -43,19 +43,26 @@ fn (mut l Lowering) collect(node Element, parent int) ?Scope {
 		names << name.text()
 		spans << Span{name.start, name.end}
 	}
-	body := node.lookup(.block)
+	body := if block := node.lookup(.block) {
+		Span{block.start, block.end}
+	} else {
+		none
+	}
+	parameters, positions := TypeParameters.lower(node)
 	origin := Origin{
-		range: Span{node.start, node.end}
-		names: spans
-		body:  if block := body { Span{block.start, block.end} } else { none }
+		range:      Span{node.start, node.end}
+		names:      spans
+		body:       body
+		parameters: positions
 	}
 	item := Item{
-		kind:      node.kind
-		names:     names
-		receiver:  Signature.receiver(node)
-		parent:    parent
-		signature: Signature.encode(node, true)
-		modifiers: Modifiers.read(node)
+		kind:       node.kind
+		names:      names
+		receiver:   Signature.receiver(node)
+		parent:     parent
+		signature:  Signature.encode(node, true)
+		modifiers:  Modifiers.read(node)
+		parameters: parameters
 	}
 	next := Scope{l.items.len, node.children()}
 	if imported := Import.lower(node) {

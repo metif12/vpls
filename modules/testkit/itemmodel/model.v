@@ -1,7 +1,7 @@
 module itemmodel
 
 import modules.lexer { Lexed }
-import modules.hir { Index, Registry, Span, Surface }
+import modules.hir { Index, ParameterList, Registry, Span, Surface }
 import modules.syntax { Tree }
 import modules.vfs { FileId }
 
@@ -50,6 +50,17 @@ fn (m Model) names(surface Surface, slot int) {
 		assert origin.range.start <= body.start
 		assert body.start <= body.end && body.end <= origin.range.end
 	}
+	if item.parameters is hir.ParameterError {
+		assert origin.parameters.len == 0
+		return
+	}
+	parameters := item.parameters as ParameterList
+	assert parameters.len() == origin.parameters.len
+	for index, span in origin.parameters {
+		assert origin.range.start <= span.start
+		assert span.start < span.end && span.end <= origin.range.end
+		assert m.tree.source[span.start..span.end] == parameters.get(index)
+	}
 }
 
 fn (m Model) spelling(span Span) string {
@@ -77,6 +88,7 @@ pub fn (m Model) identities(surface Surface) !&Index {
 		assert key !in seen
 		seen[key] = true
 		assert first.origin(id)? == surface.origins[slot]
+		assert first.item(id)? == surface.items[slot]
 	}
 	return second
 }

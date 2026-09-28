@@ -20,6 +20,16 @@ pub:
 	ids     []ItemId
 }
 
+pub fn (i &Index) item(id ItemId) ?Item {
+	if id.file != i.file {
+		return none
+	}
+	if slot := i.slots[id.serial] {
+		return i.surface.items[slot]
+	}
+	return none
+}
+
 pub fn (i &Index) origin(id ItemId) ?Origin {
 	if id.file != i.file {
 		return none

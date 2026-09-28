@@ -29,7 +29,7 @@ fn test_type_binding_separates_primitives_parameters_and_declarations() {
 	assert bindings.builtins.map(it.target) == [Builtin.string_, .int_]
 	assert bindings.parameters.len == 1
 	parameter := bindings.parameters[0]
-	assert bindings.context.parameter(parameter.target) == 'T'
+	assert bindings.context.parameter(parameter.target).name == 'T'
 	assert bindings.references.get(parameter.reference).text == 'T'
 	assert bindings.names.len == 2
 	assert bindings.names.map(it.target.status) == [TypeStatus.bound, .bound]
@@ -169,7 +169,7 @@ fn test_parameter_context_normalizes_names_without_mutating_inputs() {
 	parameters := ['T', '@U']
 	context := TypeContext.new(FileId(1), parameters)!
 	assert parameters == ['T', '@U']
-	assert context.names == ['T', 'U']
+	assert context.parameters.map(it.name) == ['T', 'U']
 	world := World.new([])!
 	bindings := world.bind_types(context, type_input('Box[@U, @T]'))
 	assert bindings.parameters.map(it.target.index) == [1, 0]
@@ -251,7 +251,7 @@ fn test_binding_outputs_do_not_mutate_world_or_other_query_results() {
 	assert after == world.bind_types(context, refs)
 	assert after.names.len == 1
 	assert after.parameters.len == 1
-	assert after.context.parameter(after.parameters[0].target) == 'T'
+	assert after.context.parameter(after.parameters[0].target).name == 'T'
 }
 
 fn test_alias_cycles_bind_to_declarations_without_expansion() {
@@ -264,4 +264,130 @@ fn test_alias_cycles_bind_to_declarations_without_expansion() {
 	assert bindings.names.all(it.target.status == .bound)
 	assert bindings.names[0].target.candidates[0].id.name == 'A'
 	assert bindings.names[1].target.candidates[0].id.name == 'B'
+}
+
+fn test_item_context_inherits_type_parameters_and_their_origins() {
+	source := 'struct T {}\nstruct Box[T, @U] {\npub mut:\n value map[T]U\n}'
+	index := type_index(1, source)
+	owner := index.ids.last()
+	context := TypeContext.from(index, owner)!
+	world := World.new([ModuleInput{'app', [index]}])!
+	bindings := world.bind_types(context, type_input('map[T]@U'))
+	assert bindings.parameters.len == 2
+	assert bindings.names.len == 0
+	assert context.parameters.map(it.name) == ['T', 'U']
+	for binding in bindings.parameters {
+		parameter := context.parameter(binding.target)
+		origin := parameter.origin?
+		assert origin.owner == index.ids[2]
+		text := source[origin.range.start..origin.range.end]
+		assert text.trim_string_left('@') == parameter.name
+	}
+	assert TypeContext.from(index, index.ids[0])!.parameters.len == 0
+}
+
+fn test_method_parameters_shadow_the_enclosing_interface() {
+	source := 'interface Mapper[T, U] { map[T, V](x T, y U) V }'
+	index := type_index(1, source)
+	context := TypeContext.from(index, index.ids.last())!
+	world := World.new([ModuleInput{'app', [index]}])!
+	bindings := world.bind_types(context, type_input('(T, U, V)'))
+	assert context.parameters.map(it.name) == ['T', 'V', 'U']
+	expected := [index.ids.last(), index.ids[0], index.ids.last()]
+	assert bindings.parameters.len == expected.len
+	for slot, binding in bindings.parameters {
+		parameter := context.parameter(binding.target)
+		assert parameter.origin?.owner == expected[slot]
+	}
+	parent := TypeContext.from(index, index.ids[0])!
+	assert parent.parameters.map(it.name) == ['T', 'U']
+	assert parent.parameter(parent.slots['T']).origin?.owner == index.ids[0]
+}
+
+fn test_explicit_method_parameters_are_available_in_receiver_types() {
+	source := 'struct Box[T] {}\nfn (b Box[T]) get[T](value T) T {}'
+	index := type_index(1, source)
+	context := TypeContext.from(index, index.ids.last())!
+	world := World.new([ModuleInput{'app', [index]}])!
+	bindings := world.bind_types(context, type_input('Box[T]'))
+	assert bindings.names[0].target.status == .bound
+	assert bindings.parameters.len == 1
+	parameter := bindings.parameters[0].target
+	assert context.parameter(parameter).origin?.owner == index.ids.last()
+	manual := TypeContext.new(FileId(1), ['T'])!
+	assert manual.parameter(manual.slots['T']).origin == none
+}
+
+fn test_invalid_parameter_lists_cannot_fall_back_to_module_types() {
+	sources := [
+		'fn f[T, @T](x T) {}',
+		'fn f[int](x int) {}',
+		'fn f[_](x int) {}',
+		'fn f[T U](x T) {}',
+		'fn f[T(x T) {}',
+		'fn f[](x int) {}',
+		'interface Box[T, T] { get[T]() T }',
+	]
+	for source in sources {
+		parsed := Parse.file(Lexed.new(source))!
+		mut registry := Registry.new(FileId(1))
+		index := registry.update(Surface.lower(parsed.tree))!
+		TypeContext.from(index, index.ids.last()) or {
+			assert err.msg().len > 0
+			continue
+		}
+		assert false, source
+	}
+}
+
+fn test_context_rejects_foreign_and_removed_item_handles() {
+	mut registry := Registry.new(FileId(1))
+	parsed := Parse.file(Lexed.new('fn f[T](x T) {}'))!
+	before := registry.update(Surface.lower(parsed.tree))!
+	empty := Parse.file(Lexed.new(''))!
+	after := registry.update(Surface.lower(empty.tree))!
+	foreign := type_index(2, 'fn f[T](x T) {}')
+	for index in [after, foreign] {
+		assert index.item(before.ids[0]) == none
+		TypeContext.from(index, before.ids[0]) or {
+			assert err.msg() == 'unknown type context owner'
+			continue
+		}
+		assert false
+	}
+	retained := TypeContext.from(before, before.ids[0])!
+	assert retained.parameter(retained.slots['T']).name == 'T'
+}
+
+fn test_escaped_keyword_parameters_keep_their_binding_and_source_spelling() {
+	source := 'fn f[@map, @fn](value @map) @fn {}'
+	index := type_index(1, source)
+	context := TypeContext.from(index, index.ids[0])!
+	world := World.new([ModuleInput{'app', [index]}])!
+	bindings := world.bind_types(context, type_input('(@map, @fn)'))
+	assert bindings.parameters.len == 2
+	assert bindings.names.len == 0
+	for binding in bindings.parameters {
+		parameter := context.parameter(binding.target)
+		span := parameter.origin?.range
+		assert source[span.start..span.end] == '@' + parameter.name
+	}
+}
+
+fn test_deep_context_ancestry_and_wide_parameter_lists_are_iterative() {
+	depth := 3000
+	source := 'struct Root[T] { ' + 'next struct { '.repeat(depth) +
+		'value T' + ' }'.repeat(depth + 1)
+	index := type_index(1, source)
+	context := TypeContext.from(index, index.ids.last())!
+	assert context.parameters.map(it.name) == ['T']
+	assert context.parameter(context.slots['T']).origin?.owner == index.ids[0]
+	mut names := []string{cap: 1000}
+	for slot in 0 .. 1000 {
+		names << 'T${slot}'
+	}
+	wide := type_index(2, 'fn f[' + names.join(', ') + ']() {}')
+	parameters := TypeContext.from(wide, wide.ids[0])!
+	assert parameters.parameters.map(it.name) == names
+	assert parameters.parameters.len == names.len
 }

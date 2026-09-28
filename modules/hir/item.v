@@ -11,12 +11,13 @@ pub enum Modifiers as u8 {
 
 pub struct Item {
 pub:
-	kind      Kind
-	names     []string
-	receiver  string
-	parent    int = -1
-	signature string
-	modifiers Modifiers
+	kind       Kind
+	names      []string
+	receiver   string
+	parent     int = -1
+	signature  string
+	modifiers  Modifiers
+	parameters TypeParameters = empty_parameters
 }
 
 pub struct Span {
@@ -27,9 +28,10 @@ pub:
 
 pub struct Origin {
 pub:
-	range Span
-	names []Span
-	body  ?Span
+	range      Span
+	names      []Span
+	body       ?Span
+	parameters []Span
 }
 
 @[noinit]

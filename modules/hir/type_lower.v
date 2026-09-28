@@ -1,6 +1,6 @@
 module hir
 
-import modules.ast
+import modules.ast { Children }
 import modules.syntax { Element, Kind, Walk }
 import strings
 
@@ -20,9 +20,12 @@ mut:
 	pending []TypeOperand
 }
 
-pub fn TypeRefs.lower(typ ast.TypeRef) TypeRefs {
+pub fn TypeRefs.lower[T](view T) TypeRefs {
+	$if T !is ast.TypeRef && T !is ast.Function {
+		$compile_error('expected ast.TypeRef or ast.Function')
+	}
+	node := view.syntax
 	mut lowering := TypeLowering{}
-	node := typ.syntax
 	mut stack := [TypeFrame{node, .operand, 0, node.children()}]
 	for stack.len > 0 {
 		lowering.advance(mut stack)
@@ -44,6 +47,7 @@ fn (mut l TypeLowering) advance(mut stack []TypeFrame) {
 	descend := match child.kind {
 		.token { false }
 		.lifetime, .parameter_name { return }
+		.receiver, .declaration_parameters { true }
 		.parameter_list, .parameter, .missing, .error { true }
 		else { ast.TypeRef.cast(child) != none }
 	}
@@ -65,7 +69,8 @@ fn (mut l TypeLowering) array_length(node Element) {
 		else { return }
 	}
 	text := if kind == .expression { node.text() } else { '' }
-	l.append(node, kind, text, .length, l.pending.len)
+	frame := TypeFrame{node, .length, l.pending.len, node.children()}
+	l.append(frame, kind, text)
 }
 
 fn (f TypeFrame) child_role(kind Kind) TypeRole {
@@ -74,40 +79,74 @@ fn (f TypeFrame) child_role(kind Kind) TypeRole {
 	}
 	return match f.node.kind {
 		.function_type { .return_type }
-		.parameter_list { .parameter_type }
+		.function_declaration, .function_expression { .return_type }
+		.foreign_function, .interface_method { .return_type }
+		.receiver { .receiver_type }
+		.parameter_list, .declaration_parameters { .parameter_type }
 		else { .operand }
 	}
 }
 
 fn (mut l TypeLowering) finish(frame TypeFrame) {
 	node := frame.node
-	if node.kind == .parameter_list {
+	if node.kind in [.parameter_list, .declaration_parameters, .receiver] {
+		return
+	}
+	text := TypeLowering.text(node)
+	if node.kind == .parameter {
+		l.parameter(frame, text)
 		return
 	}
 	kind := TypeKind.from(node.kind)
-	text := TypeLowering.text(node)
-	if node.kind != .parameter || text.len > 0 {
-		l.append(node, kind, text, frame.role, frame.base)
-		return
+	l.append(frame, kind, text)
+}
+
+fn (mut l TypeLowering) parameter(frame TypeFrame, text string) {
+	wrapper := match true {
+		text.len > 0 { ?TypeKind(.modified) }
+		l.pending.len == frame.base { ?TypeKind(.unknown) }
+		else { none }
 	}
-	for index in frame.base .. l.pending.len {
-		typ := l.pending[index].typ
-		l.pending[index] = TypeOperand{typ, frame.role}
+	if kind := wrapper {
+		l.append(frame, kind, text)
+	}
+	mut arity := 0
+	for _ in Children.new[ast.Name](frame.node) {
+		arity++
+	}
+	end := l.pending.len
+	for index in frame.base .. end {
+		previous := l.pending[index]
+		if previous.role == .recovery && end - frame.base > 1 {
+			continue
+		}
+		operand := TypeOperand{previous.typ, frame.role}
+		l.pending[index] = operand
+		for _ in 1 .. arity {
+			l.pending << operand
+		}
 	}
 }
 
-fn (mut l TypeLowering) append(node Element, kind TypeKind,
-	text string, role TypeRole, base int) {
+fn (mut l TypeLowering) append(frame &TypeFrame, kind TypeKind, text string) {
 	start := l.edges.len
-	for index in base .. l.pending.len {
+	for index in frame.base .. l.pending.len {
 		l.edges << l.pending[index]
 	}
-	l.pending.trim(base)
+	l.pending.trim(frame.base)
 	id := TypeId{l.nodes.len}
 	typ := TypeRef{start, l.edges.len, kind, text}
 	l.nodes << TypeRef{ ...typ }
-	l.origins << Span{node.start, node.end}
-	l.pending << TypeOperand{id, role}
+	boundary := match kind {
+		.function { frame.node.lookup(.block) or { frame.node } }
+		else { frame.node }
+	}
+	end := match boundary.kind {
+		.block { boundary.start }
+		else { boundary.end }
+	}
+	l.origins << Span{frame.node.start, end}
+	l.pending << TypeOperand{id, frame.role}
 }
 
 fn TypeLowering.text(node Element) string {
@@ -137,6 +176,9 @@ fn TypeLowering.text(node Element) string {
 		if child.kind != .token || child.token.is_trivia() {
 			continue
 		}
+		if node.kind == .parameter && child.token == .comma {
+			continue
+		}
 		start = int_min(start, child.start)
 		end = child.end
 		width += child.end - child.start
@@ -151,6 +193,9 @@ fn TypeLowering.text(node Element) string {
 	children = source.children()
 	for child in children {
 		if child.kind != .token || child.token.is_trivia() {
+			continue
+		}
+		if node.kind == .parameter && child.token == .comma {
 			continue
 		}
 		for offset in child.start .. child.end {

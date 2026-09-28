@@ -21,7 +21,7 @@ fn test_signature_type_references_follow_edits_and_keep_old_sources() {
 	parameter := parameters.next()?
 	typ := parameter.typ()?
 	refs := TypeRefs.lower(typ)
-	assert Model{typ}.verify(refs) == 4
+	assert Model{typ.syntax}.verify(refs) == 4
 	span := refs.origin(refs.root())
 	assert source[span.start..span.end] == 'map[string][]Item'
 	changed := '// 中😀\n' + source.replace('[]Item', '?Other')
@@ -33,11 +33,11 @@ fn test_signature_type_references_follow_edits_and_keep_old_sources() {
 	parameters = functions.next()?.parameters()
 	new_type := parameters.next()?.typ()?
 	current := TypeRefs.lower(new_type)
-	assert Model{new_type}.verify(current) == 4
+	assert Model{new_type.syntax}.verify(current) == 4
 	assert current.origin(current.root()) != span
 	assert current != refs
 	store.close(uri)!
-	assert Model{typ}.verify(refs) == 4
+	assert Model{typ.syntax}.verify(refs) == 4
 	assert file.text.content == source
 }
 

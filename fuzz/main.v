@@ -57,6 +57,7 @@ fn main() {
 		Campaign.type_references() or { panic(err) }
 		Campaign.type_bindings() or { panic(err) }
 		Campaign.type_contexts() or { panic(err) }
+		Campaign.signatures() or { panic(err) }
 		if (iteration + 1) % 10000 == 0 {
 			println('completed=${iteration + 1}')
 		}
@@ -89,4 +90,5 @@ fn main() {
 	println('${iterations} type reference graphs and mutations passed')
 	println('${iterations} type binding contexts and mutations passed')
 	println('${iterations} declaration type contexts and mutations passed')
+	println('${iterations} callable signatures and mutations passed')
 }

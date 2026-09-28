@@ -34,7 +34,7 @@ fn TypeKind.from(kind Kind) TypeKind {
 		.reference_type { .reference }
 		.option_type { .optional }
 		.result_type { .fallible }
-		.modified_type, .parameter { .modified }
+		.modified_type { .modified }
 		.variadic_type { .variadic }
 		.lifetime_type { .lifetime }
 		.array_type { .array }
@@ -43,7 +43,9 @@ fn TypeKind.from(kind Kind) TypeKind {
 		.channel_type { .channel }
 		.thread_type { .thread }
 		.parenthesized_type { .parenthesized }
-		.function_type { .function }
+		.function_type, .function_declaration { .function }
+		.foreign_function { .function }
+		.function_expression, .interface_method { .function }
 		.typeof_type { .type_query }
 		.struct_type { .structure }
 		.union_type { .union_shape }
@@ -54,6 +56,7 @@ fn TypeKind.from(kind Kind) TypeKind {
 
 pub enum TypeRole as u8 {
 	operand
+	receiver_type
 	parameter_type
 	return_type
 	length

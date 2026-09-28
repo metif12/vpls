@@ -184,3 +184,83 @@ fn test_repairing_a_type_name_updates_its_binding_and_source_map() {
 	assert before.references.origin(before.names[0].reference) == old_span
 	assert before.references.get(before.names[0].reference).text == 'api.'
 }
+
+fn binding_signature(store &Store, file FileId) !TypeRefs {
+	view := store.view(file)!
+	parsed := Parse.file(Lexed.new(view.text.content))!
+	for node in parsed.tree.walk() {
+		function := ast.Function.cast(node) or { continue }
+		return TypeRefs.lower(function)
+	}
+	return error('input has no function signature')
+}
+
+fn test_full_method_signatures_bind_in_the_declaration_environment() {
+	mut store := Store.new()
+	lib_source := 'pub struct Item {}\npub struct Other {}'
+	lib_id := store.set_disk('file:///lib/types.v', lib_source)!
+	uri := 'untitled:method'
+	source := 'import lib as api\nstruct Box[T] {}\n' +
+		'fn (mut box Box[T]) apply[T](left, right T, flag bool) !api.Item {' +
+		' hidden := fn(value BodyOnly) OtherBody { return OtherBody{} } }'
+	file := store.open(uri, 1, source)!
+	mut app_registry := Registry.new(file)
+	mut lib_registry := Registry.new(lib_id)
+	app := binding_index(store, file, mut app_registry)!
+	lib := binding_index(store, lib_id, mut lib_registry)!
+	world := World.new([ModuleInput{'app', [app]}, ModuleInput{'lib', [lib]}])!
+	owner := app.ids.last()
+	context := TypeContext.from(app, owner)!
+	refs := binding_signature(store, file)!
+	before := world.bind_types(context, refs)
+	assert before.names.len == 2
+	assert before.names.all(it.target.status == .bound)
+	assert before.builtins.len == 1
+	assert before.parameters.len == 2
+	assert before.deferred.len == 0
+	for parameter in before.parameters {
+		assert context.parameter(parameter.target).origin?.owner == owner
+	}
+	body_edit := source.replace('return OtherBody{}', 'broken := fn(')
+	store.change(uri, 2, [Edit{ text: body_edit }], .utf16)!
+	assert binding_signature(store, file)! == refs
+	changed := '// 中😀\n' + source.replace('!api.Item', '?api.Other')
+	store.change(uri, 3, [Edit{ text: changed }], .utf16)!
+	updated := binding_index(store, file, mut app_registry)!
+	assert updated.ids == app.ids
+	after_refs := binding_signature(store, file)!
+	replacement := ModuleInput{'app', [updated]}
+	after_world := World.new([replacement, ModuleInput{'lib', [lib]}])!
+	after_context := TypeContext.from(updated, owner)!
+	after := after_world.bind_types(after_context, after_refs)
+	assert before.names.last().target.candidates[0].id.name == 'Item'
+	assert after.names.last().target.candidates[0].id.name == 'Other'
+	span := after.references.origin(after.names.last().reference)
+	assert changed[span.start..span.end].trim_space() == 'api.Other'
+	store.close(uri)!
+	assert before == world.bind_types(context, refs)
+}
+
+fn test_full_signature_repair_preserves_slots_and_rebinds_missing_types() {
+	mut store := Store.new()
+	uri := 'untitled:signature-repair'
+	file := store.open(uri, 1, 'fn f(left, right')!
+	mut registry := Registry.new(file)
+	index := binding_index(store, file, mut registry)!
+	world := World.new([ModuleInput{'app', [index]}])!
+	context := TypeContext.from(index, index.ids[0])!
+	before := world.bind_types(context, binding_signature(store, file)!)
+	assert before.deferred.len == 2
+	assert before.builtins.len == 0
+	repaired := 'fn f(left, right int) !bool { return true }'
+	store.change(uri, 2, [Edit{ text: repaired }], .utf16)!
+	updated := binding_index(store, file, mut registry)!
+	assert updated.ids == index.ids
+	after_world := World.new([ModuleInput{'app', [updated]}])!
+	after_context := TypeContext.from(updated, updated.ids[0])!
+	after_refs := binding_signature(store, file)!
+	after := after_world.bind_types(after_context, after_refs)
+	assert after.deferred.len == 0
+	assert after.builtins.len == 2
+	assert before.deferred.len == 2
+}

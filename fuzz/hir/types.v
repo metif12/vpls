@@ -34,7 +34,7 @@ fn Campaign.type_references() ! {
 	assert parsed.diagnostics.len == 0, source
 	mut roots := Children.new[ast.TypeRef](parsed.tree.root())
 	typ := roots.next() or { return error('generated type has no root') }
-	model := Model{typ}
+	model := Model{typ.syntax}
 	assert model.verify(TypeRefs.lower(typ)) == count, source
 	mutated := Campaign.mutate(source.bytes())!.bytestr()
 	recovered := Parse.type_expression(Lexed.new(mutated))!

@@ -2,53 +2,75 @@ module typemodel
 
 import modules.ast
 import modules.hir { TypeId, TypeRefs }
-import modules.syntax { Tree }
+import modules.syntax { Element, Tree }
 
 pub struct Model {
 pub:
-	root ast.TypeRef
+	root Element
 }
 
 pub fn (m Model) verify(refs TypeRefs) int {
-	assert refs == TypeRefs.lower(m.root)
-	root := refs.origin(refs.root())
-	assert root.start == m.root.syntax.start
-	assert root.end == m.root.syntax.end
+	expected := if function := ast.Function.cast(m.root) {
+		m.parameters(function, refs)
+		TypeRefs.lower(function)
+	} else {
+		typ := ast.TypeRef.cast(m.root) or { panic('missing type') }
+		TypeRefs.lower(typ)
+	}
+	assert refs == expected
+	origin := refs.origin(refs.root())
+	boundary := m.root.lookup(.block) or { m.root }
+	end := match boundary.kind {
+		.block { boundary.start }
+		else { boundary.end }
+	}
+	assert origin.start == m.root.start && origin.end == end
+	mut slots := map[string]int{}
+	for id in refs.ids() {
+		slots[id.str()] = slots.len
+	}
 	mut pending := [refs.root()]
 	mut seen := map[string]bool{}
 	for pending.len > 0 {
 		id := pending.pop()
 		key := id.str()
-		assert key !in seen
+		if key in seen {
+			continue
+		}
 		seen[key] = true
 		m.node(refs, id)
 		for operand in refs.operands(id) {
+			assert slots[operand.typ.str()] < slots[key]
 			pending << operand.typ
 		}
 	}
+	assert seen.len == slots.len
 	return seen.len
 }
 
 fn (m Model) node(refs TypeRefs, id TypeId) {
 	node := refs.get(id)
 	span := refs.origin(id)
-	root := m.root.syntax
-	assert span.start >= root.start
-	assert span.start <= span.end && span.end <= root.end
+	assert span.start >= m.root.start
+	assert span.start <= span.end && span.end <= m.root.end
 	if node.kind in [
 		.expression,
 		.type_query,
 		.structure,
 		.union_shape,
 	] {
-		expected := root.tree.source[span.start..span.end]
+		expected := m.root.tree.source[span.start..span.end]
 		assert node.text == expected
 	}
 	mut returned := false
 	for operand in refs.operands(id) {
 		child := refs.origin(operand.typ)
 		assert span.start <= child.start && child.end <= span.end
-		signature := operand.role in [.parameter_type, .return_type]
+		signature := operand.role in [
+			.receiver_type,
+			.parameter_type,
+			.return_type,
+		]
 		open := node.kind == .function && !returned
 		assert !signature || open
 		assert operand.role != .length || node.kind == .fixed_array
@@ -68,12 +90,42 @@ pub fn Model.tree(tree &Tree) (int, int) {
 			continue
 		}
 		if typ := ast.TypeRef.cast(node) {
-			model := Model{typ}
+			model := Model{typ.syntax}
 			nodes += model.verify(TypeRefs.lower(typ))
 			roots++
 			continue
 		}
 		stack << node.children()
+	}
+	return roots, nodes
+}
+
+fn (m Model) parameters(function ast.Function, refs TypeRefs) {
+	mut expected := 0
+	for parameter in function.parameters() {
+		mut names := 0
+		for _ in parameter.names() {
+			names++
+		}
+		expected += int_max(1, names)
+	}
+	mut actual := 0
+	for operand in refs.operands(refs.root()) {
+		if operand.role == .parameter_type {
+			actual++
+		}
+	}
+	assert actual == expected
+}
+
+pub fn Model.signatures(tree &Tree) (int, int) {
+	mut roots := 0
+	mut nodes := 0
+	for node in tree.walk() {
+		function := ast.Function.cast(node) or { continue }
+		model := Model{node}
+		nodes += model.verify(TypeRefs.lower(function))
+		roots++
 	}
 	return roots, nodes
 }

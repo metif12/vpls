@@ -34,6 +34,7 @@ fn main() {
 	benchmark.run_type_refs() or { panic(err) }
 	benchmark.run_type_bindings() or { panic(err) }
 	benchmark.run_type_navigation() or { panic(err) }
+	benchmark.run_type_sources() or { panic(err) }
 	benchmark.run_type_contexts() or { panic(err) }
 	benchmark.run_signatures() or { panic(err) }
 }

@@ -9,15 +9,17 @@ fn test_type_binding_targets_and_reference_handles_are_not_interchangeable() {
 		'module main',
 		'import modules.ast { Function, Parameter, TypeRef }',
 		'import modules.hir {',
-		'Item, ParameterList, TypeId, TypeRefs, TypeName',
+		'Item, ParameterList, TypeId, TypeRefs,',
+		'TypeName, TypeSource, TypeFragment',
 		'}',
 		'import modules.resolve {',
 		'Builtin, DefinitionTarget, ParameterId, TypeBinding, TypeBindings,',
-		'TypeResolution, DefinitionLink',
+		'TypeResolution, DefinitionLink, World',
 		'}',
 		'fn contract(mut b TypeBindings, typ TypeId, parameter ParameterId,',
 		'item Item, function Function, syntax TypeRef,',
-		'parameter_view Parameter) {',
+		'parameter_view Parameter, source TypeSource, fragment TypeFragment,',
+		'world &World) {',
 	].join('\n')
 	valid := [
 		'_ = TypeRefs.lower(function)',
@@ -27,6 +29,8 @@ fn test_type_binding_targets_and_reference_handles_are_not_interchangeable() {
 		'_ = b.target(typ)',
 		'_ = b.definition_at(0)',
 		'_ = b.references.name_at(0)',
+		'_ = source.at(0)',
+		'_ = world.bind_at(source, 0)',
 		'_ = b.names[0].target.status()',
 		'_ = b.names[0].target.candidates[0].id',
 		'entry := b.context.parameter(parameter)',
@@ -73,6 +77,12 @@ fn test_type_binding_targets_and_reference_handles_are_not_interchangeable() {
 		'name':       'n := hir.TypeName{}\nprintln(n)'
 		'link':       'l := resolve.DefinitionLink{}\nprintln(l)'
 		'name_index': '_ = b.references.names'
+		'fragment':   '_ = hir.TypeFragment{}'
+		'source':     '_ = hir.TypeSource{}'
+		'position':   '_ = source.at(typ)'
+		'locations':  '_ = source.locations'
+		'bind_input': '_ = world.bind_at(b.references, 0)'
+		'owner':      'fragment.owner = fragment.owner'
 	}
 	expected := {
 		'valid':      ''
@@ -98,6 +108,12 @@ fn test_type_binding_targets_and_reference_handles_are_not_interchangeable() {
 		'name':       'must be initialized'
 		'link':       'must be initialized'
 		'name_index': 'not public'
+		'fragment':   'must be initialized'
+		'source':     'must be initialized'
+		'position':   'int'
+		'locations':  'not public'
+		'bind_input': 'TypeSource'
+		'owner':      'immutable'
 	}
 	probe := directory + '/contract.v'
 	output := directory + '/contract'

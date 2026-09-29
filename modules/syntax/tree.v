@@ -232,6 +232,17 @@ pub fn (e Element) write_to[T](mut output T) {
 	}
 }
 
+pub fn (e Element) matches(text string) bool {
+	mut matched := e.end - e.start == text.len
+	mut offset := 0
+	for matched && offset < text.len {
+		actual := e.tree.source[e.start + offset]
+		matched = actual == text[offset]
+		offset++
+	}
+	return matched
+}
+
 pub fn (e Element) children() Walk {
 	return Walk{
 		tree:   e.tree

@@ -1,16 +1,16 @@
 module main
 
-import modules.hir { Registry, TypeSource }
+import modules.hir { Registry, FileSource }
 import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.resolve { ModuleInput, World }
 import modules.text { Edit }
 import modules.vfs { FileId, Store }
 
-fn file_types(store &Store, file FileId, mut registry Registry) !TypeSource {
+fn file_types(store &Store, file FileId, mut registry Registry) !FileSource {
 	view := store.view(file)!
 	parsed := Parse.file(Lexed.new(view.text.content))!
-	return registry.types(parsed.tree)
+	return registry.source(parsed.tree)
 }
 
 fn test_file_type_selection_tracks_edits_and_keeps_old_snapshot_links() {

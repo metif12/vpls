@@ -1,11 +1,11 @@
 module resolve
 
-import modules.hir { ItemId, Span, TypeId, TypeName }
+import modules.hir { ItemId, Span, TypeId }
 
 @[noinit]
 pub struct DefinitionLink {
 pub:
-	source TypeName         @[required]
+	source Span             @[required]
 	target DefinitionTarget @[required]
 }
 
@@ -24,7 +24,7 @@ pub fn (t DefinitionTarget) range() Span {
 pub fn (b &TypeBindings) definition_at(offset int) ?DefinitionLink {
 	source := b.references.name_at(offset)?
 	target := b.target(source.reference)?
-	return DefinitionLink{source, target}
+	return DefinitionLink{source.selection, target}
 }
 
 pub fn (b &TypeBindings) target(reference TypeId) ?DefinitionTarget {

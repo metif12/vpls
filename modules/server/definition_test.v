@@ -46,8 +46,8 @@ fn test_definition_projects_cross_file_ranges_in_all_encodings() {
 	}
 	current := session.analysis(view.uri)!
 	assert voidptr(current.file) == voidptr(analyzed.file)
-	snapshot := session.documents.type_project(view)!
-	assert voidptr(session.documents.type_project(view)!) == voidptr(snapshot)
+	snapshot := session.documents.project(view)!
+	assert voidptr(session.documents.project(view)!) == voidptr(snapshot)
 	session.definition_links = false
 	point := view.text.position(app_content.index('Item')?, .utf32)!
 	response := definition_at(mut session, view.uri, point)
@@ -68,14 +68,14 @@ fn test_definition_rebuilds_visibility_and_retains_old_project_results() {
 	inputs := [Module[FileId]{'app', [app]}, Module[FileId]{'lib', [lib]}]
 	session.set_modules(Membership.new(inputs)!)
 	view := store.view(app)!
-	before := session.documents.type_project(view)!
+	before := session.documents.project(view)!
 	offset := content.index('Item')?
 	link := before.definition(app, offset)?
 	store.open('file:///lib.v', 1, 'struct Item {}')!
 	point := view.text.position(offset, .utf16)!
 	hidden := definition_at(mut session, view.uri, point)
 	assert (hidden.outcome as Payload).to_json() == 'null'
-	after := session.documents.type_project(store.view(app)!)!
+	after := session.documents.project(store.view(app)!)!
 	assert voidptr(after.source(app)?.view.text) ==
 		voidptr(before.source(app)?.view.text)
 	assert before.definition(app, offset)? == link
@@ -92,7 +92,7 @@ fn test_definition_rebuilds_visibility_and_retains_old_project_results() {
 	store.set_disk('file:///lib.v', 'pub struct Item {}')!
 	session.set_modules(Membership.new(inputs)!)
 	definition_at(mut session, view.uri, point)
-	reloaded := session.documents.type_project(store.view(app)!)!
+	reloaded := session.documents.project(store.view(app)!)!
 	assert reloaded.definition(app, offset)?.target.owner != link.target.owner
 	assert before.definition(app, offset)? == link
 }
@@ -138,7 +138,7 @@ fn test_definition_configuration_is_owned_and_transactional() {
 	files.clear()
 	assert session.documents.semantics.modules?.modules[0].files == [id]
 	view := store.view(id)!
-	before := session.documents.type_project(view)!
+	before := session.documents.project(view)!
 	invalid := [Module[FileId]{'a', [id]}, Module[FileId]{'b', [id]}]
 	if _ := Membership.new(invalid) {
 		assert false
@@ -147,9 +147,9 @@ fn test_definition_configuration_is_owned_and_transactional() {
 	if _ := Membership.new([duplicate]) {
 		assert false
 	}
-	assert voidptr(session.documents.type_project(view)!) == voidptr(before)
+	assert voidptr(session.documents.project(view)!) == voidptr(before)
 	session.set_modules(Membership.new([]Module[FileId]{})!)
-	empty := session.documents.type_project(view)!
+	empty := session.documents.project(view)!
 	assert empty.definition(id, content.last_index('Item')?) == none
 	assert before.definition(id, content.last_index('Item')?) != none
 }
@@ -219,7 +219,7 @@ fn test_definition_close_drops_cached_project_without_reusing_ids() {
 	mut session := Session.new(store)
 	session.state = .running
 	view := store.view(id)!
-	old := session.documents.type_project(view)!
+	old := session.documents.project(view)!
 	offset := content.last_index('Item')?
 	before := old.definition(id, offset)?
 	closed := '{"jsonrpc":"2.0","method":"textDocument/didClose",' +
@@ -227,7 +227,7 @@ fn test_definition_close_drops_cached_project_without_reusing_ids() {
 	session.handle(Codec{}.decode(closed)!)
 	assert session.documents.semantics.cached == none
 	store.open(view.uri, 2, content)!
-	current := session.documents.type_project(store.view(id)!)!
+	current := session.documents.project(store.view(id)!)!
 	assert current.definition(id, offset)?.target.owner != before.target.owner
 	assert old.definition(id, offset)? == before
 }
@@ -283,4 +283,30 @@ fn test_unavailable_member_cannot_make_an_ambiguous_type_look_unique() {
 	resolved := definition_at(mut session, view.uri, point)
 	locations := (resolved.outcome as Payload).decode[[]lsp.Location]()!
 	assert locations[0].uri == 'file:///one.v'
+}
+
+fn test_definition_reports_local_names_in_both_lsp_location_forms() {
+	mut store := Store.new()
+	content := '/* 中😀 */ fn f(x int) { y := x\nuse(y) }'
+	id := store.open('untitled:local', 1, content)!
+	mut session := Session.new(store)
+	session.state = .running
+	view := store.view(id)!
+	for encoding in [Encoding.utf8, .utf16, .utf32] {
+		session.documents.encoding = encoding
+		session.definition_links = true
+		point := view.text.position(content.index('use(y)')? + 4, encoding)!
+		target := view.text.position(content.index('y :=')?, encoding)!
+		response := definition_at(mut session, view.uri, point)
+		links := (response.outcome as Payload).decode[[]LocationLink]()!
+		assert links.len == 1
+		assert links[0].origin_selection_range.start == point
+		assert links[0].target_uri == view.uri
+		assert links[0].target_selection_range.start == target
+		session.definition_links = false
+		plain := definition_at(mut session, view.uri, point)
+		locations := (plain.outcome as Payload).decode[[]lsp.Location]()!
+		assert locations.len == 1
+		assert locations[0].range.start == target
+	}
 }

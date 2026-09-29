@@ -1,0 +1,100 @@
+module hir
+
+import modules.lexer { Lexed }
+import modules.parser { Parse }
+import modules.vfs { FileId }
+
+fn body_source(content string) FileSource {
+	parsed := Parse.file(Lexed.new(content)) or { panic(err) }
+	assert parsed.diagnostics.len == 0, content
+	mut registry := Registry.new(FileId(1))
+	return registry.source(parsed.tree) or { panic(err) }
+}
+
+fn test_body_semantics_are_separate_from_source_positions() {
+	content := 'fn (s Item) f(x int) { y := x\nuse(s, y) }'
+	before := body_source(content)
+	changed := '// 中😀\n' + content.replace('y := x', 'y /* 中 */ := x')
+	after := body_source(changed)
+	first := before.bodies[0]
+	second := after.bodies[0]
+	assert *first.body == *second.body
+	assert first.references != second.references
+	assert first.locals != second.locals
+	assert before.index.surface.items == after.index.surface.items
+	names := ['s', 'x', 'y']
+	kinds := [LocalKind.receiver, .parameter, .variable]
+	assert first.body.locals.map(it.name) == names
+	assert first.body.locals.map(it.kind) == kinds
+	assert first.body.references.map(it.name) == ['x', 'use', 's', 'y']
+	assert first.body.locals[2].visible == 1
+	for site in first.locals {
+		selection := first.selection(site.id)
+		assert selection == site.selection
+		assert content[selection.start..selection.end] ==
+			first.body.local(site.id).name
+	}
+}
+
+fn test_body_scopes_are_nested_intervals_and_names_exclude_selectors() {
+	content := 'fn f(x int) { if x > 0 { y := x\nuse(y) }\n' +
+		'use(x.field, Foo{field: x}) }'
+	source := body_source(content).bodies[0]
+	body := source.body
+	assert body.scope_ends.len == 2
+	root := body.locals[0].scope
+	inner := body.locals[1].scope
+	assert body.contains(root, inner)
+	assert !body.contains(inner, root)
+	names := ['x', 'x', 'use', 'y', 'use', 'x', 'x']
+	assert body.references.map(it.name) == names
+	for site in source.references {
+		assert NameSite.at(source.references, site.selection.start)? == site
+		assert NameSite.at(source.references, site.selection.end) == none
+	}
+	assert NameSite.at(source.references, -1) == none
+	assert NameSite.at(source.locals, content.len) == none
+}
+
+fn test_body_ids_and_initializers_keep_function_ownership() {
+	content := 'fn first(a int) { x := if a > 0 { y := a\ny } else { a } }\n' +
+		'fn second(a int) { z := a }'
+	source := body_source(content)
+	assert source.bodies.len == 2
+	assert source.bodies[0].owner == source.index.ids[0]
+	assert source.bodies[1].owner == source.index.ids[1]
+	first := source.bodies[0]
+	assert first.body.locals.map(it.name) == ['a', 'y', 'x']
+	assert first.locals.map(first.body.local(it.id).name) == ['a', 'x', 'y']
+	assert source.bodies[1].body.locals.map(it.name) == ['a', 'z']
+}
+
+fn test_body_lowering_uses_an_explicit_stack() {
+	depth := 20000
+	content := 'fn f(x int) {' + '{'.repeat(depth) + 'use(x)' +
+		'}'.repeat(depth) + '}'
+	source := body_source(content).bodies[0]
+	assert source.body.scope_ends.len == depth + 1
+	assert source.body.locals.len == 1
+	assert source.body.references.map(it.name) == ['use', 'x']
+	outer := source.body.locals[0].scope
+	inner := source.body.references[1].scope
+	assert source.body.contains(outer, inner)
+}
+
+fn test_body_lowering_recovers_without_inventing_member_bindings() {
+	cases := [
+		'fn f(x int) { obj.field := x\nuse(obj) }',
+		'fn f(x int) { values[0] := x\nuse(values) }',
+		'fn f(x int) { mut broken\nuse(x) }',
+		'fn f(x int) { y := ',
+	]
+	for content in cases {
+		parsed := Parse.file(Lexed.new(content))!
+		mut registry := Registry.new(FileId(1))
+		source := registry.source(parsed.tree)!
+		body := source.bodies[0].body
+		assert body.locals.all(it.name !in ['obj', 'values'])
+		assert body.locals[0].name == 'x'
+	}
+}

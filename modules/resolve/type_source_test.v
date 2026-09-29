@@ -1,15 +1,15 @@
 module resolve
 
-import modules.hir { Registry, TypeSource }
+import modules.hir { Registry, FileSource }
 import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.testkit.typebindingmodel
 import modules.vfs { FileId }
 
-fn source_types(file int, text string) TypeSource {
+fn source_types(file int, text string) FileSource {
 	parsed := Parse.file(Lexed.new(text)) or { panic(err) }
 	mut registry := Registry.new(FileId(file))
-	return registry.types(parsed.tree) or { panic(err) }
+	return registry.source(parsed.tree) or { panic(err) }
 }
 
 fn test_file_type_binding_inherits_the_selected_declaration_environment() {

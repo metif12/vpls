@@ -1,6 +1,6 @@
 module main
 
-import modules.hir { Index, Registry, Span, TypeSource }
+import modules.hir { Index, Registry, Span, FileSource }
 import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.resolve { ModuleInput, World }
@@ -33,7 +33,7 @@ fn Campaign.type_sources() ! {
 	parsed := Parse.file(Lexed.new(sample.content))!
 	assert parsed.diagnostics.len == 0, sample.content
 	mut registry := Registry.new(FileId(2))
-	source := registry.types(parsed.tree)!
+	source := registry.source(parsed.tree)!
 	Model{parsed.tree}.verify(source)
 	library := Campaign.resolve_index(1, type_source_library)!
 	inputs := [
@@ -46,7 +46,7 @@ fn Campaign.type_sources() ! {
 	}
 	mutated := Campaign.mutate(sample.content.bytes())!.bytestr()
 	recovered := Parse.file(Lexed.new(mutated))!
-	Model{recovered.tree}.verify(registry.types(recovered.tree)!)
+	Model{recovered.tree}.verify(registry.source(recovered.tree)!)
 }
 
 fn (mut s TypeSourceSample) declaration(slot int) ! {
@@ -85,7 +85,7 @@ fn (mut s TypeSourceSample) name(spelling string, span Span) {
 	}
 }
 
-fn (s &TypeSourceSample) verify(source &TypeSource, world &World,
+fn (s &TypeSourceSample) verify(source &FileSource, world &World,
 	library &Index, offset int) {
 	span := s.names[offset] or {
 		assert source.at(offset) == none, '${offset}: ${s.content}'
@@ -101,7 +101,7 @@ fn (s &TypeSourceSample) verify(source &TypeSource, world &World,
 		return
 	}
 	link := bound.definition_at(offset) or { panic('missing link') }
-	assert link.source.selection == span
+	assert link.source == span
 	owner := if name == 'Item' { library } else { source.index }
 	origin := owner.origin(link.target.owner) or { panic('missing owner') }
 	selection := link.target.selection
@@ -125,7 +125,7 @@ fn Campaign.type_source_corpus(directory string) ! {
 	for path in paths {
 		parsed := Parse.file(Lexed.new(os.read_file(path)!))!
 		mut registry := Registry.new(FileId(1))
-		source := registry.types(parsed.tree)!
+		source := registry.source(parsed.tree)!
 		count := Model{parsed.tree}.verify(source)
 		names += count
 		println('file\t${path}\t${count}')

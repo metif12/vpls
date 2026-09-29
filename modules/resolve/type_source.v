@@ -1,8 +1,8 @@
 module resolve
 
-import modules.hir { TypeSource }
+import modules.hir { FileSource }
 
-pub fn (w &World) bind_at(source &TypeSource, offset int) ?TypeBindings {
+pub fn (w &World) bind_at(source &FileSource, offset int) ?TypeBindings {
 	index := if file := w.files[source.index.file] {
 		file.index
 	} else {

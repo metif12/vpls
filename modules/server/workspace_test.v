@@ -28,29 +28,29 @@ fn test_workspace_loading_refreshes_navigation_and_retains_old_project() {
 	app := store.id('file:///app/main.v')?
 	lib := store.id('file:///lib/item.v')?
 	view := store.view(app)!
-	before := session.documents.type_project(view)!
+	before := session.documents.project(view)!
 	offset := view.text.content.index('Item')?
 	assert before.definition(app, offset)?.target.owner.file == lib
 	unchanged := Workspace.read(fs, config, directories)!
 	session.install_workspace(unchanged)!
-	assert session.documents.type_project(store.view(app)!)! == before
+	assert session.documents.project(store.view(app)!)! == before
 	fs.contents['/lib/item.v'] = 'struct Item {}'
 	updated := Workspace.read(fs, config, directories)!
 	session.install_workspace(updated)!
-	current := session.documents.type_project(store.view(app)!)!
+	current := session.documents.project(store.view(app)!)!
 	assert current.definition(app, offset) == none
 	assert before.definition(app, offset) != none
 	assert before.source(lib)?.view.text.content == 'pub struct Item {}'
 	store.open('file:///lib/item.v', 1, 'pub struct Item {}')!
-	opened := session.documents.type_project(store.view(app)!)!
+	opened := session.documents.project(store.view(app)!)!
 	assert opened.definition(app, offset) != none
 	fs.contents['/lib/item.v'] = 'struct Changed {}'
 	overridden := Workspace.read(fs, config, directories)!
 	session.install_workspace(overridden)!
-	masked := session.documents.type_project(store.view(app)!)!
+	masked := session.documents.project(store.view(app)!)!
 	assert masked.definition(app, offset) != none
 	store.close('file:///lib/item.v')!
-	closed := session.documents.type_project(store.view(app)!)!
+	closed := session.documents.project(store.view(app)!)!
 	assert closed.definition(app, offset) == none
 }
 
@@ -64,14 +64,14 @@ fn test_failed_workspace_refresh_preserves_disk_membership_and_cache() {
 	session.install_workspace(loaded)!
 	app := store.id('file:///app/main.v')?
 	before := store.view(app)!
-	cached := session.documents.type_project(before)!
+	cached := session.documents.project(before)!
 	fs.contents['/app/main.v'] = 'module changed'
 	fs.failures['/lib/item.v'] = true
 	if _ := Workspace.read(fs, config, directories) {
 		assert false
 	}
 	assert store.view(app)! == before
-	assert session.documents.type_project(before)! == cached
+	assert session.documents.project(before)! == cached
 	fs.failures.clear()
 	fs.contents['/lib/item.v'] = [u8(0xff)].bytestr()
 	invalid := Workspace.read(fs, config, directories)!
@@ -79,7 +79,7 @@ fn test_failed_workspace_refresh_preserves_disk_membership_and_cache() {
 		assert false
 	}
 	assert store.view(app)! == before
-	assert session.documents.type_project(before)! == cached
+	assert session.documents.project(before)! == cached
 }
 
 fn test_workspace_configuration_switch_deletion_and_empty_membership() {
@@ -96,12 +96,12 @@ fn test_workspace_configuration_switch_deletion_and_empty_membership() {
 	app := store.id('file:///app/main.v')?
 	view := store.view(app)!
 	offset := view.text.content.index('Item')?
-	before := session.documents.type_project(view)!
+	before := session.documents.project(view)!
 	assert before.definition(app, offset) != none
 	other := BuildConfig.new(.windows, .amd64)
 	targeted := Workspace.read(fs, other, directories)!
 	session.install_workspace(targeted)!
-	switched := session.documents.type_project(store.view(app)!)!
+	switched := session.documents.project(store.view(app)!)!
 	assert switched.definition(app, offset) == none
 	fs.directories['/lib'] = []string{}
 	deleted := Workspace.read(fs, config, directories)!
@@ -111,7 +111,7 @@ fn test_workspace_configuration_switch_deletion_and_empty_membership() {
 	store.open('file:///app/main.v', 1, content)!
 	cleared := Workspace.read(fs, config, [])!
 	session.install_workspace(cleared)!
-	empty := session.documents.type_project(store.view(app)!)!
+	empty := session.documents.project(store.view(app)!)!
 	assert empty.definition(app, content.last_index('Item')?) == none
 	assert store.view(app)!.text.content == content
 }

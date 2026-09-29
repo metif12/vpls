@@ -22,7 +22,7 @@ fn (mut s Session) definition(request Request) Response {
 	offset := view.text.offset(position, s.documents.encoding) or {
 		return Response.failure(request.id, Fault{.invalid_params, err.msg()})
 	}
-	project := s.documents.type_project(view) or {
+	project := s.documents.project(view) or {
 		return Response.failure(request.id, err)
 	}
 	report := s.definition_report(project, view.id, offset) or {
@@ -45,7 +45,7 @@ fn (s &Session) definition_report(project &Project,
 	if !s.definition_links {
 		return Payload.from([Location{target.view.uri, selection}])
 	}
-	origin := source.range(link.source.selection, encoding)!
+	origin := source.range(link.source, encoding)!
 	range := target.range(link.target.range(), encoding)!
 	location := LocationLink{origin, target.view.uri, range, selection}
 	return Payload.from([location])

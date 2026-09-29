@@ -69,7 +69,7 @@ fn Campaign.type_hits() ! {
 			continue
 		}
 		link := bindings.definition_at(offset) or { panic('missing link') }
-		assert link.source.selection == spans[offset]
+		assert link.source == spans[offset]
 		assert link.target.owner == owner
 	}
 	mutated := Campaign.mutate(source.bytes())!.bytestr()

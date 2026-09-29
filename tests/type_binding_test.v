@@ -346,7 +346,7 @@ fn test_type_position_navigation_tracks_utf16_edits_and_repairs() {
 	position := snapshot.position(offset, .utf16)!
 	point := snapshot.offset(position, .utf16)!
 	link := before.definition_at(point)?
-	assert link.source.selection.start == offset
+	assert link.source.start == offset
 	assert link.target.owner == library.ids[0]
 	assert snapshot.content == source
 	broken := '// 中😀\n' + source.replace('Item', '')
@@ -371,7 +371,7 @@ fn test_type_position_navigation_tracks_utf16_edits_and_repairs() {
 	new_position := current.position(new_offset, .utf16)!
 	new_point := current.offset(new_position, .utf16)!
 	new_link := after.definition_at(new_point)?
-	assert new_link.source.selection != link.source.selection
+	assert new_link.source != link.source
 	assert new_link.target == link.target
 	store.close(uri)!
 	assert before.definition_at(point)? == link

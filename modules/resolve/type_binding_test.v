@@ -568,9 +568,10 @@ fn test_definition_links_select_only_the_terminal_type_name() {
 		start := source.index(spelling)?
 		link := bindings.definition_at(start)?
 		assert link.target.owner == owner
-		assert link.source.selection.start == start
-		assert link.source.selection.end == start + spelling.len
-		assert link.target == bindings.target(link.source.reference)?
+		assert link.source.start == start
+		assert link.source.end == start + spelling.len
+		name := bindings.references.name_at(start)?
+		assert link.target == bindings.target(name.reference)?
 		for offset in start .. start + spelling.len {
 			assert bindings.definition_at(offset)? == link
 		}

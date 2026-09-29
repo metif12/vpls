@@ -16,15 +16,15 @@ pub fn (m Model) verify(source Source) int {
 	for slot in 0 .. tokens.kinds.len {
 		token := tokens.token(slot)
 		link := m.project.definition(id, token.start) or { continue }
-		assert link.source.selection.start == token.start
-		assert link.source.selection.end == token.end
+		assert link.source.start == token.start
+		assert link.source.end == token.end
 		target := m.project.source(link.target.owner.file)?
 		assert target.view.id == link.target.owner.file
 		range := link.target.range()
 		assert range.start <= link.target.selection.start
 		assert range.end >= link.target.selection.end
 		target.range(range, .utf16) or { panic(err) }
-		source.range(link.source.selection, .utf16) or { panic(err) }
+		source.range(link.source, .utf16) or { panic(err) }
 		target.range(link.target.selection, .utf16) or { panic(err) }
 		links++
 	}

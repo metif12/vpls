@@ -43,7 +43,7 @@ fn (p &ProjectInputs) current(view View) ?&Project {
 	return if contains { cached } else { none }
 }
 
-fn (mut d Documents) type_project(requested View) !&Project {
+fn (mut d Documents) project(requested View) !&Project {
 	if cached := d.semantics.current(requested) {
 		d.check_project(cached)!
 		return cached

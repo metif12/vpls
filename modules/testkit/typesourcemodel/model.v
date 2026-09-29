@@ -1,6 +1,6 @@
 module typesourcemodel
 
-import modules.hir { TypeSource }
+import modules.hir { FileSource }
 import modules.syntax { Tree }
 import modules.testkit.itemmodel
 
@@ -9,7 +9,7 @@ pub:
 	tree &Tree
 }
 
-pub fn (m Model) verify(source &TypeSource) int {
+pub fn (m Model) verify(source &FileSource) int {
 	itemmodel.Model{m.tree}.verify(source.index.surface)
 	mut names := 0
 	for token in m.tree.walk() {

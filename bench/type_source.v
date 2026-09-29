@@ -1,6 +1,6 @@
 module main
 
-import modules.hir { Registry, TypeSource }
+import modules.hir { Registry, FileSource }
 import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.resolve { ModuleInput, World }
@@ -18,7 +18,7 @@ fn (b Benchmark) run_type_sources() ! {
 		text := content.str()
 		parsed := Parse.file(Lexed.new(text))!
 		mut registry := Registry.new(FileId(1))
-		source := registry.types(parsed.tree)!
+		source := registry.source(parsed.tree)!
 		world := World.new([ModuleInput{'app', [source.index]}])!
 		b.measure_source(source, world, text, size)
 		construction := Benchmark{int_max(1, b.iterations / 1000)}
@@ -26,7 +26,7 @@ fn (b Benchmark) run_type_sources() ! {
 	}
 }
 
-fn (b Benchmark) measure_source(source &TypeSource, world &World,
+fn (b Benchmark) measure_source(source &FileSource, world &World,
 	text string, size int) {
 	points := {
 		'item':      text.last_index('Item') or { panic('missing Item') }
@@ -47,7 +47,7 @@ fn (b Benchmark) measure_source(source &TypeSource, world &World,
 	}
 }
 
-fn (b Benchmark) measure_source_binding(source &TypeSource, world &World,
+fn (b Benchmark) measure_source_binding(source &FileSource, world &World,
 	offset int, name string) {
 	mut sampling := Sampling{ iterations: b.iterations }
 	mut checksum := 0
@@ -65,7 +65,7 @@ fn (b Benchmark) measure_source_build(tree &Tree, size int) ! {
 	mut checksum := 0
 	for sampling.next() {
 		mut registry := Registry.new(FileId(1))
-		source := registry.types(tree)!
+		source := registry.source(tree)!
 		checksum += source.index.ids.len
 	}
 	b.report('type-source-build/${size}', sampling.elapsed[1..])

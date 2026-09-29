@@ -16,17 +16,19 @@ struct TypeLocation {
 }
 
 @[noinit]
-pub struct TypeSource {
+pub struct FileSource {
 mut:
 	fragments []TypeFragment
 	locations []TypeLocation
 pub:
-	index &Index @[required]
+	index  &Index @[required]
+	bodies []BodySource
 }
 
-pub fn (mut r Registry) types(tree &Tree) !TypeSource {
+pub fn (mut r Registry) source(tree &Tree) !FileSource {
 	index := r.update(Surface.lower(tree))!
-	mut source := TypeSource{ index: index }
+	mut source := FileSource{ index: index }
+	mut bodies := []BodySource{}
 	mut slot := 0
 	mut nodes := tree.walk()
 	for slot < index.ids.len {
@@ -36,25 +38,28 @@ pub fn (mut r Registry) types(tree &Tree) !TypeSource {
 		if node.kind != item.kind || node.start != range.start {
 			continue
 		}
-		source.collect(node, index.ids[slot])
+		if body := source.collect(node, index.ids[slot]) {
+			bodies << BodySource{ ...body }
+		}
 		slot++
 	}
 	source.locations.sort(a.selection.start < b.selection.start)
-	return source
+	return FileSource{ ...source, bodies: bodies }
 }
 
-fn (mut s TypeSource) collect(node Element, owner ItemId) {
+fn (mut s FileSource) collect(node Element, owner ItemId) ?BodySource {
 	if function := Function.cast(node) {
 		s.append(owner, TypeRefs.lower(function))
-		return
+		return BodySource.lower(function, owner)
 	}
 	types := node.lookup(.implements_clause) or { node }
 	for typ in Children.new[ast.TypeRef](types) {
 		s.append(owner, TypeRefs.lower(typ))
 	}
+	return none
 }
 
-fn (mut s TypeSource) append(owner ItemId, refs TypeRefs) {
+fn (mut s FileSource) append(owner ItemId, refs TypeRefs) {
 	if refs.names.len == 0 {
 		return
 	}
@@ -64,7 +69,7 @@ fn (mut s TypeSource) append(owner ItemId, refs TypeRefs) {
 	s.fragments << TypeFragment{owner, refs}
 }
 
-pub fn (s &TypeSource) at(offset int) ?TypeFragment {
+pub fn (s &FileSource) at(offset int) ?TypeFragment {
 	mut start := 0
 	mut end := s.locations.len
 	for start < end {

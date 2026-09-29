@@ -33,7 +33,7 @@ fn test_project_links_pair_text_indices_and_module_inputs() {
 	store.set_disk('file:///lib.v', '// 中😀\nstruct Item {}')!
 	updated := project_source(store.view(lib)!, mut lib_registry)
 	reused := client.reuse(store.view(app)!)?
-	assert voidptr(reused.types.index) == voidptr(client.types.index)
+	assert voidptr(reused.semantics.index) == voidptr(client.semantics.index)
 	inputs := [
 		Module[Source]{'lib', [updated]},
 		Module[Source]{'app', [reused]},
@@ -67,7 +67,7 @@ fn test_project_construction_rejects_mixed_sources_and_revisions() {
 	if _ := Project.new(current.revision, modules) {
 		assert false
 	}
-	assert source.types.index.ids.len == 1
+	assert source.semantics.index.ids.len == 1
 	if _ := source.range(Span{5, 4}, .utf16) {
 		assert false
 	}

@@ -66,7 +66,7 @@ const item_kinds = [
 	.member_section,
 	.embedded_type,
 	.struct_type,
-	.union_type,
+	Kind.union_type,
 	.comptime_if,
 	.comptime_for,
 	.comptime_expression,

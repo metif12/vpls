@@ -34,7 +34,7 @@ fn test_project_sources_and_membership_have_distinct_types() {
 		'raw':        '_ = Project.new(0, [Module[FileId]{"app", [view.id]}])!'
 		'membership': 'session.set_modules([source])'
 		'mutable':    'mut copy := source\ncopy.view = view'
-		'types':      '_ = source.types'
+		'types':      '_ = source.semantics'
 		'cache':      'p := Project.new(0, []Module[Source]{})!\n_ = p.files'
 		'config':     '_ = project.BuildConfig{}'
 		'build_os':   '_ = project.BuildConfig.new()'

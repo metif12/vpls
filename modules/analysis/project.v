@@ -1,14 +1,15 @@
 module analysis
 
-import modules.hir { Index, Registry, Span, TypeSource }
+import modules.hir { Index, Registry, Span, FileSource }
 import modules.project { Module }
-import modules.resolve { DefinitionLink, ModuleInput, World }
+import modules.resolve { DefinitionLink, Lexical, ModuleInput, World }
 import modules.text { Encoding, Range }
 import modules.vfs { FileId, View }
 
 @[noinit]
 pub struct Source {
-	types TypeSource @[required]
+	semantics FileSource @[required]
+	bodies    []Lexical
 pub:
 	view View @[required]
 }
@@ -18,7 +19,12 @@ pub fn (f &File) source(view View, mut registry Registry) !Source {
 	if registry.file != view.id || !same_text {
 		return error('source inputs belong to different snapshots')
 	}
-	return Source{registry.types(f.syntax.tree)!, view}
+	semantics := registry.source(f.syntax.tree)!
+	mut bodies := []Lexical{cap: semantics.bodies.len}
+	for body in semantics.bodies {
+		bodies << Lexical.new(body)
+	}
+	return Source{semantics, bodies, view}
 }
 
 pub fn (s &Source) reuse(view View) ?Source {
@@ -26,7 +32,7 @@ pub fn (s &Source) reuse(view View) ?Source {
 	if view.id != s.view.id || !same_text {
 		return none
 	}
-	return Source{s.types, view}
+	return Source{s.semantics, s.bodies, view}
 }
 
 @[heap; noinit]
@@ -68,7 +74,7 @@ fn (s Source) register(revision u64, mut files map[FileId]Source) !&Index {
 		return error('a source may belong to only one module')
 	}
 	files[id] = s
-	return s.types.index
+	return s.semantics.index
 }
 
 pub fn (p &Project) source(file FileId) ?Source {
@@ -80,8 +86,10 @@ pub fn (p &Project) source(file FileId) ?Source {
 
 pub fn (p &Project) definition(file FileId, offset int) ?DefinitionLink {
 	source := p.source(file)?
-	bindings := p.world.bind_at(source.types, offset)?
-	return bindings.definition_at(offset)
+	if bindings := p.world.bind_at(source.semantics, offset) {
+		return bindings.definition_at(offset)
+	}
+	return source.local_definition(offset)
 }
 
 pub fn (s &Source) range(span Span, encoding Encoding) !Range {
@@ -91,4 +99,24 @@ pub fn (s &Source) range(span Span, encoding Encoding) !Range {
 	start := s.view.text.position(span.start, encoding)!
 	end := s.view.text.position(span.end, encoding)!
 	return Range{start, end}
+}
+
+fn (s &Source) local_definition(offset int) ?DefinitionLink {
+	mut start := 0
+	mut end := s.bodies.len
+	for start < end {
+		middle := start + (end - start) / 2
+		past := s.bodies[middle].source.range.end <= offset
+		start = if past { middle + 1 } else { start }
+		end = if past { end } else { middle }
+	}
+	if start == s.bodies.len {
+		return none
+	}
+	body := &s.bodies[start]
+	return if offset < body.source.range.start {
+		none
+	} else {
+		body.definition_at(offset)
+	}
 }

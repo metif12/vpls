@@ -218,10 +218,15 @@ fn test_significant_tokens_preserve_nested_ranges_and_copy_bytes() {
 	for text in expected {
 		token := walk.token()?
 		assert token.text() == text
+		assert token.matches(text)
+		assert !token.matches(text + 'x')
 		token.write_to(mut joined)
 	}
 	assert walk.token() == none
 	assert joined.str() == 'a+b'
 	tree.root().write_to(mut joined)
 	assert joined.str() == source
+	assert tree.root().matches(source)
+	assert !tree.root().matches(source.replace('中', '文'))
+	assert !tree.root().matches('')
 }

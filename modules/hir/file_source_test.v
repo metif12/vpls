@@ -5,7 +5,7 @@ import modules.parser { Parse }
 import modules.syntax { Kind }
 import modules.vfs { FileId }
 
-fn test_type_source_selects_declaration_fragments_at_exact_name_bytes() {
+fn test_file_source_selects_declaration_fragments_at_exact_name_bytes() {
 	text := 'type Alias = Target\n' +
 		'struct Box[T] implements Reader {\n' +
 		' field []Field\n callback fn(Argument) Result\n' +
@@ -17,7 +17,7 @@ fn test_type_source_selects_declaration_fragments_at_exact_name_bytes() {
 	parsed := Parse.file(Lexed.new(text))!
 	assert parsed.diagnostics.len == 0
 	mut registry := Registry.new(FileId(1))
-	source := registry.types(parsed.tree)!
+	source := registry.source(parsed.tree)!
 	owners := {
 		'Target':        'Alias'
 		'Reader':        'Box'
@@ -58,7 +58,7 @@ fn test_type_source_selects_declaration_fragments_at_exact_name_bytes() {
 	assert source.at(max_int) == none
 }
 
-fn test_type_source_orders_nested_anonymous_members_and_skips_expressions() {
+fn test_file_source_orders_nested_anonymous_members_and_skips_expressions() {
 	text := 'fn f(x struct { value Inner }, y Outer) Return {}\n' +
 		'struct S { field Declared = Value{} }\n' +
 		'const hidden = fn(value Closure) Result {}\n' +
@@ -66,7 +66,7 @@ fn test_type_source_orders_nested_anonymous_members_and_skips_expressions() {
 	parsed := Parse.file(Lexed.new(text))!
 	assert parsed.diagnostics.len == 0
 	mut registry := Registry.new(FileId(2))
-	source := registry.types(parsed.tree)!
+	source := registry.source(parsed.tree)!
 	expected := ['Inner', 'Outer', 'Return', 'Declared']
 	assert source.locations.len == expected.len
 	for slot, name in expected {
@@ -86,13 +86,13 @@ fn test_type_source_orders_nested_anonymous_members_and_skips_expressions() {
 	}
 }
 
-fn test_type_source_keeps_recovered_names_and_conditional_owners() {
+fn test_file_source_keeps_recovered_names_and_conditional_owners() {
 	text := '\$if linux { type Alias = api. /* 中😀 */ @Item }\n' +
 		'fn unfinished(value Box[Known'
 	parsed := Parse.file(Lexed.new(text))!
 	assert parsed.diagnostics.len > 0
 	mut registry := Registry.new(FileId(3))
-	source := registry.types(parsed.tree)!
+	source := registry.source(parsed.tree)!
 	expected := ['@Item', 'Box', 'Known']
 	assert source.locations.len == expected.len
 	for name in expected {
@@ -106,13 +106,13 @@ fn test_type_source_keeps_recovered_names_and_conditional_owners() {
 	assert source.at(text.len) == none
 }
 
-fn test_type_source_storage_tracks_names_instead_of_structural_depth() {
+fn test_file_source_storage_tracks_names_instead_of_structural_depth() {
 	depth := 10000
 	text := 'fn f(' + 'arg, '.repeat(depth - 1) + 'last ' +
 		'[]'.repeat(depth) + 'Item) {}'
 	parsed := Parse.file(Lexed.new(text))!
 	mut registry := Registry.new(FileId(4))
-	source := registry.types(parsed.tree)!
+	source := registry.source(parsed.tree)!
 	assert source.fragments.len == 1
 	assert source.locations.len == 1
 	fragment := source.at(text.index('Item')?)?
@@ -120,11 +120,11 @@ fn test_type_source_storage_tracks_names_instead_of_structural_depth() {
 	assert fragment.references.nodes.len == depth + 2
 }
 
-fn test_type_source_requires_a_complete_name_in_a_declaration_type() {
+fn test_file_source_requires_a_complete_name_in_a_declaration_type() {
 	for text in ['', 'type Alias = api.', 'fn f() {}', 'import lib'] {
 		parsed := Parse.file(Lexed.new(text))!
 		mut registry := Registry.new(FileId(1))
-		source := registry.types(parsed.tree)!
+		source := registry.source(parsed.tree)!
 		assert source.fragments.len == 0
 		assert source.locations.len == 0
 		assert source.at(0) == none
@@ -132,14 +132,14 @@ fn test_type_source_requires_a_complete_name_in_a_declaration_type() {
 	}
 }
 
-fn test_type_source_collects_foreign_constant_types_without_initializers() {
+fn test_file_source_collects_foreign_constant_types_without_initializers() {
 	text := 'const C.first Item\nconst C.second []api.Other\n' +
 		'const instance = Ignored{}\n' +
 		'const callback = fn(value Hidden) Body {}'
 	parsed := Parse.file(Lexed.new(text))!
 	assert parsed.diagnostics.len == 0
 	mut registry := Registry.new(FileId(1))
-	source := registry.types(parsed.tree)!
+	source := registry.source(parsed.tree)!
 	owners := {
 		'Item':  'C.first'
 		'Other': 'C.second'

@@ -10,7 +10,7 @@ fn test_type_binding_targets_and_reference_handles_are_not_interchangeable() {
 		'import modules.ast { Function, Parameter, TypeRef }',
 		'import modules.hir {',
 		'Item, ParameterList, TypeId, TypeRefs,',
-		'TypeName, TypeSource, TypeFragment',
+		'TypeName, FileSource, TypeFragment',
 		'}',
 		'import modules.resolve {',
 		'Builtin, DefinitionTarget, ParameterId, TypeBinding, TypeBindings,',
@@ -18,7 +18,7 @@ fn test_type_binding_targets_and_reference_handles_are_not_interchangeable() {
 		'}',
 		'fn contract(mut b TypeBindings, typ TypeId, parameter ParameterId,',
 		'item Item, function Function, syntax TypeRef,',
-		'parameter_view Parameter, source TypeSource, fragment TypeFragment,',
+		'parameter_view Parameter, source FileSource, fragment TypeFragment,',
 		'world &World) {',
 	].join('\n')
 	valid := [
@@ -78,7 +78,7 @@ fn test_type_binding_targets_and_reference_handles_are_not_interchangeable() {
 		'link':       'l := resolve.DefinitionLink{}\nprintln(l)'
 		'name_index': '_ = b.references.names'
 		'fragment':   '_ = hir.TypeFragment{}'
-		'source':     '_ = hir.TypeSource{}'
+		'source':     '_ = hir.FileSource{}'
 		'position':   '_ = source.at(typ)'
 		'locations':  '_ = source.locations'
 		'bind_input': '_ = world.bind_at(b.references, 0)'
@@ -112,7 +112,7 @@ fn test_type_binding_targets_and_reference_handles_are_not_interchangeable() {
 		'source':     'must be initialized'
 		'position':   'int'
 		'locations':  'not public'
-		'bind_input': 'TypeSource'
+		'bind_input': 'FileSource'
 		'owner':      'immutable'
 	}
 	probe := directory + '/contract.v'

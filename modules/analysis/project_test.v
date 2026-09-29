@@ -1,5 +1,6 @@
 module analysis
 
+import modules.project { Module }
 import modules.hir { Registry, Span }
 import modules.text { Edit }
 import modules.vfs { FileId, Store, View }

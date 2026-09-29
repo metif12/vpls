@@ -7,7 +7,8 @@ fn test_project_sources_and_membership_have_distinct_types() {
 	os.mkdir_all(directory)!
 	header := [
 		'module main',
-		'import modules.analysis { File, Module, Project, Source }',
+		'import modules.analysis { File, Project, Source }',
+		'import modules.project { Membership, Module }',
 		'import modules.hir { Registry }',
 		'import modules.server { Session }',
 		'import modules.vfs { FileId, View }',
@@ -19,20 +20,30 @@ fn test_project_sources_and_membership_have_distinct_types() {
 		'm := Module[Source]{"app", [source]}',
 		'p := Project.new(view.revision, [m])!',
 		'_ = p.definition(view.id, 0)',
-		'_ = source.document()',
-		'session.set_modules([Module[FileId]{"app", [view.id]}])!',
+		'_ = source.view',
+		'member := Membership.new([Module[FileId]{"app", [view.id]}])!',
+		'_ = view.id in member.owners',
+		'session.set_modules(member)',
 	].join('\n')
+	member := 'mut m := Membership.new([Module[FileId]{"x", [view.id]}])!'
 	sources := {
 		'valid':      valid
 		'empty':      '_ = analysis.Source{}'
 		'view':       '_ = vfs.View{}'
 		'registry':   'registry.file = view.id'
 		'raw':        '_ = Project.new(0, [Module[FileId]{"app", [view.id]}])!'
-		'membership': 'session.set_modules([Module[Source]{"app", [source]}])!'
-		'mutable':    'source.view = view'
-		'metadata':   '_ = source.view'
+		'membership': 'session.set_modules([source])'
+		'mutable':    'mut copy := source\ncopy.view = view'
 		'types':      '_ = source.types'
 		'cache':      'p := Project.new(0, []Module[Source]{})!\n_ = p.files'
+		'config':     '_ = project.BuildConfig{}'
+		'build_os':   '_ = project.BuildConfig.new()'
+		'build_arch': '_ = project.BuildConfig.new(.linux)'
+		'captured':   '_ = project.Workspace{}'
+		'members':    '_ = project.Membership{}'
+		'owners':     member + '\nm.owners[view.id] = true'
+		'wrong_ids':  'm := [Module[Source]{"x", [source]}]\n' +
+			'_ = Membership.new(m)!'
 	}
 	expected := {
 		'valid':      ''
@@ -40,11 +51,17 @@ fn test_project_sources_and_membership_have_distinct_types() {
 		'view':       'must be initialized'
 		'registry':   'immutable'
 		'raw':        'expected analyzed project sources'
-		'membership': 'FileId'
-		'mutable':    'not public'
-		'metadata':   'not public'
+		'membership': 'Membership'
+		'mutable':    'immutable'
 		'types':      'not public'
 		'cache':      'not public'
+		'config':     'must be initialized'
+		'build_os':   'argument'
+		'build_arch': 'argument'
+		'captured':   'must be initialized'
+		'members':    'must be initialized'
+		'owners':     'immutable'
+		'wrong_ids':  'FileId'
 	}
 	probe := directory + '/contract.v'
 	output := directory + '/contract'

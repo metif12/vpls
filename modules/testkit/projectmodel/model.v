@@ -9,7 +9,7 @@ pub:
 }
 
 pub fn (m Model) verify(source Source) int {
-	view := source.document()
+	view := source.view
 	id := view.id
 	tokens := Lexed.new(view.text.content)
 	mut links := 0
@@ -19,7 +19,7 @@ pub fn (m Model) verify(source Source) int {
 		assert link.source.selection.start == token.start
 		assert link.source.selection.end == token.end
 		target := m.project.source(link.target.owner.file)?
-		assert target.document().id == link.target.owner.file
+		assert target.view.id == link.target.owner.file
 		range := link.target.range()
 		assert range.start <= link.target.selection.start
 		assert range.end >= link.target.selection.end

@@ -1,20 +1,16 @@
 module analysis
 
 import modules.hir { Index, Registry, Span, TypeSource }
+import modules.project { Module }
 import modules.resolve { DefinitionLink, ModuleInput, World }
 import modules.text { Encoding, Range }
 import modules.vfs { FileId, View }
 
-pub struct Module[T] {
-pub:
-	path  string
-	files []T
-}
-
 @[noinit]
 pub struct Source {
-	view  View       @[required]
 	types TypeSource @[required]
+pub:
+	view View @[required]
 }
 
 pub fn (f &File) source(view View, mut registry Registry) !Source {
@@ -22,11 +18,7 @@ pub fn (f &File) source(view View, mut registry Registry) !Source {
 	if registry.file != view.id || !same_text {
 		return error('source inputs belong to different snapshots')
 	}
-	return Source{view, registry.types(f.syntax.tree)!}
-}
-
-pub fn (s Source) document() View {
-	return s.view
+	return Source{registry.types(f.syntax.tree)!, view}
 }
 
 pub fn (s &Source) reuse(view View) ?Source {
@@ -34,7 +26,7 @@ pub fn (s &Source) reuse(view View) ?Source {
 	if view.id != s.view.id || !same_text {
 		return none
 	}
-	return Source{view, s.types}
+	return Source{s.types, view}
 }
 
 @[heap; noinit]
@@ -52,13 +44,13 @@ pub fn Project.new[T](revision u64, modules []Module[T]) !&Project {
 	mut files := map[FileId]Source{}
 	mut inputs := []ModuleInput{cap: modules.len}
 	for module_input in modules {
-		inputs << module_input.input(revision, mut files)!
+		inputs << Project.input(module_input, revision, mut files)!
 	}
 	world := World.new(inputs)!
 	return &Project{files, world, revision}
 }
 
-fn (m Module[T]) input(revision u64,
+fn Project.input[T](m Module[T], revision u64,
 	mut files map[FileId]Source) !ModuleInput {
 	mut indexes := []&Index{cap: m.files.len}
 	for source in m.files {

@@ -1,7 +1,8 @@
 module main
 
 import json2
-import modules.analysis { File, Module, Project, Source }
+import modules.project { Membership, Module }
+import modules.analysis { File, Project, Source }
 import modules.hir { Registry }
 import modules.lsp
 import modules.rpc { Payload, Response }
@@ -50,14 +51,15 @@ fn Campaign.project_definitions() ! {
 	lib := client.store.set_disk('file:///lib.v', library)!
 	app := client.store.open('untitled:app', 1, content)!
 	inputs := [Module[FileId]{'lib', [lib]}, Module[FileId]{'app', [app]}]
-	client.session.set_modules(inputs)!
+	client.session.set_modules(Membership.new(inputs)!)
 	view := client.store.view(app)!
 	position := view.text.position(offset, encodings[label])!
 	params := '{"textDocument":{"uri":"untitled:app"},' +
 		'"position":${json2.encode(position)}}'
 	before := client.request('textDocument/definition', params)!
 	sample.verify(before, view, client.store.view(lib)!, encodings[label])
-	client.session.set_modules(inputs)!
+	client.session.set_modules(Membership.new([]Module[FileId]{})!)
+	client.session.set_modules(Membership.new(inputs)!)
 	cold := client.request('textDocument/definition', params)!
 	assert cold.encode() == before.encode()
 	client.store.set_disk('file:///lib.v', prefix + 'struct Item {}')!
@@ -106,8 +108,8 @@ fn Campaign.project_text(content string) !int {
 	mut registry := Registry.new(id)
 	source := file.source(view, mut registry)!
 	input := Module[Source]{'corpus', [source]}
-	project := Project.new(view.revision, [input])!
-	return Model{project}.verify(source)
+	snapshot := Project.new(view.revision, [input])!
+	return Model{snapshot}.verify(source)
 }
 
 fn Campaign.project_corpus(directory string) ! {

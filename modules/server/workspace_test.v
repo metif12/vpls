@@ -1,0 +1,107 @@
+module server
+
+import modules.project { BuildConfig, Directory }
+import modules.testkit.filesystem { Memory }
+import modules.vfs { Store }
+
+fn workspace_files() Memory {
+	directories := {
+		'/app': ['main.v']
+		'/lib': ['item.v', 'extra.v']
+	}
+	contents := {
+		'/app/main.v':  'import lib\nfn f() lib.Item {}'
+		'/lib/item.v':  'pub struct Item {}'
+		'/lib/extra.v': 'pub struct Extra {}'
+	}
+	return Memory{ directories: directories, contents: contents }
+}
+
+fn test_workspace_loading_refreshes_navigation_and_retains_old_project() {
+	mut fs := workspace_files()
+	mut store := Store.new()
+	mut session := Session.new(store)
+	config := BuildConfig.new(.linux, .amd64)
+	directories := [Directory{'app', '/app'}, Directory{'lib', '/lib'}]
+	session.load_workspace(fs, config, directories)!
+	app := store.id('file:///app/main.v')?
+	lib := store.id('file:///lib/item.v')?
+	view := store.view(app)!
+	before := session.documents.type_project(view)!
+	offset := view.text.content.index('Item')?
+	assert before.definition(app, offset)?.target.owner.file == lib
+	session.load_workspace(fs, config, directories)!
+	assert session.documents.type_project(store.view(app)!)! == before
+	fs.contents['/lib/item.v'] = 'struct Item {}'
+	session.load_workspace(fs, config, directories)!
+	current := session.documents.type_project(store.view(app)!)!
+	assert current.definition(app, offset) == none
+	assert before.definition(app, offset) != none
+	assert before.source(lib)?.view.text.content == 'pub struct Item {}'
+	store.open('file:///lib/item.v', 1, 'pub struct Item {}')!
+	opened := session.documents.type_project(store.view(app)!)!
+	assert opened.definition(app, offset) != none
+	fs.contents['/lib/item.v'] = 'struct Changed {}'
+	session.load_workspace(fs, config, directories)!
+	masked := session.documents.type_project(store.view(app)!)!
+	assert masked.definition(app, offset) != none
+	store.close('file:///lib/item.v')!
+	closed := session.documents.type_project(store.view(app)!)!
+	assert closed.definition(app, offset) == none
+}
+
+fn test_failed_workspace_refresh_preserves_disk_membership_and_cache() {
+	mut fs := workspace_files()
+	mut store := Store.new()
+	mut session := Session.new(store)
+	config := BuildConfig.new(.linux, .amd64)
+	directories := [Directory{'app', '/app'}, Directory{'lib', '/lib'}]
+	session.load_workspace(fs, config, directories)!
+	app := store.id('file:///app/main.v')?
+	before := store.view(app)!
+	cached := session.documents.type_project(before)!
+	fs.contents['/app/main.v'] = 'module changed'
+	fs.failures['/lib/item.v'] = true
+	if _ := session.load_workspace(fs, config, directories) {
+		assert false
+	}
+	assert store.view(app)! == before
+	assert session.documents.type_project(before)! == cached
+	fs.failures.clear()
+	fs.contents['/lib/item.v'] = [u8(0xff)].bytestr()
+	if _ := session.load_workspace(fs, config, directories) {
+		assert false
+	}
+	assert store.view(app)! == before
+	assert session.documents.type_project(before)! == cached
+}
+
+fn test_workspace_configuration_switch_deletion_and_empty_membership() {
+	mut fs := workspace_files()
+	fs.directories['/lib'] = ['item_linux.v', 'item_windows.v']
+	fs.contents['/lib/item_linux.v'] = 'pub struct Item {}'
+	fs.contents['/lib/item_windows.v'] = 'pub struct Other {}'
+	mut store := Store.new()
+	mut session := Session.new(store)
+	config := BuildConfig.new(.linux, .amd64)
+	directories := [Directory{'app', '/app'}, Directory{'lib', '/lib'}]
+	session.load_workspace(fs, config, directories)!
+	app := store.id('file:///app/main.v')?
+	view := store.view(app)!
+	offset := view.text.content.index('Item')?
+	before := session.documents.type_project(view)!
+	assert before.definition(app, offset) != none
+	other := BuildConfig.new(.windows, .amd64)
+	session.load_workspace(fs, other, directories)!
+	switched := session.documents.type_project(store.view(app)!)!
+	assert switched.definition(app, offset) == none
+	fs.directories['/lib'] = []string{}
+	session.load_workspace(fs, config, directories)!
+	assert session.documents.semantics.modules?.modules[1].files.len == 0
+	content := 'struct Item {}\nfn f() Item {}'
+	store.open('file:///app/main.v', 1, content)!
+	session.load_workspace(fs, config, [])!
+	empty := session.documents.type_project(store.view(app)!)!
+	assert empty.definition(app, content.last_index('Item')?) == none
+	assert store.view(app)!.text.content == content
+}

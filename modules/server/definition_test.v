@@ -1,7 +1,7 @@
 module server
 
 import json2
-import modules.analysis { Module }
+import modules.project { Membership, Module }
 import modules.lsp { LocationLink }
 import modules.rpc { Codec, Payload, RemoteError, Response }
 import modules.text { Encoding, Position }
@@ -25,7 +25,7 @@ fn test_definition_projects_cross_file_ranges_in_all_encodings() {
 	session.state = .running
 	session.definition_links = true
 	inputs := [Module[FileId]{'lib', [lib]}, Module[FileId]{'app', [app]}]
-	session.set_modules(inputs)!
+	session.set_modules(Membership.new(inputs)!)
 	analyzed := session.analysis('untitled:app')!
 	view := store.view(app)!
 	for encoding in [Encoding.utf8, .utf16, .utf32] {
@@ -46,8 +46,8 @@ fn test_definition_projects_cross_file_ranges_in_all_encodings() {
 	}
 	current := session.analysis(view.uri)!
 	assert voidptr(current.file) == voidptr(analyzed.file)
-	project := session.documents.type_project(view)!
-	assert voidptr(session.documents.type_project(view)!) == voidptr(project)
+	snapshot := session.documents.type_project(view)!
+	assert voidptr(session.documents.type_project(view)!) == voidptr(snapshot)
 	session.definition_links = false
 	point := view.text.position(app_content.index('Item')?, .utf32)!
 	response := definition_at(mut session, view.uri, point)
@@ -66,7 +66,7 @@ fn test_definition_rebuilds_visibility_and_retains_old_project_results() {
 	session.state = .running
 	session.definition_links = true
 	inputs := [Module[FileId]{'app', [app]}, Module[FileId]{'lib', [lib]}]
-	session.set_modules(inputs)!
+	session.set_modules(Membership.new(inputs)!)
 	view := store.view(app)!
 	before := session.documents.type_project(view)!
 	offset := content.index('Item')?
@@ -76,8 +76,8 @@ fn test_definition_rebuilds_visibility_and_retains_old_project_results() {
 	hidden := definition_at(mut session, view.uri, point)
 	assert (hidden.outcome as Payload).to_json() == 'null'
 	after := session.documents.type_project(store.view(app)!)!
-	assert voidptr(after.source(app)?.document().text) ==
-		voidptr(before.source(app)?.document().text)
+	assert voidptr(after.source(app)?.view.text) ==
+		voidptr(before.source(app)?.view.text)
 	assert before.definition(app, offset)? == link
 	store.close('file:///lib.v')!
 	shown := definition_at(mut session, view.uri, point)
@@ -86,11 +86,11 @@ fn test_definition_rebuilds_visibility_and_retains_old_project_results() {
 	removed := definition_at(mut session, view.uri, point)
 	assert (removed.outcome as RemoteError).code == -32801
 	absent := [Module[FileId]{'app', [app]}, Module[FileId]{'lib', []}]
-	session.set_modules(absent)!
+	session.set_modules(Membership.new(absent)!)
 	missing := definition_at(mut session, view.uri, point)
 	assert (missing.outcome as Payload).to_json() == 'null'
 	store.set_disk('file:///lib.v', 'pub struct Item {}')!
-	session.set_modules(inputs)!
+	session.set_modules(Membership.new(inputs)!)
 	definition_at(mut session, view.uri, point)
 	reloaded := session.documents.type_project(store.view(app)!)!
 	assert reloaded.definition(app, offset)?.target.owner != link.target.owner
@@ -105,7 +105,7 @@ fn test_definition_refuses_unsynchronized_dependencies_even_in_cached_world() {
 	mut session := Session.new(store)
 	session.state = .running
 	inputs := [Module[FileId]{'lib', [lib]}, Module[FileId]{'app', [app]}]
-	session.set_modules(inputs)!
+	session.set_modules(Membership.new(inputs)!)
 	view := store.view(app)!
 	point := view.text.position(content.index('Item')?, .utf16)!
 	definition_at(mut session, view.uri, point)
@@ -118,7 +118,7 @@ fn test_definition_refuses_unsynchronized_dependencies_even_in_cached_world() {
 	assert (failed.outcome as RemoteError).code == -32801
 	mut other := Session.new(store)
 	other.state = .running
-	other.set_modules([Module[FileId]{'app', [app]}])!
+	other.set_modules(Membership.new([Module[FileId]{'app', [app]}])!)
 	assert definition_at(mut other, view.uri, point).outcome is Payload
 	repair := '{"jsonrpc":"2.0","method":"textDocument/didChange",' +
 		'"params":{"textDocument":{"uri":"untitled:lib","version":3},' +
@@ -134,19 +134,23 @@ fn test_definition_configuration_is_owned_and_transactional() {
 	mut session := Session.new(store)
 	session.state = .running
 	mut files := [id]
-	session.set_modules([Module[FileId]{'app', files}])!
+	session.set_modules(Membership.new([Module[FileId]{'app', files}])!)
 	files.clear()
-	assert session.documents.semantics.modules[0].files == [id]
+	assert session.documents.semantics.modules?.modules[0].files == [id]
 	view := store.view(id)!
 	before := session.documents.type_project(view)!
 	invalid := [Module[FileId]{'a', [id]}, Module[FileId]{'b', [id]}]
-	if _ := session.set_modules(invalid) {
+	if _ := Membership.new(invalid) {
+		assert false
+	}
+	duplicate := Module[FileId]{'app', [id, id]}
+	if _ := Membership.new([duplicate]) {
 		assert false
 	}
 	assert voidptr(session.documents.type_project(view)!) == voidptr(before)
-	session.set_modules([]Module[FileId]{})!
-	standalone := session.documents.type_project(view)!
-	assert standalone.definition(id, content.last_index('Item')?) != none
+	session.set_modules(Membership.new([]Module[FileId]{})!)
+	empty := session.documents.type_project(view)!
+	assert empty.definition(id, content.last_index('Item')?) == none
 	assert before.definition(id, content.last_index('Item')?) != none
 }
 
@@ -252,7 +256,7 @@ fn test_standalone_documents_do_not_share_implicit_module_membership() {
 	point := view.text.position(content.index('Item')?, .utf16)!
 	response := definition_at(mut session, view.uri, point)
 	assert (response.outcome as Payload).to_json() == 'null'
-	session.set_modules([Module[FileId]{'empty', []}])!
+	session.set_modules(Membership.new([Module[FileId]{'empty', []}])!)
 	empty := definition_at(mut session, view.uri, point)
 	assert (empty.outcome as Payload).to_json() == 'null'
 }
@@ -265,7 +269,8 @@ fn test_unavailable_member_cannot_make_an_ambiguous_type_look_unique() {
 	app := store.open('untitled:app', 1, content)!
 	mut session := Session.new(store)
 	session.state = .running
-	session.set_modules([Module[FileId]{'app', [first, second, app]}])!
+	members := Module[FileId]{'app', [first, second, app]}
+	session.set_modules(Membership.new([members])!)
 	view := store.view(app)!
 	point := view.text.position(content.index('Item')?, .utf16)!
 	ambiguous := definition_at(mut session, view.uri, point)
@@ -273,7 +278,8 @@ fn test_unavailable_member_cannot_make_an_ambiguous_type_look_unique() {
 	store.remove_disk('file:///two.v')
 	unavailable := definition_at(mut session, view.uri, point)
 	assert (unavailable.outcome as RemoteError).code == -32801
-	session.set_modules([Module[FileId]{'app', [first, app]}])!
+	remaining := Module[FileId]{'app', [first, app]}
+	session.set_modules(Membership.new([remaining])!)
 	resolved := definition_at(mut session, view.uri, point)
 	locations := (resolved.outcome as Payload).decode[[]lsp.Location]()!
 	assert locations[0].uri == 'file:///one.v'

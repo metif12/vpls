@@ -43,10 +43,10 @@ fn (s &Session) definition_report(project &Project,
 	encoding := s.documents.encoding
 	selection := target.range(link.target.selection, encoding)!
 	if !s.definition_links {
-		return Payload.from([Location{target.document().uri, selection}])
+		return Payload.from([Location{target.view.uri, selection}])
 	}
 	origin := source.range(link.source.selection, encoding)!
 	range := target.range(link.target.range(), encoding)!
-	location := LocationLink{origin, target.document().uri, range, selection}
+	location := LocationLink{origin, target.view.uri, range, selection}
 	return Payload.from([location])
 }

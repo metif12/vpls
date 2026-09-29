@@ -1,52 +1,37 @@
 module server
 
-import modules.analysis { Module, Project, Source }
+import modules.project { Membership, Module }
+import modules.analysis { Project, Source }
 import modules.hir { Registry }
 import modules.rpc { Fault }
 import modules.vfs { FileId, View }
 
 struct ProjectInputs {
 mut:
-	modules    []Module[FileId]
+	modules    ?Membership
 	registries map[FileId]Registry
 	cached     ?&Project
+	workspace  ?Membership
 }
 
-pub fn (mut s Session) set_modules[T](modules []Module[T]) ! {
-	$if T !is FileId {
-		$compile_error('expected module FileId inputs')
+pub fn (mut s Session) set_modules(membership Membership) {
+	mut p := &s.documents.semantics
+	unchanged := if current := p.modules {
+		current.modules == membership.modules
+	} else {
+		false
 	}
-	mut paths := map[string]bool{}
-	mut owners := map[FileId]bool{}
-	mut owned := []Module[FileId]{cap: modules.len}
-	for input in modules {
-		ProjectInputs.register(input, mut paths, mut owners)!
-		owned << Module[FileId]{input.path, input.files.clone()}
+	if unchanged {
+		return
 	}
-	mut inputs := &s.documents.semantics
-	for id, _ in inputs.registries {
-		if id in owners {
+	for id, _ in p.registries {
+		if id in membership.owners {
 			continue
 		}
-		ProjectInputs.release(id, mut inputs.registries)
+		ProjectInputs.release(id, mut p.registries)
 	}
-	inputs.modules = owned
-	inputs.cached = none
-}
-
-fn ProjectInputs.register[T](input Module[T],
-	mut paths map[string]bool, mut owners map[FileId]bool) ! {
-	if input.path.len == 0 || input.path in paths {
-		return error('module paths must be nonempty and unique')
-	}
-	paths[input.path] = true
-	for id in input.files {
-		if id !in owners {
-			owners[id] = true
-			continue
-		}
-		return error('a file may belong to only one module')
-	}
+	p.modules = membership
+	p.cached = none
 }
 
 fn (p &ProjectInputs) current(view View) ?&Project {
@@ -54,7 +39,7 @@ fn (p &ProjectInputs) current(view View) ?&Project {
 	if cached.revision != view.revision {
 		return none
 	}
-	contains := p.modules.len > 0 || cached.source(view.id) != none
+	contains := p.modules != none || cached.source(view.id) != none
 	return if contains { cached } else { none }
 }
 
@@ -63,8 +48,8 @@ fn (mut d Documents) type_project(requested View) !&Project {
 		d.check_project(cached)!
 		return cached
 	}
-	modules := if d.semantics.modules.len > 0 {
-		d.semantics.modules
+	modules := if membership := d.semantics.modules {
+		membership.modules
 	} else {
 		[Module[FileId]{requested.uri, [requested.id]}]
 	}
@@ -73,18 +58,18 @@ fn (mut d Documents) type_project(requested View) !&Project {
 	for input in modules {
 		inputs << d.module_sources(input, mut registries)!
 	}
-	project := Project.new(requested.revision, inputs) or {
+	snapshot := Project.new(requested.revision, inputs) or {
 		return Fault{.content_modified, err.msg()}
 	}
 	d.semantics.registries = registries
-	d.semantics.cached = project
-	return project
+	d.semantics.cached = snapshot
+	return snapshot
 }
 
-fn (d &Documents) check_project(project &Project) ! {
+fn (d &Documents) check_project(snapshot &Project) ! {
 	for uri, _ in d.lost {
 		id := d.store.id(uri) or { continue }
-		if project.source(id) == none {
+		if snapshot.source(id) == none {
 			continue
 		}
 		return d.synchronized(uri)
@@ -111,8 +96,8 @@ fn (d &Documents) project_view(id FileId) !View {
 
 fn (mut d Documents) type_source(view View,
 	mut registries map[FileId]Registry) !Source {
-	cached := if project := d.semantics.cached {
-		project.source(view.id)
+	cached := if snapshot := d.semantics.cached {
+		snapshot.source(view.id)
 	} else {
 		none
 	}

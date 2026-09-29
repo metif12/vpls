@@ -1,7 +1,8 @@
 module main
 
 import json2
-import modules.analysis { File, Module, Project, Source }
+import modules.project { Membership, Module }
+import modules.analysis { File, Project, Source }
 import modules.hir { Registry }
 import modules.rpc { Codec, Request }
 import modules.testkit.editor { Client }
@@ -19,11 +20,11 @@ fn (b Benchmark) project(size int) ! {
 	lib := client.store.set_disk('file:///lib.v', 'pub struct Item {}')!
 	content := 'import lib\n' + 'fn f[T](x T) lib.Item {}\n'.repeat(size)
 	app := client.store.open('untitled:app', 1, content)!
-	membership := [
+	modules := [
 		Module[FileId]{'lib', [lib]},
 		Module[FileId]{'app', [app]},
 	]
-	client.session.set_modules(membership)!
+	client.session.set_modules(Membership.new(modules)!)
 	lib_view := client.store.view(lib)!
 	app_view := client.store.view(app)!
 	mut lib_registry := Registry.new(lib)
@@ -36,9 +37,9 @@ fn (b Benchmark) project(size int) ! {
 	]
 	construction := Benchmark{int_max(1, b.iterations / 100)}
 	construction.measure_project(inputs, app_view.revision, size)!
-	project := Project.new(app_view.revision, inputs)!
+	snapshot := Project.new(app_view.revision, inputs)!
 	offset := content.last_index('Item') or { panic('missing type') }
-	b.measure_definition(project, app, offset, size)
+	b.measure_definition(snapshot, app, offset, size)
 	point := app_view.text.position(offset, .utf16)!
 	params := '{"textDocument":{"uri":"untitled:app"},' +
 		'"position":${json2.encode(point)}}'
@@ -53,19 +54,19 @@ fn (b Benchmark) measure_project(inputs []Module[Source], revision u64,
 	mut sampling := Sampling{ iterations: b.iterations }
 	mut checksum := u64(0)
 	for sampling.next() {
-		project := Project.new(revision, inputs)!
-		checksum += project.revision
+		snapshot := Project.new(revision, inputs)!
+		checksum += snapshot.revision
 	}
 	b.report('project/${size}/assemble', sampling.elapsed[1..])
 	println('project/${size}/assemble checksum=${checksum}')
 }
 
-fn (b Benchmark) measure_definition(project &Project, file FileId,
+fn (b Benchmark) measure_definition(snapshot &Project, file FileId,
 	offset int, size int) {
 	mut sampling := Sampling{ iterations: b.iterations }
 	mut checksum := 0
 	for sampling.next() {
-		link := project.definition(file, offset) or { continue }
+		link := snapshot.definition(file, offset) or { continue }
 		checksum += link.target.selection.end
 	}
 	b.report('project/${size}/definition', sampling.elapsed[1..])

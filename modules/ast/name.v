@@ -21,10 +21,8 @@ pub fn Name.cast(node Element) ?Name {
 	mut start := node.end
 	mut end := node.start
 	mut width := 0
-	for token in tokens {
-		if token.kind != .token || token.token.is_trivia() {
-			continue
-		}
+	for {
+		token := tokens.token() or { break }
 		start = int_min(start, token.start)
 		end = token.end
 		width += token.end - token.start
@@ -42,13 +40,9 @@ pub fn (n Name) text() string {
 	}
 	mut name := strings.new_builder(n.width)
 	mut tokens := n.syntax.children()
-	for token in tokens {
-		if token.kind != .token || token.token.is_trivia() {
-			continue
-		}
-		for offset in token.start .. token.end {
-			name.write_u8(source[offset])
-		}
+	for {
+		token := tokens.token() or { break }
+		token.write_to(mut name)
 	}
 	return name.str()
 }

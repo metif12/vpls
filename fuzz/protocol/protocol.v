@@ -4,6 +4,7 @@ import io { Reader, Writer }
 import json2
 import modules.rpc { Id, Request, Response }
 import modules.transport
+import os
 import rand
 import modules.testkit.streams { Buffer }
 
@@ -17,6 +18,13 @@ struct Packet[T] {
 	id      T
 	method  string
 	params  Parameters
+}
+
+fn Campaign.replay(path string) ! {
+	rand.seed([u32(0), 0])
+	bytes := os.read_bytes(path)!
+	campaign := Campaign{}
+	campaign.inspect(bytes)
 }
 
 fn (c Campaign) generate() ! {

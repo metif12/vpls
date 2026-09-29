@@ -1,19 +1,18 @@
 module main
 
 import os
-import rand
 
 fn Campaign.command(args []string) !bool {
-	if args.len != 3 {
+	if args.len < 3 {
+		return false
+	}
+	if args.len > 3 && args[1] != '--discovery-corpus' {
 		return false
 	}
 	path := args[2]
-	if args[1] == '--replay' {
-		rand.seed([u32(0), 0])
-		Campaign{}.inspect(os.read_bytes(path)!)
-		return true
-	}
 	match args[1] {
+		'--replay' { Campaign.replay(path)! }
+		'--discovery-corpus' { Campaign.discovery_corpus(args[2..])! }
 		'--replay-source' { Campaign.inspect_source(os.read_file(path)!) }
 		'--diagnostic-corpus' { Campaign.diagnostic_corpus(path)! }
 		'--symbol-corpus' { Campaign.symbol_corpus(path)! }

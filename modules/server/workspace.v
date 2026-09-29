@@ -1,10 +1,8 @@
 module server
 
-import modules.project { BuildConfig, Directory, FileSystem, Workspace }
+import modules.project { Workspace }
 
-pub fn (mut s Session) load_workspace(fs FileSystem, config &BuildConfig,
-	directories []Directory) ! {
-	loaded := Workspace.read(fs, config, directories)!
+pub fn (mut s Session) install_workspace(loaded &Workspace) ! {
 	previous := s.documents.semantics.workspace
 	membership := loaded.install(mut s.documents.store, previous)!
 	s.set_modules(membership)

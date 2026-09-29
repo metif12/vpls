@@ -1,7 +1,7 @@
 module hir
 
 import modules.syntax { Element }
-import strings
+import modules.ast { ImportPath }
 
 pub struct Import {
 pub:
@@ -19,15 +19,8 @@ fn Import.lower(node Element) ?Import {
 		return none
 	}
 	spec := node.lookup(.import_spec)?
-	mut path := ImportPath{ bytes: strings.new_builder(32) }
-	mut tokens := spec.children()
-	for token in tokens {
-		path.read(token)?
-	}
-	if path.expect_name {
-		return none
-	}
-	text := path.bytes.str()
+	path := ImportPath.read(spec)?
+	text := path.text
 	alias := if named := spec.lookup(.import_alias) {
 		Import.alias(named)?
 	} else {
@@ -39,27 +32,6 @@ fn Import.lower(node Element) ?Import {
 		[]string{}
 	}
 	return Import{text, alias, symbols, Import.complete(spec)}
-}
-
-struct ImportPath {
-mut:
-	bytes       strings.Builder
-	expect_name bool = true
-}
-
-fn (mut p ImportPath) read(token Element) ? {
-	if token.kind != .token || token.token.is_trivia() {
-		return
-	}
-	word := token.token == .identifier || token.token.is_keyword()
-	valid := if p.expect_name { word } else { token.token == .dot }
-	if !valid || token.tree.source[token.start] == `@` {
-		return none
-	}
-	for offset in token.start .. token.end {
-		p.bytes.write_u8(token.tree.source[offset])
-	}
-	p.expect_name = !p.expect_name
 }
 
 fn Import.alias(node Element) ?string {

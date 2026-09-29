@@ -6,6 +6,8 @@ import modules.vfs { FileId, Store }
 pub struct Workspace {
 	modules  []Module[string]  @[required]
 	contents map[string]string @[required]
+pub:
+	dependencies []Dependency
 }
 
 pub fn Workspace.read(fs FileSystem, config &BuildConfig,
@@ -19,7 +21,7 @@ pub fn Workspace.read(fs FileSystem, config &BuildConfig,
 		files := directory.read(fs, config, root, mut contents)!
 		modules << Module[string]{directory.module_path, files}
 	}
-	return Workspace{modules, contents}
+	return Workspace{ modules: modules, contents: contents }
 }
 
 pub fn (w &Workspace) install(mut store Store,

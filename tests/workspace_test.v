@@ -3,7 +3,7 @@ module main
 import modules.server { Silent }
 import json2
 import modules.lsp
-import modules.project { BuildConfig, Directory, Disk }
+import modules.project { BuildConfig, Directory, Disk, Workspace }
 import modules.rpc { Payload }
 import modules.testkit.editor { Client }
 import net.urllib
@@ -30,7 +30,8 @@ fn test_filesystem_workspace_navigation_refresh_and_symlinks() {
 		Directory{'app', directory + '/app'},
 		Directory{'lib', directory + '/lib #中'},
 	]
-	client.session.load_workspace(Disk{}, config, directories)!
+	loaded := Workspace.read(Disk{}, config, directories)!
+	client.session.install_workspace(loaded)!
 	params := '{"textDocument":{"uri":${json2.encode(app_url.str())}},' +
 		'"position":{"line":1,"character":11}}'
 	response := client.request('textDocument/definition', params)!
@@ -41,12 +42,14 @@ fn test_filesystem_workspace_navigation_refresh_and_symlinks() {
 	assert locations[0].range.start.character == 11
 	id := client.store.id(app_url.str())?
 	before := client.store.view(id)!
-	client.session.load_workspace(Disk{}, config, directories)!
+	reloaded := Workspace.read(Disk{}, config, directories)!
+	client.session.install_workspace(reloaded)!
 	assert client.store.view(id)! == before
 	unchanged := client.request('textDocument/definition', params)!
 	assert unchanged.encode() == response.encode()
 	os.write_file(lib, 'struct Item {}')!
-	client.session.load_workspace(Disk{}, config, directories)!
+	updated := Workspace.read(Disk{}, config, directories)!
+	client.session.install_workspace(updated)!
 	hidden := client.request('textDocument/definition', params)!
 	assert (hidden.outcome as Payload).to_json() == 'null'
 	open := '{"textDocument":{"uri":${json2.encode(lib_url.str())},' +
@@ -57,12 +60,13 @@ fn test_filesystem_workspace_navigation_refresh_and_symlinks() {
 	close := '{"textDocument":{"uri":${json2.encode(lib_url.str())}}}'
 	assert client.notify('textDocument/didClose', close)! is Silent
 	os.rm(lib)!
-	client.session.load_workspace(Disk{}, config, directories)!
+	deleted := Workspace.read(Disk{}, config, directories)!
+	client.session.install_workspace(deleted)!
 	removed := client.request('textDocument/definition', params)!
 	assert (removed.outcome as Payload).to_json() == 'null'
 	os.symlink(lib, directory + '/lib #中/broken.v')!
 	current := client.store.view(id)!
-	if _ := client.session.load_workspace(Disk{}, config, directories) {
+	if _ := Workspace.read(Disk{}, config, directories) {
 		assert false
 	}
 	assert client.store.view(id)! == current

@@ -65,9 +65,7 @@ fn (mut s Signature) token(token Element) {
 	s.bytes.write_u8(1)
 	s.bytes.write_u8(u8(token.token))
 	s.number(u64(token.end - token.start))
-	for offset in token.start .. token.end {
-		s.bytes.write_u8(token.tree.source[offset])
-	}
+	token.write_to(mut s.bytes)
 }
 
 fn (mut s Signature) number(value u64) {

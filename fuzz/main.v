@@ -62,6 +62,7 @@ fn main() {
 		Campaign.type_sources() or { panic(err) }
 		Campaign.project_definitions() or { panic(err) }
 		Campaign.workspaces() or { panic(err) }
+		Campaign.discovery() or { panic(err) }
 		if (iteration + 1) % 10000 == 0 {
 			println('completed=${iteration + 1}')
 		}
@@ -99,4 +100,5 @@ fn main() {
 	println('${iterations} file type sources and mutations passed')
 	println('${iterations} project definitions and mutations passed')
 	println('${iterations} workspace configurations and refreshes passed')
+	println('${iterations} import graphs and manifest mutations passed')
 }

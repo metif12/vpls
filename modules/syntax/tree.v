@@ -226,6 +226,12 @@ pub fn (e Element) text() string {
 	return e.tree.source[e.start..e.end]
 }
 
+pub fn (e Element) write_to[T](mut output T) {
+	for offset in e.start .. e.end {
+		output.write_u8(e.tree.source[offset])
+	}
+}
+
 pub fn (e Element) children() Walk {
 	return Walk{
 		tree:   e.tree
@@ -256,6 +262,22 @@ pub fn (mut w Walk) seek(kind Kind) ?Element {
 		node = w.next()?
 	}
 	return node
+}
+
+pub fn (mut w Walk) node() ?Element {
+	mut node := w.next()?
+	for node.kind == .token {
+		node = w.next()?
+	}
+	return node
+}
+
+pub fn (mut w Walk) token() ?Element {
+	mut token := w.seek(.token)?
+	for token.token.is_trivia() {
+		token = w.seek(.token)?
+	}
+	return token
 }
 
 pub fn (mut w Walk) next() ?Element {

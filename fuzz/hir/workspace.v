@@ -1,7 +1,7 @@
 module main
 
 import modules.lsp
-import modules.project { BuildConfig, Directory }
+import modules.project { BuildConfig, Directory, Workspace }
 import modules.rpc { Payload }
 import modules.testkit.editor { Client }
 import modules.testkit.filesystem { Memory }
@@ -54,7 +54,8 @@ fn Campaign.workspaces() ! {
 	mut fs := Memory{ directories: listing, contents: contents }
 	directories := [Directory{'app', '/app'}, Directory{'lib', '/lib'}]
 	mut client := Client.start('utf-16')!
-	client.session.load_workspace(fs, config, directories)!
+	loaded := Workspace.read(fs, config, directories)!
+	client.session.install_workspace(loaded)!
 	params := '{"textDocument":{"uri":"file:///app/main.v"},' +
 		'"position":{"line":1,"character":11}}'
 	response := client.request('textDocument/definition', params)!
@@ -67,22 +68,25 @@ fn Campaign.workspaces() ! {
 		return error('missing installed application')
 	}
 	before := client.store.view(id)!
-	client.session.load_workspace(fs, config, directories)!
+	unchanged := Workspace.read(fs, config, directories)!
+	client.session.install_workspace(unchanged)!
 	assert client.store.view(id)! == before
 	warm := client.request('textDocument/definition', params)!
 	assert warm.encode() == response.encode()
 	mut cold := Client.start('utf-16')!
-	cold.session.load_workspace(fs, config, directories)!
+	fresh := Workspace.read(fs, config, directories)!
+	cold.session.install_workspace(fresh)!
 	cold_response := cold.request('textDocument/definition', params)!
 	assert cold_response.encode() == response.encode()
 	fs.failures['/lib/' + active] = true
-	if _ := client.session.load_workspace(fs, config, directories) {
+	if _ := Workspace.read(fs, config, directories) {
 		assert false
 	}
 	assert client.store.view(id)! == before
 	fs.failures.clear()
 	fs.directories['/lib'] = ['item_default.v']
-	client.session.load_workspace(fs, config, directories)!
+	refreshed := Workspace.read(fs, config, directories)!
+	client.session.install_workspace(refreshed)!
 	updated := client.request('textDocument/definition', params)!
 	updated_payload := updated.outcome as Payload
 	fallback := updated_payload.decode[[]lsp.Location]()!

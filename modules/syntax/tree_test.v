@@ -1,5 +1,7 @@
 module syntax
 
+import strings
+
 fn test_forward_parents_build_relative_tree() {
 	events := [
 		Event{ action: .start, kind: .root },
@@ -37,6 +39,16 @@ fn test_forward_parents_build_relative_tree() {
 	assert selected.seek(.name)?.text() == 'b'
 	assert selected.seek(.name) == none
 	assert selected.next() == none
+	mut nodes := binary.children()
+	assert nodes.node()?.text() == 'a'
+	assert nodes.node()?.text() == 'b'
+	assert nodes.node() == none
+	mut nested := tree.walk()
+	expected := [Kind.root, .binary_expression, .name, .name]
+	for kind in expected {
+		assert nested.node()?.kind == kind
+	}
+	assert nested.node() == none
 	assert events[1].parent == 3
 	assert Tree.build('a+b', events)!.root().text() == 'a+b'
 }
@@ -53,6 +65,9 @@ fn test_empty_nodes_have_zero_width_and_no_children() {
 	mut children := tree.root().children()
 	missing := children.next()?
 	assert missing.start == missing.end
+	mut nodes := tree.root().children()
+	assert nodes.node()?.kind == .missing
+	assert nodes.node() == none
 	mut empty := missing.children()
 	assert empty.next() == none
 	mut leaf_children := children.next()?.children()
@@ -174,4 +189,39 @@ fn test_forward_parent_cannot_be_claimed_twice() {
 		return
 	}
 	assert false
+}
+
+fn test_significant_tokens_preserve_nested_ranges_and_copy_bytes() {
+	mut builder := Builder.new(16)
+	root := builder.start()
+	name := builder.start()
+	builder.token(.identifier, 1)
+	builder.complete(name, .name)
+	builder.token(.whitespace, 1)
+	builder.token(.block_comment, '/*中*/'.len)
+	builder.token(.whitespace, 1)
+	builder.token(.plus, 1)
+	builder.token(.whitespace, 1)
+	builder.token(.identifier, 1)
+	builder.token(.eof, 0)
+	builder.complete(root, .root)
+	source := 'a /*中*/ + b'
+	tree := builder.build(source)!
+	mut direct := tree.root().children()
+	assert direct.token()?.text() == '+'
+	assert direct.token()?.text() == 'b'
+	assert direct.token()?.token == .eof
+	assert direct.token() == none
+	mut walk := tree.walk()
+	mut joined := strings.new_builder(source.len)
+	expected := ['a', '+', 'b', '']
+	for text in expected {
+		token := walk.token()?
+		assert token.text() == text
+		token.write_to(mut joined)
+	}
+	assert walk.token() == none
+	assert joined.str() == 'a+b'
+	tree.root().write_to(mut joined)
+	assert joined.str() == source
 }

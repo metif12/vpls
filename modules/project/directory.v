@@ -5,8 +5,22 @@ import os
 
 pub interface FileSystem {
 	canonical(path string) !string
-	files(directory string) ![]string
+	entries(directory string) ![]Entry
+	is_directory(path string) !bool
 	read(path string) !string
+}
+
+pub enum EntryKind as u8 {
+	file
+	directory
+	link
+	other
+}
+
+pub struct Entry {
+pub:
+	name string
+	kind EntryKind
 }
 
 pub struct Disk {}
@@ -18,22 +32,32 @@ pub fn (d Disk) canonical(path string) !string {
 	return os.real_path(path)
 }
 
-pub fn (d Disk) files(directory string) ![]string {
-	entries := os.ls(directory)!
-	mut files := []string{len: entries.len}
-	mut count := 0
-	for name in entries {
-		path := os.join_path_single(directory, name)
-		metadata := os.lstat(path)!
-		kind := metadata.get_filetype()
-		if kind !in [.regular, .symbolic_link] {
-			continue
-		}
-		files[count] = name
-		count++
+pub fn (d Disk) entries(directory string) ![]Entry {
+	names := os.ls(directory)!
+	mut entries := []Entry{len: names.len}
+	for index, name in names {
+		entries[index] = Entry.read(directory, name)!
 	}
-	files.trim(count)
-	return files
+	return entries
+}
+
+fn Entry.read(directory string, name string) !Entry {
+	path := os.join_path_single(directory, name)
+	mut metadata := os.lstat(path)!
+	if metadata.get_filetype() == .symbolic_link {
+		metadata = os.stat(path) or { return Entry{name, .link} }
+	}
+	kind := match metadata.get_filetype() {
+		.regular { EntryKind.file }
+		.directory { .directory }
+		else { .other }
+	}
+	return Entry{name, kind}
+}
+
+pub fn (d Disk) is_directory(path string) !bool {
+	metadata := os.stat(path)!
+	return metadata.get_filetype() == .directory
 }
 
 pub fn (d Disk) read(path string) !string {
@@ -80,11 +104,18 @@ fn Directory.uri(path string) !string {
 
 fn (d Directory) read(fs FileSystem, config &BuildConfig, root string,
 	mut contents map[string]string) ![]string {
-	names := fs.files(root)!
+	entries := fs.entries(root)!
+	mut names := []string{len: entries.len}
+	mut count := 0
+	for entry in entries {
+		names[count] = entry.name
+		count += int(entry.kind in [.file, .link])
+	}
+	names.trim(count)
 	selected := config.select(names)
 	mut files := []string{len: selected.len}
-	for slot, name in selected {
-		files[slot] = d.read_source(fs, root, name, mut contents)!
+	for index, name in selected {
+		files[index] = d.read_source(fs, root, name, mut contents)!
 	}
 	return files
 }

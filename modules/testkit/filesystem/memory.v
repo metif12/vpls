@@ -1,5 +1,8 @@
 module filesystem
 
+import modules.project { Entry }
+import os
+
 pub struct Memory {
 pub mut:
 	directories map[string][]string
@@ -18,11 +21,28 @@ pub fn (m &Memory) canonical(path string) !string {
 	return error('missing path: ${path}')
 }
 
-pub fn (m &Memory) files(directory string) ![]string {
+pub fn (m &Memory) entries(directory string) ![]Entry {
 	if directory in m.failures {
 		return error('unreadable directory: ${directory}')
 	}
-	return m.directories[directory] or { return error('missing directory') }
+	names := m.directories[directory] or {
+		return error('missing directory')
+	}
+	return names.map(m.entry(directory, it))
+}
+
+fn (m &Memory) entry(directory string, name string) Entry {
+	path := os.join_path_single(directory, name)
+	target := m.aliases[path] or { path }
+	return Entry{
+		name: name
+		kind: if target in m.directories { .directory } else { .file }
+	}
+}
+
+pub fn (m &Memory) is_directory(path string) !bool {
+	canonical := m.canonical(path)!
+	return canonical in m.directories
 }
 
 pub fn (m &Memory) read(path string) !string {

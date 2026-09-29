@@ -1,7 +1,6 @@
 module main
 
-import modules.analysis { File, Project, Source }
-import modules.hir { Registry }
+import modules.analysis { Project, Source }
 import modules.project { BuildConfig, Directory, Disk, Module, Workspace }
 import modules.testkit.projectmodel { Model }
 import modules.vfs { Store }
@@ -38,12 +37,7 @@ fn Campaign.workspace_directory(path string, config BuildConfig) !(int, int) {
 	if files.len == 0 {
 		return 0, 0
 	}
-	mut sources := []Source{cap: files.len}
-	for id in files {
-		view := store.view(id)!
-		mut registry := Registry.new(id)
-		sources << File.new(view.text)!.source(view, mut registry)!
-	}
+	sources := Campaign.sources(store, files)!
 	view := sources[0].view
 	input := Module[Source]{'corpus', sources}
 	snapshot := Project.new(view.revision, [input])!

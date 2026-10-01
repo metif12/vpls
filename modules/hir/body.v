@@ -10,6 +10,10 @@ pub struct LocalId {
 	index int @[required]
 }
 
+pub fn (a LocalId) < (b LocalId) bool {
+	return a.index < b.index
+}
+
 @[noinit]
 pub struct ReferenceId {
 	index int @[required]
@@ -21,6 +25,9 @@ pub enum LocalKind as u8 {
 	variable
 	iterator
 	type_name
+	guard
+	capture
+	implicit
 }
 
 @[noinit]
@@ -41,10 +48,11 @@ pub:
 
 @[heap; noinit]
 pub struct Body {
-	scope_ends []int @[required]
+	scopes []LexicalScope @[required]
 pub:
 	locals     []Local
 	references []Reference
+	captures   LocalMap[ReferenceId]
 }
 
 pub fn (b &Body) local(id LocalId) Local {
@@ -56,16 +64,32 @@ pub fn (b &Body) reference(id ReferenceId) Reference {
 }
 
 pub fn (b &Body) contains(outer ScopeId, inner ScopeId) bool {
-	end := b.scope_ends[outer.index]
-	return outer.index <= inner.index && inner.index < end
+	parent := b.scopes[outer.index]
+	child := b.scopes[inner.index]
+	return parent.start <= child.start && child.start < parent.end
 }
 
-pub fn (b &Body) visible(local LocalId, reference ReferenceId) bool {
+pub enum Visibility as u8 {
+	hidden
+	visible
+	boundary
+}
+
+pub fn (b &Body) visibility(local LocalId,
+	reference ReferenceId) Visibility {
 	binding := b.local(local)
 	if binding.visible > reference.index {
-		return false
+		return .hidden
 	}
-	return b.contains(binding.scope, b.reference(reference).scope)
+	scope := b.reference(reference).scope
+	boundary := b.scopes[scope.index].boundary
+	inside := b.contains(boundary, binding.scope)
+	target := if inside { scope } else { boundary }
+	return match true {
+		!b.contains(binding.scope, target) { .hidden }
+		inside { .visible }
+		else { .boundary }
+	}
 }
 
 @[noinit]
@@ -113,7 +137,7 @@ pub fn NameSite.at[T](sites []NameSite[T], offset int) ?NameSite[T] {
 
 @[noinit]
 pub struct BodySource {
-	definitions []Span @[required]
+	definitions LocalMap[Span] @[required]
 pub:
 	owner      ItemId
 	range      Span
@@ -122,6 +146,6 @@ pub:
 	references []NameSite[ReferenceId]
 }
 
-pub fn (s &BodySource) selection(id LocalId) Span {
-	return s.definitions[id.index]
+pub fn (s &BodySource) selection(id LocalId) ?Span {
+	return s.definitions.get(id)
 }

@@ -33,7 +33,8 @@ fn test_workspace_loading_refreshes_navigation_and_retains_old_project() {
 	assert before.definition(app, offset)?.target.owner.file == lib
 	unchanged := Workspace.read(fs, config, directories)!
 	session.install_workspace(unchanged)!
-	assert session.documents.project(store.view(app)!)! == before
+	reused := session.documents.project(store.view(app)!)!
+	assert voidptr(reused) == voidptr(before)
 	fs.contents['/lib/item.v'] = 'struct Item {}'
 	updated := Workspace.read(fs, config, directories)!
 	session.install_workspace(updated)!
@@ -71,7 +72,7 @@ fn test_failed_workspace_refresh_preserves_disk_membership_and_cache() {
 		assert false
 	}
 	assert store.view(app)! == before
-	assert session.documents.project(before)! == cached
+	assert voidptr(session.documents.project(before)!) == voidptr(cached)
 	fs.failures.clear()
 	fs.contents['/lib/item.v'] = [u8(0xff)].bytestr()
 	invalid := Workspace.read(fs, config, directories)!
@@ -79,7 +80,7 @@ fn test_failed_workspace_refresh_preserves_disk_membership_and_cache() {
 		assert false
 	}
 	assert store.view(app)! == before
-	assert session.documents.project(before)! == cached
+	assert voidptr(session.documents.project(before)!) == voidptr(cached)
 }
 
 fn test_workspace_configuration_switch_deletion_and_empty_membership() {

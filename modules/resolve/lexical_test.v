@@ -91,7 +91,7 @@ fn test_lexical_ambiguous_redeclarations_do_not_pick_arbitrary_targets() {
 	lexical_source(content).verify(content, expected)
 }
 
-fn test_lexical_excludes_implicit_bindings_and_nested_callable_scopes() {
+fn test_lexical_guard_handler_and_ambiguous_capture_boundaries() {
 	content := 'fn f(x int, err int) {\n' +
 		'if x := next() { guard(x) } else { otherwise(x) }\n' +
 		'next() or { handler(err) }\n' +
@@ -99,8 +99,8 @@ fn test_lexical_excludes_implicit_bindings_and_nested_callable_scopes() {
 		'items := []int{len: 2, init: x}\n' +
 		'after(x) }'
 	expected := {
-		'guard(x)':     -1
-		'otherwise(x)': -1
+		'guard(x)':     content.index('if x :=')? + 3
+		'otherwise(x)': content.index('x int')?
 		'handler(err)': -1
 		'captured(x)':  -1
 		'after(x)':     content.index('x int')?
@@ -176,6 +176,221 @@ fn test_lexical_completion_order_keeps_nested_initializers_separate() {
 		'after(x)':  content.index('x := if')?
 		'init(x)':   content.index('x := if')?
 		'last(x)':   content.index('x := init')?
+	}
+	lexical_source(content).verify(content, expected)
+}
+
+fn test_guard_bindings_are_visible_only_after_initialization_in_success() {
+	content := 'fn f(input int, value int) {\n' +
+		'if value := fetch(value) { yes(value) } else { no(value) }\n' +
+		'after(value) }'
+	parameter := content.index('value int')?
+	expected := {
+		'fetch(value)': parameter
+		'yes(value)':   content.index('if value :=')? + 3
+		'no(value)':    parameter
+		'after(value)': parameter
+	}
+	lexical_source(content).verify(content, expected)
+}
+
+fn test_multi_guard_bindings_and_error_binding_are_branch_local() {
+	content := 'fn f(a int, b int, err int) {\n' +
+		'if mut a, b := pair(a, b) { first(a)\nsecond(b)\nouter(err) }\n' +
+		'else { failure(err)\noriginal(a) }\nafter(err) }'
+	expected := {
+		'pair(a':       content.index('a int')?
+		'first(a)':     content.index('mut a')? + 4
+		'second(b)':    content.index('b :=')?
+		'outer(err)':   content.index('err int')?
+		'failure(err)': -1
+		'original(a)':  content.index('a int')?
+		'after(err)':   content.index('err int')?
+	}
+	lexical_source(content).verify(content, expected)
+}
+
+fn test_guard_initializer_subscopes_are_not_success_subscopes() {
+	content := 'fn f(x int) { if x := if true { init(x)\nx } else { x } ' +
+		'{ success(x) } else { failure(x) } }'
+	expected := {
+		'init(x)':    content.index('x int')?
+		'success(x)': content.index('if x :=')? + 3
+		'failure(x)': content.index('x int')?
+	}
+	lexical_source(content).verify(content, expected)
+}
+
+fn test_else_if_can_use_outer_error_without_inheriting_success_bindings() {
+	content := 'fn f(x int, err int) { if x := fetch() { first(x) }\n' +
+		'else if y := retry(err) { second(y)\nouter(x)\nerror_use(err) }\n' +
+		'else { missing(y)\nerror_again(err) }\nlast(err) }'
+	expected := {
+		'first(x)':         content.index('if x :=')? + 3
+		'retry(err)':       -1
+		'second(y)':        content.index('if y :=')? + 3
+		'outer(x)':         content.index('x int')?
+		'error_use(err)':   -1
+		'missing(y)':       -1
+		'error_again(err)': -1
+		'last(err)':        content.index('err int')?
+	}
+	lexical_source(content).verify(content, expected)
+}
+
+fn test_or_handlers_shadow_err_without_hiding_unrelated_outer_bindings() {
+	content := 'fn f(input int, err int) {\n' +
+		'x := fetch(err) or { input_use(input)\nerror_use(err)\n' +
+		'next() or { nested(err) }\n0 }\n' +
+		'after(err)\nvalue(x) }'
+	expected := {
+		'fetch(err)':       content.index('err int')?
+		'input_use(input)': content.index('input int')?
+		'error_use(err)':   -1
+		'nested(err)':      -1
+		'after(err)':       content.index('err int')?
+		'value(x)':         content.index('x :=')?
+	}
+	lexical_source(content).verify(content, expected)
+}
+
+fn test_normal_else_does_not_introduce_an_error_binding() {
+	content := 'fn f(err int) { if true { yes(err) } else { no(err) } }'
+	expected := {
+		'yes(err)': content.index('err int')?
+		'no(err)':  content.index('err int')?
+	}
+	lexical_source(content).verify(content, expected)
+}
+
+fn test_closures_link_captures_to_outer_declarations_and_isolate_free_names() {
+	content := 'fn f(x int, hidden int) {\n' +
+		'callback := fn [x] (arg int) { captured(x)\nparameter(arg)\n' +
+		'uncaptured(hidden) }\n' +
+		'plain := fn () { also_missing(x) }\nafter(x) }'
+	expected := {
+		'x]':                 content.index('x int')?
+		'captured(x)':        content.index('x int')?
+		'parameter(arg)':     content.index('arg int')?
+		'uncaptured(hidden)': -1
+		'also_missing(x)':    -1
+		'after(x)':           content.index('x int')?
+	}
+	lexical_source(content).verify(content, expected)
+}
+
+fn test_nested_capture_chains_are_transitive_and_respect_visibility() {
+	content := 'fn f(x int) {\n' +
+		'first := fn [x] () { second := fn [x] () { final(x) } }\n' +
+		'early := fn [later] () { unavailable(later) }\n' +
+		'later := x\nlast(later) }'
+	expected := {
+		'final(x)':           content.index('x int')?
+		'unavailable(later)': -1
+		'last(later)':        content.index('later :=')?
+	}
+	lexical_source(content).verify(content, expected)
+}
+
+fn test_closure_captures_cannot_cross_an_uncaptured_function_boundary() {
+	content := 'fn f(x int) {\n' +
+		'outer := fn () { inner := fn [x] () { missing(x) } }\n' +
+		'after(x) }'
+	expected := {
+		'x]':         -1
+		'missing(x)': -1
+		'after(x)':   content.index('x int')?
+	}
+	lexical_source(content).verify(content, expected)
+}
+
+fn test_capture_of_an_implicit_error_never_targets_an_outer_err() {
+	content := 'fn f(err int) { fetch() or {\n' +
+		'closure := fn [err] () { captured(err) }\n0 }\n' +
+		'after(err) }'
+	expected := {
+		'err]':          -1
+		'captured(err)': -1
+		'after(err)':    content.index('err int')?
+	}
+	lexical_source(content).verify(content, expected)
+}
+
+fn test_lambda_parameters_shadow_and_free_names_capture_lexically() {
+	content := 'fn f(xs []int, x int, outer int) {\n' +
+		'xs.map(|x| inner(x) + captured(outer))\n' +
+		'xs.filter((|y| parent(x) + nested(y)))\n' +
+		'xs.map(fn [outer] (p int) int { explicit(p)\nreturn outer })\n' +
+		'after(x)\nmissing(y) }'
+	expected := {
+		'inner(x)':        content.index('|x|')? + 1
+		'captured(outer)': content.index('outer int')?
+		'parent(x)':       content.index('x int')?
+		'nested(y)':       content.index('|y|')? + 1
+		'explicit(p)':     content.index('p int')?
+		'after(x)':        content.index('x int')?
+		'missing(y)':      -1
+	}
+	lexical_source(content).verify(content, expected)
+}
+
+fn test_lambda_does_not_reopen_an_outer_anonymous_function_boundary() {
+	content := 'fn f(xs []int, x int) {\n' +
+		'callback := fn [xs] () { xs.map(|v| local(v) + hidden(x)) } }'
+	expected := {
+		'local(v)':  content.index('|v|')? + 1
+		'hidden(x)': -1
+	}
+	lexical_source(content).verify(content, expected)
+}
+
+fn test_deep_capture_navigation_does_not_use_the_call_stack() {
+	depth := 10000
+	content := 'fn f(x int) {' + 'call(fn [x] () {'.repeat(depth) +
+		'last(x)' + '})'.repeat(depth) + '}'
+	bindings := lexical_source(content)
+	offset := content.index('last(x)')? + 5
+	link := bindings.definition_at(offset)?
+	assert link.target.selection.start == content.index('x int')?
+}
+
+fn test_lambda_parameters_and_implicit_error_share_their_body_scope() {
+	content := 'fn f(err int) {\n' +
+		'apply(|p| { p := 0\nduplicate(p) })\n' +
+		'if x := fetch() {} else { err := 0\nerror_duplicate(err) }\n' +
+		'fetch() or { err := 0\nhandler_duplicate(err)\n0 } }'
+	expected := {
+		'duplicate(p)':           -1
+		'error_duplicate(err)':   -1
+		'handler_duplicate(err)': -1
+	}
+	lexical_source(content).verify(content, expected)
+}
+
+fn test_deep_lambdas_capture_outer_variables_without_recursive_lookup() {
+	content := 'fn f(seed int) { callback := ' +
+		'|value| '.repeat(10000) + 'seed }'
+	bindings := lexical_source(content)
+	link := bindings.definition_at(content.last_index('seed')?)?
+	assert link.target.selection.start == content.index('seed int')?
+}
+
+fn test_receiver_and_escaped_capture_names_keep_original_targets() {
+	content := 'fn (self Item) f(@type int) {\n' +
+		'cb := fn [mut self, @type] () { use(self)\nnext(@type) } }'
+	expected := {
+		'use(self)':   content.index('self Item')?
+		'next(@type)': content.index('@type int')?
+		'@type]':      content.index('@type int')?
+	}
+	lexical_source(content).verify(content, expected)
+}
+
+fn test_escaped_discard_names_do_not_create_local_targets() {
+	content := 'fn f() { @_ := 1\nuse(@_) }'
+	expected := {
+		'@_ :=':   -1
+		'use(@_)': -1
 	}
 	lexical_source(content).verify(content, expected)
 }

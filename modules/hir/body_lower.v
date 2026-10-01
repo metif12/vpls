@@ -1,6 +1,6 @@
 module hir
 
-import modules.ast { Children, Function, Name }
+import modules.ast { Binding, Children, Function, Initializer, Name }
 import modules.syntax { Element, Walk }
 
 struct LocalDeclaration {
@@ -15,21 +15,31 @@ mut:
 	walk Walk
 }
 
+fn BodyFrame.region(node Element, scope ScopeId) BodyFrame {
+	walk := match node.kind {
+		.block { node.children() }
+		else { Walk.single(node) }
+	}
+	return BodyFrame{ scope: scope, walk: walk }
+}
+
 struct BodyLowering {
 mut:
-	scope_ends      []int
+	scopes          []ScopeDraft
 	locals          []Local
 	references      []Reference
-	definitions     []Span
+	definitions     LocalMap[Span]
 	local_sites     []NameSite[LocalId]
 	reference_sites []NameSite[ReferenceId]
+	captures        LocalMap[ReferenceId]
+	frames          []BodyFrame
 }
 
 fn BodySource.lower(function Function, owner ItemId) ?BodySource {
 	block := function.syntax.lookup(.block)?
 	root := ScopeId{0}
 	mut lowering := BodyLowering{
-		scope_ends: [1]
+		scopes: [ScopeDraft{root, root}]
 	}
 	if receiver := function.receiver() {
 		lowering.declarations(receiver.syntax, .receiver, root)
@@ -37,19 +47,16 @@ fn BodySource.lower(function Function, owner ItemId) ?BodySource {
 	for parameter in function.parameters() {
 		lowering.declarations(parameter.syntax, .parameter, root)
 	}
-	mut frames := [BodyFrame{ scope: root, walk: block.children() }]
-	for frames.len > 0 {
-		mut frame := frames.pop()
-		node := frame.walk.node() or {
-			lowering.finish(frame)
-			continue
-		}
-		frames << BodyFrame{ ...frame }
-		next := lowering.visit(node, frame.scope) or { continue }
-		frames << BodyFrame{ ...next }
-	}
+	frame := BodyFrame.region(block, root)
+	lowering.enqueue(frame)
+	lowering.run()
 	lowering.local_sites.sort(a.selection.start < b.selection.start)
-	body := &Body{lowering.scope_ends, lowering.locals, lowering.references}
+	body := &Body{
+		scopes:     LexicalScope.index(lowering.scopes)
+		locals:     lowering.locals
+		references: lowering.references
+		captures:   lowering.captures
+	}
 	return BodySource{
 		definitions: lowering.definitions
 		owner:       owner
@@ -63,43 +70,40 @@ fn BodySource.lower(function Function, owner ItemId) ?BodySource {
 fn (mut l BodyLowering) declarations(node Element,
 	kind LocalKind, scope ScopeId) {
 	for name in Children.new[Name](node) {
-		l.declare(name.text(), Span{name.start, name.end}, kind, scope)
+		span := Span{name.start, name.end}
+		l.declare(name.text(), span, kind, scope)
 	}
 }
 
 fn (mut l BodyLowering) declare(name string, span Span,
 	kind LocalKind, scope ScopeId) {
-	if name == '_' || name.len == 0 {
+	key := name.trim_string_left('@')
+	if key == '_' || key.len == 0 {
 		return
 	}
 	id := LocalId{l.locals.len}
-	key := name.trim_string_left('@')
 	l.locals << Local{key, scope, l.references.len, kind}
-	l.definitions << span
+	l.definitions.insert(id, span)
 	l.local_sites << NameSite[LocalId]{id, span}
 }
 
 fn (mut l BodyLowering) finish(frame BodyFrame) {
-	l.scope_ends[frame.scope.index] = l.scope_ends.len
 	binding := frame.binding or { return }
-	mut names := binding.names.children()
-	for {
-		node := names.node() or { break }
-		if node.kind != .name {
-			continue
-		}
-		l.binding(node, binding.kind, frame.scope)
+	l.bindings(binding.names, binding.kind, frame.scope)
+}
+
+fn (mut l BodyLowering) bindings(node Element,
+	kind LocalKind, scope ScopeId) {
+	for binding in Binding.names(node) {
+		l.binding(binding, kind, scope)
 	}
 }
 
-fn (mut l BodyLowering) binding(node Element,
+fn (mut l BodyLowering) binding(binding Binding,
 	kind LocalKind, scope ScopeId) {
-	mut tokens := node.children()
-	token := tokens.token() or { return }
-	if token.token != .identifier {
-		return
-	}
-	l.declare(token.text(), Span{token.start, token.end}, kind, scope)
+	token := binding.token
+	span := Span{token.start, token.end}
+	l.declare(token.text(), span, kind, scope)
 }
 
 fn (mut l BodyLowering) reference(node Element, scope ScopeId) {
@@ -118,83 +122,124 @@ fn (mut l BodyLowering) reference(node Element, scope ScopeId) {
 	l.reference_sites << NameSite[ReferenceId]{id, span}
 }
 
-fn (mut l BodyLowering) visit(node Element, parent ScopeId) ?BodyFrame {
-	mut walk := node.children()
-	match node.kind {
-		.name {
-			l.reference(node, parent)
-			return none
-		}
-		.block, .for_statement, .match_branch {
-			scope := ScopeId{l.scope_ends.len}
-			l.scope_ends << l.scope_ends.len + 1
-			return BodyFrame{ scope: scope, walk: walk }
-		}
-		.local_declaration, .iterator_clause {
-			return BodyFrame.declaration(node, parent)
-		}
-		.if_expression { return BodyFrame.branch(node, parent) }
-		.struct_declaration, .union_declaration, .enum_declaration,
-		.type_declaration {
-			l.declarations(node, .type_name, parent)
-			return none
-		}
-		.call_expression { return BodyFrame.call(node, parent) }
-		.struct_expression {
-			walk.node() or { return none }
-		}
-		.assignment_statement, .return_statement, .defer_statement {}
-		.assert_statement, .unsafe_expression, .labeled_statement {}
-		.condition_clause, .for_clause, .range_expression {}
-		.cast_expression, .type_test_expression {}
-		.match_expression, .match_body, .expression_statement {}
-		.expression_list, .prefix_expression, .binary_expression {}
-		.postfix_expression, .group_expression, .map_expression {}
-		.member_expression, .index_expression, .slice_expression {}
-		.string_expression, .interpolation, .argument, .array_literal {}
-		.construction_body, .field_initializer, .map_entry {}
-		.update_expression, .launch_expression, .send_expression {}
-		else { return none }
+fn (mut l BodyLowering) visit(node Element, parent ScopeId) {
+	match body_rules[int(node.kind)] {
+		.skip {}
+		.reference { l.reference(node, parent) }
+		.scope { l.scoped(node, parent) }
+		.initializer { l.initializer(node, parent) }
+		.branch { l.branch(node, parent) }
+		.handler { l.handler(node, parent) }
+		.closure { l.closure(node, parent) }
+		.lambda { l.lambda(node, parent) }
+		.type_names { l.declarations(node, .type_name, parent) }
+		.call { l.call(node, parent) }
+		.construction { l.construction(node, parent) }
+		.children { l.children(node, parent) }
 	}
-	return BodyFrame{ scope: parent, walk: walk }
 }
 
-fn BodyFrame.declaration(node Element, scope ScopeId) ?BodyFrame {
-	mut walk := node.children()
-	names := walk.node()?
-	operator := walk.token()?
-	kind := match operator.token {
-		.declare { LocalKind.variable }
-		.kw_in { LocalKind.iterator }
-		else { return none }
-	}
-	binding := LocalDeclaration{names, kind}
-	return BodyFrame{scope, binding, walk}
+fn (mut l BodyLowering) children(node Element, scope ScopeId) {
+	frame := BodyFrame{ scope: scope, walk: node.children() }
+	l.enqueue(frame)
 }
 
-fn BodyFrame.call(node Element, scope ScopeId) BodyFrame {
-	callee := node.lookup(.member_expression) or {
-		return BodyFrame{ scope: scope, walk: node.children() }
+fn (mut l BodyLowering) scoped(node Element, parent ScopeId) {
+	scope := l.scope(parent, .inherit)
+	frame := BodyFrame{ scope: scope, walk: node.children() }
+	l.enqueue(frame)
+}
+
+fn (mut l BodyLowering) construction(node Element, scope ScopeId) {
+	mut walk := node.children()
+	walk.node() or { return }
+	frame := BodyFrame{ scope: scope, walk: walk }
+	l.enqueue(frame)
+}
+
+fn (mut l BodyLowering) enqueue(frame BodyFrame) {
+	l.frames << BodyFrame{ ...frame }
+}
+
+fn (mut l BodyLowering) schedule[T](frames T) {
+	for index := frames.len - 1; index >= 0; index-- {
+		frame := frames[index]
+		l.frames << BodyFrame{ ...frame }
 	}
+}
+
+fn (mut l BodyLowering) run() {
+	for l.frames.len > 0 {
+		mut frame := l.frames.pop()
+		node := frame.walk.node() or {
+			l.finish(frame)
+			continue
+		}
+		l.frames << BodyFrame{ ...frame }
+		l.visit(node, frame.scope)
+	}
+}
+
+fn (mut l BodyLowering) initializer(node Element, scope ScopeId) {
+	initializer := Initializer.cast(node) or { return }
+	kind := if node.kind == .iterator_clause {
+		LocalKind.iterator
+	} else {
+		LocalKind.variable
+	}
+	binding := LocalDeclaration{initializer.names, kind}
+	frame := BodyFrame{scope, binding, initializer.values}
+	l.enqueue(frame)
+}
+
+fn (mut l BodyLowering) call(node Element, scope ScopeId) {
+	callee := BodyFrame.implicit_receiver(node) or {
+		l.children(node, scope)
+		return
+	}
+	walk := if BodyFrame.explicit_argument(node) {
+		node.children()
+	} else {
+		callee.children()
+	}
+	frame := BodyFrame{ scope: scope, walk: walk }
+	l.enqueue(frame)
+}
+
+fn BodyFrame.implicit_receiver(node Element) ?Element {
+	callee := node.lookup(.member_expression)?
 	mut tokens := callee.children()
-	mut implicit := false
+	mut name := tokens.token()?
 	for {
 		token := tokens.token() or { break }
-		implicit = match true {
-			token.matches('map'), token.matches('@map') { true }
-			token.matches('filter'), token.matches('@filter') { true }
-			token.matches('any'), token.matches('@any') { true }
-			token.matches('all'), token.matches('@all') { true }
-			else { false }
-		}
+		name = token
 	}
-	walk := if implicit { callee.children() } else { node.children() }
-	return BodyFrame{ scope: scope, walk: walk }
+	return match true {
+		name.matches('map'), name.matches('@map') { callee }
+		name.matches('filter'), name.matches('@filter') { callee }
+		name.matches('any'), name.matches('@any') { callee }
+		name.matches('all'), name.matches('@all') { callee }
+		else { none }
+	}
 }
 
-fn BodyFrame.branch(node Element, scope ScopeId) ?BodyFrame {
-	if node.lookup(.guard_expression) != none {
-		return none
+fn BodyFrame.explicit_argument(node Element) bool {
+	mut children := node.children()
+	children.node() or { return false }
+	mut argument := children.node() or { return false }
+	for {
+		wrapped := match argument.kind {
+			.group_expression, .argument { true }
+			else { false }
+		}
+		if !wrapped {
+			break
+		}
+		mut inner := argument.children()
+		argument = inner.node() or { return false }
 	}
-	return BodyFrame{ scope: scope, walk: node.children() }
+	return match argument.kind {
+		.function_expression, .lambda_expression { true }
+		else { false }
+	}
 }

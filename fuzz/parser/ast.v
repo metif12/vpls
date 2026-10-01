@@ -29,7 +29,7 @@ fn Campaign.typed_views() ! {
 	mut parameters := function.parameters()
 	for index, typ in expected {
 		parameter := parameters.next() or { panic('missing parameter') }
-		Campaign.parameter(parameter, typ, index, foreign) or { panic(err) }
+		assert Campaign.parameter(parameter, typ, index, foreign) != none
 	}
 	assert parameters.next() == none
 	assert functions.next() == none

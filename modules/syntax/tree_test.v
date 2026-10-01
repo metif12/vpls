@@ -24,6 +24,10 @@ fn test_forward_parents_build_relative_tree() {
 	assert binary.kind == .binary_expression
 	assert binary.start == 0
 	assert binary.end == 3
+	mut single := Walk.single(binary)
+	assert single.node()? == binary
+	assert single.node() == none
+
 	mut children := binary.children()
 	assert children.next()?.text() == 'a'
 	assert children.next()?.text() == '+'

@@ -14,8 +14,10 @@ fn (b Benchmark) run_ast() ! {
 	batch := Benchmark{int_max(1, b.iterations / 100)}
 	mut sampling := Sampling{ iterations: batch.iterations }
 	mut checksum := 0
+	root := parsed.tree.root()
 	for sampling.next() {
-		checksum += Benchmark.signatures(parsed.tree.root()) or { panic(err) }
+		size := Benchmark.signatures(root) or { panic('missing signature') }
+		checksum += size
 	}
 	batch.report('ast/cached-parameter-views', sampling.elapsed[1..])
 	println('ast bytes=${source.len}; declarations=200; checksum=${checksum}')

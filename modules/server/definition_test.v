@@ -310,3 +310,29 @@ fn test_definition_reports_local_names_in_both_lsp_location_forms() {
 		assert locations[0].range.start == target
 	}
 }
+
+fn test_definition_capture_targets_use_snapshot_protocol_coordinates() {
+	mut store := Store.new()
+	content := '/* 中😀 */ fn f(seed int, err int) {\n' +
+		'if value := get(seed) { call(fn [value] () { use(value) }) }\n' +
+		'else { use(err) } }'
+	id := store.open('untitled:binding-regions', 1, content)!
+	mut session := Session.new(store)
+	session.state = .running
+	session.definition_links = true
+	view := store.view(id)!
+	for encoding in [Encoding.utf8, .utf16, .utf32] {
+		session.documents.encoding = encoding
+		point := view.text.position(content.index('use(value)')? + 4, encoding)!
+		target := view.text.position(content.index('value :=')?, encoding)!
+		response := definition_at(mut session, view.uri, point)
+		links := (response.outcome as Payload).decode[[]LocationLink]()!
+		assert links.len == 1
+		assert links[0].target_selection_range.start == target
+		assert links[0].origin_selection_range.start == point
+		assert links[0].target_uri == view.uri
+	}
+	point := view.text.position(content.index('use(err)')? + 4, .utf32)!
+	response := definition_at(mut session, view.uri, point)
+	assert (response.outcome as Payload).to_json() == 'null'
+}

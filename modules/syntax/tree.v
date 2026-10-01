@@ -177,27 +177,6 @@ pub:
 	source string
 }
 
-@[noinit]
-pub struct Element {
-	index int
-pub:
-	tree  &Tree
-	kind  Kind
-	token lexer.Kind
-	start int
-	end   int
-}
-
-@[noinit]
-pub struct Walk {
-	tree &Tree
-	end  int
-	deep bool
-mut:
-	index  int
-	offset int
-}
-
 pub fn (t &Tree) root() Element {
 	return t.element(0, 0)
 }
@@ -220,6 +199,17 @@ fn (t &Tree) element(index int, offset int) Element {
 		start: offset
 		end:   offset + entry.width
 	}
+}
+
+@[noinit]
+pub struct Element {
+	index int
+pub:
+	tree  &Tree
+	kind  Kind
+	token lexer.Kind
+	start int
+	end   int
 }
 
 pub fn (e Element) text() string {
@@ -265,6 +255,25 @@ pub fn (e Element) walk() Walk {
 pub fn (e Element) lookup(kind Kind) ?Element {
 	mut children := e.children()
 	return children.seek(kind)
+}
+
+@[noinit]
+pub struct Walk {
+	tree &Tree
+	end  int
+	deep bool
+mut:
+	index  int
+	offset int
+}
+
+pub fn Walk.single(node Element) Walk {
+	return Walk{
+		tree:   node.tree
+		end:    node.tree.entries[node.index].next
+		index:  node.index
+		offset: node.start
+	}
 }
 
 pub fn (mut w Walk) seek(kind Kind) ?Element {

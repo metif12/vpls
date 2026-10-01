@@ -7,44 +7,79 @@ struct LocalEntry {
 	previous int
 }
 
+struct CaptureTarget {
+	id     LocalId
+	target LocalId
+}
+
 @[noinit]
 pub struct Lexical {
-	heads   map[string]int
-	entries []LocalEntry
+mut:
+	heads    map[string]int
+	entries  []LocalEntry
+	captures []CaptureTarget
 pub:
 	source BodySource
 }
 
 pub fn Lexical.new(source BodySource) Lexical {
-	mut heads := map[string]int{}
-	mut entries := []LocalEntry{cap: source.body.locals.len}
-	for id in source.body.declarations() {
-		local := source.body.local(id)
-		name := local.name
-		entries << LocalEntry{id, heads[name]}
-		heads[name] = entries.len
+	mut lexical := Lexical{
+		source:  source
+		entries: []LocalEntry{cap: source.body.locals.len}
 	}
-	return Lexical{heads, entries, source}
+	for id in source.body.declarations() {
+		lexical.capture(id)
+		name := source.body.local(id).name
+		previous := lexical.heads[name]
+		lexical.entries << LocalEntry{id, previous}
+		lexical.heads[name] = lexical.entries.len
+	}
+	return lexical
+}
+
+fn (mut l Lexical) capture(id LocalId) {
+	reference := l.source.body.captures.get(id) or { return }
+	local := l.resolve(reference) or { return }
+	target := l.original(local) or { return }
+	l.captures << CaptureTarget{id, target}
+}
+
+fn (l &Lexical) original(id LocalId) ?LocalId {
+	if l.source.body.local(id).kind != .capture {
+		return id
+	}
+	mut start := 0
+	mut end := l.captures.len
+	for start < end {
+		middle := start + (end - start) / 2
+		past := l.captures[middle].id < id
+		start = if past { middle + 1 } else { start }
+		end = if past { end } else { middle }
+	}
+	if start == l.captures.len {
+		return none
+	}
+	capture := l.captures[start]
+	return if capture.id == id { capture.target } else { none }
 }
 
 pub fn (l &Lexical) resolve(id ReferenceId) ?LocalId {
 	body := l.source.body
-	reference := body.reference(id)
-	name := reference.name
-	mut cursor := l.heads[name]
-	mut found := ?LocalId(none)
+	name := body.reference(id).name
+	first := l.visible(id, l.heads[name])?
+	second := l.visible(id, first.previous) or { return first.id }
+	duplicate := body.local(first.id).scope == body.local(second.id).scope
+	return if duplicate { none } else { first.id }
+}
+
+fn (l &Lexical) visible(id ReferenceId, start int) ?LocalEntry {
+	mut cursor := start
+	mut found := ?LocalEntry(none)
 	for cursor > 0 {
 		entry := l.entries[cursor - 1]
-		cursor = entry.previous
-		if !body.visible(entry.id, id) {
-			continue
-		}
-		local := body.local(entry.id)
-		if previous := found {
-			duplicate := body.local(previous).scope == local.scope
-			return if duplicate { none } else { previous }
-		}
-		found = entry.id
+		visibility := l.source.body.visibility(entry.id, id)
+		found = if visibility == .visible { entry } else { none }
+		cursor = if visibility == .hidden { entry.previous } else { 0 }
 	}
 	return found
 }
@@ -57,7 +92,7 @@ pub fn (l &Lexical) definition_at(offset int) ?DefinitionLink {
 		id := l.resolve(reference.id)?
 		NameSite[LocalId]{id, reference.selection}
 	}
-	selection := l.source.selection(site.id)
+	selection := l.source.selection(l.original(site.id)?)?
 	target := DefinitionTarget{selection, l.source.owner, selection}
 	return DefinitionLink{site.selection, target}
 }

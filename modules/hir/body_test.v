@@ -29,7 +29,7 @@ fn test_body_semantics_are_separate_from_source_positions() {
 	assert first.body.references.map(it.name) == ['x', 'use', 's', 'y']
 	assert first.body.locals[2].visible == 1
 	for site in first.locals {
-		selection := first.selection(site.id)
+		selection := first.selection(site.id)?
 		assert selection == site.selection
 		assert content[selection.start..selection.end] ==
 			first.body.local(site.id).name
@@ -41,7 +41,7 @@ fn test_body_scopes_are_nested_intervals_and_names_exclude_selectors() {
 		'use(x.field, Foo{field: x}) }'
 	source := body_source(content).bodies[0]
 	body := source.body
-	assert body.scope_ends.len == 2
+	assert body.scopes.len == 2
 	root := body.locals[0].scope
 	inner := body.locals[1].scope
 	assert body.contains(root, inner)
@@ -74,7 +74,7 @@ fn test_body_lowering_uses_an_explicit_stack() {
 	content := 'fn f(x int) {' + '{'.repeat(depth) + 'use(x)' +
 		'}'.repeat(depth) + '}'
 	source := body_source(content).bodies[0]
-	assert source.body.scope_ends.len == depth + 1
+	assert source.body.scopes.len == depth + 1
 	assert source.body.locals.len == 1
 	assert source.body.references.map(it.name) == ['use', 'x']
 	outer := source.body.locals[0].scope
@@ -97,4 +97,69 @@ fn test_body_lowering_recovers_without_inventing_member_bindings() {
 		assert body.locals.all(it.name !in ['obj', 'values'])
 		assert body.locals[0].name == 'x'
 	}
+}
+
+fn test_body_sparse_origins_keep_implicit_and_capture_bindings_distinct() {
+	content := 'fn f(x int) { if value := get(x) {\n' +
+		'cb := fn [value] (p int) { use(value, p) }\n' +
+		'} else { failure(err) } }'
+	source := body_source(content).bodies[0]
+	body := source.body
+	expected_kinds := [
+		LocalKind.parameter,
+		.guard,
+		.implicit,
+		.capture,
+		.parameter,
+		.variable,
+	]
+	expected_origins := {
+		LocalKind.parameter: true
+		.guard:              true
+		.implicit:           false
+		.capture:            false
+		.variable:           true
+	}
+	assert body.locals.map(it.kind) == expected_kinds
+	mut ids := []LocalId{}
+	for id in body.declarations() {
+		ids << id
+		present := source.selection(id) != none
+		assert present == expected_origins[body.local(id).kind]
+	}
+	captures := ids.filter(body.local(it).kind == .capture)
+	implicit := ids.filter(body.local(it).kind == .implicit)
+	assert captures.len == 1
+	assert implicit.len == 1
+	reference := body.captures.get(captures[0])?
+	assert body.reference(reference).name == body.local(captures[0]).name
+	assert body.local(implicit[0]).name == 'err'
+}
+
+fn test_guard_and_closure_body_facts_ignore_trivia() {
+	content := 'fn f(x int) { if value := get(x) {\n' +
+		'cb := fn [value] (p int) { use(value, p) } } }'
+	before := body_source(content).bodies[0]
+	changed := '// 中😀\n' + content.replace('get(x)', 'get( /* 中 */ x)')
+	after := body_source(changed).bodies[0]
+	assert *before.body == *after.body
+	assert before.locals != after.locals
+	assert before.references != after.references
+}
+
+fn test_scope_indexing_preserves_guard_initializers_as_siblings() {
+	content := 'fn f(x int) { if value := if true { x } else { x }\n' +
+		'{ use(value) } else { use(x) } }'
+	body := body_source(content).bodies[0].body
+	guard := body.locals.filter(it.kind == .guard)[0]
+	init := body.references[0]
+	assert init.name == 'x'
+	assert !body.contains(guard.scope, init.scope)
+	assert body.contains(body.locals[0].scope, init.scope)
+}
+
+fn test_binding_recovery_never_declares_members_as_guard_variables() {
+	content := 'fn f(object int) { if object.field := next() { use(object) } }'
+	source := body_source(content).bodies[0]
+	assert source.body.locals.filter(it.kind == .guard).len == 0
 }

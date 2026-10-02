@@ -59,8 +59,9 @@ fn test_body_semantics_are_separate_from_source_positions() {
 	kinds := [LocalKind.receiver, .parameter, .variable]
 	assert first.body.locals.map(it.name) == names
 	assert first.body.locals.map(it.kind) == kinds
-	assert first.body.references.map(it.name) == ['x', 'use', 's', 'y']
-	assert first.body.locals[2].visible == 1
+	expected := ['Item', 'int', 'x', 'use', 's', 'y']
+	assert first.body.references.map(it.name) == expected
+	assert first.body.locals[2].visible == 3
 	for site in first.locals {
 		selection := first.selection(site.id)?
 		assert selection == site.selection
@@ -79,10 +80,22 @@ fn test_body_scopes_and_qualified_references_keep_distinct_origins() {
 	inner := body.locals[1].scope
 	assert body.contains(root, inner)
 	assert !body.contains(inner, root)
-	names := ['x', 'x', 'use', 'y', 'use', 'x', 'field', 'Foo', 'field', 'x']
-	receiver := body.references[6].receiver?
+	names := [
+		'int',
+		'x',
+		'x',
+		'use',
+		'y',
+		'use',
+		'x',
+		'field',
+		'Foo',
+		'field',
+		'x',
+	]
+	receiver := body.references[7].receiver?
 	assert body.reference(receiver).name == 'x'
-	assert body.references[7].kind == .type_name
+	assert body.references[8].kind == .type_name
 	assert body.references.map(it.name) == names
 	for site in source.references {
 		assert NameSite.at(source.references, site.selection.start)? == site
@@ -112,9 +125,9 @@ fn test_body_lowering_uses_an_explicit_stack() {
 	source := body_source(content).bodies[0]
 	assert source.body.scopes.len == depth + 1
 	assert source.body.locals.len == 1
-	assert source.body.references.map(it.name) == ['use', 'x']
+	assert source.body.references.map(it.name) == ['int', 'use', 'x']
 	outer := source.body.locals[0].scope
-	inner := source.body.references[1].scope
+	inner := source.body.references[2].scope
 	assert source.body.contains(outer, inner)
 }
 
@@ -188,7 +201,7 @@ fn test_scope_indexing_preserves_guard_initializers_as_siblings() {
 		'{ use(value) } else { use(x) } }'
 	body := body_source(content).bodies[0].body
 	guard := body.locals.filter(it.kind == .guard)[0]
-	init := body.references[0]
+	init := body.references[1]
 	assert init.name == 'x'
 	assert !body.contains(guard.scope, init.scope)
 	assert body.contains(body.locals[0].scope, init.scope)
@@ -293,4 +306,29 @@ fn test_select_headers_and_bodies_have_distinct_scope_ownership() {
 	assert body.visibility(ids[1], uses[2].id) == .hidden
 	assert body.visibility(ids[0], uses[0].id) == .visible
 	assert body.visibility(ids[0], uses[2].id) == .visible
+}
+
+fn test_local_type_edges_keep_signature_origins_separate() {
+	content := 'struct Record[T] { value T }\n' +
+		'fn (self Record[int]) f(input &Record[int], array []Record[int]) {\n' +
+		'local := Record[int]{}\ncb := fn [local] () { local.value } }'
+	source := body_source(content).bodies[0]
+	body := source.body
+	mut names := []string{}
+	for id in body.declarations() {
+		origin := body.types.get(id) or { continue }
+		assert body.local(id).precedes(origin) == false
+		assert body.reference(origin).name == 'Record'
+		names << body.local(id).name
+	}
+	assert names == ['self', 'input', 'local']
+	for site in source.references {
+		assert body.reference(site.id).kind != .signature_type
+	}
+	mut count := 0
+	for id in body.uses() {
+		assert body.reference(id) == body.references[count]
+		count++
+	}
+	assert count == body.references.len
 }

@@ -80,7 +80,7 @@ fn (l &Lexical) binding(id ReferenceId, first LocalEntry) ?LocalId {
 	}
 	kind := body.local(first.id).kind
 	compatible := match body.reference(id).kind {
-		.type_name { kind in [.type_name, .type_parameter] }
+		.type_name, .signature_type { kind in [.type_name, .type_parameter] }
 		else { true }
 	}
 	if !compatible {

@@ -40,7 +40,9 @@ fn (mut l BodyLowering) path_part(token Element, scope ScopeId,
 	name := token.text().trim_string_left('@')
 	span := Span{token.start, token.end}
 	l.references << Reference{name, scope, kind, receiver}
-	l.reference_sites << NameSite[ReferenceId]{id, span}
+	if kind != .signature_type {
+		l.reference_sites << NameSite[ReferenceId]{id, span}
+	}
 	return id
 }
 
@@ -122,7 +124,7 @@ fn (mut l BodyLowering) nominal(head NominalHead, scope ScopeId) ReferenceId {
 }
 
 fn (mut l BodyLowering) type_declaration(node Element, parent ScopeId) {
-	l.declarations(node, .type_name, parent)
+	l.declarations(node, .type_name, parent, none)
 	boundary := match node.kind {
 		.type_declaration { ScopeBoundary.inherit }
 		else { ScopeBoundary.isolated }

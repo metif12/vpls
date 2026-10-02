@@ -58,6 +58,7 @@ pub fn (l Local) precedes(reference ReferenceId) bool {
 pub enum ReferenceKind as u8 {
 	value
 	type_name
+	signature_type
 	capture
 	field
 	layout_field
@@ -70,6 +71,7 @@ pub:
 	locals     []Local
 	references []Reference
 	captures   LocalMap[ReferenceId]
+	types      LocalMap[ReferenceId]
 }
 
 pub fn (b &Body) local(id LocalId) Local {
@@ -108,6 +110,26 @@ pub fn (b &Body) visibility(local LocalId,
 		inside { .visible }
 		else { .boundary }
 	}
+}
+
+@[noinit]
+pub struct ReferenceIterator {
+	end int
+mut:
+	next int
+}
+
+pub fn (b &Body) uses() ReferenceIterator {
+	return ReferenceIterator{ end: b.references.len }
+}
+
+pub fn (mut i ReferenceIterator) next() ?ReferenceId {
+	if i.next == i.end {
+		return none
+	}
+	id := ReferenceId{i.next}
+	i.next++
+	return id
 }
 
 @[noinit]

@@ -1,6 +1,6 @@
 module resolve
 
-import modules.hir { Index, ItemId, Modifiers, Reference }
+import modules.hir { Index, ItemId, Modifiers, Reference, ReferenceKind }
 import modules.syntax { Kind }
 import modules.vfs { FileId }
 
@@ -12,6 +12,27 @@ enum MemberKind as u8 {
 @[noinit]
 struct Nominal {
 	owner ItemId @[required]
+}
+
+enum ReceiverKind as u8 {
+	type_name
+	instance
+}
+
+@[noinit]
+struct MemberReceiver {
+	nominal Nominal      @[required]
+	kind    ReceiverKind @[required]
+}
+
+fn (r ReceiverKind) member_kind(kind ReferenceKind) ?MemberKind {
+	return match true {
+		r == .instance && kind == .value { MemberKind.field }
+		r == .instance { none }
+		kind == .value { MemberKind.enum_value }
+		kind in [.field, .layout_field] { MemberKind.field }
+		else { none }
+	}
 }
 
 fn Nominal.from(definition Definition) ?Nominal {
@@ -138,15 +159,12 @@ fn (s &Scope) unique(name string, external bool) ?Definition {
 	return if certain { found } else { none }
 }
 
-fn (w &World) member_target(file FileId, receiver Nominal,
+fn (w &World) member_target(file FileId, receiver MemberReceiver,
 	reference Reference) ?DefinitionTarget {
-	expected := match reference.kind {
-		.value { MemberKind.enum_value }
-		.field, .layout_field { MemberKind.field }
-		else { return none }
-	}
-	owner := w.files[receiver.owner.file] or { return none }
-	member := owner.members.find(receiver.owner)?
+	expected := receiver.kind.member_kind(reference.kind)?
+	nominal := receiver.nominal
+	owner := w.files[nominal.owner.file] or { return none }
+	member := owner.members.find(nominal.owner)?
 	if member.kind != expected {
 		return none
 	}

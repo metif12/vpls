@@ -207,3 +207,132 @@ fn test_unknown_generated_module_names_block_import_alias_fallback() {
 	case := MemberCase{content, library, expected}
 	case.check()
 }
+
+fn test_parameter_and_method_receivers_bind_direct_nominal_fields() {
+	library := 'pub struct Record[T] { hidden int\npub:\nvalue T }'
+	content := 'import lib as api\nstruct Local { hidden int }\n' +
+		'fn (self Local) f[T](first &api.Record[T], second api.Record[T]) {\n' +
+		'self.hidden\nfirst.value\nsecond.value\nfirst.hidden\n' +
+		'api.Record.value\nlast()\nfirst.missing }'
+	expected := {
+		'hidden\nfirst': content.index('hidden int')?
+		'value\nsecond': library.index('value T')?
+		'value\nfirst':  library.index('value T')?
+		'hidden\napi':   -1
+		'value\nlast':   -1
+		'missing }':     -1
+	}
+	case := MemberCase{content, library, expected}
+	case.check()
+}
+
+fn test_constructor_local_types_are_bound_before_nested_initializers() {
+	content := 'struct Inner { value int }\nstruct Outer { item Inner }\n' +
+		'fn f() { outer := Outer{item: Inner{value: 1}}\nouter.item\n' +
+		'inner := Inner{value: if true { nested := Inner{}\n' +
+		'nested.value } else { 0 }}\ninner.value\n' +
+		'inner.value.unknown\ninner.missing\n' +
+		'{ inner := 1\ninner.value }\ninner.value\n}'
+	expected := {
+		'item\n':         content.index('item Inner')?
+		'value } else':   content.index('value int')?
+		'value\ninner.v': content.index('value int')?
+		'value.unknown':  content.index('value int')?
+		'unknown\n':      -1
+		'missing\n':      -1
+		'value }\n':      -1
+		'value\n}':       content.index('value int')?
+	}
+	case := MemberCase{content, '', expected}
+	case.check()
+}
+
+fn test_explicit_nested_captures_preserve_parameter_and_constructor_types() {
+	content := 'struct Record { value int }\nfn f(input Record) {\n' +
+		'local := Record{}\na := fn [input, local] () {\n' +
+		'input.value\nlocal.value\nb := fn [input] () {\n' +
+		'input.value\nfirst() } }\n' +
+		'c := fn () { input.value\nsecond() }\n' +
+		'd := fn [absent] () { absent.value\nthird() }\n' +
+		'e := fn [input] (input int) { input.value\nfourth() }\n' +
+		'g := fn (own Record) { own.value\nfifth() } }'
+	expected := {
+		'value\nlocal':  content.index('value int')?
+		'value\nb':      content.index('value int')?
+		'value\nfirst':  content.index('value int')?
+		'value\nsecond': -1
+		'value\nthird':  -1
+		'value\nfourth': -1
+		'value\nfifth':  content.index('value int')?
+	}
+	case := MemberCase{content, '', expected}
+	case.check()
+}
+
+fn test_unknown_value_types_never_become_type_names_or_import_aliases() {
+	content := 'struct Record { value int }\nenum Color { red }\n' +
+		'type Alias = Record\nfn f[Record](generic Record, alias Alias,\n' +
+		'array []Alias, optional ?Alias, color Color) {\n' +
+		'generic.value\nalias.value\narray.value\noptional.value\n' +
+		'color.red\nRecord{value: 1}\n}\n' +
+		'fn g() { value := call()\nvalue.value\n' +
+		'a, b := Record{}\na.value\nb.value\n' +
+		'copy := Record{}\nnext := copy\nnext.value\n' +
+		'__offsetof(copy, value)\ncopy{value: 1} }'
+	expected := {
+		'value\nalias':    -1
+		'value\narray':    -1
+		'value\noptional': -1
+		'value\ncolor':    -1
+		'red\n':           -1
+		'value: 1':        -1
+		'value\na,':       -1
+		'value\nb':        -1
+		'value\ncopy':     -1
+		'value\n__':       -1
+		'value)':          -1
+	}
+	case := MemberCase{content, '', expected}
+	case.check()
+}
+
+fn test_signature_recovery_preserves_types_and_generic_shadowing() {
+	library := 'pub struct Record { pub: value int }'
+	content := 'import lib as api\nfn f(api int, left, right api.Record) {\n' +
+		'left.value\nright.value\n' +
+		'cb := fn [] [Record](input Record) { input.value }\n' +
+		'other := fn (input api.Record) { input.value } }'
+	expected := {
+		'value\nright': library.index('value int')?
+		'value\ncb':    library.index('value int')?
+		'value }\n':    -1
+		'value } }':    -1
+	}
+	case := MemberCase{content, library, expected}
+	case.check()
+}
+
+fn test_nominal_parameter_fields_remain_uncertain_with_ambiguous_owners() {
+	content := 'struct Record { value int }\nstruct Record { value int }\n' +
+		'fn f(input Record) { input.value }\n' +
+		'fn g(input Missing) { input.value }\n' +
+		'fn h(input int) { input.value }'
+	expected := {
+		'value }\nfn g': -1
+		'value }\nfn h': -1
+		'value }':       -1
+	}
+	case := MemberCase{content, '', expected}
+	case.check()
+}
+
+fn test_deep_captures_share_the_original_nominal_without_recursive_typing() {
+	content := 'struct Record { value int }\nfn f(input Record) {\n' +
+		'call(fn [input] () {'.repeat(2000) +
+		'input.value' + '})'.repeat(2000) + '}'
+	expected := {
+		'value}': content.index('value int')?
+	}
+	case := MemberCase{content, '', expected}
+	case.check()
+}

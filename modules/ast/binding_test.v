@@ -57,3 +57,23 @@ fn test_initializer_views_reject_missing_operators_and_member_targets() {
 	}
 	assert names.len == 0
 }
+
+fn test_constructor_type_seeds_require_one_binding_and_one_value() {
+	forms := {
+		'item := Record{}':              true
+		'mut item := api.Record[int]{}': true
+		'a, b := Record{}':              false
+		'item := Record{}, Record{}':    false
+		'item := call(Record{})':        false
+		'item := []Record{}':            false
+		'item := &Record{}':             false
+		'item := if true { Record{} }':  false
+	}
+	for statement, expected in forms {
+		parsed := Parse.file(Lexed.new('fn f() { ${statement} }'))!
+		mut nodes := parsed.tree.walk()
+		node := nodes.seek(.local_declaration)?
+		initializer := Initializer.cast(node)?
+		assert (initializer.construction() != none) == expected, statement
+	}
+}

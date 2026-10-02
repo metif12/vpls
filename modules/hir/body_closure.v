@@ -1,6 +1,6 @@
 module hir
 
-import modules.ast { Binding, Children, Function }
+import modules.ast { Binding, Children, Function, Parameter }
 import modules.syntax { Element }
 
 fn (mut l BodyLowering) closure(node Element, parent ScopeId) {
@@ -12,7 +12,7 @@ fn (mut l BodyLowering) closure(node Element, parent ScopeId) {
 	if captures := node.lookup(.closure_bindings) {
 		l.capture_list(captures, parent, scope)
 	}
-	l.arguments(function, scope)
+	l.arguments(function, signature_scope, scope)
 	signature := BodyFrame{
 		scope: signature_scope
 		walk:  node.prefix(.block)
@@ -55,11 +55,28 @@ fn (mut l BodyLowering) lambda(node Element, parent ScopeId) {
 	l.enqueue(frame)
 }
 
-fn (mut l BodyLowering) arguments(function Function, scope ScopeId) {
+fn (mut l BodyLowering) arguments(function Function,
+	signature ScopeId, scope ScopeId) {
+	mut types := []?ReferenceId{}
 	if receiver := function.receiver() {
-		l.declarations(receiver.syntax, .receiver, scope)
+		types << l.parameter_type(receiver, signature)
 	}
 	for parameter in function.parameters() {
-		l.declarations(parameter.syntax, .parameter, scope)
+		types << l.parameter_type(parameter, signature)
 	}
+	mut index := 0
+	if receiver := function.receiver() {
+		l.declarations(receiver.syntax, .receiver, scope, types[index])
+		index++
+	}
+	for parameter in function.parameters() {
+		l.declarations(parameter.syntax, .parameter, scope, types[index])
+		index++
+	}
+}
+
+fn (mut l BodyLowering) parameter_type(parameter Parameter,
+	scope ScopeId) ?ReferenceId {
+	head := parameter.typ()?.nominal()?
+	return l.path(head.path, scope, .signature_type)
 }

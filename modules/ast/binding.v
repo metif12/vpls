@@ -39,6 +39,16 @@ pub fn Binding.cast(node Element) ?Binding {
 	return Binding{token}
 }
 
+pub fn Binding.names(node Element) Children[Binding] {
+	walk := match node.kind {
+		.expression_list, .guard_bindings, .lambda_parameters {
+			node.children()
+		}
+		else { Walk.single(node) }
+	}
+	return Children[Binding]{walk}
+}
+
 @[noinit]
 pub struct Initializer {
 pub:
@@ -61,12 +71,23 @@ pub fn Initializer.cast(node Element) ?Initializer {
 	return Initializer{names, values}
 }
 
-pub fn Binding.names(node Element) Children[Binding] {
-	walk := match node.kind {
-		.expression_list, .guard_bindings, .lambda_parameters {
-			node.children()
-		}
-		else { Walk.single(node) }
+pub fn (i Initializer) construction() ?Element {
+	mut names := Binding.names(i.names)
+	names.next()?
+	if names.next() != none {
+		return none
 	}
-	return Children[Binding]{walk}
+	mut values := i.values
+	mut node := values.node()?
+	if values.node() != none {
+		return none
+	}
+	for node.kind == .expression_list {
+		mut children := node.children()
+		node = children.node()?
+		if children.node() != none {
+			return none
+		}
+	}
+	return if node.kind == .struct_expression { node } else { none }
 }

@@ -1,6 +1,6 @@
 module resolve
 
-import modules.hir { BodySource, FileSource, NameSite, Reference, ReferenceId }
+import modules.hir { BodySource, NameSite, Reference, ReferenceId, Span }
 
 @[noinit]
 pub struct BodyBindings {
@@ -14,10 +14,10 @@ struct BodyBinder {
 mut:
 	next      int
 	heads     map[string]int
-	receivers hir.ReferenceMap[Nominal]
+	receivers hir.ReferenceMap[MemberReceiver]
 }
 
-pub fn (w &World) bind_bodies(source &FileSource) !BodyBindings {
+pub fn (w &World) bind_bodies(source &hir.FileSource) !BodyBindings {
 	w.source_scope(source) or {
 		return error('body source belongs to a different world snapshot')
 	}
@@ -41,19 +41,24 @@ fn BodyBinder.new(world &World, index &hir.Index, body BodySource) BodyBinder {
 		world:     world
 		lexical:   lexical
 		context:   context
-		receivers: hir.ReferenceMap.new[Nominal](body.body)
+		receivers: hir.ReferenceMap.new[MemberReceiver](body.body)
 	}
 }
 
 fn (mut b BodyBinder) collect(mut sites []NameSite[DefinitionTarget]) {
 	l := &b.lexical
+	mut origins := hir.ReferenceMap.new[Span](l.source.body)
+	for site in l.source.references {
+		origins.set(site.id, site.selection)
+	}
 	for site in l.source.locals {
 		target := l.local_target(site.id) or { continue }
 		sites << NameSite[DefinitionTarget]{target, site.selection}
 	}
-	for site in l.source.references {
-		target := b.target(site.id) or { continue }
-		sites << NameSite[DefinitionTarget]{target, site.selection}
+	for id in l.source.body.uses() {
+		target := b.target(id) or { continue }
+		selection := origins.get(id) or { continue }
+		sites << NameSite[DefinitionTarget]{target, selection}
 	}
 }
 
@@ -75,7 +80,13 @@ fn (mut b BodyBinder) unqualified(id ReferenceId,
 		return b.module_target(id, reference)
 	}
 	local := l.binding(id, first)?
-	return l.local_target(local)
+	original := l.original(local)?
+	target := l.local_target(original)?
+	origin := l.source.body.types.get(original) or { return target }
+	if typ := b.receivers.get(origin) {
+		b.receivers.set(id, MemberReceiver{typ.nominal, .instance})
+	}
+	return target
 }
 
 fn (mut b BodyBinder) imported(id ReferenceId, receiver ReferenceId,
@@ -127,7 +138,8 @@ fn (mut b BodyBinder) module_target(id ReferenceId,
 	if name == '_' {
 		return none
 	}
-	if reference.kind == .type_name && name in builtin_types {
+	is_type := reference.kind in [.type_name, .signature_type]
+	if is_type && name in builtin_types {
 		return none
 	}
 	found := b.world.unqualified(context.file, name)
@@ -140,13 +152,13 @@ fn (mut b BodyBinder) declaration(id ReferenceId, found Resolution,
 		return none
 	}
 	definition := found.definitions[0]
-	if kind == .type_name && !definition.is_type() {
+	if kind in [.type_name, .signature_type] && !definition.is_type() {
 		return none
 	}
 	selection := b.world.selection(definition.id)?
 	target := b.world.target(definition.id.item, selection)?
 	if nominal := Nominal.from(definition) {
-		b.receivers.set(id, nominal)
+		b.receivers.set(id, MemberReceiver{nominal, .type_name})
 	}
 	return target
 }

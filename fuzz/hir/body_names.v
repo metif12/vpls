@@ -39,6 +39,15 @@ fn Campaign.body_names() ! {
 		'x := api.Item{field: seed}':                   'field'
 		'x := api.Item{hidden: seed}':                  'blocked_hidden'
 		'__offsetof(api.Item, hidden)':                 'hidden'
+		'record.field':                                 'field'
+		'x := api.Item{}\nx.field':                     'field'
+		'x := api.Item{}\ncb := fn [x] () { x.field }': 'field'
+		'cb := fn (p &api.Item) { p.field }':           'field'
+		'cb := fn [record] () { record.field }':        'field'
+		'cb := fn () { record.field }':                 'blocked_field'
+		'record := 1\nrecord.field':                    'blocked_field'
+		'x := []api.Item{}\nx.field':                   'blocked_field'
+		'record.hidden':                                'blocked_hidden'
 		'api := seed\napi.Color.red':                   'blocked_red'
 		'api := seed\nx := api.Item{field: seed}':      'blocked_field'
 	}
@@ -53,11 +62,14 @@ fn Campaign.body_names() ! {
 	header := prefix + 'import lib as api { value }\n' + generated
 	mut sample := BodyNameSample{
 		module_complete: complete
-		content:         header + 'fn f[T](seed int) {\n'
+		content:         header + 'fn f[T](seed int, record api.Item) {\n'
 	}
 	sample.fragment('api.Color.red', 'red')
 	sample.fragment('x := api.Item{field: seed}', 'field')
 	sample.fragment('__offsetof(api.Item, hidden)', 'hidden')
+	sample.fragment('record.field', 'field')
+	sample.fragment('x := api.Item{}\nx.field', 'field')
+	sample.fragment('cb := fn [record] () { record.field }', 'field')
 	for _ in 0 .. rand.intn(12)! + 1 {
 		form := choices[rand.intn(choices.len)!]
 		sample.fragment(form, forms[form])

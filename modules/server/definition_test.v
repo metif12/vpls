@@ -496,7 +496,9 @@ fn (mut s Session) check_language_links(view View) ! {
 fn test_member_links_keep_source_and_target_coordinates() {
 	mut store := Store.new()
 	content := '// 中😀\nenum Color { red }\nstruct Record { value int }\n' +
-		'fn f() { Color.red\nRecord{value: 1}\n__offsetof(Record, value) }'
+		'fn f(input Record) { Color.red\nRecord{value: 1}\n' +
+		'__offsetof(Record, value)\ninput.value\n' +
+		'item := Record{}\nitem.value\ncb := fn [item] () { item.value } }'
 	id := store.open('untitled:member-links', 1, content)!
 	mut session := Session.new(store)
 	session.state = .running
@@ -511,9 +513,12 @@ fn test_member_links_keep_source_and_target_coordinates() {
 fn (mut s Session) check_member_links(view View) ! {
 	content := view.text.content
 	expected := {
-		'red\n':  content.index('red }') or { panic('red') }
-		'value:': content.index('value int') or { panic('value') }
-		'value)': content.index('value int') or { panic('value') }
+		'red\n':       content.index('red }') or { panic('red') }
+		'value:':      content.index('value int') or { panic('value') }
+		'value)':      content.index('value int') or { panic('value') }
+		'value\nitem': content.index('value int') or { panic('value') }
+		'value\ncb':   content.index('value int') or { panic('value') }
+		'value }':     content.index('value int') or { panic('value') }
 	}
 	for query, target in expected {
 		offset := content.index(query) or { panic(query) }

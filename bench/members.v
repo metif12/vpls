@@ -8,6 +8,20 @@ import modules.vfs { Store }
 fn (b Benchmark) run_members() ! {
 	for count in [10, 1000] {
 		b.member_size(count)!
+		b.object_size(count)!
+	}
+}
+
+fn (b Benchmark) object_size(count int) ! {
+	forms := {
+		'parameter': 'record.value'
+		'local':     '{ item := api.Record{}\nitem.value }'
+		'capture':   'call(fn [record] () { record.value })'
+	}
+	for label, statement in forms {
+		content := 'import lib as api\nfn f(record api.Record) {\n' +
+			(statement + '\n').repeat(count) + '}'
+		b.member_case(content, 'value', '${label}/${count}')!
 	}
 }
 

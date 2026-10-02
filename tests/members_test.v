@@ -116,3 +116,77 @@ fn test_constructor_edits_do_not_resolve_labels_without_a_known_type() {
 	assert current.definition(id, changed.index('value:')?) == none
 	assert old.definition(id, point)? == link
 }
+
+fn test_object_field_links_follow_dependency_types_and_visibility_edits() {
+	mut store := Store.new()
+	library := 'pub struct Record { pub:\nfield int }'
+	lib := store.set_disk('file:///object-library.v', library)!
+	content := 'import lib as api\nfn f(input api.Record) {\n' +
+		'input.field\nitem := api.Record{}\nitem.field\n' +
+		'cb := fn [item] () { item.field } }'
+	app := store.open('untitled:objects', 1, content)!
+	mut lr := Registry.new(lib)
+	mut ar := Registry.new(app)
+	view := store.view(app)!
+	dependency := store.view(lib)!
+	client := File.new(view.text)!.source(view, mut ar)!
+	imported := File.new(dependency.text)!.source(dependency, mut lr)!
+	inputs := [
+		Module[Source]{'app', [client]},
+		Module[Source]{'lib', [imported]},
+	]
+	before := Project.new(view.revision, inputs)!
+	changed := '// 中😀\n' + library.replace('pub:', 'mut:')
+	store.set_disk(dependency.uri, changed)!
+	next := store.view(lib)!
+	hidden := File.new(next.text)!.source(next, mut lr)!
+	reused := client.reuse(store.view(app)!)?
+	modules := [
+		Module[Source]{'app', [reused]},
+		Module[Source]{'lib', [hidden]},
+	]
+	after := Project.new(reused.view.revision, modules)!
+	queries := ['field\nitem', 'field\ncb', 'field }']
+	for query in queries {
+		point := content.index(query)?
+		old := before.definition(app, point)?
+		assert old.target.owner.file == lib
+		assert old.target.selection.start == library.index('field int')?
+		assert after.definition(app, point) == none
+		assert before.definition(app, point)? == old
+	}
+	store.close(view.uri)!
+	assert before.definition(app, content.index('field }')?) != none
+}
+
+fn test_capture_edits_and_parameter_types_invalidate_only_new_snapshots() {
+	mut store := Store.new()
+	content := 'struct First { value int }\nstruct Second { value int }\n' +
+		'fn f(input First) { cb := fn [input] () { input.value } }'
+	id := store.open('untitled:capture-types', 1, content)!
+	mut registry := Registry.new(id)
+	view := store.view(id)!
+	source := File.new(view.text)!.source(view, mut registry)!
+	inputs := [Module[Source]{'app', [source]}]
+	before := Project.new(view.revision, inputs)!
+	point := content.index('value }')?
+	original := before.definition(id, point)?
+	changed := content.replace('input First', 'input Second')
+	store.change(view.uri, 2, [Edit{ text: changed }], .utf16)!
+	next := store.view(id)!
+	updated := File.new(next.text)!.source(next, mut registry)!
+	modules := [Module[Source]{'app', [updated]}]
+	after := Project.new(next.revision, modules)!
+	current := after.definition(id, changed.index('value }')?)?
+	assert current.target.owner != original.target.owner
+	assert current.target.selection.start == content.last_index('value int')?
+	assert before.definition(id, point)? == original
+	uncaptured := changed.replace('[input]', '[]')
+	store.change(view.uri, 3, [Edit{ text: uncaptured }], .utf16)!
+	latest := store.view(id)!
+	isolated := File.new(latest.text)!.source(latest, mut registry)!
+	final_inputs := [Module[Source]{'app', [isolated]}]
+	final_snapshot := Project.new(latest.revision, final_inputs)!
+	assert final_snapshot.definition(id, uncaptured.index('value }')?) == none
+	assert after.definition(id, changed.index('value }')?)? == current
+}

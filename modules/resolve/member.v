@@ -17,6 +17,7 @@ struct Nominal {
 enum ReceiverKind as u8 {
 	type_name
 	instance
+	callable
 }
 
 @[noinit]
@@ -25,10 +26,28 @@ struct MemberReceiver {
 	kind    ReceiverKind @[required]
 }
 
+fn (r MemberReceiver) project(use hir.ValueUse) ?MemberReceiver {
+	valid := match use {
+		.identity { true }
+		.instance { r.kind == .instance }
+		.construct { r.kind == .type_name }
+		.call { r.kind == .callable }
+		.application { r.kind in [.type_name, .callable] }
+	}
+	if !valid {
+		return none
+	}
+	kind := match use {
+		.construct, .call { ReceiverKind.instance }
+		else { r.kind }
+	}
+	return MemberReceiver{r.nominal, kind}
+}
+
 fn (r ReceiverKind) member_kind(kind ReferenceKind) ?MemberKind {
 	return match true {
 		r == .instance && kind == .value { MemberKind.field }
-		r == .instance { none }
+		r != .type_name { none }
 		kind == .value { MemberKind.enum_value }
 		kind in [.field, .layout_field] { MemberKind.field }
 		else { none }
@@ -159,8 +178,8 @@ fn (s &Scope) unique(name string, external bool) ?Definition {
 	return if certain { found } else { none }
 }
 
-fn (w &World) member_target(file FileId, receiver MemberReceiver,
-	reference Reference) ?DefinitionTarget {
+fn (w &World) member_definition(file FileId, receiver MemberReceiver,
+	reference Reference) ?Definition {
 	expected := receiver.kind.member_kind(reference.kind)?
 	nominal := receiver.nominal
 	owner := w.files[nominal.owner.file] or { return none }
@@ -173,6 +192,5 @@ fn (w &World) member_target(file FileId, receiver MemberReceiver,
 		.layout_field { false }
 		else { caller.module != owner.module }
 	}
-	definition := member.scope.unique(reference.name, external)?
-	return w.target(definition.id.item, w.selection(definition.id)?)
+	return member.scope.unique(reference.name, external)
 }

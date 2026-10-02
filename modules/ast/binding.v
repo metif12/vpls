@@ -71,7 +71,7 @@ pub fn Initializer.cast(node Element) ?Initializer {
 	return Initializer{names, values}
 }
 
-pub fn (i Initializer) construction() ?Element {
+pub fn (i Initializer) value() ?Element {
 	mut names := Binding.names(i.names)
 	names.next()?
 	if names.next() != none {
@@ -89,5 +89,5 @@ pub fn (i Initializer) construction() ?Element {
 			return none
 		}
 	}
-	return if node.kind == .struct_expression { node } else { none }
+	return node
 }

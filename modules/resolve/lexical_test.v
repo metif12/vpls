@@ -394,3 +394,34 @@ fn test_escaped_discard_names_do_not_create_local_targets() {
 	}
 	lexical_source(content).verify(content, expected)
 }
+
+fn test_sibling_scope_index_keeps_guards_and_implicit_bindings_separate() {
+	content := 'fn f(err int) { if err := fetch() { success(err) }\n' +
+		'else { failure(err) }\n' +
+		'if value := fetch() { err := value\ninner(err) }\n' +
+		'else { other(err) }\nafter(err) }'
+	expected := {
+		'success(err)': content.index('if err :=')? + 3
+		'failure(err)': -1
+		'inner(err)':   content.index('err := value')?
+		'other(err)':   -1
+		'after(err)':   content.index('err int')?
+	}
+	lexical_source(content).verify(content, expected)
+}
+
+fn test_many_sibling_captures_query_in_both_source_directions() {
+	content := 'fn f(value int) {' +
+		'{ copy := value\ncall(fn [value] () { use(value) }) }'.repeat(5000) +
+		'after(value) }'
+	lexical := lexical_source(content)
+	points := [
+		content.last_index('use(value)')? + 4,
+		content.index('use(value)')? + 4,
+		content.index('after(value)')? + 6,
+	]
+	for point in points {
+		link := lexical.definition_at(point)?
+		assert link.target.selection.start == content.index('value int')?
+	}
+}

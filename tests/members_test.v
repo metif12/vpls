@@ -190,3 +190,89 @@ fn test_capture_edits_and_parameter_types_invalidate_only_new_snapshots() {
 	assert final_snapshot.definition(id, uncaptured.index('value }')?) == none
 	assert after.definition(id, changed.index('value }')?)? == current
 }
+
+fn test_field_and_return_type_edits_rebind_value_flows_in_new_snapshots() {
+	mut store := Store.new()
+	library := 'struct Leaf { pub: value int }\n' +
+		'struct Other { pub: value int }\n' +
+		'pub struct Branch { pub: leaf Leaf }\n' +
+		'pub struct Alternate { pub: leaf Other }\n' +
+		'pub fn make() Branch { return Branch{} }'
+	lib := store.set_disk('file:///value-flow-library.v', library)!
+	content := 'import lib as api\nfn f(seed api.Branch) {\n' +
+		'copy := (seed)\ncopy.leaf.value\n' +
+		'local := &(api.Branch{})\nlocal.leaf.value\n' +
+		'produced := api.make()\nproduced.leaf.value\n' +
+		'(api.make()).leaf.value\n' +
+		'cb := fn [produced] () { produced.leaf.value } }'
+	app := store.open('untitled:value-flows', 1, content)!
+	mut lr := Registry.new(lib)
+	mut ar := Registry.new(app)
+	view := store.view(app)!
+	dependency := store.view(lib)!
+	client := File.new(view.text)!.source(view, mut ar)!
+	imported := File.new(dependency.text)!.source(dependency, mut lr)!
+	inputs := [
+		Module[Source]{'app', [client]},
+		Module[Source]{'lib', [imported]},
+	]
+	before := Project.new(view.revision, inputs)!
+	changed := '// 中😀\n' + library.replace('leaf Leaf', 'leaf Other')
+		.replace('make() Branch', 'make() Alternate')
+	store.set_disk(dependency.uri, changed)!
+	next := store.view(lib)!
+	updated := File.new(next.text)!.source(next, mut lr)!
+	reused := client.reuse(store.view(app)!)?
+	modules := [
+		Module[Source]{'app', [reused]},
+		Module[Source]{'lib', [updated]},
+	]
+	after := Project.new(reused.view.revision, modules)!
+	queries := [
+		'value\nlocal',
+		'value\nproduced',
+		'value\n(api',
+		'value\ncb',
+		'value }',
+	]
+	target := changed.last_index('value int')?
+	for query in queries {
+		point := content.index(query)?
+		old := before.definition(app, point)?
+		current := after.definition(app, point)?
+		assert old.target.owner.file == lib
+		assert current.target.owner.file == lib
+		assert old.target.owner != current.target.owner
+		assert old.target.selection.start == library.index('value int')?
+		assert current.target.selection.start == target
+		assert before.definition(app, point)? == old
+	}
+	store.close(view.uri)!
+	assert after.definition(app, content.index('value }')?) != none
+}
+
+fn test_initializer_edits_remove_dependent_copy_and_capture_types() {
+	mut store := Store.new()
+	content := 'struct Row { value int }\n' +
+		'fn make() Row { return Row{} }\nfn f() {\n' +
+		'source := make()\ncopy := (source)\n' +
+		'cb := fn [copy] () { copy.value } }'
+	id := store.open('untitled:copy-edit', 1, content)!
+	mut registry := Registry.new(id)
+	view := store.view(id)!
+	source := File.new(view.text)!.source(view, mut registry)!
+	inputs := [Module[Source]{'app', [source]}]
+	before := Project.new(view.revision, inputs)!
+	point := content.index('value }')?
+	original := before.definition(id, point)?
+	changed := content.replace('source := make()', 'source := 0')
+	store.change(view.uri, 2, [Edit{ text: changed }], .utf16)!
+	next := store.view(id)!
+	updated := File.new(next.text)!.source(next, mut registry)!
+	modules := [Module[Source]{'app', [updated]}]
+	after := Project.new(next.revision, modules)!
+	assert after.definition(id, changed.index('value }')?) == none
+	assert before.definition(id, point)? == original
+	local := after.definition(id, changed.index('copy.value')?)?
+	assert local.target.selection.start == changed.index('copy :=')?
+}

@@ -274,6 +274,10 @@ mut:
 	offset int
 }
 
+pub fn Walk.empty(tree &Tree) Walk {
+	return Walk{ tree: tree }
+}
+
 pub fn Walk.single(node Element) Walk {
 	return Walk{
 		tree:   node.tree

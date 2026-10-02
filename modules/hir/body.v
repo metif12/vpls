@@ -48,7 +48,7 @@ pub:
 	name     string
 	scope    ScopeId
 	kind     ReferenceKind
-	receiver ?ReferenceId
+	receiver ?ValueOrigin
 }
 
 pub fn (l Local) precedes(reference ReferenceId) bool {
@@ -71,7 +71,7 @@ pub:
 	locals     []Local
 	references []Reference
 	captures   LocalMap[ReferenceId]
-	types      LocalMap[ReferenceId]
+	types      LocalMap[ValueOrigin]
 }
 
 pub fn (b &Body) local(id LocalId) Local {
@@ -86,6 +86,19 @@ pub fn (b &Body) contains(outer ScopeId, inner ScopeId) bool {
 	parent := b.scopes[outer.index]
 	child := b.scopes[inner.index]
 	return parent.start <= child.start && child.start < parent.end
+}
+
+@[noinit]
+pub struct ScopeOrder {
+	index int @[required]
+}
+
+pub fn (a ScopeOrder) < (b ScopeOrder) bool {
+	return a.index < b.index
+}
+
+pub fn (b &Body) scope_order(scope ScopeId) ScopeOrder {
+	return ScopeOrder{b.scopes[scope.index].start}
 }
 
 pub enum Visibility as u8 {

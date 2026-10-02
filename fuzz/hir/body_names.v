@@ -47,6 +47,16 @@ fn Campaign.body_names() ! {
 		'cb := fn () { record.field }':                 'blocked_field'
 		'record := 1\nrecord.field':                    'blocked_field'
 		'x := []api.Item{}\nx.field':                   'blocked_field'
+		'copy := record\ncopy.field':                   'field'
+		'copy := &(api.Item{})\ncopy.field':            'field'
+		'copy := ((record))\ncopy.field':               'field'
+		'api.make().field':                             'field'
+		'api.box().item.field':                         'field'
+		'(api.box()).item.field':                       'field'
+		'api.make.field':                               'blocked_field'
+		'api.make()().field':                           'blocked_field'
+		'record[0].field':                              'blocked_field'
+		'api.maybe().field':                            'blocked_field'
 		'record.hidden':                                'blocked_hidden'
 		'api := seed\napi.Color.red':                   'blocked_red'
 		'api := seed\nx := api.Item{field: seed}':      'blocked_field'
@@ -68,6 +78,10 @@ fn Campaign.body_names() ! {
 	sample.fragment('x := api.Item{field: seed}', 'field')
 	sample.fragment('__offsetof(api.Item, hidden)', 'hidden')
 	sample.fragment('record.field', 'field')
+	sample.fragment('copy := record\ncopy.field', 'field')
+	sample.fragment('copy := &(api.Item{})\ncopy.field', 'field')
+	sample.fragment('(api.box()).item.field', 'field')
+	sample.fragment('api.make().field', 'field')
 	sample.fragment('x := api.Item{}\nx.field', 'field')
 	sample.fragment('cb := fn [record] () { record.field }', 'field')
 	for _ in 0 .. rand.intn(12)! + 1 {
@@ -75,9 +89,12 @@ fn Campaign.body_names() ! {
 		sample.fragment(form, forms[form])
 	}
 	sample.content += '}'
-	library := prefix + 'pub fn make() {}\npub const value = 42\n' +
-		'pub struct Item { hidden int\npub:\nfield int }\n' +
-		'pub enum Color { red }'
+	library := prefix + 'pub struct Item { hidden int\npub:\nfield int }\n' +
+		'pub struct Holder { pub: item Item }\n' +
+		'pub fn make() Item { return Item{} }\n' +
+		'pub fn box() Holder { return Holder{} }\n' +
+		'pub fn maybe() ?Item { return none }\n' +
+		'pub const value = 42\npub enum Color { red }'
 	sample.verify(library)!
 	mutated := Campaign.mutate(sample.content.bytes())!.bytestr()
 	if utf8.validate_str(mutated) {

@@ -6,7 +6,7 @@ import modules.syntax { Element, Walk }
 struct LocalDeclaration {
 	names Element
 	kind  LocalKind
-	typ   ?ReferenceId
+	typ   ?ValueOrigin
 }
 
 struct BodyFrame {
@@ -34,8 +34,9 @@ mut:
 	local_sites     []NameSite[LocalId]
 	reference_sites []NameSite[ReferenceId]
 	captures        LocalMap[ReferenceId]
-	types           LocalMap[ReferenceId]
+	types           LocalMap[ValueOrigin]
 	frames          []BodyFrame
+	value_steps     []ValueStep
 }
 
 fn BodySource.lower[T](view T, owner ItemId) ?BodySource {
@@ -74,7 +75,7 @@ fn BodySource.lower[T](view T, owner ItemId) ?BodySource {
 }
 
 fn (mut l BodyLowering) declarations(node Element,
-	kind LocalKind, scope ScopeId, typ ?ReferenceId) {
+	kind LocalKind, scope ScopeId, typ ?ValueOrigin) {
 	start := l.locals.len
 	for name in Children.new[Name](node) {
 		span := Span{name.start, name.end}
@@ -106,7 +107,7 @@ fn (mut l BodyLowering) finish(frame BodyFrame) {
 	}
 }
 
-fn (mut l BodyLowering) local_types(start int, typ ReferenceId) {
+fn (mut l BodyLowering) local_types(start int, typ ValueOrigin) {
 	for index in start .. l.locals.len {
 		l.types.insert(LocalId{index}, typ)
 	}
@@ -130,9 +131,8 @@ fn (mut l BodyLowering) visit(node Element, frame BodyFrame) {
 	parent := frame.scope
 	match body_rules[int(node.kind)] {
 		.skip {}
-		.reference { l.reference(node, parent, frame.role) }
+		.value { l.value(node, parent, frame.role) }
 		.type_reference { l.reference(node, parent, .type_name) }
-		.member { l.member(node, parent, frame.role) }
 		.scope { l.scoped(node, parent) }
 		.initializer { l.initializer(node, parent) }
 		.branch { l.branch(node, parent) }
@@ -145,8 +145,6 @@ fn (mut l BodyLowering) visit(node Element, frame BodyFrame) {
 		.closure { l.closure(node, parent) }
 		.lambda { l.lambda(node, parent) }
 		.type_declaration { l.type_declaration(node, parent) }
-		.call { l.call(node, parent) }
-		.construction { l.construction(node, parent, none) }
 		.array { l.array(node, parent) }
 		.aggregate { l.aggregate(node, parent) }
 		.builtin { l.builtin(node, parent) }
@@ -166,39 +164,33 @@ fn (mut l BodyLowering) scoped(node Element, parent ScopeId) {
 	l.enqueue(frame)
 }
 
-fn (mut l BodyLowering) construction(node Element, scope ScopeId,
-	binding ?LocalDeclaration) {
+fn (mut l BodyLowering) construction(node Element,
+	scope ScopeId) ?ValueOrigin {
 	mut walk := node.children()
-	name := walk.node() or { return }
-	typ := BodyFrame{
-		scope: scope
-		role:  .type_name
-		walk:  Walk.single(name)
-	}
-	head := ast.NominalHead.cast(name) or {
-		values := BodyFrame{ scope: scope, binding: binding, walk: walk }
-		l.enqueue(values)
-		l.enqueue(typ)
-		return
-	}
-	start := l.frames.len
-	receiver := l.nominal(head, scope)
-	declaration := if local := binding {
-		?LocalDeclaration(LocalDeclaration{ ...local, typ: receiver })
-	} else {
-		none
-	}
-	values := BodyFrame{ scope: scope, binding: declaration, walk: walk }
+	name := walk.node()?
+	values := BodyFrame{ scope: scope, walk: walk }
 	l.enqueue(values)
-	l.reverse_pending(start)
-	fields := node.lookup(.construction_body) or { return }
-	l.field_labels(fields, receiver, scope)
+	head := ast.NominalHead.cast(name) or {
+		typ := BodyFrame{
+			scope: scope
+			role:  .type_name
+			walk:  Walk.single(name)
+		}
+		l.enqueue(typ)
+		return none
+	}
+	receiver := l.nominal(head, scope)
+	if fields := node.lookup(.construction_body) {
+		l.field_labels(fields, receiver, scope)
+	}
+	return ValueOrigin{receiver, .construct}
 }
 
 fn (mut l BodyLowering) field_labels(node Element,
 	receiver ReferenceId, scope ScopeId) {
+	origin := ValueOrigin{ reference: receiver }
 	for field in Children.new[FieldLabel](node) {
-		l.path_part(field.token, scope, .field, receiver)
+		l.path_part(field.token, scope, .field, origin)
 	}
 }
 
@@ -209,7 +201,7 @@ fn (mut l BodyLowering) enqueue(frame BodyFrame) {
 fn (mut l BodyLowering) schedule[T](frames T) {
 	for index := frames.len - 1; index >= 0; index-- {
 		frame := frames[index]
-		l.frames << BodyFrame{ ...frame }
+		l.enqueue(frame)
 	}
 }
 
@@ -231,7 +223,7 @@ fn (mut l BodyLowering) run() {
 			l.finish(frame)
 			continue
 		}
-		l.frames << BodyFrame{ ...frame }
+		l.enqueue(frame)
 		l.visit(node, frame)
 	}
 }
@@ -244,31 +236,22 @@ fn (mut l BodyLowering) initializer(node Element, scope ScopeId) {
 		LocalKind.variable
 	}
 	binding := LocalDeclaration{ names: initializer.names, kind: kind }
-	value := if kind == .variable { initializer.construction() } else { none }
-	if construction := value {
-		l.construction(construction, scope, binding)
-		return
-	}
 	frame := BodyFrame{
 		scope:   scope
 		binding: binding
 		walk:    initializer.values
 	}
-	l.enqueue(frame)
-}
-
-fn (mut l BodyLowering) call(node Element, scope ScopeId) {
-	callee := BodyFrame.implicit_receiver(node) or {
-		l.children(node, scope, .value)
+	value := if kind == .variable { initializer.value() } else { none }
+	expression := value or {
+		l.enqueue(frame)
 		return
 	}
-	walk := if BodyFrame.explicit_argument(node) {
-		node.children()
-	} else {
-		Walk.single(callee)
-	}
-	frame := BodyFrame{ scope: scope, walk: walk }
-	l.enqueue(frame)
+	position := l.frames.len
+	completion := BodyFrame{ ...frame, walk: Walk.empty(expression.tree) }
+	l.enqueue(completion)
+	origin := l.value(expression, scope, .value)
+	declaration := LocalDeclaration{ ...binding, typ: origin }
+	l.frames[position] = BodyFrame{ ...completion, binding: declaration }
 }
 
 fn BodyFrame.implicit_receiver(node Element) ?Element {

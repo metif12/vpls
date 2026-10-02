@@ -3,8 +3,8 @@ module resolve
 import modules.hir { BodySource, LocalId, NameSite, ReferenceId }
 
 struct LocalEntry {
-	id       LocalId
-	previous int
+	id        LocalId
+	duplicate bool
 }
 
 struct CaptureTarget {
@@ -15,8 +15,7 @@ struct CaptureTarget {
 @[noinit]
 pub struct Lexical {
 mut:
-	heads    map[string]int
-	entries  []LocalEntry
+	index    LocalIndex
 	captures []CaptureTarget
 pub:
 	source BodySource
@@ -24,15 +23,11 @@ pub:
 
 pub fn Lexical.new(source BodySource) Lexical {
 	mut lexical := Lexical{
-		source:  source
-		entries: []LocalEntry{cap: source.body.locals.len}
+		source: source
+		index:  LocalIndex.new(source.body)
 	}
 	for id in source.body.declarations() {
 		lexical.capture(id)
-		name := source.body.local(id).name
-		previous := lexical.heads[name]
-		lexical.entries << LocalEntry{id, previous}
-		lexical.heads[name] = lexical.entries.len
 	}
 	return lexical
 }
@@ -68,8 +63,7 @@ pub fn (l &Lexical) resolve(id ReferenceId) ?LocalId {
 	if reference.receiver != none {
 		return none
 	}
-	name := reference.name
-	first := l.visible(id, l.heads[name])?
+	first := l.visible(id)?
 	return l.binding(id, first)
 }
 
@@ -86,21 +80,34 @@ fn (l &Lexical) binding(id ReferenceId, first LocalEntry) ?LocalId {
 	if !compatible {
 		return none
 	}
-	second := l.visible(id, first.previous) or { return first.id }
-	duplicate := body.local(first.id).scope == body.local(second.id).scope
-	return if duplicate { none } else { first.id }
+	return if first.duplicate { none } else { first.id }
 }
 
-fn (l &Lexical) visible(id ReferenceId, start int) ?LocalEntry {
-	mut cursor := start
-	mut found := ?LocalEntry(none)
-	for cursor > 0 {
-		entry := l.entries[cursor - 1]
-		visibility := l.source.body.visibility(entry.id, id)
-		found = if visibility != .hidden { entry } else { none }
-		cursor = if visibility == .hidden { entry.previous } else { 0 }
+fn (l &Lexical) visible(id ReferenceId) ?LocalEntry {
+	body := l.source.body
+	i := &l.index
+	reference := body.reference(id)
+	range := i.names[reference.name] or { return none }
+	order := body.scope_order(reference.scope)
+	mut start, mut end := range.start, range.end
+	for start < end {
+		middle := start + (end - start) / 2
+		past := order < body.scope_order(i.scopes[middle].scope)
+		start = if past { start } else { middle + 1 }
+		end = if past { middle } else { end }
 	}
-	return found
+	if start == range.start {
+		return none
+	}
+	mut cursor := LocalScopeId{start - 1}
+	for {
+		scope := i.scopes[cursor.index]
+		if entry := scope.visible(body, id, i.locals) {
+			return entry
+		}
+		cursor = scope.parent or { return none }
+	}
+	return none
 }
 
 pub fn (l &Lexical) definition_at(offset int) ?DefinitionLink {

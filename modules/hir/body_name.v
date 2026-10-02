@@ -29,13 +29,14 @@ fn (mut l BodyLowering) path(path NamePath, scope ScopeId,
 	for {
 		tail.token() or { break }
 		name := tail.token() or { break }
-		receiver = l.path_part(name, scope, kind, receiver)
+		origin := ValueOrigin{ reference: receiver }
+		receiver = l.path_part(name, scope, kind, origin)
 	}
 	return receiver
 }
 
 fn (mut l BodyLowering) path_part(token Element, scope ScopeId,
-	kind ReferenceKind, receiver ?ReferenceId) ReferenceId {
+	kind ReferenceKind, receiver ?ValueOrigin) ReferenceId {
 	id := ReferenceId{l.references.len}
 	name := token.text().trim_string_left('@')
 	span := Span{token.start, token.end}
@@ -44,22 +45,6 @@ fn (mut l BodyLowering) path_part(token Element, scope ScopeId,
 		l.reference_sites << NameSite[ReferenceId]{id, span}
 	}
 	return id
-}
-
-fn (mut l BodyLowering) member(node Element, scope ScopeId,
-	kind ReferenceKind) {
-	if path := NamePath.cast(node) {
-		l.path(path, scope, kind)
-		return
-	}
-	mut children := node.children()
-	mut receiver := children.node() or { return }
-	for receiver.kind == .member_expression {
-		mut inner := receiver.children()
-		receiver = inner.node() or { return }
-	}
-	frame := BodyFrame.region(receiver, scope)
-	l.enqueue(frame)
 }
 
 fn (mut l BodyLowering) array(node Element, scope ScopeId) {
@@ -107,7 +92,8 @@ fn (mut l BodyLowering) builtin(node Element, scope ScopeId) {
 	name := tokens.token() or { return }
 	valid := name.token == .identifier || name.token.is_keyword()
 	if valid && tokens.token() == none {
-		l.path_part(name, scope, .layout_field, receiver)
+		origin := ValueOrigin{ reference: receiver }
+		l.path_part(name, scope, .layout_field, origin)
 	}
 }
 

@@ -24,7 +24,7 @@ fn test_member_edges_and_temporary_results_keep_typed_reference_handles() {
 	}
 	for site in source.references {
 		receiver := body.reference(site.id).receiver or { continue }
-		assert results.get(receiver)?.start < site.selection.start
+		assert results.get(receiver.reference)?.start < site.selection.start
 	}
 	assert body.references.filter(it.kind == .field).len == 1
 	assert body.references.filter(it.kind == .layout_field).len == 1
@@ -94,7 +94,7 @@ fn test_body_scopes_and_qualified_references_keep_distinct_origins() {
 		'x',
 	]
 	receiver := body.references[7].receiver?
-	assert body.reference(receiver).name == 'x'
+	assert body.reference(receiver.reference).name == 'x'
 	assert body.references[8].kind == .type_name
 	assert body.references.map(it.name) == names
 	for site in source.references {
@@ -317,8 +317,8 @@ fn test_local_type_edges_keep_signature_origins_separate() {
 	mut names := []string{}
 	for id in body.declarations() {
 		origin := body.types.get(id) or { continue }
-		assert body.local(id).precedes(origin) == false
-		assert body.reference(origin).name == 'Record'
+		assert body.local(id).precedes(origin.reference) == false
+		assert body.reference(origin.reference).name == 'Record'
 		names << body.local(id).name
 	}
 	assert names == ['self', 'input', 'local']
@@ -331,4 +331,28 @@ fn test_local_type_edges_keep_signature_origins_separate() {
 		count++
 	}
 	assert count == body.references.len
+}
+
+fn test_expression_origins_preserve_projections_and_trivia_independence() {
+	content := 'fn f(input Row) { copied := input\n' +
+		'constructed := &(Row{})\ncalled := api.make()\n' +
+		'((called)).leaf.value }'
+	before := body_source(content).bodies[0]
+	after := body_source(content.replace('.', ' /*中😀*/ .')).bodies[0]
+	assert *before.body == *after.body
+	assert before.references != after.references
+	body := before.body
+	mut uses := map[string]ValueUse{}
+	for id in body.declarations() {
+		origin := body.types.get(id) or { continue }
+		uses[body.local(id).name] = origin.use
+		assert !body.local(id).precedes(origin.reference)
+	}
+	expected := {
+		'input':       ValueUse.construct
+		'copied':      ValueUse.identity
+		'constructed': ValueUse.construct
+		'called':      ValueUse.call
+	}
+	assert uses == expected
 }

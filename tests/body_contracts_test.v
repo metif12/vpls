@@ -12,9 +12,9 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 		'module main',
 		'import modules.ast { ArrayEntry, ValueInitializer,',
 		'AssemblyOperand, SelectArm, ReflectionLoop, SqlRegion, EnumBody,',
-		'NamePath, NominalHead, FieldLabel }',
+		'NamePath, NominalHead, FieldLabel, MemberAccess }',
 		'import modules.hir { Body, LocalId, ReferenceId, ScopeId,',
-		'BodySource, ReferenceMap }',
+		'BodySource, ReferenceMap, ValueOrigin }',
 		'import modules.resolve { BodyBindings, Lexical }',
 		'fn contract(body &Body, local LocalId, reference ReferenceId,',
 		'scope ScopeId, source BodySource, bindings Lexical,',
@@ -30,7 +30,7 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 		'constructor':  '_ = LocalId{}'
 		'body':         '_ = Body{}'
 		'source':       '_ = BodySource{}'
-		'backing':      '_ = bindings.entries'
+		'backing':      '_ = bindings.index'
 		'origin':       '_ = source.selection(reference)'
 		'mutable':      'body.locals[0].name = "other"'
 		'capture':      '_ = body.captures.get(reference)'
@@ -54,6 +54,9 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 		'field_label':  '_ = FieldLabel{}'
 		'ref_map':      'm := ReferenceMap.new[int](body)\n_ = m.get(local)'
 		'ref_cache':    '_ = ReferenceMap[int]{}'
+		'value_origin': '_ = ValueOrigin{}'
+		'origin_id':    '_ = ValueOrigin{reference: local}'
+		'member_view':  '_ = MemberAccess{}'
 	}
 	expected := {
 		'valid':        ''
@@ -89,6 +92,9 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 		'field_label':  'must be initialized'
 		'ref_map':      'ReferenceId'
 		'ref_cache':    'must be initialized'
+		'value_origin': 'must be initialized'
+		'origin_id':    'ReferenceId'
+		'member_view':  'must be initialized'
 	}
 	path := directory + '/contract.v'
 	compiler := os.quoted_path(@VEXE)

@@ -289,7 +289,7 @@ fn test_unknown_value_types_never_become_type_names_or_import_aliases() {
 		'value\na,':       -1
 		'value\nb':        -1
 		'value\ncopy':     -1
-		'value\n__':       -1
+		'value\n__':       content.index('value int')?
 		'value)':          -1
 	}
 	case := MemberCase{content, '', expected}
@@ -335,4 +335,143 @@ fn test_deep_captures_share_the_original_nominal_without_recursive_typing() {
 	}
 	case := MemberCase{content, '', expected}
 	case.check()
+}
+
+fn test_copy_reference_and_grouped_values_share_nominal_origins() {
+	content := 'struct Row { value int }\nfn f(input Row) {\n' +
+		'copy := input\ncopy.value\n' +
+		'pointer := &(Row{value: 1})\npointer.value\n' +
+		'grouped := (((copy)))\ngrouped.value\n' +
+		'captured := fn [grouped] () { grouped.value }\n' +
+		'namespace := Row\nnamespace.value\n' +
+		'unsupported := -copy\nunsupported.value\n}'
+	target := content.index('value int')?
+	expected := {
+		'value\npointer':     target
+		'value\ngrouped':     target
+		'value\ncaptured':    target
+		'value }\n':          target
+		'value\nunsupported': -1
+		'value\n}':           -1
+	}
+	case := MemberCase{content, '', expected}
+	case.check()
+}
+
+fn test_field_types_resolve_in_the_declaring_module_and_stop_at_unknowns() {
+	library := 'struct Leaf { pub: value int }\n' +
+		'pub struct Tree[T] { pub:\nleaf &Leaf\nitems []Leaf\n' +
+		'unknown T\noptional ?Leaf\nnext &Tree[T] }'
+	content := 'import lib as api\nstruct Leaf { value string }\n' +
+		'fn f(root api.Tree[int]) { root.leaf.value\n' +
+		'root.next.next.leaf.value\ncopy := root.leaf\ncopy.value\n' +
+		'root.items.value\nroot.unknown.value\nroot.optional.value\n}'
+	target := library.index('value int')?
+	expected := {
+		'value\nroot.next':     target
+		'value\ncopy':          target
+		'value\nroot.items':    target
+		'value\nroot.unknown':  -1
+		'value\nroot.optional': -1
+		'value\n}':             -1
+	}
+	case := MemberCase{content, library, expected}
+	case.check()
+}
+
+fn test_function_results_use_explicit_signatures_without_entering_bodies() {
+	library := 'struct Row { pub: value int }\n' +
+		'pub fn make() &Row { return make() }\n' +
+		'pub fn generic[T]() Row { return Row{} }\n' +
+		'pub fn unknown[T]() T { return T{} }\n' +
+		'pub fn optional() ?Row { return none }\n' +
+		'pub fn multiple() (Row, Row) { return Row{}, Row{} }'
+	content := 'import lib as api\nfn f() {\n' +
+		'row := api.make()\nrow.value\napi.make().value\n' +
+		'api.generic[int]().value\napi.unknown[int]().value\n' +
+		'api.optional().value\napi.multiple().value\n' +
+		'api.make.value\napi.make()().value\n' +
+		'function := api.make\nfunction.value\n}'
+	target := library.index('value int')?
+	expected := {
+		'value\napi.make()':     target
+		'value\napi.generic':    target
+		'value\napi.unknown':    target
+		'value\napi.optional':   -1
+		'value\napi.multiple':   -1
+		'value\napi.make.value': -1
+		'value\napi.make()()':   -1
+		'value\nfunction':       -1
+		'value\n}':              -1
+	}
+	case := MemberCase{content, library, expected}
+	case.check()
+}
+
+fn test_composite_receivers_preserve_values_and_reject_index_type_guesses() {
+	content := 'struct Row { value int }\nfn make() Row { return Row{} }\n' +
+		'fn f(input Row, index int) { (input).value\n' +
+		'(&(Row{})).value\n((make())).value\n' +
+		'copy := (make()).value\ncopy.value\n' +
+		'input[index].value\n(make())[index].value\n' +
+		'(input + input).value\n}'
+	target := content.index('value int')?
+	expected := {
+		'value\n(&':         target
+		'value\n((':         target
+		'value\ncopy :=':    target
+		'value\ncopy.value': target
+		'value\ninput':      -1
+		'value\n(make':      -1
+		'value\n(input':     -1
+		'value\n}':          -1
+	}
+	case := MemberCase{content, '', expected}
+	case.check()
+}
+
+fn test_long_nominal_field_chains_do_not_expand_recursive_types() {
+	content := 'struct Node { next &Node\nvalue int }\n' +
+		'fn make() Node { return Node{} }\n' +
+		'fn f() { make()' + '.next'.repeat(10000) + '.value }'
+	expected := {
+		'value }': content.index('value int')?
+	}
+	case := MemberCase{content, '', expected}
+	case.check()
+}
+
+fn test_qualified_field_and_return_types_use_their_own_import_environment() {
+	app := 'import lib as api\nstruct Leaf { value string }\n' +
+		'fn f(input api.Holder) { input.leaf.value\napi.make().value }'
+	library := 'import dep as model\n' +
+		'pub struct Holder { pub: leaf model.Leaf }\n' +
+		'pub fn make() model.Leaf { return model.Leaf{} }'
+	dependency := 'pub struct Leaf { pub: value int }'
+	contents := {
+		'app': app
+		'lib': library
+		'dep': dependency
+	}
+	paths := ['app', 'lib', 'dep']
+	mut inputs := []ModuleInput{}
+	mut client := ?hir.FileSource(none)
+	for slot, path in paths {
+		parsed := Parse.file(Lexed.new(contents[path]))!
+		assert parsed.diagnostics.len == 0
+		mut registry := Registry.new(FileId(slot + 1))
+		source := registry.source(parsed.tree)!
+		inputs << ModuleInput{path, [source.index]}
+		if path == 'app' {
+			client = source
+		}
+	}
+	world := World.new(inputs)!
+	bound := world.bind_bodies(client?)!
+	queries := ['value\napi', 'value }']
+	for query in queries {
+		link := bound.definition_at(app.index(query)?)?
+		assert link.target.owner.file == FileId(3)
+		assert link.target.selection.start == dependency.index('value int')?
+	}
 }

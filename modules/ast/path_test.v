@@ -57,3 +57,24 @@ fn test_parameter_nominal_heads_preserve_pointer_and_container_boundaries() {
 		assert (typ.nominal() != none) == expected, content
 	}
 }
+
+fn test_member_access_refines_the_receiver_and_complete_field_token() {
+	forms := {
+		'call().field':         true
+		'(Row{}).field':        true
+		'input /*中*/ . @type': true
+		'input.':               false
+		'.field':               false
+	}
+	for content, expected in forms {
+		parsed := Parse.expression(Lexed.new(content))!
+		mut nodes := parsed.tree.root().children()
+		node := nodes.node()?
+		member := MemberAccess.cast(node) or {
+			assert !expected, content
+			continue
+		}
+		assert expected, content
+		assert member.receiver.end <= member.name.start
+	}
+}

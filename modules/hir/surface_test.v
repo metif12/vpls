@@ -296,3 +296,29 @@ fn test_releasing_registry_history_does_not_reuse_declaration_ids() {
 	assert before.ids[0] != after.ids[0]
 	assert before.item(before.ids[0])?.names == ['Item']
 }
+
+fn test_declaration_type_hints_ignore_bodies_positions_and_type_arguments() {
+	content := 'struct Box[T] { plain Leaf\nnext &api.Leaf[T]\n' +
+		'generic T\nsequence []Leaf\noptional ?Leaf }\n' +
+		'fn make() api.Leaf[int] { return api.Leaf[int]{} }\n' +
+		'fn multiple() (Leaf, Leaf) {}\nfn fallible() !Leaf {}'
+	before := lower(content)
+	after := lower('// 中😀\n' + content.replace('api.', 'api. /*中*/ '))
+	assert before.types == after.types
+	expected := {
+		'plain':   'Leaf'
+		'next':    'Leaf'
+		'generic': 'T'
+		'make':    'Leaf'
+	}
+	qualifiers := {
+		'next': 'api'
+		'make': 'api'
+	}
+	assert before.types.len == expected.len
+	for slot, hint in before.types {
+		name := before.items[slot].names[0]
+		assert hint.name == expected[name]
+		assert hint.qualifier == qualifiers[name]
+	}
+}

@@ -4,9 +4,8 @@ import modules.syntax { Kind }
 
 enum BodyRule as u8 {
 	skip
-	reference
+	value
 	type_reference
-	member
 	scope
 	initializer
 	branch
@@ -19,8 +18,6 @@ enum BodyRule as u8 {
 	closure
 	lambda
 	type_declaration
-	call
-	construction
 	array
 	aggregate
 	builtin
@@ -28,7 +25,7 @@ enum BodyRule as u8 {
 }
 
 const body_rules = BodyRule.table({
-	Kind.name:                   BodyRule.reference
+	Kind.name:                   BodyRule.value
 	Kind.enum_variant:           BodyRule.children
 	Kind.comptime_for:           BodyRule.reflection_loop
 	Kind.comptime_if:            BodyRule.conditional_regions
@@ -95,8 +92,8 @@ const body_rules = BodyRule.table({
 	Kind.enum_declaration:       BodyRule.type_declaration
 	Kind.type_declaration:       BodyRule.type_declaration
 	Kind.interface_declaration:  BodyRule.type_declaration
-	Kind.call_expression:        BodyRule.call
-	Kind.struct_expression:      BodyRule.construction
+	Kind.call_expression:        BodyRule.value
+	Kind.struct_expression:      BodyRule.value
 	Kind.assignment_statement:   BodyRule.children
 	Kind.return_statement:       BodyRule.children
 	Kind.defer_statement:        BodyRule.children
@@ -117,7 +114,7 @@ const body_rules = BodyRule.table({
 	Kind.postfix_expression:     BodyRule.children
 	Kind.group_expression:       BodyRule.children
 	Kind.map_expression:         BodyRule.children
-	Kind.member_expression:      BodyRule.member
+	Kind.member_expression:      BodyRule.value
 	Kind.index_expression:       BodyRule.children
 	Kind.slice_expression:       BodyRule.children
 	Kind.string_expression:      BodyRule.children

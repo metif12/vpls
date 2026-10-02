@@ -57,7 +57,7 @@ fn (mut l BodyLowering) lambda(node Element, parent ScopeId) {
 
 fn (mut l BodyLowering) arguments(function Function,
 	signature ScopeId, scope ScopeId) {
-	mut types := []?ReferenceId{}
+	mut types := []?ValueOrigin{}
 	if receiver := function.receiver() {
 		types << l.parameter_type(receiver, signature)
 	}
@@ -76,7 +76,8 @@ fn (mut l BodyLowering) arguments(function Function,
 }
 
 fn (mut l BodyLowering) parameter_type(parameter Parameter,
-	scope ScopeId) ?ReferenceId {
+	scope ScopeId) ?ValueOrigin {
 	head := parameter.typ()?.nominal()?
-	return l.path(head.path, scope, .signature_type)
+	reference := l.path(head.path, scope, .signature_type)
+	return ValueOrigin{reference, .construct}
 }

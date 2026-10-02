@@ -12,8 +12,6 @@ struct BodyBinder {
 	lexical Lexical
 	context ?TypeContext
 mut:
-	next      int
-	heads     map[string]int
 	receivers hir.ReferenceMap[MemberReceiver]
 }
 
@@ -63,40 +61,46 @@ fn (mut b BodyBinder) collect(mut sites []NameSite[DefinitionTarget]) {
 }
 
 fn (mut b BodyBinder) target(id ReferenceId) ?DefinitionTarget {
-	b.advance(id)
 	reference := b.lexical.source.body.reference(id)
 	receiver := reference.receiver or { return b.unqualified(id, reference) }
 	context := b.context?
-	target := b.receivers.get(receiver) or {
+	target := b.receivers.get(receiver.reference) or {
 		return b.imported(id, receiver, reference)
 	}
-	return b.world.member_target(context.file, target, reference)
+	projected := target.project(receiver.use)?
+	definition := b.world.member_definition(context.file, projected, reference)?
+	return b.definition(id, definition)
 }
 
 fn (mut b BodyBinder) unqualified(id ReferenceId,
 	reference Reference) ?DefinitionTarget {
 	l := &b.lexical
-	first := l.visible(id, b.heads[reference.name]) or {
+	first := l.visible(id) or {
 		return b.module_target(id, reference)
 	}
 	local := l.binding(id, first)?
 	original := l.original(local)?
 	target := l.local_target(original)?
 	origin := l.source.body.types.get(original) or { return target }
-	if typ := b.receivers.get(origin) {
-		b.receivers.set(id, MemberReceiver{typ.nominal, .instance})
+	typ := b.receivers.get(origin.reference) or { return target }
+	projected := typ.project(origin.use) or { return target }
+	if projected.kind == .instance {
+		b.receivers.set(id, projected)
 	}
 	return target
 }
 
-fn (mut b BodyBinder) imported(id ReferenceId, receiver ReferenceId,
+fn (mut b BodyBinder) imported(id ReferenceId, receiver hir.ValueOrigin,
 	reference Reference) ?DefinitionTarget {
 	l := &b.lexical
-	root := l.source.body.reference(receiver)
-	if root.receiver != none || reference.kind in [.field, .layout_field] {
+	root := l.source.body.reference(receiver.reference)
+	if receiver.use != .identity || root.receiver != none {
 		return none
 	}
-	if l.visible(receiver, b.heads[root.name]) != none {
+	if reference.kind in [.field, .layout_field] {
+		return none
+	}
+	if l.visible(receiver.reference) != none {
 		return none
 	}
 	context := b.context?
@@ -109,19 +113,6 @@ fn (mut b BodyBinder) imported(id ReferenceId, receiver ReferenceId,
 	}
 	found := b.world.qualified(context.file, root.name, reference.name)
 	return b.declaration(id, found, reference.kind)
-}
-
-fn (mut b BodyBinder) advance(reference ReferenceId) {
-	l := &b.lexical
-	for b.next < l.entries.len {
-		entry := l.entries[b.next]
-		local := l.source.body.local(entry.id)
-		if !local.precedes(reference) {
-			break
-		}
-		b.next++
-		b.heads[local.name] = b.next
-	}
 }
 
 fn (mut b BodyBinder) module_target(id ReferenceId,
@@ -155,11 +146,24 @@ fn (mut b BodyBinder) declaration(id ReferenceId, found Resolution,
 	if kind in [.type_name, .signature_type] && !definition.is_type() {
 		return none
 	}
+	return b.definition(id, definition)
+}
+
+fn (mut b BodyBinder) definition(id ReferenceId,
+	definition Definition) ?DefinitionTarget {
 	selection := b.world.selection(definition.id)?
 	target := b.world.target(definition.id.item, selection)?
 	if nominal := Nominal.from(definition) {
 		b.receivers.set(id, MemberReceiver{nominal, .type_name})
+		return target
 	}
+	nominal := b.world.value_type(definition.id.item) or { return target }
+	kind := if definition.kind == .function {
+		ReceiverKind.callable
+	} else {
+		ReceiverKind.instance
+	}
+	b.receivers.set(id, MemberReceiver{nominal, kind})
 	return target
 }
 

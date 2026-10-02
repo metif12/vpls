@@ -14,6 +14,7 @@ mut:
 	items   []Item
 	origins []Origin
 	imports map[int]Import
+	types   map[int]NominalType
 }
 
 pub fn Surface.lower(tree &Tree) Surface {
@@ -26,7 +27,12 @@ pub fn Surface.lower(tree &Tree) Surface {
 		next := lowering.collect(node, scope.parent) or { continue }
 		scopes << next
 	}
-	return Surface{lowering.items, lowering.origins, lowering.imports}
+	return Surface{
+		items:   lowering.items
+		origins: lowering.origins
+		imports: lowering.imports
+		types:   lowering.types
+	}
 }
 
 fn (mut l Lowering) collect(node Element, parent int) ?Scope {
@@ -67,6 +73,9 @@ fn (mut l Lowering) collect(node Element, parent int) ?Scope {
 	next := Scope{l.items.len, node.children()}
 	if imported := Import.lower(node) {
 		l.imports[l.items.len] = imported
+	}
+	if typ := NominalType.lower(node) {
+		l.types[l.items.len] = typ
 	}
 	l.items << Item{ ...item }
 	l.origins << Origin{ ...origin }

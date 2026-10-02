@@ -82,3 +82,29 @@ pub fn FieldLabel.cast(node Element) ?FieldLabel {
 	}
 	return FieldLabel{name}
 }
+
+@[noinit]
+pub struct MemberAccess {
+pub:
+	receiver Element @[required]
+	name     Element @[required]
+}
+
+pub fn MemberAccess.cast(node Element) ?MemberAccess {
+	if node.kind != .member_expression {
+		return none
+	}
+	mut children := node.children()
+	receiver := children.node()?
+	if children.token()?.token != .dot {
+		return none
+	}
+	name := children.token()?
+	if name.token != .identifier && !name.token.is_keyword() {
+		return none
+	}
+	if children.token() != none {
+		return none
+	}
+	return MemberAccess{receiver, name}
+}

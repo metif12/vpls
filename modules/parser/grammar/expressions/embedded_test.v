@@ -79,6 +79,8 @@ fn test_asm_architectures_and_raw_templates() {
 
 fn test_embedded_recovery_rejects_missing_required_parts() {
 	sources := [
+		'sql db { dynamic',
+		'sql db { dynamic }',
 		'sql db { select from }',
 		'sql db { insert value User }',
 		'sql db { update User set value = }',
@@ -93,7 +95,12 @@ fn test_embedded_recovery_rejects_missing_required_parts() {
 		assert parsed.diagnostics.len > 0, source
 		assert parsed.tree.root().text() == source
 	}
-	for prefix in ['sql db { select from', 'asm amd64 { mov rax, ['] {
+	prefixes := [
+		'sql db { select from',
+		'sql db { dynamic',
+		'asm amd64 { mov rax, [',
+	]
+	for prefix in prefixes {
 		source := 'fn broken() { ${prefix}\nfn next() {}'
 		parsed := Parse.file(Lexed.new(source))!
 		shape := Shape.new(parsed.tree, [.function_declaration])

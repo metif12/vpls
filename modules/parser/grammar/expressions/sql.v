@@ -74,7 +74,8 @@ fn (mut p Parser) sql_head() Dispatch {
 	}
 	if p.token_word(p.cursor, 'update') {
 		p.bump()
-		return p.call(TypeMode.normal, Parser.parse_type, dynamic, Parser.sql_set)
+		mode := TypeMode.normal
+		return p.call(mode, Parser.parse_type, dynamic, Parser.sql_set)
 	}
 	if p.token_word(p.cursor, 'delete') {
 		p.bump()
@@ -87,7 +88,6 @@ fn (mut p Parser) sql_head() Dispatch {
 	}
 	if p.current() != .kw_select {
 		p.report(.unexpected_token, .kw_select)
-		p.bump()
 		return p.advance()
 	}
 	p.bump()
@@ -182,13 +182,13 @@ fn (mut p Parser) sql_set(dynamic bool) Dispatch {
 	return p.queue(node, Parser.sql_assignments)
 }
 
-fn (mut p Parser) sql_assignments(clause Node) Dispatch {
+fn (mut p Parser) sql_assignments(set Node) Dispatch {
 	marker := p.events.start()
 	p.expect(.identifier)
 	p.expect(.assign)
 	node := Node{marker, .field_initializer}
 	expr := Expression{ rules: sql_expression }
-	return p.wrap_then(expr, Parser.expression, node, clause, Parser.sql_set_next)
+	return p.wrap_then(expr, Parser.expression, node, set, Parser.sql_set_next)
 }
 
 fn (mut p Parser) sql_set_next(clause Node) Dispatch {

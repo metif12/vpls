@@ -1,6 +1,6 @@
 module hir
 
-import modules.ast { Children, Function, ValueInitializer }
+import modules.ast { Children, EnumBody, Function, ValueInitializer }
 import modules.syntax { Tree, Walk }
 
 @[noinit]
@@ -74,6 +74,9 @@ fn (mut s FileSource) collect(slot int, mut nodes Walk,
 	types := node.lookup(.implements_clause) or { node }
 	for typ in Children.new[ast.TypeRef](types) {
 		s.append(owner, TypeRefs.lower(typ))
+	}
+	if enumeration := EnumBody.cast(node) {
+		return BodySource.lower(enumeration, owner)
 	}
 	initializer := ValueInitializer.cast(node)?
 	return BodySource.lower(initializer, owner)

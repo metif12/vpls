@@ -449,3 +449,46 @@ fn (mut s Session) check_concurrent_links(view View) ! {
 		assert links[0].target_selection_range.start == start
 	}
 }
+
+fn test_language_regions_produce_lsp_links_only_for_supported_names() {
+	mut store := Store.new()
+	content := '// 中😀\nconst base = 1\n' +
+		'enum Row { first = base\nsecond = first }\n' +
+		'fn f[T](db int) { $for field in T.fields {\n' +
+		'sql db { insert field into Row\nselect field from Row } } }'
+	id := store.open('untitled:language-host', 1, content)!
+	mut session := Session.new(store)
+	session.state = .running
+	session.definition_links = true
+	view := store.view(id)!
+	for encoding in [Encoding.utf8, .utf16, .utf32] {
+		session.documents.encoding = encoding
+		session.check_language_links(view)!
+	}
+}
+
+fn (mut s Session) check_language_links(view View) ! {
+	content := view.text.content
+	expected := {
+		'base\n':     content.index('base =') or { panic('base') }
+		'first }':    -1
+		'field into': content.index('field in T') or { panic('field') }
+		'field from': -1
+		'Row\n':      content.index('Row {') or { panic('Row') }
+	}
+	for query, target in expected {
+		offset := content.index(query) or { panic(query) }
+		point := view.text.position(offset, s.documents.encoding)!
+		response := definition_at(mut s, view.uri, point)
+		payload := response.outcome as Payload
+		if target < 0 {
+			assert payload.to_json() == 'null'
+			continue
+		}
+		links := payload.decode[[]LocationLink]()!
+		assert links.len == 1
+		start := view.text.position(target, s.documents.encoding)!
+		assert links[0].origin_selection_range.start == point
+		assert links[0].target_selection_range.start == start
+	}
+}

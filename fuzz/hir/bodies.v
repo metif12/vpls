@@ -34,6 +34,8 @@ fn Campaign.bodies() ! {
 	sample.selection()!
 	sample.locked()!
 	sample.assembly()!
+	sample.reflection()!
+	sample.query()
 	for _ in 0 .. rand.intn(40)! + 1 {
 		sample.statement()!
 	}
@@ -54,7 +56,7 @@ fn Campaign.bodies() ! {
 }
 
 fn (mut s BodySample) statement() ! {
-	choice := rand.intn(13)!
+	choice := rand.intn(15)!
 	match true {
 		choice == 0 { s.open() }
 		choice == 1 && s.visible.len > 1 { s.close() }
@@ -65,6 +67,8 @@ fn (mut s BodySample) statement() ! {
 		choice == 10 { s.selection()! }
 		choice == 11 { s.locked()! }
 		choice == 12 { s.assembly()! }
+		choice == 13 { s.reflection()! }
+		choice == 14 { s.query() }
 		choice > 1 { s.expression(choice == 2)! }
 		else {}
 	}

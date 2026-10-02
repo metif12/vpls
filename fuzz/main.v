@@ -76,6 +76,7 @@ fn main() {
 	println('${iterations} arithmetic expressions passed')
 	println('${iterations} generated types and their mutations passed')
 	println('${iterations} generated files and their mutations passed')
+	println('${iterations} enum, SQL and reflection navigation models passed')
 	println('${iterations} control flow cases and their mutations passed')
 	println('${iterations} match expressions and their mutations passed')
 	println('${iterations} effect statements and their mutations passed')

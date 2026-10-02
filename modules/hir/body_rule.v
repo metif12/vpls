@@ -12,6 +12,9 @@ enum BodyRule as u8 {
 	branch
 	select_arm
 	assembly_operand
+	reflection_loop
+	conditional_regions
+	sql_region
 	handler
 	closure
 	lambda
@@ -26,6 +29,15 @@ enum BodyRule as u8 {
 
 const body_rules = BodyRule.table({
 	Kind.name:                   BodyRule.reference
+	Kind.enum_variant:           BodyRule.children
+	Kind.comptime_for:           BodyRule.reflection_loop
+	Kind.comptime_if:            BodyRule.conditional_regions
+	Kind.comptime_block:         BodyRule.scope
+	Kind.comptime_member:        BodyRule.children
+	Kind.sql_expression:         BodyRule.children
+	Kind.sql_body:               BodyRule.children
+	Kind.sql_statement:          BodyRule.sql_region
+	Kind.sql_clause:             BodyRule.sql_region
 	Kind.select_expression:      BodyRule.children
 	Kind.select_body:            BodyRule.children
 	Kind.select_branch:          BodyRule.select_arm

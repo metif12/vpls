@@ -31,7 +31,8 @@ fn (mut p Parser) expression(expr Expression) Dispatch {
 		else { syntax.Kind.prefix_expression }
 	}
 	operand := Expression{power, expr.rules}
-	return p.call(operand, Parser.expression, Node{marker, kind}, Parser.finish)
+	node := Node{marker, kind}
+	return p.call(operand, Parser.expression, node, Parser.finish)
 }
 
 fn (mut p Parser) primary(marker Marker, rules ExprRules) Dispatch {
@@ -103,7 +104,8 @@ fn (mut p Parser) atom(marker Marker) Dispatch {
 		.function_expression { return p.function_expression(marker) }
 		.group_expression {
 			node := Node{marker, kind}
-			return p.call(Expression{}, Parser.expression, node, Parser.parentheses_end)
+			expr := Expression{}
+			return p.call(expr, Parser.expression, node, Parser.parentheses_end)
 		}
 		.unsafe_expression {
 			return p.then(Parser.block, Node{marker, kind}, Parser.finish)
@@ -240,9 +242,16 @@ fn (mut p Parser) member(marker Marker) Dispatch {
 	}
 	if comptime && p.current() == .left_paren {
 		p.bump()
-		return p.call(Expression{}, Parser.expression, node, Parser.parentheses_end)
+		selector := Expression{}
+		return p.call(selector, Parser.expression, node, Parser.parentheses_end)
 	}
-	if !comptime && p.current().is_keyword() {
+	if comptime {
+		name := p.events.start()
+		p.expect(.identifier)
+		p.events.complete(name, .name)
+		return p.complete(node.marker, node.kind)
+	}
+	if p.current().is_keyword() {
 		p.bump()
 	} else {
 		p.expect(.identifier)

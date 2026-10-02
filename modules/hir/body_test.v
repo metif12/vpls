@@ -11,6 +11,20 @@ fn body_source(content string) FileSource {
 	return registry.source(parsed.tree) or { panic(err) }
 }
 
+fn test_language_regions_keep_semantics_separate_from_positions() {
+	content := 'const base = 4\nenum Code { first = base\nsecond = first }\n' +
+		'fn f[T](db int) { $for field in T.fields {\n' +
+		'sql db { insert field into Code } } }'
+	before := body_source(content)
+	after := body_source('// 中😀\n' + content.replace('in T', 'in /*😀*/ T'))
+	assert before.bodies.len == 3
+	assert after.bodies.len == before.bodies.len
+	for index, body in before.bodies {
+		assert *body.body == *after.bodies[index].body
+		assert body.range != after.bodies[index].range
+	}
+}
+
 fn test_body_semantics_are_separate_from_source_positions() {
 	content := 'fn (s Item) f(x int) { y := x\nuse(s, y) }'
 	before := body_source(content)

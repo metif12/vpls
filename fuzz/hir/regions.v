@@ -21,6 +21,7 @@ fn Campaign.regions() ! {
 	}
 	for slot in 0 .. rand.intn(5)! + 1 {
 		sample.owner(slot, rand.intn(3)!)!
+		sample.enumeration(slot)!
 	}
 	sample.nested_defaults(rand.intn(4)! + 1)
 	mut store := Store.new()

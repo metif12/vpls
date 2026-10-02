@@ -11,7 +11,7 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 	header := [
 		'module main',
 		'import modules.ast { ArrayEntry, ValueInitializer,',
-		'AssemblyOperand, SelectArm }',
+		'AssemblyOperand, SelectArm, ReflectionLoop, SqlRegion, EnumBody }',
 		'import modules.hir { Body, LocalId, ReferenceId, ScopeId,',
 		'BodySource }',
 		'import modules.resolve { BodyBindings, Lexical }',
@@ -43,6 +43,9 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 		'array_entry':  '_ = ArrayEntry{}'
 		'select_arm':   '_ = SelectArm{}'
 		'asm_operand':  '_ = AssemblyOperand{}'
+		'reflection':   '_ = ReflectionLoop{}'
+		'sql_region':   '_ = SqlRegion{}'
+		'enumeration':  '_ = EnumBody{}'
 	}
 	expected := {
 		'valid':        ''
@@ -68,6 +71,9 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 		'array_entry':  'must be initialized'
 		'select_arm':   'must be initialized'
 		'asm_operand':  'must be initialized'
+		'reflection':   'must be initialized'
+		'sql_region':   'must be initialized'
+		'enumeration':  'must be initialized'
 	}
 	path := directory + '/contract.v'
 	compiler := os.quoted_path(@VEXE)

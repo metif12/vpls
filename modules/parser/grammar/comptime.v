@@ -31,10 +31,14 @@ fn (mut p Parser) comptime_start(scoped Scoped) Dispatch {
 	}
 	if p.current() == .kw_for {
 		p.bump()
+		first := p.events.start()
 		p.expect(.identifier)
+		p.events.complete(first, .parameter_name)
 		if p.current() == .comma {
 			p.bump()
+			second := p.events.start()
 			p.expect(.identifier)
+			p.events.complete(second, .parameter_name)
 		}
 		p.expect(.kw_in)
 		return p.call(expr, Parser.expression, scoped, Parser.comptime_for_body)
@@ -55,8 +59,8 @@ fn (mut p Parser) comptime_match(scope Scope) Dispatch {
 	return p.call(expr, Parser.expression, scoped, Parser.match_body)
 }
 
-fn (mut p Parser) comptime_if_body(scoped Scoped) Dispatch {
-	return p.call(scoped.scope, Parser.comptime_body, scoped, Parser.comptime_else)
+fn (mut p Parser) comptime_if_body(arm Scoped) Dispatch {
+	return p.call(arm.scope, Parser.comptime_body, arm, Parser.comptime_else)
 }
 
 fn (mut p Parser) comptime_for_body(scoped Scoped) Dispatch {

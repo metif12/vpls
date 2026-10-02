@@ -26,6 +26,19 @@ pub fn ValueInitializer.cast(node Element) ?ValueInitializer {
 	return ValueInitializer{values.node()?}
 }
 
+@[noinit]
+pub struct EnumBody {
+pub:
+	syntax Element @[required]
+}
+
+pub fn EnumBody.cast(node Element) ?EnumBody {
+	if node.kind != .enum_declaration {
+		return none
+	}
+	return EnumBody{node.lookup(.member_list)?}
+}
+
 pub enum ArrayEntryKind as u8 {
 	dimension
 	element

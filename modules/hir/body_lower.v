@@ -37,9 +37,6 @@ mut:
 }
 
 fn BodySource.lower[T](view T, owner ItemId) ?BodySource {
-	$if T !is ast.Function && T !is ast.ValueInitializer {
-		$compile_error('expected a function or declaration initializer')
-	}
 	root := ScopeId{0}
 	mut lowering := BodyLowering{
 		scopes: [ScopeDraft{root, root}]
@@ -49,6 +46,8 @@ fn BodySource.lower[T](view T, owner ItemId) ?BodySource {
 		region = view.syntax.lookup(.block)?
 		lowering.parameters(view.syntax, root)
 		lowering.arguments(view, root)
+	} $else $if T !is ast.ValueInitializer && T !is ast.EnumBody {
+		$compile_error('expected a function, initializer or enumeration')
 	}
 	frame := BodyFrame.region(region, root)
 	lowering.enqueue(frame)
@@ -122,6 +121,9 @@ fn (mut l BodyLowering) visit(node Element, frame BodyFrame) {
 		.branch { l.branch(node, parent) }
 		.select_arm { l.select_arm(node, parent) }
 		.assembly_operand { l.assembly_operand(node, parent) }
+		.reflection_loop { l.reflection_loop(node, parent) }
+		.conditional_regions { l.conditional_regions(node, parent) }
+		.sql_region { l.sql_region(node, parent) }
 		.handler { l.handler(node, parent) }
 		.closure { l.closure(node, parent) }
 		.lambda { l.lambda(node, parent) }

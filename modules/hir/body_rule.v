@@ -17,12 +17,19 @@ enum BodyRule as u8 {
 	call
 	construction
 	array
+	aggregate
 	builtin
 	children
 }
 
 const body_rules = BodyRule.table({
 	Kind.name:                   BodyRule.reference
+	Kind.struct_type:            BodyRule.aggregate
+	Kind.union_type:             BodyRule.aggregate
+	Kind.member_list:            BodyRule.children
+	Kind.member_section:         BodyRule.children
+	Kind.field_declaration:      BodyRule.children
+	Kind.embedded_type:          BodyRule.children
 	Kind.named_type:             BodyRule.type_reference
 	Kind.qualified_type:         BodyRule.type_reference
 	Kind.generic_type:           BodyRule.children

@@ -180,3 +180,49 @@ fn test_body_type_and_value_paths_keep_trivia_out_of_semantics() {
 	names := before.body.references.filter(it.kind == .type_name)
 	assert names.filter(it.qualifier == 'api').len == 2
 }
+
+fn test_initializer_bodies_own_disjoint_regions_and_ignore_trivia() {
+	content := 'struct Item {}\nconst cb = fn (p Item) Item { return p }\n' +
+		'struct Box[T] { field T = make[T]() }\n' +
+		'fn f(index int) { a := []int{len: index, init: index} }'
+	before := body_source(content)
+	changed := '// 中😀\n' + content.replace('=', '= /* 中 */ ')
+	after := body_source(changed)
+	assert before.bodies.len == 3
+	assert before.bodies.len == after.bodies.len
+	for slot, region in before.bodies {
+		assert *region.body == *after.bodies[slot].body
+		assert region.range != after.bodies[slot].range
+		assert region.references != after.bodies[slot].references
+	}
+	assert before.bodies[0].range.end <= before.bodies[1].range.start
+	assert before.bodies[1].range.end <= before.bodies[2].range.start
+}
+
+fn test_array_index_shadowing_selects_each_actual_implicit_binding() {
+	content := 'fn f(index int) {\n' +
+		'a := [][]int{len: index, init: []int{len: index, init: index}} }'
+	region := body_source(content).bodies[0]
+	body := region.body
+	mut uses := []ReferenceId{}
+	for site in region.references {
+		if body.reference(site.id).name == 'index' {
+			uses << site.id
+		}
+	}
+	mut locals := []LocalId{}
+	for id in body.declarations() {
+		if body.local(id).name == 'index' {
+			locals << id
+		}
+	}
+	assert locals.len == 3
+	assert uses.len == 3
+	assert body.visibility(locals[0], uses[0]) == .visible
+	assert body.visibility(locals[1], uses[0]) == .hidden
+	assert body.visibility(locals[1], uses[1]) == .visible
+	assert body.visibility(locals[2], uses[1]) == .hidden
+	assert body.visibility(locals[2], uses[2]) == .visible
+	assert region.selection(locals[1]) == none
+	assert region.selection(locals[2]) == none
+}

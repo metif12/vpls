@@ -10,6 +10,7 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 	}
 	header := [
 		'module main',
+		'import modules.ast { ArrayEntry, ValueInitializer }',
 		'import modules.hir { Body, LocalId, ReferenceId, ScopeId,',
 		'BodySource }',
 		'import modules.resolve { BodyBindings, Lexical }',
@@ -37,6 +38,8 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 		'bound':        '_ = bound.definition_at(reference)'
 		'bound_data':   '_ = bound.sites'
 		'precedence':   '_ = body.local(local).precedes(local)'
+		'initializer':  '_ = ValueInitializer{}'
+		'array_entry':  '_ = ArrayEntry{}'
 	}
 	expected := {
 		'valid':        ''
@@ -58,6 +61,8 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 		'bound':        'int'
 		'bound_data':   'not public'
 		'precedence':   'ReferenceId'
+		'initializer':  'must be initialized'
+		'array_entry':  'must be initialized'
 	}
 	path := directory + '/contract.v'
 	compiler := os.quoted_path(@VEXE)

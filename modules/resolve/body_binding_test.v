@@ -153,7 +153,7 @@ fn test_body_navigation_skips_fields_and_implicit_initializer_names() {
 		'Item,':      content.index('Item {')?
 		'field)':     -1
 		'Item{len':   content.index('Item {')?
-		'it}':        -1
+		'it}':        content.index('it =')?
 		'field\n':    -1
 		'field.next': -1
 		'next }':     -1

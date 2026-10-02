@@ -1,7 +1,7 @@
 module hir
 
-import modules.ast { Children, Function }
-import modules.syntax { Element, Tree }
+import modules.ast { Children, Function, ValueInitializer }
+import modules.syntax { Tree, Walk }
 
 @[noinit]
 pub struct TypeFragment {
@@ -13,6 +13,20 @@ pub:
 struct TypeLocation {
 	selection Span
 	fragment  int
+}
+
+struct BodyCoverage {
+mut:
+	pending []Span
+}
+
+fn (mut c BodyCoverage) contains(offset int) bool {
+	mut region := c.pending[c.pending.len - 1] or { return false }
+	for offset >= region.end {
+		c.pending.pop()
+		region = c.pending[c.pending.len - 1] or { return false }
+	}
+	return region.start <= offset
 }
 
 @[noinit]
@@ -29,25 +43,30 @@ pub fn (mut r Registry) source(tree &Tree) !FileSource {
 	index := r.update(Surface.lower(tree))!
 	mut source := FileSource{ index: index }
 	mut bodies := []BodySource{}
-	mut slot := 0
+	mut covered := BodyCoverage{}
 	mut nodes := tree.walk()
-	for slot < index.ids.len {
-		node := nodes.next() or { break }
-		item := index.surface.items[slot]
-		range := index.surface.origins[slot].range
-		if node.kind != item.kind || node.start != range.start {
-			continue
-		}
-		if body := source.collect(node, index.ids[slot]) {
-			bodies << BodySource{ ...body }
-		}
-		slot++
+	for slot in 0 .. index.ids.len {
+		body := source.collect(slot, mut nodes, mut covered) or { continue }
+		covered.pending << body.range
+		bodies << BodySource{ ...body }
 	}
+	bodies.sort(a.range.start < b.range.start)
 	source.locations.sort(a.selection.start < b.selection.start)
 	return FileSource{ ...source, bodies: bodies }
 }
 
-fn (mut s FileSource) collect(node Element, owner ItemId) ?BodySource {
+fn (mut s FileSource) collect(slot int, mut nodes Walk,
+	mut covered BodyCoverage) ?BodySource {
+	kind := s.index.surface.items[slot].kind
+	range := s.index.surface.origins[slot].range
+	mut node := nodes.seek(kind)?
+	for node.start != range.start {
+		node = nodes.seek(kind)?
+	}
+	if covered.contains(node.start) {
+		return none
+	}
+	owner := s.index.ids[slot]
 	if function := Function.cast(node) {
 		s.append(owner, TypeRefs.lower(function))
 		return BodySource.lower(function, owner)
@@ -56,7 +75,8 @@ fn (mut s FileSource) collect(node Element, owner ItemId) ?BodySource {
 	for typ in Children.new[ast.TypeRef](types) {
 		s.append(owner, TypeRefs.lower(typ))
 	}
-	return none
+	initializer := ValueInitializer.cast(node)?
+	return BodySource.lower(initializer, owner)
 }
 
 fn (mut s FileSource) append(owner ItemId, refs TypeRefs) {

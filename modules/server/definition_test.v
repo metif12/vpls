@@ -370,3 +370,42 @@ fn (mut s Session) check_body_links(view View, target View) ! {
 		assert links[0].target_selection_range.start == expected
 	}
 }
+
+fn test_initializer_generic_and_implicit_array_links_use_lsp_coordinates() {
+	mut store := Store.new()
+	content := '// 中😀\nstruct Box[T] { value T = make[T]() }\n' +
+		'const cb = fn (index int) { xs := []int{len: index, init: index} }'
+	id := store.open('untitled:initializer', 1, content)!
+	mut session := Session.new(store)
+	session.state = .running
+	session.definition_links = true
+	view := store.view(id)!
+	for encoding in [Encoding.utf8, .utf16, .utf32] {
+		session.documents.encoding = encoding
+		session.check_initializer_links(view)!
+	}
+}
+
+fn (mut s Session) check_initializer_links(view View) ! {
+	content := view.text.content
+	expected := {
+		'T]()':        content.index('[T]') or { panic('T') } + 1
+		'index, init': content.index('index int') or { panic('index') }
+		'index}':      -1
+	}
+	for query, target in expected {
+		offset := content.index(query) or { panic(query) }
+		point := view.text.position(offset, s.documents.encoding)!
+		response := definition_at(mut s, view.uri, point)
+		payload := response.outcome as Payload
+		if target < 0 {
+			assert payload.to_json() == 'null'
+			continue
+		}
+		links := payload.decode[[]LocationLink]()!
+		assert links.len == 1
+		start := view.text.position(target, s.documents.encoding)!
+		assert links[0].origin_selection_range.start == point
+		assert links[0].target_selection_range.start == start
+	}
+}

@@ -155,3 +155,42 @@ fn test_file_source_collects_foreign_constant_types_without_initializers() {
 		assert source.at(text.index(name)?) == none
 	}
 }
+
+fn test_signature_defaults_precede_function_regions_without_overlapping() {
+	content := 'fn f[T](value struct {\n' +
+		'cb fn(T) T = fn (p T) T { return p }\n' +
+		'}) { use(value) }'
+	parsed := Parse.file(Lexed.new(content))!
+	assert parsed.diagnostics.len == 0
+	mut registry := Registry.new(FileId(1))
+	source := registry.source(parsed.tree)!
+	assert source.bodies.len == 2
+	initializer := source.bodies[0]
+	function := source.bodies[1]
+	assert initializer.range.end <= function.range.start
+	assert source.index.item(initializer.owner)?.names == ['cb']
+	assert source.index.item(function.owner)?.names == ['f']
+	assert function.range.start == content.index('{ use(value)')?
+	assert initializer.range.start == content.index('fn (p T)')?
+}
+
+fn test_nested_type_defaults_preserve_pending_outer_initializer_coverage() {
+	content := 'struct Item {}\nstruct Box { value struct {\n' +
+		'factory fn() Item = fn () Item { return Item{} }\n' +
+		'} = struct { next Item = Item{} }{} }'
+	parsed := Parse.file(Lexed.new(content))!
+	assert parsed.diagnostics.len == 0
+	mut registry := Registry.new(FileId(1))
+	source := registry.source(parsed.tree)!
+	assert source.bodies.len == 2
+	expected := ['factory', 'value']
+	for slot, body in source.bodies {
+		item := source.index.item(body.owner)?
+		assert item.names == [expected[slot]]
+	}
+	first := source.bodies[0].references.map(it.selection.start)
+	second := source.bodies[1].references.map(it.selection.start)
+	for point in first {
+		assert point !in second
+	}
+}

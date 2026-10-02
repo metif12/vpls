@@ -12,9 +12,7 @@ fn (mut l BodyLowering) closure(node Element, parent ScopeId) {
 	if captures := node.lookup(.closure_bindings) {
 		l.capture_list(captures, parent, scope)
 	}
-	for parameter in function.parameters() {
-		l.declarations(parameter.syntax, .parameter, scope)
-	}
+	l.arguments(function, scope)
 	signature := BodyFrame{
 		scope: signature_scope
 		walk:  node.prefix(.block)
@@ -55,4 +53,13 @@ fn (mut l BodyLowering) lambda(node Element, parent ScopeId) {
 	body := children.node() or { return }
 	frame := BodyFrame.region(body, scope)
 	l.enqueue(frame)
+}
+
+fn (mut l BodyLowering) arguments(function Function, scope ScopeId) {
+	if receiver := function.receiver() {
+		l.declarations(receiver.syntax, .receiver, scope)
+	}
+	for parameter in function.parameters() {
+		l.declarations(parameter.syntax, .parameter, scope)
+	}
 }

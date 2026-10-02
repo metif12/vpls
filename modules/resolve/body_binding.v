@@ -1,7 +1,6 @@
 module resolve
 
-import modules.hir { FileSource, NameSite, Reference, ReferenceId }
-import modules.vfs { FileId }
+import modules.hir { BodySource, FileSource, NameSite, Reference, ReferenceId }
 
 @[noinit]
 pub struct BodyBindings {
@@ -11,6 +10,7 @@ pub struct BodyBindings {
 struct BodyBinder {
 	world   &World
 	lexical Lexical
+	context ?TypeContext
 mut:
 	next  int
 	heads map[string]int
@@ -22,22 +22,31 @@ pub fn (w &World) bind_bodies(source &FileSource) !BodyBindings {
 	}
 	mut sites := []NameSite[DefinitionTarget]{}
 	for body in source.bodies {
-		lexical := Lexical.new(body)
-		w.body_sites(lexical, mut sites)
+		mut binder := BodyBinder.new(w, source.index, body)
+		binder.collect(mut sites)
 	}
 	sites.sort(a.selection.start < b.selection.start)
 	return BodyBindings{sites}
 }
 
-fn (w &World) body_sites(l &Lexical,
-	mut sites []NameSite[DefinitionTarget]) {
+fn BodyBinder.new(world &World, index &hir.Index, body BodySource) BodyBinder {
+	lexical := Lexical.new(body)
+	context := if value := TypeContext.from(index, body.owner) {
+		?TypeContext(value)
+	} else {
+		none
+	}
+	return BodyBinder{ world: world, lexical: lexical, context: context }
+}
+
+fn (mut b BodyBinder) collect(mut sites []NameSite[DefinitionTarget]) {
+	l := &b.lexical
 	for site in l.source.locals {
 		target := l.local_target(site.id) or { continue }
 		sites << NameSite[DefinitionTarget]{target, site.selection}
 	}
-	mut binder := BodyBinder{ world: w, lexical: *l }
 	for site in l.source.references {
-		target := binder.target(site.id) or { continue }
+		target := b.target(site.id) or { continue }
 		sites << NameSite[DefinitionTarget]{target, site.selection}
 	}
 }
@@ -52,7 +61,8 @@ fn (mut b BodyBinder) target(id ReferenceId) ?DefinitionTarget {
 		reference.name
 	}
 	first := l.visible(id, b.heads[name]) or {
-		return b.world.module_target(l.source.owner.file, reference)
+		context := b.context?
+		return b.world.module_target(context, reference)
 	}
 	if reference.qualifier.len > 0 {
 		return none
@@ -74,13 +84,19 @@ fn (mut b BodyBinder) advance(reference ReferenceId) {
 	}
 }
 
-fn (w &World) module_target(file FileId,
+fn (w &World) module_target(context &TypeContext,
 	reference Reference) ?DefinitionTarget {
 	if reference.kind == .capture {
 		return none
 	}
 	name := reference.name
 	qualifier := reference.qualifier
+	key := if qualifier.len == 0 { name } else { qualifier }
+	if parameter := context.slots[key] {
+		origin := context.parameter(parameter).origin?
+		target := w.target(origin.owner, origin.range)?
+		return if qualifier.len == 0 { target } else { none }
+	}
 	if qualifier in ['C', 'JS', '_'] || name == '_' {
 		return none
 	}
@@ -88,9 +104,9 @@ fn (w &World) module_target(file FileId,
 		return none
 	}
 	found := if qualifier.len == 0 {
-		w.unqualified(file, name)
+		w.unqualified(context.file, name)
 	} else {
-		w.qualified(file, qualifier, name)
+		w.qualified(context.file, qualifier, name)
 	}
 	if !found.complete || found.definitions.len != 1 {
 		return none

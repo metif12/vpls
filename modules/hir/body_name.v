@@ -1,5 +1,6 @@
 module hir
 
+import modules.ast { ArrayEntry, Children }
 import modules.syntax { Element, Walk }
 
 fn (mut l BodyLowering) parameters(node Element, scope ScopeId) {
@@ -70,10 +71,25 @@ fn (mut l BodyLowering) member(node Element, scope ScopeId,
 }
 
 fn (mut l BodyLowering) array(node Element, scope ScopeId) {
-	frame := BodyFrame{
-		scope: scope
-		walk:  node.prefix(.construction_body)
+	start := l.frames.len
+	frame := BodyFrame{ scope: scope, walk: node.prefix(.construction_body) }
+	l.enqueue(frame)
+	fields := node.lookup(.construction_body) or { return }
+	for entry in Children.new[ArrayEntry](fields) {
+		l.array_entry(entry, scope)
 	}
+	l.reverse_pending(start)
+}
+
+fn (mut l BodyLowering) array_entry(entry ArrayEntry, parent ScopeId) {
+	scope := match entry.kind {
+		.dimension { parent }
+		.element { l.scope(parent, .inherit) }
+	}
+	if entry.kind == .element {
+		l.locals << Local{'index', scope, l.references.len, .implicit}
+	}
+	frame := BodyFrame{ scope: scope, walk: entry.values }
 	l.enqueue(frame)
 }
 
@@ -91,7 +107,16 @@ fn (mut l BodyLowering) builtin(node Element, scope ScopeId) {
 
 fn (mut l BodyLowering) type_declaration(node Element, parent ScopeId) {
 	l.declarations(node, .type_name, parent)
-	scope := l.scope(parent, .inherit)
+	boundary := match node.kind {
+		.type_declaration { ScopeBoundary.inherit }
+		else { ScopeBoundary.isolated }
+	}
+	scope := l.scope(parent, boundary)
 	l.parameters(node, scope)
+	l.children(node, scope, .value)
+}
+
+fn (mut l BodyLowering) aggregate(node Element, parent ScopeId) {
+	scope := l.scope(parent, .isolated)
 	l.children(node, scope, .value)
 }

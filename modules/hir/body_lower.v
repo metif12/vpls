@@ -1,6 +1,6 @@
 module hir
 
-import modules.ast { Binding, Children, Function, Initializer, Name }
+import modules.ast { Binding, Children, Initializer, Name }
 import modules.syntax { Element, Walk }
 
 struct LocalDeclaration {
@@ -36,20 +36,21 @@ mut:
 	frames          []BodyFrame
 }
 
-fn BodySource.lower(function Function, owner ItemId) ?BodySource {
-	block := function.syntax.lookup(.block)?
+fn BodySource.lower[T](view T, owner ItemId) ?BodySource {
+	$if T !is ast.Function && T !is ast.ValueInitializer {
+		$compile_error('expected a function or declaration initializer')
+	}
 	root := ScopeId{0}
 	mut lowering := BodyLowering{
 		scopes: [ScopeDraft{root, root}]
 	}
-	lowering.parameters(function.syntax, root)
-	if receiver := function.receiver() {
-		lowering.declarations(receiver.syntax, .receiver, root)
+	mut region := view.syntax
+	$if T is ast.Function {
+		region = view.syntax.lookup(.block)?
+		lowering.parameters(view.syntax, root)
+		lowering.arguments(view, root)
 	}
-	for parameter in function.parameters() {
-		lowering.declarations(parameter.syntax, .parameter, root)
-	}
-	frame := BodyFrame.region(block, root)
+	frame := BodyFrame.region(region, root)
 	lowering.enqueue(frame)
 	lowering.run()
 	lowering.local_sites.sort(a.selection.start < b.selection.start)
@@ -63,7 +64,7 @@ fn BodySource.lower(function Function, owner ItemId) ?BodySource {
 	return BodySource{
 		definitions: lowering.definitions
 		owner:       owner
-		range:       Span{function.syntax.start, function.syntax.end}
+		range:       Span{region.start, region.end}
 		body:        body
 		locals:      lowering.local_sites
 		references:  lowering.reference_sites
@@ -126,6 +127,7 @@ fn (mut l BodyLowering) visit(node Element, frame BodyFrame) {
 		.call { l.call(node, parent) }
 		.construction { l.construction(node, parent) }
 		.array { l.array(node, parent) }
+		.aggregate { l.aggregate(node, parent) }
 		.builtin { l.builtin(node, parent) }
 		.children { l.children(node, parent, frame.role) }
 	}
@@ -164,6 +166,17 @@ fn (mut l BodyLowering) schedule[T](frames T) {
 	for index := frames.len - 1; index >= 0; index-- {
 		frame := frames[index]
 		l.frames << BodyFrame{ ...frame }
+	}
+}
+
+fn (mut l BodyLowering) reverse_pending(start int) {
+	mut left := start
+	mut right := l.frames.len - 1
+	for left < right {
+		front, back := l.frames[left], l.frames[right]
+		l.frames[left], l.frames[right] = back, front
+		left++
+		right--
 	}
 }
 

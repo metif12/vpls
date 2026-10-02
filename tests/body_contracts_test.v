@@ -12,9 +12,10 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 		'module main',
 		'import modules.hir { Body, LocalId, ReferenceId, ScopeId,',
 		'BodySource }',
-		'import modules.resolve { Lexical }',
+		'import modules.resolve { BodyBindings, Lexical }',
 		'fn contract(body &Body, local LocalId, reference ReferenceId,',
-		'scope ScopeId, source BodySource, bindings Lexical) {',
+		'scope ScopeId, source BodySource, bindings Lexical,',
+		'bound BodyBindings) {',
 	].join('\n')
 	cases := {
 		'valid':        '_ = body.local(local)\n_ = bindings.resolve(reference)'
@@ -33,6 +34,9 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 		'capture_data': '_ = body.captures.values'
 		'optional':     '_ = source.selection(local).start'
 		'visibility':   '_ = body.visibility(reference, local)'
+		'bound':        '_ = bound.definition_at(reference)'
+		'bound_data':   '_ = bound.sites'
+		'precedence':   '_ = body.local(local).precedes(local)'
 	}
 	expected := {
 		'valid':        ''
@@ -51,6 +55,9 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 		'capture_data': 'not public'
 		'optional':     'Option'
 		'visibility':   'LocalId'
+		'bound':        'int'
+		'bound_data':   'not public'
+		'precedence':   'ReferenceId'
 	}
 	path := directory + '/contract.v'
 	compiler := os.quoted_path(@VEXE)

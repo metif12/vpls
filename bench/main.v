@@ -39,6 +39,7 @@ fn main() {
 	benchmark.run_workspaces() or { panic(err) }
 	benchmark.run_discovery() or { panic(err) }
 	benchmark.run_bodies() or { panic(err) }
+	benchmark.run_body_names() or { panic(err) }
 	benchmark.run_type_contexts() or { panic(err) }
 	benchmark.run_signatures() or { panic(err) }
 }

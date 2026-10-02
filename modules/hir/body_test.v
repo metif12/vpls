@@ -36,7 +36,7 @@ fn test_body_semantics_are_separate_from_source_positions() {
 	}
 }
 
-fn test_body_scopes_are_nested_intervals_and_names_exclude_selectors() {
+fn test_body_scopes_and_qualified_references_keep_distinct_origins() {
 	content := 'fn f(x int) { if x > 0 { y := x\nuse(y) }\n' +
 		'use(x.field, Foo{field: x}) }'
 	source := body_source(content).bodies[0]
@@ -46,7 +46,9 @@ fn test_body_scopes_are_nested_intervals_and_names_exclude_selectors() {
 	inner := body.locals[1].scope
 	assert body.contains(root, inner)
 	assert !body.contains(inner, root)
-	names := ['x', 'x', 'use', 'y', 'use', 'x', 'x']
+	names := ['x', 'x', 'use', 'y', 'use', 'field', 'x', 'Foo', 'x']
+	assert body.references[5].qualifier == 'x'
+	assert body.references[7].kind == .type_name
 	assert body.references.map(it.name) == names
 	for site in source.references {
 		assert NameSite.at(source.references, site.selection.start)? == site
@@ -162,4 +164,19 @@ fn test_binding_recovery_never_declares_members_as_guard_variables() {
 	content := 'fn f(object int) { if object.field := next() { use(object) } }'
 	source := body_source(content).bodies[0]
 	assert source.body.locals.filter(it.kind == .guard).len == 0
+}
+
+fn test_body_type_and_value_paths_keep_trivia_out_of_semantics() {
+	content := 'import lib as api\nfn f[T](x T) {\n' +
+		'a := api.Item[T]{}\ncb := fn (p api.Item) T { return x as T } }'
+	before := body_source(content).bodies[0]
+	changed := '// 中😀\n' + content.replace('api.', 'api. /* 中 */ ')
+	after := body_source(changed).bodies[0]
+	assert *before.body == *after.body
+	assert before.references != after.references
+	assert before.locals != after.locals
+	kinds := before.body.locals.map(it.kind)
+	assert kinds.contains(.type_parameter)
+	names := before.body.references.filter(it.kind == .type_name)
+	assert names.filter(it.qualifier == 'api').len == 2
 }

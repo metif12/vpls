@@ -25,6 +25,7 @@ pub enum LocalKind as u8 {
 	variable
 	iterator
 	type_name
+	type_parameter
 	guard
 	capture
 	implicit
@@ -42,8 +43,20 @@ pub:
 @[noinit]
 pub struct Reference {
 pub:
-	name  string
-	scope ScopeId
+	name      string
+	scope     ScopeId
+	qualifier string
+	kind      ReferenceKind
+}
+
+pub fn (l Local) precedes(reference ReferenceId) bool {
+	return l.visible <= reference.index
+}
+
+pub enum ReferenceKind as u8 {
+	value
+	type_name
+	capture
 }
 
 @[heap; noinit]
@@ -78,12 +91,13 @@ pub enum Visibility as u8 {
 pub fn (b &Body) visibility(local LocalId,
 	reference ReferenceId) Visibility {
 	binding := b.local(local)
-	if binding.visible > reference.index {
+	if !binding.precedes(reference) {
 		return .hidden
 	}
 	scope := b.reference(reference).scope
 	boundary := b.scopes[scope.index].boundary
-	inside := b.contains(boundary, binding.scope)
+	type_binding := binding.kind in [.type_name, .type_parameter]
+	inside := type_binding || b.contains(boundary, binding.scope)
 	target := if inside { scope } else { boundary }
 	return match true {
 		!b.contains(binding.scope, target) { .hidden }

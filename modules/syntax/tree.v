@@ -257,6 +257,13 @@ pub fn (e Element) lookup(kind Kind) ?Element {
 	return children.seek(kind)
 }
 
+pub fn (e Element) prefix(kind Kind) Walk {
+	children := e.children()
+	mut search := children
+	boundary := search.seek(kind) or { return children }
+	return Walk{ ...children, end: boundary.index }
+}
+
 @[noinit]
 pub struct Walk {
 	tree &Tree

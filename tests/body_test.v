@@ -113,3 +113,68 @@ fn test_guard_initializer_closures_capture_outer_instead_of_future_bindings() {
 	outside := snapshot.definition(id, content.index('success(value)')? + 8)?
 	assert outside.target.selection.start == content.index('if value :=')? + 3
 }
+
+fn test_body_module_bindings_rebuild_when_dependency_exports_change() {
+	mut store := Store.new()
+	library := 'pub fn make() {}\npub struct Item {}'
+	lib := store.set_disk('file:///body-lib.v', library)!
+	content := 'import lib as api\nfn f() { api.make()\n' +
+		'cb := fn (p api.Item) api.Item { return p } }'
+	app := store.open('untitled:body-app', 1, content)!
+	mut app_registry := Registry.new(app)
+	mut lib_registry := Registry.new(lib)
+	client := local_source(store.view(app)!, mut app_registry)!
+	dependency := local_source(store.view(lib)!, mut lib_registry)!
+	inputs := [
+		Module[Source]{'app', [client]},
+		Module[Source]{'lib', [dependency]},
+	]
+	before := Project.new(client.view.revision, inputs)!
+	value := content.index('make()')?
+	typ := content.index('Item')?
+	first := before.definition(app, value)?
+	second := before.definition(app, typ)?
+	assert first.target.owner.file == lib
+	assert second.target.owner.file == lib
+	store.set_disk(dependency.view.uri, library.replace('pub ', ''))!
+	updated := local_source(store.view(lib)!, mut lib_registry)!
+	reused := client.reuse(store.view(app)!)?
+	changed := [
+		Module[Source]{'app', [reused]},
+		Module[Source]{'lib', [updated]},
+	]
+	after := Project.new(reused.view.revision, changed)!
+	assert after.definition(app, value) == none
+	assert after.definition(app, typ) == none
+	assert before.definition(app, value)? == first
+	assert before.definition(app, typ)? == second
+	store.close(client.view.uri)!
+	assert before.definition(app, value)? == first
+}
+
+fn test_body_type_edits_keep_generic_scope_and_old_snapshot_origins() {
+	mut store := Store.new()
+	content := 'struct T {}\nfn f[T](x T) {\n' +
+		'cb := fn [] [T](p T) T { return p }\nx as T }'
+	id := store.open('untitled:generic-body', 1, content)!
+	mut registry := Registry.new(id)
+	before := local_source(store.view(id)!, mut registry)!
+	inputs := [Module[Source]{'app', [before]}]
+	old := Project.new(before.view.revision, inputs)!
+	inner := content.index('T) T')?
+	link := old.definition(id, inner)?
+	assert link.target.selection.start == content.index('[] [T]')? + 4
+	changed := '// 中😀\n' + content.replace('[] [T]', '[] [U]')
+	store.change(before.view.uri, 2, [Edit{ text: changed }], .utf16)!
+	after := local_source(store.view(id)!, mut registry)!
+	modules := [Module[Source]{'app', [after]}]
+	current := Project.new(after.view.revision, modules)!
+	point := changed.index('T) T')?
+	updated := current.definition(id, point)?
+	assert updated.target.selection.start == changed.index('f[T]')? + 2
+	for encoding in [Encoding.utf8, .utf16, .utf32] {
+		range := after.range(updated.source, encoding)!
+		assert after.view.text.offset(range.start, encoding)! == point
+	}
+	assert old.definition(id, inner)? == link
+}

@@ -234,3 +234,26 @@ fn test_significant_tokens_preserve_nested_ranges_and_copy_bytes() {
 	assert !tree.root().matches(source.replace('中', '文'))
 	assert !tree.root().matches('')
 }
+
+fn test_child_prefix_stops_at_direct_boundary_without_changing_walks() {
+	events := [
+		Event{ action: .start, kind: .root },
+		Event{ action: .start, kind: .name },
+		Event{ action: .finish },
+		Event{ action: .start, kind: .block },
+		Event{ action: .finish },
+		Event{ action: .token, token: .eof },
+		Event{ action: .finish },
+	]
+	tree := Tree.build('', events)!
+	root := tree.root()
+	mut prefix := root.prefix(.block)
+	assert prefix.next()?.kind == .name
+	assert prefix.next() == none
+	mut all := root.prefix(.parameter)
+	assert all.node()?.kind == .name
+	assert all.node()?.kind == .block
+	assert all.node() == none
+	mut empty := root.prefix(.name)
+	assert empty.next() == none
+}

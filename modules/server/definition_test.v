@@ -5,7 +5,7 @@ import modules.project { Membership, Module }
 import modules.lsp { LocationLink }
 import modules.rpc { Codec, Payload, RemoteError, Response }
 import modules.text { Encoding, Position }
-import modules.vfs { FileId, Store }
+import modules.vfs { FileId, Store, View }
 
 fn definition_at(mut session Session, uri string, position Position) Response {
 	params := '{"textDocument":{"uri":${json2.encode(uri)}},' +
@@ -335,4 +335,38 @@ fn test_definition_capture_targets_use_snapshot_protocol_coordinates() {
 	point := view.text.position(content.index('use(err)')? + 4, .utf32)!
 	response := definition_at(mut session, view.uri, point)
 	assert (response.outcome as Payload).to_json() == 'null'
+}
+
+fn test_body_module_and_closure_type_links_use_negotiated_coordinates() {
+	mut store := Store.new()
+	library := '/* 中😀 */ pub fn make() {}\npub struct Item {}'
+	lib := store.set_disk('file:///body-lib.v', library)!
+	content := '/* 中😀 */ import lib as api\nfn f() { api.make()\n' +
+		'cb := fn (p api.Item) api.Item { return p } }'
+	app := store.open('untitled:body-names', 1, content)!
+	mut session := Session.new(store)
+	session.state = .running
+	session.definition_links = true
+	inputs := [Module[FileId]{'lib', [lib]}, Module[FileId]{'app', [app]}]
+	session.set_modules(Membership.new(inputs)!)
+	view := store.view(app)!
+	for encoding in [Encoding.utf8, .utf16, .utf32] {
+		session.documents.encoding = encoding
+		session.check_body_links(view, store.view(lib)!)!
+	}
+}
+
+fn (mut s Session) check_body_links(view View, target View) ! {
+	for word in ['make', 'Item'] {
+		offset := view.text.content.index(word) or { panic(word) }
+		point := view.text.position(offset, s.documents.encoding)!
+		response := definition_at(mut s, view.uri, point)
+		links := (response.outcome as Payload).decode[[]LocationLink]()!
+		assert links.len == 1
+		assert links[0].target_uri == target.uri
+		assert links[0].origin_selection_range.start == point
+		start := target.text.content.index(word) or { panic(word) }
+		expected := target.text.position(start, s.documents.encoding)!
+		assert links[0].target_selection_range.start == expected
+	}
 }

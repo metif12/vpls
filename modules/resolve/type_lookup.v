@@ -1,7 +1,6 @@
 module resolve
 
 import modules.hir { TypeId, TypeRefs }
-import modules.vfs { FileId }
 
 pub fn (w &World) bind_types(context TypeContext, refs TypeRefs) TypeBindings {
 	mut binder := TypeBinder{ world: w, context: context, references: refs }
@@ -52,7 +51,7 @@ fn (w &World) type_name(context &TypeContext, name string) TypeResolution {
 	}
 	dot := name.index_u8(`.`)
 	if dot < 0 {
-		return TypeResolution.from(w.type_unqualified(context.file, name))
+		return TypeResolution.from(w.unqualified(context.file, name))
 	}
 	alias := name[..dot]
 	member := name[dot + 1..].trim_string_left('@')
@@ -70,18 +69,4 @@ fn (w &World) type_name(context &TypeContext, name string) TypeResolution {
 			TypeResolution.from(w.qualified(context.file, alias, member))
 		}
 	}
-}
-
-fn (w &World) type_unqualified(file FileId, name string) Resolution {
-	mut result := w.lookup(file, name)
-	if !result.complete || result.definitions.len > 0 {
-		return result
-	}
-	if 'builtin' !in w.paths {
-		result.complete = false
-		return result
-	}
-	builtin := w.paths['builtin']
-	w.scopes[builtin].collect(name, true, false, mut result)
-	return result
 }

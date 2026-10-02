@@ -2,7 +2,8 @@ module main
 
 import modules.analysis { File }
 import modules.hir { Registry, Surface }
-import modules.text { Edit }
+import modules.syntax { Kind }
+import modules.text { Edit, Snapshot }
 import modules.vfs { Store }
 
 fn test_declarations_follow_vfs_edits_without_mutating_old_maps() {
@@ -59,4 +60,20 @@ fn test_declaration_snapshot_matches_a_fresh_analysis_after_edits() {
 		assert warm.surface == cold.surface
 		assert registry.update(Surface.lower(file.syntax.tree))!.ids == warm.ids
 	}
+}
+
+fn test_declaration_classification_is_independent_of_imported_enum_names() {
+	content := '#flag linux -pthread\nimport os\ntype Alias = int\n' +
+		'fn f() { type Local = Alias }'
+	file := File.new(Snapshot.new(content)!)!
+	assert file.syntax.diagnostics.len == 0
+	surface := Surface.lower(file.syntax.tree)
+	expected := [
+		Kind.directive,
+		Kind.import_declaration,
+		Kind.type_declaration,
+		Kind.function_declaration,
+	]
+	assert surface.items.map(it.kind) == expected
+	assert surface.imports[1].path == 'os'
 }

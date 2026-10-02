@@ -11,6 +11,7 @@ struct LocalDeclaration {
 struct BodyFrame {
 	scope   ScopeId
 	binding ?LocalDeclaration
+	role    ReferenceKind
 mut:
 	walk Walk
 }
@@ -41,6 +42,7 @@ fn BodySource.lower(function Function, owner ItemId) ?BodySource {
 	mut lowering := BodyLowering{
 		scopes: [ScopeDraft{root, root}]
 	}
+	lowering.parameters(function.syntax, root)
 	if receiver := function.receiver() {
 		lowering.declarations(receiver.syntax, .receiver, root)
 	}
@@ -51,6 +53,7 @@ fn BodySource.lower(function Function, owner ItemId) ?BodySource {
 	lowering.enqueue(frame)
 	lowering.run()
 	lowering.local_sites.sort(a.selection.start < b.selection.start)
+	lowering.reference_sites.sort(a.selection.start < b.selection.start)
 	body := &Body{
 		scopes:     LexicalScope.index(lowering.scopes)
 		locals:     lowering.locals
@@ -106,41 +109,31 @@ fn (mut l BodyLowering) binding(binding Binding,
 	l.declare(token.text(), span, kind, scope)
 }
 
-fn (mut l BodyLowering) reference(node Element, scope ScopeId) {
-	mut tokens := node.children()
-	token := tokens.token() or { return }
-	if token.token != .identifier {
-		return
-	}
-	name := token.text().trim_string_left('@')
-	if name == '_' {
-		return
-	}
-	id := ReferenceId{l.references.len}
-	span := Span{token.start, token.end}
-	l.references << Reference{name, scope}
-	l.reference_sites << NameSite[ReferenceId]{id, span}
-}
-
-fn (mut l BodyLowering) visit(node Element, parent ScopeId) {
+fn (mut l BodyLowering) visit(node Element, frame BodyFrame) {
+	parent := frame.scope
 	match body_rules[int(node.kind)] {
 		.skip {}
-		.reference { l.reference(node, parent) }
+		.reference { l.reference(node, parent, frame.role) }
+		.type_reference { l.reference(node, parent, .type_name) }
+		.member { l.member(node, parent, frame.role) }
 		.scope { l.scoped(node, parent) }
 		.initializer { l.initializer(node, parent) }
 		.branch { l.branch(node, parent) }
 		.handler { l.handler(node, parent) }
 		.closure { l.closure(node, parent) }
 		.lambda { l.lambda(node, parent) }
-		.type_names { l.declarations(node, .type_name, parent) }
+		.type_declaration { l.type_declaration(node, parent) }
 		.call { l.call(node, parent) }
 		.construction { l.construction(node, parent) }
-		.children { l.children(node, parent) }
+		.array { l.array(node, parent) }
+		.builtin { l.builtin(node, parent) }
+		.children { l.children(node, parent, frame.role) }
 	}
 }
 
-fn (mut l BodyLowering) children(node Element, scope ScopeId) {
-	frame := BodyFrame{ scope: scope, walk: node.children() }
+fn (mut l BodyLowering) children(node Element, scope ScopeId,
+	role ReferenceKind) {
+	frame := BodyFrame{ scope: scope, role: role, walk: node.children() }
 	l.enqueue(frame)
 }
 
@@ -152,9 +145,15 @@ fn (mut l BodyLowering) scoped(node Element, parent ScopeId) {
 
 fn (mut l BodyLowering) construction(node Element, scope ScopeId) {
 	mut walk := node.children()
-	walk.node() or { return }
-	frame := BodyFrame{ scope: scope, walk: walk }
-	l.enqueue(frame)
+	name := walk.node() or { return }
+	typ := BodyFrame{
+		scope: scope
+		role:  .type_name
+		walk:  Walk.single(name)
+	}
+	values := BodyFrame{ scope: scope, walk: walk }
+	steps := [typ, values]!
+	l.schedule(steps)
 }
 
 fn (mut l BodyLowering) enqueue(frame BodyFrame) {
@@ -176,7 +175,7 @@ fn (mut l BodyLowering) run() {
 			continue
 		}
 		l.frames << BodyFrame{ ...frame }
-		l.visit(node, frame.scope)
+		l.visit(node, frame)
 	}
 }
 
@@ -188,19 +187,23 @@ fn (mut l BodyLowering) initializer(node Element, scope ScopeId) {
 		LocalKind.variable
 	}
 	binding := LocalDeclaration{initializer.names, kind}
-	frame := BodyFrame{scope, binding, initializer.values}
+	frame := BodyFrame{
+		scope:   scope
+		binding: binding
+		walk:    initializer.values
+	}
 	l.enqueue(frame)
 }
 
 fn (mut l BodyLowering) call(node Element, scope ScopeId) {
 	callee := BodyFrame.implicit_receiver(node) or {
-		l.children(node, scope)
+		l.children(node, scope, .value)
 		return
 	}
 	walk := if BodyFrame.explicit_argument(node) {
 		node.children()
 	} else {
-		callee.children()
+		Walk.single(callee)
 	}
 	frame := BodyFrame{ scope: scope, walk: walk }
 	l.enqueue(frame)

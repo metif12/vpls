@@ -1,0 +1,125 @@
+module main
+
+import encoding.utf8
+import modules.analysis { File, Project, Source }
+import modules.hir { Registry }
+import modules.project { Module }
+import modules.testkit.projectmodel { Model }
+import modules.vfs { FileId, Store }
+import rand
+
+struct BodyNameSample {
+mut:
+	content string
+	queries map[int]string
+}
+
+fn Campaign.body_names() ! {
+	forms := {
+		'api.make()':                                   'make'
+		'consume(value)':                               'value'
+		'api. /* 中😀 */ @make()':                      '@make'
+		'x := api.Item{}':                              'Item'
+		'x := []api.Item{}':                            'Item'
+		'seed is api.Item':                             'Item'
+		'seed as T':                                    'T'
+		'cb := fn (p map[T][]api.Item) T { return p }': 'Item'
+		'cb := fn (p T) T { return p }':                'T'
+		'cb := fn [] [U](p U) U { return p }':          'U'
+		'cb := fn () { api.make() }':                   'make'
+		'cb := fn [seed] () { consume(seed) }':         'seed'
+		'api := seed\napi.make()':                      'blocked_make'
+		'api := seed\ncb := fn () { api.make() }':      'blocked_make'
+		'value := seed\nvalue := seed\nconsume(value)': 'blocked_value'
+		'cb := fn [absent] () { consume(absent) }':     'absent'
+		'seed as api.make':                             'blocked_make'
+		'C.make()':                                     'blocked_make'
+	}
+	choices := forms.keys()
+	prefix := '/* 中😀 */ '.repeat(rand.intn(3)!)
+	mut sample := BodyNameSample{
+		content: prefix + 'import lib as api { value }\nfn f[T](seed int) {\n'
+	}
+	for _ in 0 .. rand.intn(12)! + 1 {
+		form := choices[rand.intn(choices.len)!]
+		sample.fragment(form, forms[form])
+	}
+	sample.content += '}'
+	library := prefix + 'pub fn make() {}\npub const value = 42\n' +
+		'pub struct Item {}'
+	sample.verify(library)!
+	mutated := Campaign.mutate(sample.content.bytes())!.bytestr()
+	if utf8.validate_str(mutated) {
+		Campaign.project_text(mutated)!
+	}
+}
+
+fn (mut s BodyNameSample) fragment(form string, target string) {
+	s.content += '{\n'
+	word := target.trim_string_left('blocked_')
+	point := form.last_index(word) or { panic(form) }
+	s.queries[s.content.len + point] = target
+	s.content += form + '\n}\n'
+}
+
+fn (s &BodyNameSample) verify(library string) ! {
+	mut store := Store.new()
+	lib := store.set_disk('file:///body-lib.v', library)!
+	app := store.open('untitled:body-names', 1, s.content)!
+	mut lr := Registry.new(lib)
+	mut ar := Registry.new(app)
+	view := store.view(app)!
+	file := File.new(view.text)!
+	assert file.syntax.diagnostics.len == 0, s.content
+	source := file.source(view, mut ar)!
+	dependency := store.view(lib)!
+	lf := File.new(dependency.text)!
+	imported := lf.source(dependency, mut lr)!
+	inputs := [
+		Module[Source]{'app', [source]},
+		Module[Source]{'lib', [imported]},
+	]
+	before := Project.new(view.revision, inputs)!
+	s.check(before, app, lib, library, true)
+	Model{before}.verify(source)
+	store.set_disk(dependency.uri, library.replace('pub ', ''))!
+	changed := store.view(lib)!
+	new_file := File.new(changed.text)!
+	hidden := new_file.source(changed, mut lr)!
+	current := store.view(app)!
+	reused := source.reuse(current) or { return error('missing reuse') }
+	updated := [
+		Module[Source]{'app', [reused]},
+		Module[Source]{'lib', [hidden]},
+	]
+	after := Project.new(reused.view.revision, updated)!
+	s.check(after, app, lib, library, false)
+	s.check(before, app, lib, library, true)
+}
+
+fn (s &BodyNameSample) check(snapshot &Project, app FileId, lib FileId,
+	library string, exported bool) {
+	for offset, name in s.queries {
+		external := name in ['make', '@make', 'value', 'Item']
+		visible := if external { exported } else { name in ['T', 'U', 'seed'] }
+		link := snapshot.definition(app, offset) or {
+			assert !visible, '${name}: ${s.content}'
+			continue
+		}
+		assert visible, '${name}: ${s.content}'
+		assert link.source.start == offset
+		owner := if external { lib } else { app }
+		assert link.target.owner.file == owner
+		target := s.target(name, offset, library)
+		assert link.target.selection.start == target, name
+	}
+}
+
+fn (s &BodyNameSample) target(name string, offset int, library string) int {
+	return match name {
+		'T' { s.content.index('[T]') or { panic('T') } + 1 }
+		'U' { s.content[..offset].last_index('[U]') or { panic('U') } + 1 }
+		'seed' { s.content.index('seed int') or { panic('seed') } }
+		else { library.index(name.trim_string_left('@')) or { panic(name) } }
+	}
+}

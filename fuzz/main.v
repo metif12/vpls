@@ -64,6 +64,7 @@ fn main() {
 		Campaign.workspaces() or { panic(err) }
 		Campaign.discovery() or { panic(err) }
 		Campaign.bodies() or { panic(err) }
+		Campaign.body_names() or { panic(err) }
 		if (iteration + 1) % 10000 == 0 {
 			println('completed=${iteration + 1}')
 		}
@@ -102,5 +103,6 @@ fn main() {
 	println('${iterations} project definitions and mutations passed')
 	println('${iterations} workspace configurations and refreshes passed')
 	println('${iterations} lexical scopes and body mutations passed')
+	println('${iterations} body name dependencies and mutations passed')
 	println('${iterations} import graphs and manifest mutations passed')
 }

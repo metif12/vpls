@@ -6,15 +6,22 @@ import modules.syntax { Element }
 fn (mut l BodyLowering) closure(node Element, parent ScopeId) {
 	function := Function.cast(node) or { return }
 	block := node.lookup(.block) or { return }
-	scope := l.scope(parent, .isolated)
+	signature_scope := l.scope(parent, .inherit)
+	l.parameters(node, signature_scope)
+	scope := l.scope(signature_scope, .isolated)
 	if captures := node.lookup(.closure_bindings) {
 		l.capture_list(captures, parent, scope)
 	}
 	for parameter in function.parameters() {
 		l.declarations(parameter.syntax, .parameter, scope)
 	}
-	frame := BodyFrame.region(block, scope)
-	l.enqueue(frame)
+	signature := BodyFrame{
+		scope: signature_scope
+		walk:  node.prefix(.block)
+	}
+	body := BodyFrame.region(block, scope)
+	steps := [signature, body]!
+	l.schedule(steps)
 }
 
 fn (mut l BodyLowering) capture_list(node Element,
@@ -33,7 +40,7 @@ fn (mut l BodyLowering) capture(binding Binding,
 	}
 	reference := ReferenceId{l.references.len}
 	span := Span{token.start, token.end}
-	l.references << Reference{name, parent}
+	l.references << Reference{ name: name, scope: parent, kind: .capture }
 	l.reference_sites << NameSite[ReferenceId]{reference, span}
 	id := LocalId{l.locals.len}
 	l.locals << Local{name, scope, l.references.len, .capture}

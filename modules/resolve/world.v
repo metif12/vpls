@@ -142,3 +142,17 @@ pub fn (w &World) selection(id DefId) ?Span {
 		none
 	}
 }
+
+fn (w &World) unqualified(file FileId, name string) Resolution {
+	mut result := w.lookup(file, name)
+	if !result.complete || result.definitions.len > 0 {
+		return result
+	}
+	if 'builtin' !in w.paths {
+		result.complete = false
+		return result
+	}
+	builtin := w.paths['builtin']
+	w.scopes[builtin].collect(name, true, false, mut result)
+	return result
+}

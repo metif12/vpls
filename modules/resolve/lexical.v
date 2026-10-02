@@ -64,9 +64,28 @@ fn (l &Lexical) original(id LocalId) ?LocalId {
 }
 
 pub fn (l &Lexical) resolve(id ReferenceId) ?LocalId {
-	body := l.source.body
-	name := body.reference(id).name
+	reference := l.source.body.reference(id)
+	if reference.qualifier.len > 0 {
+		return none
+	}
+	name := reference.name
 	first := l.visible(id, l.heads[name])?
+	return l.binding(id, first)
+}
+
+fn (l &Lexical) binding(id ReferenceId, first LocalEntry) ?LocalId {
+	body := l.source.body
+	if body.visibility(first.id, id) != .visible {
+		return none
+	}
+	kind := body.local(first.id).kind
+	compatible := match body.reference(id).kind {
+		.type_name { kind in [.type_name, .type_parameter] }
+		else { true }
+	}
+	if !compatible {
+		return none
+	}
 	second := l.visible(id, first.previous) or { return first.id }
 	duplicate := body.local(first.id).scope == body.local(second.id).scope
 	return if duplicate { none } else { first.id }
@@ -78,7 +97,7 @@ fn (l &Lexical) visible(id ReferenceId, start int) ?LocalEntry {
 	for cursor > 0 {
 		entry := l.entries[cursor - 1]
 		visibility := l.source.body.visibility(entry.id, id)
-		found = if visibility == .visible { entry } else { none }
+		found = if visibility != .hidden { entry } else { none }
 		cursor = if visibility == .hidden { entry.previous } else { 0 }
 	}
 	return found
@@ -92,7 +111,11 @@ pub fn (l &Lexical) definition_at(offset int) ?DefinitionLink {
 		id := l.resolve(reference.id)?
 		NameSite[LocalId]{id, reference.selection}
 	}
-	selection := l.source.selection(l.original(site.id)?)?
-	target := DefinitionTarget{selection, l.source.owner, selection}
+	target := l.local_target(site.id)?
 	return DefinitionLink{site.selection, target}
+}
+
+fn (l &Lexical) local_target(id LocalId) ?DefinitionTarget {
+	selection := l.source.selection(l.original(id)?)?
+	return DefinitionTarget{selection, l.source.owner, selection}
 }

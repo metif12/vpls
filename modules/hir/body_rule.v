@@ -5,68 +5,101 @@ import modules.syntax { Kind }
 enum BodyRule as u8 {
 	skip
 	reference
+	type_reference
+	member
 	scope
 	initializer
 	branch
 	handler
 	closure
 	lambda
-	type_names
+	type_declaration
 	call
 	construction
+	array
+	builtin
 	children
 }
 
 const body_rules = BodyRule.table({
-	Kind.name:                 BodyRule.reference
-	Kind.block:                .scope
-	Kind.for_statement:        .scope
-	Kind.match_branch:         .scope
-	Kind.local_declaration:    .initializer
-	Kind.iterator_clause:      .initializer
-	Kind.if_expression:        .branch
-	Kind.or_expression:        .handler
-	Kind.function_expression:  .closure
-	Kind.lambda_expression:    .lambda
-	Kind.struct_declaration:   .type_names
-	Kind.union_declaration:    .type_names
-	Kind.enum_declaration:     .type_names
-	Kind.type_declaration:     .type_names
-	Kind.call_expression:      .call
-	Kind.struct_expression:    .construction
-	Kind.assignment_statement: .children
-	Kind.return_statement:     .children
-	Kind.defer_statement:      .children
-	Kind.assert_statement:     .children
-	Kind.unsafe_expression:    .children
-	Kind.labeled_statement:    .children
-	Kind.condition_clause:     .children
-	Kind.for_clause:           .children
-	Kind.range_expression:     .children
-	Kind.cast_expression:      .children
-	Kind.type_test_expression: .children
-	Kind.match_expression:     .children
-	Kind.match_body:           .children
-	Kind.expression_statement: .children
-	Kind.expression_list:      .children
-	Kind.prefix_expression:    .children
-	Kind.binary_expression:    .children
-	Kind.postfix_expression:   .children
-	Kind.group_expression:     .children
-	Kind.map_expression:       .children
-	Kind.member_expression:    .children
-	Kind.index_expression:     .children
-	Kind.slice_expression:     .children
-	Kind.string_expression:    .children
-	Kind.interpolation:        .children
-	Kind.argument:             .children
-	Kind.array_literal:        .children
-	Kind.construction_body:    .children
-	Kind.field_initializer:    .children
-	Kind.map_entry:            .children
-	Kind.update_expression:    .children
-	Kind.launch_expression:    .children
-	Kind.send_expression:      .children
+	Kind.name:                   BodyRule.reference
+	Kind.named_type:             BodyRule.type_reference
+	Kind.qualified_type:         BodyRule.type_reference
+	Kind.generic_type:           BodyRule.children
+	Kind.reference_type:         BodyRule.children
+	Kind.option_type:            BodyRule.children
+	Kind.result_type:            BodyRule.children
+	Kind.modified_type:          BodyRule.children
+	Kind.variadic_type:          BodyRule.children
+	Kind.lifetime_type:          BodyRule.children
+	Kind.array_type:             BodyRule.children
+	Kind.fixed_array_type:       BodyRule.children
+	Kind.map_type:               BodyRule.children
+	Kind.channel_type:           BodyRule.children
+	Kind.thread_type:            BodyRule.children
+	Kind.parenthesized_type:     BodyRule.children
+	Kind.function_type:          BodyRule.children
+	Kind.sum_type:               BodyRule.children
+	Kind.parameter:              BodyRule.children
+	Kind.parameter_list:         BodyRule.children
+	Kind.declaration_parameters: BodyRule.children
+	Kind.type_argument:          BodyRule.children
+	Kind.implements_clause:      BodyRule.children
+	Kind.type_expression:        BodyRule.children
+	Kind.channel_expression:     BodyRule.children
+	Kind.typeof_type:            BodyRule.children
+	Kind.array_initializer:      BodyRule.array
+	Kind.builtin_expression:     BodyRule.builtin
+	Kind.bracket_application:    BodyRule.children
+	Kind.block:                  BodyRule.scope
+	Kind.for_statement:          BodyRule.scope
+	Kind.match_branch:           BodyRule.scope
+	Kind.local_declaration:      BodyRule.initializer
+	Kind.iterator_clause:        BodyRule.initializer
+	Kind.if_expression:          BodyRule.branch
+	Kind.or_expression:          BodyRule.handler
+	Kind.function_expression:    BodyRule.closure
+	Kind.lambda_expression:      BodyRule.lambda
+	Kind.struct_declaration:     BodyRule.type_declaration
+	Kind.union_declaration:      BodyRule.type_declaration
+	Kind.enum_declaration:       BodyRule.type_declaration
+	Kind.type_declaration:       BodyRule.type_declaration
+	Kind.interface_declaration:  BodyRule.type_declaration
+	Kind.call_expression:        BodyRule.call
+	Kind.struct_expression:      BodyRule.construction
+	Kind.assignment_statement:   BodyRule.children
+	Kind.return_statement:       BodyRule.children
+	Kind.defer_statement:        BodyRule.children
+	Kind.assert_statement:       BodyRule.children
+	Kind.unsafe_expression:      BodyRule.children
+	Kind.labeled_statement:      BodyRule.children
+	Kind.condition_clause:       BodyRule.children
+	Kind.for_clause:             BodyRule.children
+	Kind.range_expression:       BodyRule.children
+	Kind.cast_expression:        BodyRule.children
+	Kind.type_test_expression:   BodyRule.children
+	Kind.match_expression:       BodyRule.children
+	Kind.match_body:             BodyRule.children
+	Kind.expression_statement:   BodyRule.children
+	Kind.expression_list:        BodyRule.children
+	Kind.prefix_expression:      BodyRule.children
+	Kind.binary_expression:      BodyRule.children
+	Kind.postfix_expression:     BodyRule.children
+	Kind.group_expression:       BodyRule.children
+	Kind.map_expression:         BodyRule.children
+	Kind.member_expression:      BodyRule.member
+	Kind.index_expression:       BodyRule.children
+	Kind.slice_expression:       BodyRule.children
+	Kind.string_expression:      BodyRule.children
+	Kind.interpolation:          BodyRule.children
+	Kind.argument:               BodyRule.children
+	Kind.array_literal:          BodyRule.children
+	Kind.construction_body:      BodyRule.children
+	Kind.field_initializer:      BodyRule.children
+	Kind.map_entry:              BodyRule.children
+	Kind.update_expression:      BodyRule.children
+	Kind.launch_expression:      BodyRule.children
+	Kind.send_expression:        BodyRule.children
 })
 
 fn BodyRule.table(rules map[Kind]BodyRule) []BodyRule {

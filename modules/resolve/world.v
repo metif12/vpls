@@ -15,8 +15,9 @@ struct ImportEdge {
 }
 
 struct FileScope {
-	module int
-	index  &Index
+	module  int
+	index   &Index
+	members MemberIndex
 mut:
 	imports  []ImportEdge
 	complete bool
@@ -58,7 +59,12 @@ fn (mut w World) add_file(index &Index, module_id int) ! {
 		return error('a file may belong to only one module input')
 	}
 	mut contexts := []Context{cap: index.surface.items.len}
-	mut file := FileScope{module_id, index, []ImportEdge{}, true}
+	mut file := FileScope{
+		module:   module_id
+		index:    index
+		members:  MemberIndex.new(index)
+		complete: true
+	}
 	for slot, item in index.surface.items {
 		context := Context.for_item(item, contexts)
 		module_scope := context.module && item.kind in containers

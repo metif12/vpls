@@ -9,6 +9,7 @@ import modules.vfs { FileId, Store }
 import rand
 
 struct BodyNameSample {
+	module_complete bool = true
 mut:
 	content string
 	queries map[int]string
@@ -34,19 +35,37 @@ fn Campaign.body_names() ! {
 		'cb := fn [absent] () { consume(absent) }':     'absent'
 		'seed as api.make':                             'blocked_make'
 		'C.make()':                                     'blocked_make'
+		'api.Color.red':                                'red'
+		'x := api.Item{field: seed}':                   'field'
+		'x := api.Item{hidden: seed}':                  'blocked_hidden'
+		'__offsetof(api.Item, hidden)':                 'hidden'
+		'api := seed\napi.Color.red':                   'blocked_red'
+		'api := seed\nx := api.Item{field: seed}':      'blocked_field'
 	}
 	choices := forms.keys()
 	prefix := '/* 中😀 */ '.repeat(rand.intn(3)!)
-	mut sample := BodyNameSample{
-		content: prefix + 'import lib as api { value }\nfn f[T](seed int) {\n'
+	complete := rand.intn(4)! != 0
+	generated := if complete {
+		''
+	} else {
+		'\$for field in T.fields { const generated = 1 }\n'
 	}
+	header := prefix + 'import lib as api { value }\n' + generated
+	mut sample := BodyNameSample{
+		module_complete: complete
+		content:         header + 'fn f[T](seed int) {\n'
+	}
+	sample.fragment('api.Color.red', 'red')
+	sample.fragment('x := api.Item{field: seed}', 'field')
+	sample.fragment('__offsetof(api.Item, hidden)', 'hidden')
 	for _ in 0 .. rand.intn(12)! + 1 {
 		form := choices[rand.intn(choices.len)!]
 		sample.fragment(form, forms[form])
 	}
 	sample.content += '}'
 	library := prefix + 'pub fn make() {}\npub const value = 42\n' +
-		'pub struct Item {}'
+		'pub struct Item { hidden int\npub:\nfield int }\n' +
+		'pub enum Color { red }'
 	sample.verify(library)!
 	mutated := Campaign.mutate(sample.content.bytes())!.bytestr()
 	if utf8.validate_str(mutated) {
@@ -99,9 +118,22 @@ fn (s &BodyNameSample) verify(library string) ! {
 
 fn (s &BodyNameSample) check(snapshot &Project, app FileId, lib FileId,
 	library string, exported bool) {
+	external_names := [
+		'make',
+		'@make',
+		'value',
+		'Item',
+		'red',
+		'field',
+		'hidden',
+	]!
 	for offset, name in s.queries {
-		external := name in ['make', '@make', 'value', 'Item']
-		visible := if external { exported } else { name in ['T', 'U', 'seed'] }
+		external := name in external_names
+		visible := if external {
+			exported && s.module_complete
+		} else {
+			name in ['T', 'U', 'seed']
+		}
 		link := snapshot.definition(app, offset) or {
 			assert !visible, '${name}: ${s.content}'
 			continue

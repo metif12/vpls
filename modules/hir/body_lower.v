@@ -1,6 +1,6 @@
 module hir
 
-import modules.ast { Binding, Children, Initializer, Name }
+import modules.ast { Binding, Children, FieldLabel, Initializer, Name }
 import modules.syntax { Element, Walk }
 
 struct LocalDeclaration {
@@ -152,14 +152,27 @@ fn (mut l BodyLowering) scoped(node Element, parent ScopeId) {
 fn (mut l BodyLowering) construction(node Element, scope ScopeId) {
 	mut walk := node.children()
 	name := walk.node() or { return }
+	values := BodyFrame{ scope: scope, walk: walk }
+	l.enqueue(values)
 	typ := BodyFrame{
 		scope: scope
 		role:  .type_name
 		walk:  Walk.single(name)
 	}
-	values := BodyFrame{ scope: scope, walk: walk }
-	steps := [typ, values]!
-	l.schedule(steps)
+	head := ast.NominalHead.cast(name) or {
+		l.enqueue(typ)
+		return
+	}
+	receiver := l.nominal(head, scope)
+	fields := node.lookup(.construction_body) or { return }
+	l.field_labels(fields, receiver, scope)
+}
+
+fn (mut l BodyLowering) field_labels(node Element,
+	receiver ReferenceId, scope ScopeId) {
+	for field in Children.new[FieldLabel](node) {
+		l.path_part(field.token, scope, .field, receiver)
+	}
 }
 
 fn (mut l BodyLowering) enqueue(frame BodyFrame) {

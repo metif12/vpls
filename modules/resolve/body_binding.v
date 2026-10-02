@@ -12,8 +12,9 @@ struct BodyBinder {
 	lexical Lexical
 	context ?TypeContext
 mut:
-	next  int
-	heads map[string]int
+	next      int
+	heads     map[string]int
+	receivers hir.ReferenceMap[Nominal]
 }
 
 pub fn (w &World) bind_bodies(source &FileSource) !BodyBindings {
@@ -36,7 +37,12 @@ fn BodyBinder.new(world &World, index &hir.Index, body BodySource) BodyBinder {
 	} else {
 		none
 	}
-	return BodyBinder{ world: world, lexical: lexical, context: context }
+	return BodyBinder{
+		world:     world
+		lexical:   lexical
+		context:   context
+		receivers: hir.ReferenceMap.new[Nominal](body.body)
+	}
 }
 
 fn (mut b BodyBinder) collect(mut sites []NameSite[DefinitionTarget]) {
@@ -52,23 +58,46 @@ fn (mut b BodyBinder) collect(mut sites []NameSite[DefinitionTarget]) {
 }
 
 fn (mut b BodyBinder) target(id ReferenceId) ?DefinitionTarget {
-	l := &b.lexical
 	b.advance(id)
-	reference := l.source.body.reference(id)
-	name := if reference.qualifier.len > 0 {
-		reference.qualifier
-	} else {
-		reference.name
+	reference := b.lexical.source.body.reference(id)
+	receiver := reference.receiver or { return b.unqualified(id, reference) }
+	context := b.context?
+	target := b.receivers.get(receiver) or {
+		return b.imported(id, receiver, reference)
 	}
-	first := l.visible(id, b.heads[name]) or {
-		context := b.context?
-		return b.world.module_target(context, reference)
-	}
-	if reference.qualifier.len > 0 {
-		return none
+	return b.world.member_target(context.file, target, reference)
+}
+
+fn (mut b BodyBinder) unqualified(id ReferenceId,
+	reference Reference) ?DefinitionTarget {
+	l := &b.lexical
+	first := l.visible(id, b.heads[reference.name]) or {
+		return b.module_target(id, reference)
 	}
 	local := l.binding(id, first)?
 	return l.local_target(local)
+}
+
+fn (mut b BodyBinder) imported(id ReferenceId, receiver ReferenceId,
+	reference Reference) ?DefinitionTarget {
+	l := &b.lexical
+	root := l.source.body.reference(receiver)
+	if root.receiver != none || reference.kind in [.field, .layout_field] {
+		return none
+	}
+	if l.visible(receiver, b.heads[root.name]) != none {
+		return none
+	}
+	context := b.context?
+	if root.name in context.slots || root.name in ['C', 'JS', '_'] {
+		return none
+	}
+	shadowed := b.world.lookup(context.file, root.name)
+	if !shadowed.complete || shadowed.definitions.len > 0 {
+		return none
+	}
+	found := b.world.qualified(context.file, root.name, reference.name)
+	return b.declaration(id, found, reference.kind)
 }
 
 fn (mut b BodyBinder) advance(reference ReferenceId) {
@@ -84,38 +113,42 @@ fn (mut b BodyBinder) advance(reference ReferenceId) {
 	}
 }
 
-fn (w &World) module_target(context &TypeContext,
+fn (mut b BodyBinder) module_target(id ReferenceId,
 	reference Reference) ?DefinitionTarget {
 	if reference.kind == .capture {
 		return none
 	}
+	context := b.context?
 	name := reference.name
-	qualifier := reference.qualifier
-	key := if qualifier.len == 0 { name } else { qualifier }
-	if parameter := context.slots[key] {
+	if parameter := context.slots[name] {
 		origin := context.parameter(parameter).origin?
-		target := w.target(origin.owner, origin.range)?
-		return if qualifier.len == 0 { target } else { none }
+		return b.world.target(origin.owner, origin.range)
 	}
-	if qualifier in ['C', 'JS', '_'] || name == '_' {
+	if name == '_' {
 		return none
 	}
 	if reference.kind == .type_name && name in builtin_types {
 		return none
 	}
-	found := if qualifier.len == 0 {
-		w.unqualified(context.file, name)
-	} else {
-		w.qualified(context.file, qualifier, name)
-	}
+	found := b.world.unqualified(context.file, name)
+	return b.declaration(id, found, reference.kind)
+}
+
+fn (mut b BodyBinder) declaration(id ReferenceId, found Resolution,
+	kind hir.ReferenceKind) ?DefinitionTarget {
 	if !found.complete || found.definitions.len != 1 {
 		return none
 	}
 	definition := found.definitions[0]
-	if reference.kind == .type_name && !definition.is_type() {
+	if kind == .type_name && !definition.is_type() {
 		return none
 	}
-	return w.target(definition.id.item, w.selection(definition.id)?)
+	selection := b.world.selection(definition.id)?
+	target := b.world.target(definition.id.item, selection)?
+	if nominal := Nominal.from(definition) {
+		b.receivers.set(id, nominal)
+	}
+	return target
 }
 
 pub fn (b &BodyBindings) definition_at(offset int) ?DefinitionLink {

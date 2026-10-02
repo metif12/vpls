@@ -1,6 +1,6 @@
 module hir
 
-import modules.ast { ArrayEntry, Children }
+import modules.ast { ArrayEntry, Children, NamePath, NominalHead }
 import modules.syntax { Element, Walk }
 
 fn (mut l BodyLowering) parameters(node Element, scope ScopeId) {
@@ -18,61 +18,54 @@ fn (mut l BodyLowering) parameters(node Element, scope ScopeId) {
 
 fn (mut l BodyLowering) reference(node Element, scope ScopeId,
 	kind ReferenceKind) {
-	mut tokens := node.children()
-	first := tokens.token() or { return }
-	mut token := first
-	mut qualifier := ''
-	if dot := tokens.token() {
-		if dot.token != .dot || first.token != .identifier {
-			return
-		}
-		token = tokens.token() or { return }
-		qualifier = first.text().trim_string_left('@')
+	path := NamePath.cast(node) or { return }
+	l.path(path, scope, kind)
+}
+
+fn (mut l BodyLowering) path(path NamePath, scope ScopeId,
+	kind ReferenceKind) ReferenceId {
+	mut receiver := l.path_part(path.root, scope, kind, none)
+	mut tail := path.tail
+	for {
+		tail.token() or { break }
+		name := tail.token() or { break }
+		receiver = l.path_part(name, scope, kind, receiver)
 	}
-	if token.token != .identifier || tokens.token() != none {
-		return
-	}
-	name := token.text().trim_string_left('@')
-	if name == '_' {
-		return
-	}
+	return receiver
+}
+
+fn (mut l BodyLowering) path_part(token Element, scope ScopeId,
+	kind ReferenceKind, receiver ?ReferenceId) ReferenceId {
 	id := ReferenceId{l.references.len}
+	name := token.text().trim_string_left('@')
 	span := Span{token.start, token.end}
-	l.references << Reference{name, scope, qualifier, kind}
+	l.references << Reference{name, scope, kind, receiver}
 	l.reference_sites << NameSite[ReferenceId]{id, span}
+	return id
 }
 
 fn (mut l BodyLowering) member(node Element, scope ScopeId,
 	kind ReferenceKind) {
+	if path := NamePath.cast(node) {
+		l.path(path, scope, kind)
+		return
+	}
 	mut children := node.children()
-	receiver := children.node() or { return }
-	frame := BodyFrame{ scope: scope, walk: Walk.single(receiver) }
+	mut receiver := children.node() or { return }
+	for receiver.kind == .member_expression {
+		mut inner := receiver.children()
+		receiver = inner.node() or { return }
+	}
+	frame := BodyFrame.region(receiver, scope)
 	l.enqueue(frame)
-	if receiver.kind != .name {
-		return
-	}
-	mut names := receiver.children()
-	qualifier := names.token() or { return }
-	dot := children.token() or { return }
-	name := children.token() or { return }
-	valid := qualifier.token == .identifier && dot.token == .dot
-	if !valid || name.token != .identifier || children.node() != none {
-		return
-	}
-	id := ReferenceId{l.references.len}
-	span := Span{name.start, name.end}
-	l.references << Reference{
-		name:      name.text().trim_string_left('@')
-		scope:     scope
-		qualifier: qualifier.text().trim_string_left('@')
-		kind:      kind
-	}
-	l.reference_sites << NameSite[ReferenceId]{id, span}
 }
 
 fn (mut l BodyLowering) array(node Element, scope ScopeId) {
 	start := l.frames.len
-	frame := BodyFrame{ scope: scope, walk: node.prefix(.construction_body) }
+	frame := BodyFrame{
+		scope: scope
+		walk:  node.prefix(.construction_body)
+	}
 	l.enqueue(frame)
 	fields := node.lookup(.construction_body) or { return }
 	for entry in Children.new[ArrayEntry](fields) {
@@ -96,13 +89,36 @@ fn (mut l BodyLowering) array_entry(entry ArrayEntry, parent ScopeId) {
 fn (mut l BodyLowering) builtin(node Element, scope ScopeId) {
 	mut children := node.children()
 	keyword := children.token() or { return }
-	walk := if keyword.token == .kw_offsetof {
-		node.prefix(.name)
-	} else {
-		children
+	if keyword.token != .kw_offsetof {
+		l.children(node, scope, .value)
+		return
 	}
-	frame := BodyFrame{ scope: scope, walk: walk }
+	typ := children.node() or { return }
+	head := NominalHead.cast(typ) or {
+		frame := BodyFrame.region(typ, scope)
+		l.enqueue(frame)
+		return
+	}
+	receiver := l.nominal(head, scope)
+	field := children.node() or { return }
+	mut tokens := field.children()
+	name := tokens.token() or { return }
+	valid := name.token == .identifier || name.token.is_keyword()
+	if valid && tokens.token() == none {
+		l.path_part(name, scope, .layout_field, receiver)
+	}
+}
+
+fn (mut l BodyLowering) nominal(head NominalHead, scope ScopeId) ReferenceId {
+	receiver := l.path(head.path, scope, .type_name)
+	walk := head.arguments or { return receiver }
+	frame := BodyFrame{
+		scope: scope
+		role:  .type_name
+		walk:  walk
+	}
 	l.enqueue(frame)
+	return receiver
 }
 
 fn (mut l BodyLowering) type_declaration(node Element, parent ScopeId) {

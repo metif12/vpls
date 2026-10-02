@@ -11,6 +11,25 @@ fn body_source(content string) FileSource {
 	return registry.source(parsed.tree) or { panic(err) }
 }
 
+fn test_member_edges_and_temporary_results_keep_typed_reference_handles() {
+	content := 'fn f() { api.Color.red\napi.Item{value: 1}\n' +
+		'__offsetof(api.Item, value) }'
+	source := body_source(content).bodies[0]
+	body := source.body
+	mut results := ReferenceMap.new[Span](body)
+	for site in source.references {
+		assert results.get(site.id) == none
+		results.set(site.id, site.selection)
+		assert results.get(site.id)? == site.selection
+	}
+	for site in source.references {
+		receiver := body.reference(site.id).receiver or { continue }
+		assert results.get(receiver)?.start < site.selection.start
+	}
+	assert body.references.filter(it.kind == .field).len == 1
+	assert body.references.filter(it.kind == .layout_field).len == 1
+}
+
 fn test_language_regions_keep_semantics_separate_from_positions() {
 	content := 'const base = 4\nenum Code { first = base\nsecond = first }\n' +
 		'fn f[T](db int) { $for field in T.fields {\n' +
@@ -60,8 +79,9 @@ fn test_body_scopes_and_qualified_references_keep_distinct_origins() {
 	inner := body.locals[1].scope
 	assert body.contains(root, inner)
 	assert !body.contains(inner, root)
-	names := ['x', 'x', 'use', 'y', 'use', 'field', 'x', 'Foo', 'x']
-	assert body.references[5].qualifier == 'x'
+	names := ['x', 'x', 'use', 'y', 'use', 'x', 'field', 'Foo', 'field', 'x']
+	receiver := body.references[6].receiver?
+	assert body.reference(receiver).name == 'x'
 	assert body.references[7].kind == .type_name
 	assert body.references.map(it.name) == names
 	for site in source.references {
@@ -192,7 +212,7 @@ fn test_body_type_and_value_paths_keep_trivia_out_of_semantics() {
 	kinds := before.body.locals.map(it.kind)
 	assert kinds.contains(.type_parameter)
 	names := before.body.references.filter(it.kind == .type_name)
-	assert names.filter(it.qualifier == 'api').len == 2
+	assert names.filter(it.name == 'Item' && it.receiver != none).len == 2
 }
 
 fn test_initializer_bodies_own_disjoint_regions_and_ignore_trivia() {

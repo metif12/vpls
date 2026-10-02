@@ -492,3 +492,38 @@ fn (mut s Session) check_language_links(view View) ! {
 		assert links[0].target_selection_range.start == start
 	}
 }
+
+fn test_member_links_keep_source_and_target_coordinates() {
+	mut store := Store.new()
+	content := '// 中😀\nenum Color { red }\nstruct Record { value int }\n' +
+		'fn f() { Color.red\nRecord{value: 1}\n__offsetof(Record, value) }'
+	id := store.open('untitled:member-links', 1, content)!
+	mut session := Session.new(store)
+	session.state = .running
+	session.definition_links = true
+	view := store.view(id)!
+	for encoding in [Encoding.utf8, .utf16, .utf32] {
+		session.documents.encoding = encoding
+		session.check_member_links(view)!
+	}
+}
+
+fn (mut s Session) check_member_links(view View) ! {
+	content := view.text.content
+	expected := {
+		'red\n':  content.index('red }') or { panic('red') }
+		'value:': content.index('value int') or { panic('value') }
+		'value)': content.index('value int') or { panic('value') }
+	}
+	for query, target in expected {
+		offset := content.index(query) or { panic(query) }
+		point := view.text.position(offset, s.documents.encoding)!
+		response := definition_at(mut s, view.uri, point)
+		payload := response.outcome as Payload
+		links := payload.decode[[]LocationLink]()!
+		assert links.len == 1
+		start := view.text.position(target, s.documents.encoding)!
+		assert links[0].origin_selection_range.start == point
+		assert links[0].target_selection_range.start == start
+	}
+}

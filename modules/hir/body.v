@@ -45,10 +45,10 @@ pub:
 @[noinit]
 pub struct Reference {
 pub:
-	name      string
-	scope     ScopeId
-	qualifier string
-	kind      ReferenceKind
+	name     string
+	scope    ScopeId
+	kind     ReferenceKind
+	receiver ?ReferenceId
 }
 
 pub fn (l Local) precedes(reference ReferenceId) bool {
@@ -59,6 +59,8 @@ pub enum ReferenceKind as u8 {
 	value
 	type_name
 	capture
+	field
+	layout_field
 }
 
 @[heap; noinit]

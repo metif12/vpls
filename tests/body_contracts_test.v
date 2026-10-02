@@ -11,9 +11,10 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 	header := [
 		'module main',
 		'import modules.ast { ArrayEntry, ValueInitializer,',
-		'AssemblyOperand, SelectArm, ReflectionLoop, SqlRegion, EnumBody }',
+		'AssemblyOperand, SelectArm, ReflectionLoop, SqlRegion, EnumBody,',
+		'NamePath, NominalHead, FieldLabel }',
 		'import modules.hir { Body, LocalId, ReferenceId, ScopeId,',
-		'BodySource }',
+		'BodySource, ReferenceMap }',
 		'import modules.resolve { BodyBindings, Lexical }',
 		'fn contract(body &Body, local LocalId, reference ReferenceId,',
 		'scope ScopeId, source BodySource, bindings Lexical,',
@@ -46,6 +47,11 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 		'reflection':   '_ = ReflectionLoop{}'
 		'sql_region':   '_ = SqlRegion{}'
 		'enumeration':  '_ = EnumBody{}'
+		'name_path':    '_ = NamePath{}'
+		'nominal_head': '_ = NominalHead{}'
+		'field_label':  '_ = FieldLabel{}'
+		'ref_map':      'm := ReferenceMap.new[int](body)\n_ = m.get(local)'
+		'ref_cache':    '_ = ReferenceMap[int]{}'
 	}
 	expected := {
 		'valid':        ''
@@ -74,6 +80,11 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 		'reflection':   'must be initialized'
 		'sql_region':   'must be initialized'
 		'enumeration':  'must be initialized'
+		'name_path':    'must be initialized'
+		'nominal_head': 'must be initialized'
+		'field_label':  'must be initialized'
+		'ref_map':      'ReferenceId'
+		'ref_cache':    'must be initialized'
 	}
 	path := directory + '/contract.v'
 	compiler := os.quoted_path(@VEXE)

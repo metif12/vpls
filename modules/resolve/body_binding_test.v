@@ -151,7 +151,7 @@ fn test_body_navigation_skips_fields_and_implicit_initializer_names() {
 		'xs := []Item{len: 2, init: it}\nx.field\nx.field.next }'
 	expected := {
 		'Item,':      content.index('Item {')?
-		'field)':     -1
+		'field)':     content.index('field int')?
 		'Item{len':   content.index('Item {')?
 		'it}':        content.index('it =')?
 		'field\n':    -1

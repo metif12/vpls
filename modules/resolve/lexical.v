@@ -65,7 +65,7 @@ fn (l &Lexical) original(id LocalId) ?LocalId {
 
 pub fn (l &Lexical) resolve(id ReferenceId) ?LocalId {
 	reference := l.source.body.reference(id)
-	if reference.qualifier.len > 0 {
+	if reference.receiver != none {
 		return none
 	}
 	name := reference.name

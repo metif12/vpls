@@ -11,6 +11,14 @@ pub:
 	file FileId
 }
 
+pub fn (a ItemId) < (b ItemId) bool {
+	return if a.file == b.file {
+		a.serial < b.serial
+	} else {
+		a.file < b.file
+	}
+}
+
 @[heap; noinit]
 pub struct Index {
 	slots map[u64]int

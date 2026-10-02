@@ -43,6 +43,7 @@ fn main() {
 	benchmark.run_regions() or { panic(err) }
 	benchmark.run_concurrency_regions() or { panic(err) }
 	benchmark.run_language_regions() or { panic(err) }
+	benchmark.run_members() or { panic(err) }
 	benchmark.run_type_contexts() or { panic(err) }
 	benchmark.run_signatures() or { panic(err) }
 }

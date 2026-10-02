@@ -10,6 +10,8 @@ enum BodyRule as u8 {
 	scope
 	initializer
 	branch
+	select_arm
+	assembly_operand
 	handler
 	closure
 	lambda
@@ -24,6 +26,15 @@ enum BodyRule as u8 {
 
 const body_rules = BodyRule.table({
 	Kind.name:                   BodyRule.reference
+	Kind.select_expression:      BodyRule.children
+	Kind.select_body:            BodyRule.children
+	Kind.select_branch:          BodyRule.select_arm
+	Kind.lock_expression:        BodyRule.children
+	Kind.lock_clause:            BodyRule.children
+	Kind.asm_expression:         BodyRule.children
+	Kind.asm_outputs:            BodyRule.children
+	Kind.asm_inputs:             BodyRule.children
+	Kind.asm_constraint:         BodyRule.assembly_operand
 	Kind.struct_type:            BodyRule.aggregate
 	Kind.union_type:             BodyRule.aggregate
 	Kind.member_list:            BodyRule.children

@@ -120,6 +120,8 @@ fn (mut l BodyLowering) visit(node Element, frame BodyFrame) {
 		.scope { l.scoped(node, parent) }
 		.initializer { l.initializer(node, parent) }
 		.branch { l.branch(node, parent) }
+		.select_arm { l.select_arm(node, parent) }
+		.assembly_operand { l.assembly_operand(node, parent) }
 		.handler { l.handler(node, parent) }
 		.closure { l.closure(node, parent) }
 		.lambda { l.lambda(node, parent) }

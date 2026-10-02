@@ -104,6 +104,7 @@ fn main() {
 	println('${iterations} project definitions and mutations passed')
 	println('${iterations} workspace configurations and refreshes passed')
 	println('${iterations} lexical scopes and body mutations passed')
+	println('${iterations} select, lock and asm scope combinations passed')
 	println('${iterations} body name dependencies and mutations passed')
 	println('${iterations} initializer and aggregate regions passed')
 	println('${iterations} import graphs and manifest mutations passed')

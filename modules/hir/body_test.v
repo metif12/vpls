@@ -226,3 +226,37 @@ fn test_array_index_shadowing_selects_each_actual_implicit_binding() {
 	assert region.selection(locals[1]) == none
 	assert region.selection(locals[2]) == none
 }
+
+fn test_concurrent_regions_keep_semantics_separate_from_trivia() {
+	content := 'fn f(input chan int, state int) { lock state { select {\n' +
+		'value := <-input { asm amd64 { ; =r (value)\n; r (state)\n} }\n' +
+		'else { fallback(state) } } } }'
+	before := body_source(content).bodies[0]
+	changed := '// 中😀\n' + content.replace('<-input', '<- /* 中 */ input')
+	after := body_source(changed).bodies[0]
+	assert *before.body == *after.body
+	assert before.references != after.references
+	assert before.locals != after.locals
+	kinds := before.body.locals.map(it.kind)
+	assert kinds == [LocalKind.parameter, .parameter, .receive]
+}
+
+fn test_select_headers_and_bodies_have_distinct_scope_ownership() {
+	content := 'fn f(value chan int) { select {\n' +
+		'value := <-value { use(value) }\nelse { use(value) } } }'
+	source := body_source(content).bodies[0]
+	body := source.body
+	mut ids := []LocalId{}
+	for id in body.declarations() {
+		ids << id
+	}
+	uses := source.references.filter(body.reference(it.id).name == 'value')
+	assert ids.len == 2
+	assert uses.len == 3
+	assert body.local(ids[1]).kind == .receive
+	assert body.visibility(ids[1], uses[0].id) == .hidden
+	assert body.visibility(ids[1], uses[1].id) == .visible
+	assert body.visibility(ids[1], uses[2].id) == .hidden
+	assert body.visibility(ids[0], uses[0].id) == .visible
+	assert body.visibility(ids[0], uses[2].id) == .visible
+}

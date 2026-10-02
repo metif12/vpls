@@ -24,6 +24,7 @@ pub enum LocalKind as u8 {
 	receiver
 	variable
 	iterator
+	receive
 	type_name
 	type_parameter
 	guard

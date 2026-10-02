@@ -409,3 +409,43 @@ fn (mut s Session) check_initializer_links(view View) ! {
 		assert links[0].target_selection_range.start == start
 	}
 }
+
+fn test_concurrent_host_references_keep_lsp_ranges_and_metadata_boundaries() {
+	mut store := Store.new()
+	content := '// 中😀\nfn f(ch chan int, state int) { select {\n' +
+		'value := <-ch { lock state { asm amd64 {\n' +
+		'mov value, state\n; =r (value)\n; r (state)\n} } }\nelse {} } }'
+	id := store.open('untitled:concurrent-host', 1, content)!
+	mut session := Session.new(store)
+	session.state = .running
+	session.definition_links = true
+	view := store.view(id)!
+	for encoding in [Encoding.utf8, .utf16, .utf32] {
+		session.documents.encoding = encoding
+		session.check_concurrent_links(view)!
+	}
+}
+
+fn (mut s Session) check_concurrent_links(view View) ! {
+	content := view.text.content
+	expected := {
+		'value)':       content.index('value :=') or { panic('value') }
+		'state)':       content.index('state int') or { panic('state') }
+		'value, state': -1
+	}
+	for query, target in expected {
+		offset := content.index(query) or { panic(query) }
+		point := view.text.position(offset, s.documents.encoding)!
+		response := definition_at(mut s, view.uri, point)
+		payload := response.outcome as Payload
+		if target < 0 {
+			assert payload.to_json() == 'null'
+			continue
+		}
+		links := payload.decode[[]LocationLink]()!
+		assert links.len == 1
+		start := view.text.position(target, s.documents.encoding)!
+		assert links[0].origin_selection_range.start == point
+		assert links[0].target_selection_range.start == start
+	}
+}

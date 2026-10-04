@@ -1,10 +1,10 @@
 module main
 
 import modules.server { Silent }
-import modules.testkit.editor { Client }
 import json2
 import modules.lsp { FullDiagnosticReport, UnchangedDiagnosticReport }
 import modules.rpc { Notification, Payload, RemoteError }
+import modules.testkit.protocol { Client }
 import modules.text { Position }
 
 fn test_diagnostic_edit_cycle_and_unchanged_wire_shape() {

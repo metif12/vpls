@@ -2,8 +2,7 @@ module main
 
 import modules.lexer { Lexed }
 import modules.parser { Parse }
-import modules.testkit.syntaxmodel { SyntaxModel }
-import modules.testkit.syntaxshape { Shape }
+import modules.testkit.syntax { Shape, SyntaxModel }
 import rand
 import strings
 

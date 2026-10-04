@@ -2,7 +2,7 @@ module parser
 
 import modules.lexer { Lexed }
 import modules.syntax { Kind }
-import modules.testkit.syntaxshape { Shape }
+import modules.testkit.syntax as syntaxkit { Shape }
 
 fn test_attributes_belong_to_their_declaration() {
 	source := '@[inline; aligned: 8]\npub fn work() {}\nfn next() {}'

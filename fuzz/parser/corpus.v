@@ -2,7 +2,7 @@ module main
 
 import modules.lexer { Lexed }
 import modules.parser { Parse }
-import modules.testkit.syntaxmodel { SyntaxModel }
+import modules.testkit.syntax { SyntaxModel }
 import os
 
 fn Campaign.grammar_corpus(directory string, extensions []string) ! {

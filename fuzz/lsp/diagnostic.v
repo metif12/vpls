@@ -1,12 +1,11 @@
 module main
 
 import modules.server { Silent }
-import modules.testkit.editor { Client }
-import modules.testkit.diagnostics { Model }
 import modules.lsp { FullDiagnosticReport, UnchangedDiagnosticReport }
 import modules.rpc { Payload }
+import modules.testkit.protocol { Client, DiagnosticModel }
+import modules.testkit.text as textkit { TextModel }
 import modules.text { Edit, Encoding, Range }
-import modules.testkit.textmodel { TextModel }
 import json2
 import rand
 
@@ -41,7 +40,7 @@ fn Campaign.diagnostic_edits() ! {
 		response := client.request('textDocument/diagnostic', params)!
 		payload := response.outcome as Payload
 		report := payload.decode[FullDiagnosticReport]()!
-		expected := Model{source, encoding}
+		expected := DiagnosticModel{source, encoding}
 		expected.verify(report)!
 		previous := '{"textDocument":{"uri":"untitled:fuzz"},' +
 			'"previousResultId":${json2.encode(report.result_id)}}'

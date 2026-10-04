@@ -6,8 +6,8 @@ import modules.analysis { File, Project, Source }
 import modules.hir { Registry }
 import modules.lsp
 import modules.rpc { Payload, Response }
-import modules.testkit.editor { Client }
-import modules.testkit.projectmodel { Model }
+import modules.testkit.protocol { Client }
+import modules.testkit.semantic { ProjectModel }
 import modules.text { Encoding, Range }
 import modules.vfs { FileId, Store, View }
 import os
@@ -109,7 +109,7 @@ fn Campaign.project_text(content string) !int {
 	source := file.source(view, mut registry)!
 	input := Module[Source]{'corpus', [source]}
 	snapshot := Project.new(view.revision, [input])!
-	return Model{snapshot}.verify(source)
+	return ProjectModel{snapshot}.verify(source)
 }
 
 fn Campaign.project_corpus(directory string) ! {

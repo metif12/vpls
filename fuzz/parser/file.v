@@ -3,8 +3,8 @@ module main
 import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.syntax { Kind }
+import modules.testkit.syntax as syntaxkit { SyntaxModel }
 import rand
-import modules.testkit.syntaxmodel { SyntaxModel }
 
 fn Campaign.source_file() ! {
 	ending := ['\n', '\r\n', '\r'][rand.intn(3)!]

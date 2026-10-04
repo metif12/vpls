@@ -3,8 +3,7 @@ module main
 import modules.server { Silent }
 import modules.analysis { File }
 import modules.rpc { Payload, RemoteError }
-import modules.testkit.editor { Client }
-import modules.testkit.selectionmodel { Model }
+import modules.testkit.protocol { Client, SelectionModel }
 import modules.text { Encoding, Snapshot }
 import json2
 
@@ -12,7 +11,7 @@ fn test_selection_requests_preserve_order_in_all_position_encodings() {
 	source := 'fn f(){/*中😀*/ foo(1+2)}\r\n'
 	snapshot := Snapshot.new(source)!
 	file := File.new(snapshot)!
-	model := Model{file.syntax.tree}
+	model := SelectionModel{file.syntax.tree}
 	offsets := [source.index('foo')?, 0, source.len, source.index('2')?, 0]
 	for name, encoding in {
 		'utf-8':  Encoding.utf8
@@ -61,7 +60,7 @@ fn test_selection_lifecycle_recovers_after_full_sync_and_disk_fallback() {
 	client.notify('textDocument/didClose', '{"textDocument":{"uri":"${uri}"}}')!
 	fallback := client.request('textDocument/selectionRange', params)!
 	file := File.new(Snapshot.new('fn disk() {}')!)!
-	model := Model{file.syntax.tree}
+	model := SelectionModel{file.syntax.tree}
 	model.report([3], fallback.outcome as Payload, .utf16)!
 }
 

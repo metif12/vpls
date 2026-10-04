@@ -3,10 +3,9 @@ module main
 import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.syntax { Kind }
+import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
 import rand
 import strings
-import modules.testkit.syntaxmodel { SyntaxModel }
-import modules.testkit.syntaxshape { Shape }
 
 const type_wrappers = {
 	'[]':              Kind.array_type

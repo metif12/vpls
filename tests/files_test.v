@@ -2,9 +2,9 @@ module main
 
 import modules.lexer { Lexed }
 import modules.parser { Parse }
+import modules.testkit.syntax { SyntaxModel }
 import modules.text { Edit, Position, Range }
 import modules.vfs { Store }
-import modules.testkit.syntaxmodel { SyntaxModel }
 
 fn test_file_recovery_survives_editor_repairs_and_close() {
 	mut store := Store.new()

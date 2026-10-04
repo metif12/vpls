@@ -1,7 +1,7 @@
 module parser
 
 import modules.lexer { Lexed }
-import modules.testkit.syntaxshape { Shape }
+import modules.testkit.syntax { Shape }
 
 fn test_modified_and_spread_call_arguments() {
 	source := 'call(mut buffer, shared state, ...items, value)'

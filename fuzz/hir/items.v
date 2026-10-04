@@ -3,7 +3,7 @@ module main
 import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.hir { Index, Registry, Surface }
-import modules.testkit.itemmodel { Model }
+import modules.testkit.semantic { ItemModel }
 import modules.vfs { FileId }
 import rand
 
@@ -25,7 +25,7 @@ fn Campaign.declaration_items() ! {
 		assert item.names == [expected[slot]]
 		assert item.parent == -1
 	}
-	model := Model{file.tree}
+	model := ItemModel{file.tree}
 	model.verify(surface)
 	before := model.identities(surface)!
 	Campaign.item_identity_edit(source, before)!
@@ -38,7 +38,7 @@ fn Campaign.declaration_items() ! {
 	assert before.ids == after.ids
 	mutated := Campaign.mutate(source.bytes())!.bytestr()
 	recovered := Parse.file(Lexed.new(mutated))!
-	recovery := Model{recovered.tree}
+	recovery := ItemModel{recovered.tree}
 	recovery.verify(Surface.lower(recovered.tree))
 	recovery.identities(Surface.lower(recovered.tree))!
 }

@@ -3,9 +3,9 @@ module main
 import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.syntax { Kind }
+import modules.testkit.syntax as syntaxkit { SyntaxModel }
 import modules.text { Edit, Position, Range }
 import modules.vfs { Store }
-import modules.testkit.syntaxmodel { SyntaxModel }
 
 fn test_member_repair_preserves_previous_snapshot_and_later_enum() {
 	mut store := Store.new()

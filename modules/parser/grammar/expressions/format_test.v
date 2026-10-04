@@ -1,7 +1,7 @@
 module parser
 
 import modules.lexer { Lexed }
-import modules.testkit.syntaxshape { Shape }
+import modules.testkit.syntax { Shape }
 
 fn test_interpolation_format_components_and_dynamic_expressions() {
 	formats := [

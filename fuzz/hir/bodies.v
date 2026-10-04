@@ -4,7 +4,7 @@ import modules.hir { Registry }
 import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.resolve { Lexical }
-import modules.testkit.bodymodel { Model }
+import modules.testkit.semantic { BodyModel }
 import modules.vfs { FileId }
 import rand
 
@@ -52,7 +52,7 @@ fn Campaign.bodies() ! {
 	}
 	mutated := Campaign.mutate(sample.content.bytes())!.bytestr()
 	recovered := Parse.file(Lexed.new(mutated))!
-	Model{mutated}.verify(registry.source(recovered.tree)!)
+	BodyModel{mutated}.verify(registry.source(recovered.tree)!)
 }
 
 fn (mut s BodySample) statement() ! {

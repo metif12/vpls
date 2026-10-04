@@ -2,8 +2,7 @@ module parser
 
 import modules.lexer { Lexed }
 import modules.syntax { Kind }
-import modules.testkit.syntaxmodel { SyntaxModel }
-import modules.testkit.syntaxshape { Shape }
+import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
 
 fn test_completed_handle_survives_missing_nodes() {
 	input := Lexed.new('x')

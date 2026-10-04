@@ -2,9 +2,9 @@ module main
 
 import modules.lexer { Lexed }
 import modules.parser { Parse }
+import modules.testkit.syntax { SyntaxModel }
 import modules.text { Edit, Position, Range }
 import modules.vfs { Store }
-import modules.testkit.syntaxmodel { SyntaxModel }
 
 fn test_type_trees_survive_unicode_edits_and_document_close() {
 	mut store := Store.new()

@@ -4,7 +4,7 @@ import encoding.utf8
 import modules.analysis { File, Project, Source }
 import modules.hir { Registry }
 import modules.project { Module }
-import modules.testkit.projectmodel { Model }
+import modules.testkit.semantic { ProjectModel }
 import modules.vfs { FileId, Store }
 import rand
 
@@ -176,7 +176,7 @@ fn (s &BodyNameSample) verify(library string) ! {
 	]
 	before := Project.new(view.revision, inputs)!
 	s.check(before, app, lib, library, true)
-	Model{before}.verify(source)
+	ProjectModel{before}.verify(source)
 	store.set_disk(dependency.uri, library.replace('pub ', ''))!
 	changed := store.view(lib)!
 	new_file := File.new(changed.text)!

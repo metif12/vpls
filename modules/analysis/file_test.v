@@ -60,4 +60,3 @@ fn test_lexical_diagnostics_keep_codes_messages_and_byte_ranges() {
 		assert matches[0].end == source.len
 	}
 }
-

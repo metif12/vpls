@@ -1,8 +1,7 @@
 module parser
 
 import modules.lexer { Lexed }
-import modules.testkit.syntaxshape { Shape }
-import modules.testkit.syntaxmodel { SyntaxModel }
+import modules.testkit.syntax { Shape, SyntaxModel }
 
 fn test_container_literals_and_conversions() {
 	sources := [

@@ -1,7 +1,7 @@
 module main
 
 import modules.project { BuildConfig, Directory, Manifest, Search, Workspace }
-import modules.testkit.filesystem { Memory }
+import modules.testkit.io { Memory }
 import modules.vfs { Store }
 import rand
 

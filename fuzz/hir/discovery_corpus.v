@@ -3,7 +3,7 @@ module main
 import modules.analysis { File, Project, Source }
 import modules.hir { Registry }
 import modules.project { BuildConfig, Directory, Module, Search, Workspace }
-import modules.testkit.projectmodel { Model }
+import modules.testkit.semantic { ProjectModel }
 import modules.vfs { FileId, Store }
 
 fn Campaign.discovery_corpus(args []string) ! {
@@ -27,7 +27,7 @@ fn Campaign.discovery_corpus(args []string) ! {
 		revision = first.view.revision
 	}
 	snapshot := Project.new(revision, inputs)!
-	model := Model{snapshot}
+	model := ProjectModel{snapshot}
 	workspace.install(mut store, membership)!
 	mut links := 0
 	for id, _ in membership.owners {

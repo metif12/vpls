@@ -1,7 +1,7 @@
 module parser
 
 import modules.lexer { Lexed }
-import modules.testkit.syntaxshape { Shape }
+import modules.testkit.syntax { Shape }
 
 fn test_comptime_retains_all_branches_and_declaration_contexts() {
 	source := '$if linux {\nfn platform() {}\n} $else $if windows {\n' +

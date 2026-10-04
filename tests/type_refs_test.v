@@ -3,7 +3,7 @@ module main
 import modules.analysis { File }
 import modules.ast { Children, Function }
 import modules.hir { Registry, Surface, TypeRefs }
-import modules.testkit.typemodel { Model }
+import modules.testkit.semantic { TypeModel }
 import modules.text { Edit }
 import modules.vfs { Store }
 
@@ -21,7 +21,7 @@ fn test_signature_type_references_follow_edits_and_keep_old_sources() {
 	parameter := parameters.next()?
 	typ := parameter.typ()?
 	refs := TypeRefs.lower(typ)
-	assert Model{typ.syntax}.verify(refs) == 4
+	assert TypeModel{typ.syntax}.verify(refs) == 4
 	span := refs.origin(refs.root())
 	assert source[span.start..span.end] == 'map[string][]Item'
 	changed := '// 中😀\n' + source.replace('[]Item', '?Other')
@@ -33,11 +33,11 @@ fn test_signature_type_references_follow_edits_and_keep_old_sources() {
 	parameters = functions.next()?.parameters()
 	new_type := parameters.next()?.typ()?
 	current := TypeRefs.lower(new_type)
-	assert Model{new_type.syntax}.verify(current) == 4
+	assert TypeModel{new_type.syntax}.verify(current) == 4
 	assert current.origin(current.root()) != span
 	assert current != refs
 	store.close(uri)!
-	assert Model{typ.syntax}.verify(refs) == 4
+	assert TypeModel{typ.syntax}.verify(refs) == 4
 	assert file.text.content == source
 }
 
@@ -57,10 +57,10 @@ fn test_signature_type_recovery_matches_fresh_analysis() {
 	for version, source in sources {
 		store.change(uri, i32(version + 2), [Edit{ text: source }], .utf16)!
 		file := File.new(store.view(id)!.text)!
-		roots, count := Model.tree(file.syntax.tree)
+		roots, count := TypeModel.tree(file.syntax.tree)
 		assert roots == expected[version] && count >= roots, source
 		fresh := File.new(file.text)!
-		fresh_roots, fresh_count := Model.tree(fresh.syntax.tree)
+		fresh_roots, fresh_count := TypeModel.tree(fresh.syntax.tree)
 		assert roots == fresh_roots && count == fresh_count
 	}
 }

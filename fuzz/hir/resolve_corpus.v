@@ -1,7 +1,7 @@
 module main
 
 import modules.resolve { ModuleInput, World }
-import modules.testkit.resolvemodel { Model }
+import modules.testkit.semantic { ResolveModel }
 import os
 
 fn Campaign.resolve_corpus(directory string) ! {
@@ -17,7 +17,7 @@ fn Campaign.resolve_corpus(directory string) ! {
 		index := Campaign.resolve_index(0, source)!
 		input := ModuleInput{path, [index]}
 		world := World.new([input])!
-		model := Model{index, world, source}
+		model := ResolveModel{index, world, source}
 		count += model.verify()
 		println('file\t${path}')
 	}

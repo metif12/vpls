@@ -5,7 +5,7 @@ import modules.hir { Registry, Surface, TypeRefs }
 import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.resolve { ModuleInput, TypeContext, TypeStatus, World }
-import modules.testkit.typebindingmodel { Model }
+import modules.testkit.semantic { TypeBindingModel }
 import modules.vfs { FileId }
 import os
 import rand
@@ -59,7 +59,7 @@ fn Campaign.type_bindings() ! {
 		FileId(1): library_source
 		FileId(2): client_source
 	}
-	model := Model{world, sources}
+	model := TypeBindingModel{world, sources}
 	model.verify(bindings)
 	mutated := Campaign.mutate(source.bytes())!.bytestr()
 	recovered := Parse.type_expression(Lexed.new(mutated))!
@@ -82,7 +82,7 @@ fn Campaign.type_binding_corpus(directory string) ! {
 		index := registry.update(Surface.lower(parsed.tree))!
 		world := World.new([ModuleInput{'input', [index]}])!
 		context := TypeContext.new(FileId(1), [])!
-		model := Model{world, {
+		model := TypeBindingModel{world, {
 			FileId(1): source
 		}}
 		file_roots, file_names := model.tree(context, parsed.tree)

@@ -2,7 +2,7 @@ module parser
 
 import modules.lexer { Lexed }
 import modules.syntax { Kind }
-import modules.testkit.syntaxshape { Shape }
+import modules.testkit.syntax as syntaxkit { Shape }
 
 fn test_function_expression_retains_signature_bindings_and_body() {
 	source := 'fn [base, mut total] (value int) int { return value + base }'

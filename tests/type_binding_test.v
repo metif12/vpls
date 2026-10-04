@@ -5,7 +5,7 @@ import modules.hir { Index, ParameterList, Registry, Surface, TypeRefs }
 import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.resolve { ModuleInput, TypeContext, World }
-import modules.testkit.typebindingmodel
+import modules.testkit.semantic { assert_bindings, assert_entries }
 import modules.text { Edit }
 import modules.vfs { FileId, Store }
 
@@ -97,7 +97,7 @@ fn test_generic_edits_update_environments_and_keep_old_parameter_targets() {
 	retained := bound.context.parameter(parameter)
 	assert retained.name == 'T'
 	assert retained.origin? == origin
-	typebindingmodel.assert_equal(world.bind_types(context, refs), bound)
+	assert_bindings(world.bind_types(context, refs), bound)
 }
 
 fn test_repairing_generic_syntax_enables_item_context_construction() {
@@ -150,7 +150,7 @@ fn test_loading_prelude_retries_unresolved_types_in_a_new_world() {
 	assert after.names[0].target.status() == .bound
 	assert after.names[0].target.candidates[0].id.item.file == file
 	assert before.names[0].target.status() == .incomplete
-	typebindingmodel.assert_entries(before.builtins, after.builtins)
+	assert_entries(before.builtins, after.builtins)
 }
 
 fn test_repairing_a_type_name_updates_its_binding_and_source_map() {
@@ -244,7 +244,7 @@ fn test_full_method_signatures_bind_in_the_declaration_environment() {
 	span := after.references.origin(new_result.reference)
 	assert changed[span.start..span.end].trim_space() == 'api.Other'
 	store.close(uri)!
-	typebindingmodel.assert_equal(before, world.bind_types(context, refs))
+	assert_bindings(before, world.bind_types(context, refs))
 }
 
 fn test_full_signature_repair_preserves_slots_and_rebinds_missing_types() {

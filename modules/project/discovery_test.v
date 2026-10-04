@@ -1,6 +1,6 @@
 module project
 
-import modules.testkit.filesystem { Memory }
+import modules.testkit.io { Memory }
 import modules.vfs { Store }
 
 fn discovery_files() Memory {

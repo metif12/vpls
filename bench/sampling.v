@@ -31,3 +31,10 @@ fn (mut s Sampling) next() bool {
 	s.watch.restart()
 	return true
 }
+
+fn (b Benchmark) report(name string, samples []i64) {
+	sorted := samples.sorted()
+	median := f64(sorted[sorted.len / 2]) / b.iterations
+	slowest := f64(sorted.last()) / b.iterations
+	println('${name}: median=${median:.0f} ns/op; slowest=${slowest:.0f} ns/op')
+}

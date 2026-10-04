@@ -4,8 +4,7 @@ import modules.server { Silent }
 import modules.analysis { File }
 import modules.lsp { FoldingRange }
 import modules.rpc { Payload, RemoteError }
-import modules.testkit.editor { Client }
-import modules.testkit.foldmodel { Model }
+import modules.testkit.protocol { Client, FoldingModel }
 import modules.text { Encoding, Snapshot }
 import json2
 
@@ -24,7 +23,7 @@ fn test_folding_converts_columns_and_negotiates_line_only_output() {
 		mut client := Client.start(name)!
 		client.notify('textDocument/didOpen', open)!
 		response := client.request('textDocument/foldingRange', params)!
-		model := Model{ source: source, encoding: encoding }
+		model := FoldingModel{ source: source, encoding: encoding }
 		model.report(folds, response.outcome as Payload)!
 	}
 	options := '{"textDocument":{"foldingRange":{"lineFoldingOnly":true}}}'
@@ -51,7 +50,7 @@ fn test_folding_limits_keep_outer_regions_and_omit_unsupported_kinds() {
 		mut client := Client.initialize(options)!
 		client.notify('textDocument/didOpen', open)!
 		response := client.request('textDocument/foldingRange', params)!
-		model := Model{ source: source, limit: limit, kinds: ['comment'] }
+		model := FoldingModel{ source: source, limit: limit, kinds: ['comment'] }
 		model.report(folds, response.outcome as Payload)!
 	}
 }

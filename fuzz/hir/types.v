@@ -4,7 +4,7 @@ import modules.ast { Children }
 import modules.hir { TypeRefs }
 import modules.lexer { Lexed }
 import modules.parser { Parse }
-import modules.testkit.typemodel { Model }
+import modules.testkit.semantic { TypeModel }
 import os
 import rand
 
@@ -34,11 +34,11 @@ fn Campaign.type_references() ! {
 	assert parsed.diagnostics.len == 0, source
 	mut roots := Children.new[ast.TypeRef](parsed.tree.root())
 	typ := roots.next() or { return error('generated type has no root') }
-	model := Model{typ.syntax}
+	model := TypeModel{typ.syntax}
 	assert model.verify(TypeRefs.lower(typ)) == count, source
 	mutated := Campaign.mutate(source.bytes())!.bytestr()
 	recovered := Parse.type_expression(Lexed.new(mutated))!
-	Model.tree(recovered.tree)
+	TypeModel.tree(recovered.tree)
 }
 
 fn Campaign.type_corpus(directory string) ! {
@@ -52,7 +52,7 @@ fn Campaign.type_corpus(directory string) ! {
 	mut nodes := 0
 	for path in paths {
 		parsed := Parse.file(Lexed.new(os.read_file(path)!))!
-		file_roots, file_nodes := Model.tree(parsed.tree)
+		file_roots, file_nodes := TypeModel.tree(parsed.tree)
 		roots += file_roots
 		nodes += file_nodes
 		println('file\t${path}\t${file_roots}\t${file_nodes}')

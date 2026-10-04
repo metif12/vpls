@@ -2,7 +2,7 @@ module parser
 
 import modules.lexer { Lexed }
 import modules.syntax { Kind }
-import modules.testkit.syntaxshape { Shape }
+import modules.testkit.syntax as syntaxkit { Shape }
 
 fn test_trailing_attributes_are_children_of_the_field() {
 	source := "struct Item {\n value int = 1 @[json: 'v'; required]\n}"

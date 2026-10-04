@@ -2,7 +2,7 @@ module main
 
 import modules.lexer { Lexed }
 import modules.parser { Parse }
-import modules.testkit.astmodel { Model }
+import modules.testkit.syntax { AstModel }
 import os
 
 fn Campaign.ast_corpus(directory string) ! {
@@ -15,7 +15,7 @@ fn Campaign.ast_corpus(directory string) ! {
 	mut total := 0
 	for path in paths {
 		parsed := Parse.file(Lexed.new(os.read_file(path)!))!
-		model := Model{parsed.tree}
+		model := AstModel{parsed.tree}
 		count := model.verify()
 		total += count
 		println('file\t${path}\t${count}')

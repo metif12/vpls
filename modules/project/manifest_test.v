@@ -1,6 +1,6 @@
 module project
 
-import modules.testkit.filesystem { Memory }
+import modules.testkit.io { Memory }
 
 fn test_manifest_values_comments_and_layout() {
 	source := "Module /* layout */ { name: 'app' base_url: 'source' " +

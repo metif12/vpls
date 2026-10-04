@@ -2,9 +2,8 @@ module main
 
 import modules.analysis { File, Folding }
 import modules.rpc { Payload }
-import modules.testkit.editor { Client }
-import modules.testkit.foldmodel { Model }
-import modules.testkit.textmodel { TextModel }
+import modules.testkit.protocol { Client, FoldingModel }
+import modules.testkit.text as textkit { TextModel }
 import modules.text { Encoding, Snapshot }
 import json2
 import rand
@@ -51,17 +50,17 @@ fn Campaign.folding_ranges() ! {
 		options + ',"rangeLimit":${limit}}}}'
 	}
 	mut client := Client.initialize(raw)!
-	model := Model{source, encodings[encoding], line_only, limit, kinds}
+	model := FoldingModel{source, encodings[encoding], line_only, limit, kinds}
 	Campaign.check_folding(mut client, model, expected, 1)!
 	boundaries := (TextModel{source}).boundaries(.utf8)
 	cut := boundaries[rand.intn(boundaries.len)!].offset
 	changed := source[..cut]
 	file := File.new(Snapshot.new(changed)!)!
-	mutated := Model{changed, encodings[encoding], line_only, limit, kinds}
+	mutated := FoldingModel{changed, encodings[encoding], line_only, limit, kinds}
 	Campaign.check_folding(mut client, mutated, file.folds()!, 2)!
 }
 
-fn Campaign.check_folding(mut client Client, model Model,
+fn Campaign.check_folding(mut client Client, model FoldingModel,
 	expected []Folding, version int) ! {
 	file := File.new(Snapshot.new(model.source)!)!
 	folds := file.folds()!

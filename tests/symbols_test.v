@@ -1,9 +1,9 @@
 module main
 
 import modules.server { Silent }
-import modules.testkit.editor { Client }
 import modules.lsp { DocumentSymbol, SymbolInformation }
 import modules.rpc { Payload, RemoteError }
+import modules.testkit.protocol { Client }
 import modules.text { Position }
 import json2
 

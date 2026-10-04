@@ -2,7 +2,7 @@ module parser
 
 import modules.lexer { Lexed }
 import modules.syntax { Completed, Marker }
-import modules.testkit.syntaxshape { Shape }
+import modules.testkit.syntax as syntaxkit { Shape }
 
 fn test_queue_does_not_execute_grammar() {
 	mut p := Parser{ input: Lexed.new('x') }

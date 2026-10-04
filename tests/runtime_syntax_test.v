@@ -3,10 +3,9 @@ module main
 import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.syntax { Kind }
+import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
 import modules.text { Edit, Range }
 import modules.vfs { Store }
-import modules.testkit.syntaxmodel { SyntaxModel }
-import modules.testkit.syntaxshape { Shape }
 
 const runtime_source = 'struct Item implements Reader {\n' +
 	'pub module_mut:\n volatile value int\n}\n' +

@@ -5,7 +5,7 @@ import json2
 import modules.lsp
 import modules.project { BuildConfig, Directory, Disk, Search, Workspace }
 import modules.rpc { Payload }
-import modules.testkit.editor { Client }
+import modules.testkit.protocol { Client }
 import net.urllib
 import os
 

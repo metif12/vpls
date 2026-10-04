@@ -1,8 +1,7 @@
 module parser
 
 import modules.lexer { Lexed }
-import modules.testkit.syntaxshape { Shape }
-import modules.testkit.syntaxmodel { SyntaxModel }
+import modules.testkit.syntax { Shape, SyntaxModel }
 
 fn test_sql_queries_keep_clauses_and_host_expressions() {
 	queries := [

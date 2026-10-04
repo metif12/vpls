@@ -4,7 +4,7 @@ import encoding.utf8
 import modules.analysis { File, Project, Source }
 import modules.hir { Registry }
 import modules.project { Module }
-import modules.testkit.projectmodel { Model }
+import modules.testkit.semantic { ProjectModel }
 import modules.vfs { Store }
 import rand
 
@@ -42,7 +42,7 @@ fn Campaign.regions() ! {
 	for offset, target in sample.expected {
 		sample.check(snapshot, source, offset, target)
 	}
-	Model{snapshot}.verify(source)
+	ProjectModel{snapshot}.verify(source)
 	mutated := Campaign.mutate(sample.content.bytes())!.bytestr()
 	if utf8.validate_str(mutated) {
 		Campaign.project_text(mutated)!

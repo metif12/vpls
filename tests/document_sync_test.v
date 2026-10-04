@@ -2,7 +2,7 @@ module main
 
 import modules.server { Silent }
 import modules.rpc { Code, Id, Notification, RemoteError, Request }
-import modules.testkit.editor { Client }
+import modules.testkit.protocol { Client }
 
 fn test_document_sync_converts_negotiated_coordinates() {
 	ends := {

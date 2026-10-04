@@ -2,8 +2,7 @@ module parser
 
 import modules.lexer { Lexed }
 import modules.syntax { Kind }
-import modules.testkit.syntaxmodel { SyntaxModel }
-import modules.testkit.syntaxshape { Shape }
+import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
 
 fn test_file_declarations_and_function_body() {
 	source := 'module sample\n' +

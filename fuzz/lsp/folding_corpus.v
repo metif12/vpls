@@ -1,7 +1,7 @@
 module main
 
 import modules.analysis { File }
-import modules.testkit.foldmodel { Model }
+import modules.testkit.protocol { FoldingModel }
 import modules.text { Snapshot }
 import os
 
@@ -22,7 +22,7 @@ fn Campaign.folding_corpus(directory string) ! {
 fn Campaign.inspect_folding_file(path string) !int {
 	file := File.new(Snapshot.new(os.read_file(path)!)!)!
 	folds := file.folds()!
-	model := Model{ source: file.text.content }
+	model := FoldingModel{ source: file.text.content }
 	model.verify(folds)
 	for fold in folds {
 		file.text.position(fold.start, .utf16)!

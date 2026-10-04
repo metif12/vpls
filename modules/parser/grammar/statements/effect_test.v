@@ -2,7 +2,7 @@ module parser
 
 import modules.lexer { Lexed }
 import modules.syntax { Kind }
-import modules.testkit.syntaxshape { Shape }
+import modules.testkit.syntax as syntaxkit { Shape }
 
 fn test_defer_modes_preserve_blocks_and_statement_order() {
 	source := 'fn work() {\n' +

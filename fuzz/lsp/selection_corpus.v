@@ -1,8 +1,8 @@
 module main
 
 import modules.analysis { File }
-import modules.testkit.selectionmodel { Model }
-import modules.testkit.textmodel { TextModel }
+import modules.testkit.protocol { SelectionModel }
+import modules.testkit.text as textkit { TextModel }
 import modules.text { Snapshot }
 import os
 
@@ -22,7 +22,7 @@ fn Campaign.selection_corpus(directory string) ! {
 		for part in 1 .. 8 {
 			offsets << boundaries[(boundaries.len - 1) * part / 8].offset
 		}
-		model := Model{file.syntax.tree}
+		model := SelectionModel{file.syntax.tree}
 		selected := file.selections(offsets)!
 		model.verify(offsets, selected)
 		for range in selected.ranges {

@@ -3,7 +3,7 @@ module main
 import modules.ast { Children, Function, Parameter }
 import modules.lexer { Lexed }
 import modules.parser { Parse }
-import modules.testkit.astmodel
+import modules.testkit.syntax { AstModel }
 import rand
 
 fn Campaign.typed_views() ! {
@@ -33,11 +33,11 @@ fn Campaign.typed_views() ! {
 	}
 	assert parameters.next() == none
 	assert functions.next() == none
-	model := astmodel.Model{parsed.tree}
+	model := AstModel{parsed.tree}
 	model.verify()
 	changed := Campaign.mutate(source.bytes())!.bytestr()
 	recovered := Parse.file(Lexed.new(changed))!
-	recovery := astmodel.Model{recovered.tree}
+	recovery := AstModel{recovered.tree}
 	recovery.verify()
 }
 

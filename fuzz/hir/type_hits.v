@@ -5,7 +5,7 @@ import modules.hir { Span, TypeRefs }
 import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.resolve { ModuleInput, TypeContext, World }
-import modules.testkit.typemodel { Model }
+import modules.testkit.semantic { TypeModel }
 import rand
 
 fn Campaign.type_hits() ! {
@@ -46,7 +46,7 @@ fn Campaign.type_hits() ! {
 	}
 	function := Function.cast(node) or { return error('missing function view') }
 	refs := TypeRefs.lower(function)
-	Model{node}.verify(refs)
+	TypeModel{node}.verify(refs)
 	library := Campaign.resolve_index(1, 'pub struct Item {}')!
 	client := Campaign.resolve_index(2, source)!
 	inputs := [ModuleInput{'lib', [library]}, ModuleInput{'app', [client]}]
@@ -74,5 +74,5 @@ fn Campaign.type_hits() ! {
 	}
 	mutated := Campaign.mutate(source.bytes())!.bytestr()
 	recovered := Parse.file(Lexed.new(mutated))!
-	Model.signatures(recovered.tree)
+	TypeModel.signatures(recovered.tree)
 }

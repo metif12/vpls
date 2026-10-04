@@ -2,7 +2,7 @@ module parser
 
 import modules.lexer { Lexed }
 import modules.syntax { Kind }
-import modules.testkit.syntaxshape { Shape }
+import modules.testkit.syntax as syntaxkit { Shape }
 
 fn test_global_group_retains_types_initializers_and_qualifiers() {
 	source := 'pub __global (\n count int\n total = 1 + 2\n' +

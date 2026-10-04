@@ -1,6 +1,6 @@
 module project
 
-import modules.testkit.filesystem { Memory }
+import modules.testkit.io { Memory }
 import modules.vfs { Store }
 
 fn test_workspace_capture_selection_install_and_refresh() {

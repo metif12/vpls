@@ -2,7 +2,7 @@ module main
 
 import modules.analysis { Project, Source }
 import modules.project { BuildConfig, Directory, Disk, Module, Workspace }
-import modules.testkit.projectmodel { Model }
+import modules.testkit.semantic { ProjectModel }
 import modules.vfs { Store }
 import os
 
@@ -41,7 +41,7 @@ fn Campaign.workspace_directory(path string, config BuildConfig) !(int, int) {
 	view := sources[0].view
 	input := Module[Source]{'corpus', sources}
 	snapshot := Project.new(view.revision, [input])!
-	model := Model{snapshot}
+	model := ProjectModel{snapshot}
 	mut links := 0
 	for source in sources {
 		links += model.verify(source)

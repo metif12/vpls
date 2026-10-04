@@ -2,7 +2,7 @@ module parser
 
 import modules.lexer { Lexed }
 import modules.syntax { Kind }
-import modules.testkit.syntaxshape { Shape }
+import modules.testkit.syntax as syntaxkit { Shape }
 
 fn test_if_expression_has_ordered_conditions_and_blocks() {
 	source := 'if ready { 1 } else if waiting { 2 } else { 3 }'

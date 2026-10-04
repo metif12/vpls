@@ -4,7 +4,7 @@ import modules.hir { Index, Registry, Span, FileSource }
 import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.resolve { ModuleInput, World }
-import modules.testkit.typesourcemodel { Model }
+import modules.testkit.semantic { TypeSourceModel }
 import modules.vfs { FileId }
 import os
 import rand
@@ -34,7 +34,7 @@ fn Campaign.type_sources() ! {
 	assert parsed.diagnostics.len == 0, sample.content
 	mut registry := Registry.new(FileId(2))
 	source := registry.source(parsed.tree)!
-	Model{parsed.tree}.verify(source)
+	TypeSourceModel{parsed.tree}.verify(source)
 	library := Campaign.resolve_index(1, type_source_library)!
 	inputs := [
 		ModuleInput{'app', [source.index]},
@@ -46,7 +46,7 @@ fn Campaign.type_sources() ! {
 	}
 	mutated := Campaign.mutate(sample.content.bytes())!.bytestr()
 	recovered := Parse.file(Lexed.new(mutated))!
-	Model{recovered.tree}.verify(registry.source(recovered.tree)!)
+	TypeSourceModel{recovered.tree}.verify(registry.source(recovered.tree)!)
 }
 
 fn (mut s TypeSourceSample) declaration(slot int) ! {
@@ -126,7 +126,7 @@ fn Campaign.type_source_corpus(directory string) ! {
 		parsed := Parse.file(Lexed.new(os.read_file(path)!))!
 		mut registry := Registry.new(FileId(1))
 		source := registry.source(parsed.tree)!
-		count := Model{parsed.tree}.verify(source)
+		count := TypeSourceModel{parsed.tree}.verify(source)
 		names += count
 		println('file\t${path}\t${count}')
 	}

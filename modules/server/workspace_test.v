@@ -1,7 +1,7 @@
 module server
 
 import modules.project { BuildConfig, Directory, Workspace }
-import modules.testkit.filesystem { Memory }
+import modules.testkit.io { Memory }
 import modules.vfs { Store }
 
 fn workspace_files() Memory {

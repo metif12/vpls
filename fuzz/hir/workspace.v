@@ -3,8 +3,8 @@ module main
 import modules.lsp
 import modules.project { BuildConfig, Directory, Workspace }
 import modules.rpc { Payload }
-import modules.testkit.editor { Client }
-import modules.testkit.filesystem { Memory }
+import modules.testkit.io { Memory }
+import modules.testkit.protocol { Client }
 import rand
 
 fn Campaign.workspaces() ! {

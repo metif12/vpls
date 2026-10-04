@@ -2,9 +2,8 @@ module main
 
 import modules.analysis { File }
 import modules.rpc { Payload }
-import modules.testkit.editor { Client }
-import modules.testkit.selectionmodel { Model }
-import modules.testkit.textmodel { TextModel }
+import modules.testkit.protocol { Client, SelectionModel }
+import modules.testkit.text as textkit { TextModel }
 import modules.text { Encoding, Position, Snapshot }
 import json2
 import rand
@@ -35,7 +34,7 @@ fn Campaign.selection_ranges() ! {
 fn Campaign.verify_selections(mut client Client, source string,
 	encoding Encoding) ! {
 	file := File.new(Snapshot.new(source)!)!
-	model := Model{file.syntax.tree}
+	model := SelectionModel{file.syntax.tree}
 	scalars := TextModel{source}
 	boundaries := scalars.boundaries(encoding)
 	mut offsets := []int{}

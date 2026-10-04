@@ -1,9 +1,8 @@
 module main
 
-import modules.testkit.editor { Client }
-import modules.testkit.diagnostics { Model }
 import modules.lsp { FullDiagnosticReport }
 import modules.rpc { Payload }
+import modules.testkit.protocol { Client, DiagnosticModel }
 import os
 
 fn Campaign.diagnostic_corpus(directory string) ! {
@@ -22,7 +21,7 @@ fn Campaign.diagnostic_corpus(directory string) ! {
 		response := client.request('textDocument/diagnostic', params)!
 		payload := response.outcome as Payload
 		report := payload.decode[FullDiagnosticReport]()!
-		model := Model{source, .utf16}
+		model := DiagnosticModel{source, .utf16}
 		model.verify(report)!
 		count += report.items.len
 		println('file\t${path}\t${source.len}\t${report.items.len}')

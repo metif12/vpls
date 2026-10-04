@@ -5,7 +5,7 @@ import modules.hir { TypeOperand, TypeRefs }
 import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.resolve { ModuleInput, TypeContext, World }
-import modules.testkit.typemodel { Model }
+import modules.testkit.semantic { TypeModel }
 import os
 import rand
 
@@ -31,7 +31,7 @@ fn Campaign.signatures() ! {
 	}
 	function := Function.cast(node) or { return error('missing function view') }
 	refs := TypeRefs.lower(function)
-	Model{node}.verify(refs)
+	TypeModel{node}.verify(refs)
 	mut operands := []TypeOperand{}
 	for operand in refs.operands(refs.root()) {
 		operands << operand
@@ -61,7 +61,7 @@ fn Campaign.signatures() ! {
 	assert bindings.deferred.len() == 0
 	mutated := Campaign.mutate(source.bytes())!.bytestr()
 	recovered := Parse.file(Lexed.new(mutated))!
-	Model.signatures(recovered.tree)
+	TypeModel.signatures(recovered.tree)
 }
 
 fn Campaign.signature_corpus(directory string) ! {
@@ -75,7 +75,7 @@ fn Campaign.signature_corpus(directory string) ! {
 	mut nodes := 0
 	for path in paths {
 		parsed := Parse.file(Lexed.new(os.read_file(path)!))!
-		file_roots, file_nodes := Model.signatures(parsed.tree)
+		file_roots, file_nodes := TypeModel.signatures(parsed.tree)
 		roots += file_roots
 		nodes += file_nodes
 		println('file\t${path}\t${file_roots}\t${file_nodes}')

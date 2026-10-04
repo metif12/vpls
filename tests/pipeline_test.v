@@ -3,9 +3,9 @@ module main
 import io { Reader, Writer }
 import modules.rpc { Codec, Id, Payload, RemoteError, Response }
 import modules.server { Server, Session }
+import modules.testkit.io as iokit { Buffer }
 import modules.transport
 import modules.vfs { Store }
-import modules.testkit.streams { Buffer }
 
 fn test_pipeline_recovers_after_invalid_json() {
 	requests := [

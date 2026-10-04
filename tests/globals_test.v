@@ -2,10 +2,9 @@ module main
 
 import modules.lexer { Lexed }
 import modules.parser { Parse }
+import modules.testkit.syntax { Shape, SyntaxModel }
 import modules.text { Edit, Position, Range }
 import modules.vfs { Store }
-import modules.testkit.syntaxmodel { SyntaxModel }
-import modules.testkit.syntaxshape { Shape }
 
 fn test_editor_repairs_global_group_and_preserves_public_function() {
 	mut store := Store.new()

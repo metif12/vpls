@@ -1,7 +1,7 @@
 module parser
 
 import modules.lexer { Lexed }
-import modules.testkit.syntaxshape { Shape }
+import modules.testkit.syntax { Shape }
 
 fn test_import_and_module_headers_accept_keyword_module_names() {
 	source := 'module type\nimport type\nimport pkg.type\nimport type.bar'

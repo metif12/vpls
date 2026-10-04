@@ -3,7 +3,7 @@ module main
 import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.syntax { Kind }
-import modules.testkit.syntaxmodel { SyntaxModel }
+import modules.testkit.syntax as syntaxkit { SyntaxModel }
 import rand
 import strings
 

@@ -3,7 +3,7 @@ module resolve
 import modules.hir { Registry, FileSource }
 import modules.lexer { Lexed }
 import modules.parser { Parse }
-import modules.testkit.typebindingmodel
+import modules.testkit.semantic { assert_bindings }
 import modules.vfs { FileId }
 
 fn source_types(file int, text string) FileSource {
@@ -36,7 +36,7 @@ fn test_file_type_binding_inherits_the_selected_declaration_environment() {
 		fragment := source.at(offset)?
 		context := TypeContext.from(source.index, fragment.owner)!
 		manual := world.bind_types(context, fragment.references)
-		typebindingmodel.assert_equal(bound, manual)
+		assert_bindings(bound, manual)
 		link := bound.definition_at(offset)?
 		target := source.index.item(link.target.owner)?
 		assert target.names[0] == expected

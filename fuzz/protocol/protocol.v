@@ -3,10 +3,10 @@ module main
 import io { Reader, Writer }
 import json2
 import modules.rpc { Id, Request, Response }
+import modules.testkit.io as iokit { Buffer }
 import modules.transport
 import os
 import rand
-import modules.testkit.streams { Buffer }
 
 struct Parameters {
 	text   string

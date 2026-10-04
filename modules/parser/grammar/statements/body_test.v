@@ -1,7 +1,7 @@
 module parser
 
 import modules.lexer { Lexed }
-import modules.testkit.syntaxshape { Shape }
+import modules.testkit.syntax { Shape }
 
 fn test_local_modifiers_and_goto_preserve_source_form() {
 	statements := [

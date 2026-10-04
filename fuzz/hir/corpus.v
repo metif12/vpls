@@ -3,7 +3,7 @@ module main
 import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.hir { Surface }
-import modules.testkit.itemmodel { Model }
+import modules.testkit.semantic { ItemModel }
 import os
 
 fn Campaign.item_corpus(directory string) ! {
@@ -17,7 +17,7 @@ fn Campaign.item_corpus(directory string) ! {
 	for path in paths {
 		file := Parse.file(Lexed.new(os.read_file(path)!))!
 		surface := Surface.lower(file.tree)
-		model := Model{file.tree}
+		model := ItemModel{file.tree}
 		model.verify(surface)
 		model.identities(surface)!
 		total += surface.items.len

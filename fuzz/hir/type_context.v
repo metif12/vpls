@@ -5,8 +5,7 @@ import modules.hir { Surface, TypeRefs }
 import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.resolve { ModuleInput, TypeContext, World }
-import modules.testkit.itemmodel
-import modules.testkit.typebindingmodel { Model }
+import modules.testkit.semantic { ItemModel, TypeBindingModel }
 import modules.vfs { FileId }
 import os
 import rand
@@ -41,7 +40,7 @@ fn Campaign.type_contexts() ! {
 		return error('missing generated parameter origin')
 	}
 	assert origin.owner == index.ids.last()
-	model := Model{world, {
+	model := TypeBindingModel{world, {
 		FileId(1): source
 	}}
 	model.verify(bindings)
@@ -53,12 +52,12 @@ fn Campaign.type_contexts() ! {
 
 fn Campaign.inspect_type_contexts(source string) !(int, int) {
 	parsed := Parse.file(Lexed.new(source))!
-	model := itemmodel.Model{parsed.tree}
+	model := ItemModel{parsed.tree}
 	surface := Surface.lower(parsed.tree)
 	model.verify(surface)
 	index := model.identities(surface)!
 	world := World.new([ModuleInput{'input', [index]}])!
-	bindings := Model{world, {
+	bindings := TypeBindingModel{world, {
 		index.file: source
 	}}
 	return bindings.contexts(index)

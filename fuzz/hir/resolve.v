@@ -4,7 +4,7 @@ import modules.hir { Index, Registry, Surface }
 import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.resolve { ModuleInput, World }
-import modules.testkit.resolvemodel
+import modules.testkit.semantic { ResolveModel }
 import modules.vfs { FileId }
 import rand
 
@@ -50,6 +50,6 @@ fn Campaign.module_resolution() ! {
 	recovered := Campaign.resolve_index(4, mutated)!
 	broken := ModuleInput{'broken', [recovered]}
 	changed := World.new([broken])!
-	model := resolvemodel.Model{recovered, changed, mutated}
+	model := ResolveModel{recovered, changed, mutated}
 	model.verify()
 }

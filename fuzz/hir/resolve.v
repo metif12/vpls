@@ -51,5 +51,5 @@ fn Campaign.module_resolution() ! {
 	broken := ModuleInput{'broken', [recovered]}
 	changed := World.new([broken])!
 	model := ResolveModel{recovered, changed, mutated}
-	model.verify()
+	model.verify() or { return error(@FN) }
 }

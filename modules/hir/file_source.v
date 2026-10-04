@@ -31,31 +31,42 @@ fn (mut c BodyCoverage) contains(offset int) bool {
 
 @[noinit]
 pub struct FileSource {
+	locations []TypeLocation
+pub:
+	index     &Index @[required]
+	fragments []TypeFragment
+	bodies    []BodySource
+}
+
+struct SourceLowering {
+	index &Index
 mut:
 	fragments []TypeFragment
 	locations []TypeLocation
-pub:
-	index  &Index @[required]
-	bodies []BodySource
 }
 
 pub fn (mut r Registry) source(tree &Tree) !FileSource {
 	index := r.update(Surface.lower(tree))!
-	mut source := FileSource{ index: index }
+	mut lowering := SourceLowering{ index: index }
 	mut bodies := []BodySource{}
 	mut covered := BodyCoverage{}
 	mut nodes := tree.walk()
 	for slot in 0 .. index.ids.len {
-		body := source.collect(slot, mut nodes, mut covered) or { continue }
+		body := lowering.collect(slot, mut nodes, mut covered) or { continue }
 		covered.pending << body.range
 		bodies << BodySource{ ...body }
 	}
 	bodies.sort(a.range.start < b.range.start)
-	source.locations.sort(a.selection.start < b.selection.start)
-	return FileSource{ ...source, bodies: bodies }
+	lowering.locations.sort(a.selection.start < b.selection.start)
+	return FileSource{
+		index:     index
+		fragments: lowering.fragments
+		locations: lowering.locations
+		bodies:    bodies
+	}
 }
 
-fn (mut s FileSource) collect(slot int, mut nodes Walk,
+fn (mut s SourceLowering) collect(slot int, mut nodes Walk,
 	mut covered BodyCoverage) ?BodySource {
 	kind := s.index.surface.items[slot].kind
 	range := s.index.surface.origins[slot].range
@@ -82,7 +93,7 @@ fn (mut s FileSource) collect(slot int, mut nodes Walk,
 	return BodySource.lower(initializer, owner)
 }
 
-fn (mut s FileSource) append(owner ItemId, refs TypeRefs) {
+fn (mut s SourceLowering) append(owner ItemId, refs TypeRefs) {
 	if refs.names.len == 0 {
 		return
 	}

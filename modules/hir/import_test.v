@@ -52,12 +52,12 @@ fn test_definition_ids_map_each_name_and_reject_missing_or_foreign_names() {
 	id := index.ids[2]
 	first := DefId{id, 'x'}
 	second := DefId{id, 'y'}
-	assert index.selection(first)?.start == 11
-	assert index.selection(second)?.start == 14
-	assert index.selection(DefId{id, 'missing'}) == none
+	assert index.declaration(first)?.selection.start == 11
+	assert index.declaration(second)?.selection.start == 14
+	assert index.declaration(DefId{id, 'missing'}) == none
 	mut other := Registry.new(FileId(5))
 	foreign := other.update(import_surface('struct S { x int }'))!
-	assert foreign.selection(first) == none
+	assert foreign.declaration(first) == none
 }
 
 fn test_keyword_module_paths_and_escaped_module_rejection() {

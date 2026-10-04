@@ -103,8 +103,9 @@ fn (s &TypeSourceSample) verify(source &FileSource, world &World,
 	link := bound.definition_at(offset) or { panic('missing link') }
 	assert link.source == span
 	owner := if name == 'Item' { library } else { source.index }
-	origin := owner.origin(link.target.owner) or { panic('missing owner') }
-	selection := link.target.selection
+	target := link.target
+	origin := owner.origin(target.symbol.owner) or { panic('missing owner') }
+	selection := target.selection
 	assert origin.range.start <= selection.start
 	assert origin.range.end >= selection.end
 	content := if name == 'Item' { type_source_library } else { s.content }

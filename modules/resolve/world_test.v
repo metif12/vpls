@@ -46,7 +46,7 @@ fn test_module_bindings_exclude_methods_members_and_foreign_names() {
 		assert result.complete
 		assert result.definitions.len == 1
 		assert result.definitions[0].modifiers.has(.exported)
-		span := world.selection(result.definitions[0].id)?
+		span := world.declaration(result.definitions[0].id)?.selection
 		assert source[span.start..span.end] == name
 	}
 	absent := ['field', 'ready', 'read', 'method', 'foreign', 'static']
@@ -66,8 +66,8 @@ fn test_ambiguity_is_preserved_in_deterministic_file_and_source_order() {
 	matches := world.lookup(FileId(1), 'same').definitions
 	assert matches.map(it.id.item.file) == [FileId(1), 1, 2]
 	assert matches[0].id != matches[1].id
-	first := world.selection(matches[0].id)?
-	second := world.selection(matches[1].id)?
+	first := world.declaration(matches[0].id)?.selection
+	second := world.declaration(matches[1].id)?.selection
 	assert first.start < second.start
 	imported := world.lookup(FileId(3), 'same').definitions
 	assert imported.map(it.id.item.file) == [FileId(3), 2]
@@ -120,7 +120,7 @@ fn test_blank_aliases_escaped_names_and_conflicting_aliases() {
 	result := world.qualified(FileId(3), 'api', 'match')
 	assert result.definitions.len == 2
 	assert result.definitions[0].id.name == '@match'
-	selected := world.selection(result.definitions[0].id)?
+	selected := world.declaration(result.definitions[0].id)?.selection
 	assert selected == one.surface.origins[0].names[0]
 }
 

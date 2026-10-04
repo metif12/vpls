@@ -1,6 +1,57 @@
 module resolve
 
+import modules.syntax { Kind }
 import modules.hir { Index, ItemId, TypeShape, ValueUse }
+
+enum NominalKind as u8 {
+	aggregate
+	alias
+	enumeration
+	interface_type
+}
+
+fn NominalKind.owner(kind Kind) ?NominalKind {
+	return match kind {
+		.enum_declaration { NominalKind.enumeration }
+		.type_declaration { NominalKind.alias }
+		.struct_declaration, .union_declaration { NominalKind.aggregate }
+		.interface_declaration { NominalKind.interface_type }
+		else { none }
+	}
+}
+
+enum ReceiverKind as u8 {
+	type_name
+	instance
+	callable
+}
+
+@[noinit]
+struct MemberReceiver {
+	typ  ValueType    @[required]
+	kind ReceiverKind @[required]
+}
+
+@[noinit]
+struct Nominal {
+	owner ItemId      @[required]
+	kind  NominalKind @[required]
+}
+
+fn Nominal.from(definition Definition) ?Nominal {
+	kind := match definition.kind {
+		.structure, .union_type { NominalKind.aggregate }
+		.type_alias { NominalKind.alias }
+		.enumeration { NominalKind.enumeration }
+		.interface_type { NominalKind.interface_type }
+		else { return none }
+	}
+	return Nominal{definition.id.item, kind}
+}
+
+fn (n Nominal) alias_owner() ?ItemId {
+	return if n.kind == .alias { n.owner } else { none }
+}
 
 @[noinit]
 struct ValueType {

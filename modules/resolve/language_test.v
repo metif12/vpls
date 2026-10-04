@@ -17,14 +17,14 @@ fn (c LanguageCase) check() FileSource {
 	source := registry.source(parsed.tree) or { panic(err) }
 	inputs := [ModuleInput{'app', [source.index]}]
 	world := World.new(inputs) or { panic(err) }
-	bindings := world.bind_bodies(source) or { panic(err) }
+	bindings := world.bind_source(source) or { panic(err) }
 	for query, target in c.expected {
 		c.assert_definition(bindings, query, target)
 	}
 	return source
 }
 
-fn (c LanguageCase) assert_definition(bindings &BodyBindings,
+fn (c LanguageCase) assert_definition(bindings &SourceBindings,
 	query string, target int) {
 	point := c.content.index(query) or { panic(query) }
 	link := bindings.definition_at(point) or {

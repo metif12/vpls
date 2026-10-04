@@ -2,11 +2,6 @@ module resolve
 
 import modules.hir { BodySource, NameSite, Reference, ReferenceId, Span }
 
-@[noinit]
-pub struct BodyBindings {
-	sites []NameSite[DefinitionTarget]
-}
-
 struct BodyBinder {
 	world   &World
 	lexical Lexical
@@ -15,18 +10,16 @@ mut:
 	receivers hir.ReferenceMap[MemberReceiver]
 }
 
-pub fn (w &World) bind_bodies(source &hir.FileSource) !BodyBindings {
+fn (w &World) collect_bodies(source &hir.FileSource,
+	mut sites []NameSite[DefinitionTarget]) ! {
 	w.source_scope(source) or {
 		return error('body source belongs to a different world snapshot')
 	}
-	mut sites := []NameSite[DefinitionTarget]{}
 	mut search := MemberSearch{}
 	for body in source.bodies {
 		mut binder := BodyBinder.new(w, source.index, body)
 		binder.collect(mut sites, mut search)
 	}
-	sites.sort(a.selection.start < b.selection.start)
-	return BodyBindings{sites}
 }
 
 fn BodyBinder.new(world &World, index &hir.Index, body BodySource) BodyBinder {
@@ -52,7 +45,7 @@ fn (mut b BodyBinder) collect(mut sites []NameSite[DefinitionTarget],
 		origins.set(site.id, site.selection)
 	}
 	for site in l.source.locals {
-		target := l.local_target(site.id) or { continue }
+		target := b.local_target(site.id) or { continue }
 		sites << NameSite[DefinitionTarget]{target, site.selection}
 	}
 	for id in l.source.body.uses() {
@@ -90,7 +83,7 @@ fn (mut b BodyBinder) unqualified(id ReferenceId,
 	}
 	local := l.binding(id, first)?
 	original := l.original(local)?
-	target := l.local_target(original)?
+	target := b.local_target(original)?
 	origin := l.source.body.types.get(original) or { return target }
 	typ := b.receivers.get(origin.reference) or { return target }
 	projected := b.project(typ, origin) or { return target }
@@ -98,6 +91,21 @@ fn (mut b BodyBinder) unqualified(id ReferenceId,
 		b.receivers.set(id, projected)
 	}
 	return target
+}
+
+fn (b &BodyBinder) local_target(id hir.LocalId) ?DefinitionTarget {
+	target := b.lexical.local_target(id)?
+	local := b.lexical.source.body.local(id)
+	if local.kind != .type_parameter {
+		return target
+	}
+	context := b.context or { return target }
+	parameter := context.slots[local.name] or { return target }
+	origin := context.parameter(parameter).origin or { return target }
+	if origin.range != target.selection {
+		return target
+	}
+	return b.world.target(origin.symbol, origin.range)
 }
 
 fn (b &BodyBinder) project(receiver MemberReceiver,
@@ -143,7 +151,7 @@ fn (mut b BodyBinder) module_target(id ReferenceId,
 	name := reference.name
 	if parameter := context.slots[name] {
 		origin := context.parameter(parameter).origin?
-		return b.world.target(origin.owner, origin.range)
+		return b.world.target(origin.symbol, origin.range)
 	}
 	if name == '_' {
 		return none
@@ -170,9 +178,8 @@ fn (mut b BodyBinder) declaration(id ReferenceId, found Resolution,
 
 fn (mut b BodyBinder) definition(id ReferenceId,
 	definition Definition) ?DefinitionTarget {
-	selection := b.world.selection(definition.id)?
 	owner := definition.id.item
-	target := b.world.target(owner, selection)?
+	target := b.world.declaration(definition.id)?
 	if nominal := Nominal.from(definition) {
 		shape := b.lexical.source.body.annotation(id)
 		typ := ValueType{nominal, shape}
@@ -188,9 +195,4 @@ fn (mut b BodyBinder) definition(id ReferenceId,
 	}
 	b.receivers.set(id, MemberReceiver{typ, kind})
 	return target
-}
-
-pub fn (b &BodyBindings) definition_at(offset int) ?DefinitionLink {
-	site := NameSite.at(b.sites, offset)?
-	return DefinitionLink{site.selection, site.id}
 }

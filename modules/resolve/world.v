@@ -1,6 +1,6 @@
 module resolve
 
-import modules.hir { DefId, Import, Index, Span, TypeHint }
+import modules.hir { Import, Index, Reference, TypeHint }
 import modules.vfs { FileId }
 
 pub struct ModuleInput {
@@ -133,14 +133,6 @@ pub fn (w &World) lookup(file FileId, name string) Resolution {
 	return Resolution{ complete: false }
 }
 
-pub fn (w &World) selection(id DefId) ?Span {
-	return if file := w.files[id.item.file] {
-		file.index.selection(id)
-	} else {
-		none
-	}
-}
-
 fn (w &World) nominal_type(context TypeContext, hint TypeHint) ?Nominal {
 	if hint.name in context.slots && hint.qualifier.len == 0 {
 		return none
@@ -218,4 +210,72 @@ fn (w &World) exported(imported Import, alias string, name string,
 		return
 	}
 	result.complete = false
+}
+
+@[params]
+struct MemberQuery {
+	module_id int       @[required]
+	name      string    @[required]
+	use       MemberUse @[required]
+}
+
+fn (w &World) member_definition(file FileId, receiver MemberReceiver,
+	reference Reference, mut search MemberSearch) ?Definition {
+	use := receiver.kind.member_use(reference.kind)?
+	caller := w.files[file] or { return none }
+	query := MemberQuery{
+		module_id: caller.module
+		name:      reference.name
+		use:       use
+	}
+	direct := w.direct_member(receiver.typ, query)?
+	mut selected := direct.selection
+	promote := use in [.instance_value, .instance_call, .field]
+	if promote && selected.rank != .primary {
+		inherited := search.select(w, direct.scope, query)
+		preferred := int(inherited.rank) > int(selected.rank)
+		selected = if preferred { inherited } else { selected }
+	}
+	definition := selected.definition?
+	return *definition
+}
+
+struct DirectMember {
+	selection MemberSelection
+	scope     MemberScopeId
+}
+
+fn (w &World) select_member(scope MemberScopeId,
+	query MemberQuery) ?MemberSelection {
+	entry := &w.members.scopes[scope.index]
+	file := w.files[entry.owner.file] or { return none }
+	external := query.use != .layout && query.module_id != file.module
+	return entry.scope.select(query.name, external, query.use)
+}
+
+fn (w &World) direct_member(value ValueType, query MemberQuery) ?DirectMember {
+	mut typ := value
+	mut shape := typ.shape.dereferenced()
+	if shape.head() != .nominal {
+		return none
+	}
+	mut selected := MemberSelection{}
+	mut scope := w.members.find(typ.nominal.owner)?
+	for {
+		candidate := w.select_member(scope, query)?
+		preferred := int(candidate.rank) > int(selected.rank)
+		selected = if preferred { candidate } else { selected }
+		owner := typ.nominal.alias_owner() or { break }
+		typ = w.aliases.get(owner)?
+		shape = typ.shape.dereferenced()
+		if shape.head() != .nominal {
+			break
+		}
+		scope = w.members.find(typ.nominal.owner)?
+	}
+	fields := query.use in [.field, .layout]
+	if fields && typ.nominal.kind != .aggregate {
+		return none
+	}
+	return DirectMember{selected, scope}
 }

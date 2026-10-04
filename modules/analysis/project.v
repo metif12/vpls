@@ -2,7 +2,7 @@ module analysis
 
 import modules.hir { Index, Registry, Span, FileSource }
 import modules.project { Module }
-import modules.resolve { BodyBindings, DefinitionLink, World }
+import modules.resolve { DefinitionLink, SourceBindings, World }
 import modules.text { Encoding, Range }
 import modules.vfs { FileId, View }
 
@@ -31,14 +31,14 @@ pub fn (s &Source) reuse(view View) ?Source {
 }
 
 struct ProjectSource {
-	source Source
-	bodies BodyBindings
+	source   Source
+	bindings SourceBindings
 }
 
 @[heap; noinit]
 pub struct Project {
-	files map[FileId]ProjectSource
-	world &World
+	files       map[FileId]ProjectSource
+	occurrences ReferenceIndex
 pub:
 	revision u64
 }
@@ -55,10 +55,11 @@ pub fn Project.new[T](revision u64, modules []Module[T]) !&Project {
 	world := World.new(inputs)!
 	mut bound := map[FileId]ProjectSource{}
 	for id, source in files {
-		bodies := world.bind_bodies(source.semantics)!
-		bound[id] = ProjectSource{source, bodies}
+		bindings := world.bind_source(source.semantics)!
+		bound[id] = ProjectSource{source, bindings}
 	}
-	return &Project{bound, world, revision}
+	occurrences := ReferenceIndex.new(bound)
+	return &Project{bound, occurrences, revision}
 }
 
 fn Project.input[T](m Module[T], revision u64,
@@ -91,10 +92,7 @@ pub fn (p &Project) source(file FileId) ?Source {
 
 pub fn (p &Project) definition(file FileId, offset int) ?DefinitionLink {
 	source := p.files[file] or { return none }
-	if bindings := p.world.bind_at(source.source.semantics, offset) {
-		return bindings.definition_at(offset)
-	}
-	return source.bodies.definition_at(offset)
+	return source.bindings.definition_at(offset)
 }
 
 pub fn (s &Source) range(span Span, encoding Encoding) !Range {

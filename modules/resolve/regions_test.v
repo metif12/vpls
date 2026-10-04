@@ -5,7 +5,7 @@ import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.vfs { FileId }
 
-fn region_bindings(content string, library string) (BodyBindings, FileSource) {
+fn bound_regions(content string, library string) (SourceBindings, FileSource) {
 	parsed := Parse.file(Lexed.new(content)) or { panic(err) }
 	assert parsed.diagnostics.len == 0, content
 	dependency := Parse.file(Lexed.new(library)) or { panic(err) }
@@ -18,10 +18,10 @@ fn region_bindings(content string, library string) (BodyBindings, FileSource) {
 		ModuleInput{'lib', [imported.index]},
 	]
 	world := World.new(inputs) or { panic(err) }
-	return world.bind_bodies(source) or { panic(err) }, source
+	return world.bind_source(source) or { panic(err) }, source
 }
 
-fn (b BodyBindings) check_regions(content string, expected map[string]int) {
+fn (b SourceBindings) check_regions(content string, expected map[string]int) {
 	for query, target in expected {
 		point := content.index(query) or { panic(query) }
 		link := b.definition_at(point) or {
@@ -40,7 +40,7 @@ fn test_declaration_values_share_module_resolution_and_closure_rules() {
 		'const answer = api.make()\n' +
 		'__global ( value int = answer\n cb = fn () { use(value) } )\n' +
 		'struct Box { field int = api.make() }'
-	bindings, source := region_bindings(content, library)
+	bindings, source := bound_regions(content, library)
 	expected := {
 		'Item)':    library.index('Item')?
 		'Item {':   library.index('Item')?
@@ -53,7 +53,7 @@ fn test_declaration_values_share_module_resolution_and_closure_rules() {
 	bindings.check_regions(content, expected)
 	assert source.bodies.len == 5
 	local := bindings.definition_at(content.index('p }')?)?
-	assert source.index.item(local.target.owner)?.names == ['callback']
+	assert source.index.item(local.target.symbol.owner)?.names == ['callback']
 }
 
 fn test_field_initializer_generics_keep_their_actual_declaration_owner() {
@@ -61,7 +61,7 @@ fn test_field_initializer_generics_keep_their_actual_declaration_owner() {
 		'field T = make[T]()\n' +
 		'callback fn(T) T = fn (p T) T { return p }\n' +
 		'nested struct { value T = make[T]() } }'
-	bindings, source := region_bindings(content, '')
+	bindings, source := bound_regions(content, '')
 	generic := content.index('[T]')? + 1
 	expected := {
 		'T]()\n': generic
@@ -72,7 +72,7 @@ fn test_field_initializer_generics_keep_their_actual_declaration_owner() {
 	}
 	bindings.check_regions(content, expected)
 	link := bindings.definition_at(content.index('T]()\n')?)?
-	assert source.index.item(link.target.owner)?.names == ['Box']
+	assert source.index.item(link.target.symbol.owner)?.names == ['Box']
 	assert link.target.range().start == 0
 }
 
@@ -81,7 +81,7 @@ fn test_initializer_roots_do_not_share_local_or_capture_bindings() {
 		'const second = fn () { use(value) }\n' +
 		'const third = fn [first] () { use(first) }\n' +
 		'fn f() { use(value) }'
-	bindings, _ := region_bindings(content, '')
+	bindings, _ := bound_regions(content, '')
 	expected := {
 		'value) }\nconst second': content.index('value int')?
 		'value) }\nconst third':  -1
@@ -99,7 +99,7 @@ fn test_local_aggregate_types_inherit_static_but_not_value_environments() {
 		'callback fn(Item) U\n default int = value }\n' +
 		'use(Local{})\nuse(U)\nuse(field)\n' +
 		'x := struct { item T }{item: value} }'
-	bindings, _ := region_bindings(content, '')
+	bindings, _ := bound_regions(content, '')
 	outer := content.index('[T]')? + 1
 	inner := content.index('[U]')? + 1
 	expected := {
@@ -122,7 +122,7 @@ fn test_anonymous_aggregate_initializer_is_lowered_once() {
 	content := 'struct Item {}\nconst value = struct {\n' +
 		'field Item = make()\n nested struct { inner Item = make() }\n' +
 		'}{field: Item{}}'
-	bindings, source := region_bindings(content, '')
+	bindings, source := bound_regions(content, '')
 	assert source.bodies.len == 1
 	mut points := map[int]bool{}
 	for site in source.bodies[0].references {
@@ -140,7 +140,7 @@ fn test_anonymous_aggregate_initializer_is_lowered_once() {
 fn test_local_union_annotations_inherit_only_their_generic_environment() {
 	content := 'struct Item {}\nfn f[T]() {\n' +
 		'union Local[U] { inner U\n outer T\n item Item }\nuse(U) }'
-	bindings, _ := region_bindings(content, '')
+	bindings, _ := bound_regions(content, '')
 	expected := {
 		'U\n':    content.index('[U]')? + 1
 		'T\n':    content.index('[T]')? + 1
@@ -155,7 +155,7 @@ fn test_array_dimensions_and_elements_have_separate_implicit_scopes() {
 		'a := []int{init: index, len: index, cap: size}\n' +
 		'b := [index]int{init: index}\n' +
 		'after(index) }'
-	bindings, _ := region_bindings(content, '')
+	bindings, _ := bound_regions(content, '')
 	outer := content.index('index int')?
 	expected := {
 		'index, len': -1
@@ -173,7 +173,7 @@ fn test_nested_arrays_and_closure_captures_preserve_implicit_index() {
 		'a := [][]int{len: index, init: []int{len: index, init: index}}\n' +
 		'b := []int{len: index, init: call(fn [index] () { use(index) })}\n' +
 		'after(index) }'
-	bindings, source := region_bindings(content, '')
+	bindings, source := bound_regions(content, '')
 	body := source.bodies[0]
 	lexical := Lexical.new(body)
 	implicit := body.body.locals.filter(it.kind == .implicit)
@@ -204,7 +204,7 @@ fn test_aggregate_and_array_lowering_remain_iterative() {
 		'value T' + '}'.repeat(depth) + '}{}\n' +
 		'a := ' + '[]int{len: size, init: '.repeat(depth) +
 		'index' + '}'.repeat(depth) + ' }'
-	bindings, _ := region_bindings(content, '')
+	bindings, _ := bound_regions(content, '')
 	link := bindings.definition_at(content.index('T}')?)?
 	assert link.target.selection.start == content.index('[T]')? + 1
 	assert bindings.definition_at(content.last_index('index')?) == none

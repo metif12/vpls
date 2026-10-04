@@ -5,17 +5,17 @@ import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.vfs { FileId }
 
-fn concurrent_bindings(content string) (BodyBindings, FileSource) {
+fn concurrent_bindings(content string) (SourceBindings, FileSource) {
 	parsed := Parse.file(Lexed.new(content)) or { panic(err) }
 	assert parsed.diagnostics.len == 0, content
 	mut registry := Registry.new(FileId(1))
 	source := registry.source(parsed.tree) or { panic(err) }
 	inputs := [ModuleInput{'app', [source.index]}]
 	world := World.new(inputs) or { panic(err) }
-	return world.bind_bodies(source) or { panic(err) }, source
+	return world.bind_source(source) or { panic(err) }, source
 }
 
-fn (b BodyBindings) check_concurrency(content string, expected map[string]int) {
+fn (b SourceBindings) check_scopes(content string, expected map[string]int) {
 	for query, target in expected {
 		point := content.index(query) or { panic(query) }
 		link := b.definition_at(point) or {
@@ -46,7 +46,7 @@ fn test_select_bindings_belong_only_to_their_branch_body() {
 		'input) } }':       outer
 		'input) }':         content.index('input :=')?
 	}
-	bindings.check_concurrency(content, expected)
+	bindings.check_scopes(content, expected)
 	last := bindings.definition_at(content.last_index('input)')?)?
 	assert last.target.selection.start == outer
 	assert source.bodies[0].body.locals.filter(it.kind == .receive).len == 1
@@ -65,7 +65,7 @@ fn test_select_body_redeclaration_is_ambiguous_but_nested_shadowing_is_valid() {
 		'y) } }':  -1
 		'x) }':    -1
 	}
-	bindings.check_concurrency(content, expected)
+	bindings.check_scopes(content, expected)
 }
 
 fn test_select_closures_keep_header_and_body_environments_separate() {
@@ -79,7 +79,7 @@ fn test_select_closures_keep_header_and_body_environments_separate() {
 		'value) }) }': content.index('value :=')?
 		'value) } }':  content.index('value int')?
 	}
-	bindings.check_concurrency(content, expected)
+	bindings.check_scopes(content, expected)
 }
 
 fn test_invalid_select_receives_never_invent_locals_or_leak_bindings() {
@@ -96,7 +96,7 @@ fn test_invalid_select_receives_never_invent_locals_or_leak_bindings() {
 		'_) }':             -1
 		'@_) }':            -1
 	}
-	bindings.check_concurrency(content, expected)
+	bindings.check_scopes(content, expected)
 	assert source.bodies[0].body.locals.filter(it.kind == .receive).len == 0
 }
 
@@ -114,7 +114,7 @@ fn test_lock_headers_and_blocks_preserve_normal_shadowing() {
 		'second) }':      content.index('second int')?
 		'first) }':       outer
 	}
-	bindings.check_concurrency(content, expected)
+	bindings.check_scopes(content, expected)
 }
 
 fn test_lock_closures_and_select_nesting_share_existing_capture_rules() {
@@ -130,7 +130,7 @@ fn test_lock_closures_and_select_nesting_share_existing_capture_rules() {
 		'item) }) }': -1
 		'item) } }':  -1
 	}
-	bindings.check_concurrency(content, expected)
+	bindings.check_scopes(content, expected)
 }
 
 fn test_assembly_host_inputs_and_outputs_do_not_bind_metadata() {
@@ -156,7 +156,7 @@ fn test_assembly_host_inputs_and_outputs_do_not_bind_metadata() {
 		'result\n}':     -1
 		'input) }':      content.index('input int')?
 	}
-	bindings.check_concurrency(content, expected)
+	bindings.check_scopes(content, expected)
 	assert source.bodies[0].body.locals.len == 4
 }
 
@@ -174,7 +174,7 @@ fn test_assembly_operand_expressions_keep_types_and_closure_scopes() {
 		'Item{})':   content.index('Item {}')?
 		'p)\n}':     -1
 	}
-	bindings.check_concurrency(content, expected)
+	bindings.check_scopes(content, expected)
 }
 
 fn test_raw_assembly_templates_never_resolve_embedded_spelling_as_v_names() {
@@ -187,7 +187,7 @@ fn test_raw_assembly_templates_never_resolve_embedded_spelling_as_v_names() {
 		'value}"':   -1
 		'value)\n;': content.index('value int')?
 	}
-	bindings.check_concurrency(content, expected)
+	bindings.check_scopes(content, expected)
 }
 
 fn test_concurrency_and_assembly_operand_nesting_use_explicit_storage() {

@@ -223,7 +223,7 @@ fn (s &BodyNameSample) check(snapshot &Project, app FileId, lib FileId,
 		assert visible, '${name}: ${s.content}'
 		assert link.source.start == offset
 		owner := if external { lib } else { app }
-		assert link.target.owner.file == owner
+		assert link.target.symbol.owner.file == owner
 		target := s.target(name, offset, library)
 		assert link.target.selection.start == target, name
 	}

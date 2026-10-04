@@ -2,7 +2,7 @@ module lsp
 
 import modules.text { Range }
 
-pub struct DefinitionParams {
+pub struct PositionParams {
 pub:
 	text_document DocumentIdentifier @[json: 'textDocument'; required]
 	position      InputPosition      @[required]

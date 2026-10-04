@@ -1,7 +1,7 @@
 module resolve
 
 import modules.vfs { FileId }
-import modules.hir { Index, Item, ItemId, Origin, ParameterList, Span }
+import modules.hir { Index, Item, ItemId, Origin, Span, SymbolId }
 
 @[noinit]
 pub struct ParameterId {
@@ -26,8 +26,8 @@ pub:
 
 pub struct ParameterOrigin {
 pub:
-	owner ItemId
-	range Span
+	range  Span
+	symbol SymbolId
 }
 
 pub fn TypeContext.new(file FileId, parameters []string) !TypeContext {
@@ -53,7 +53,7 @@ pub fn TypeContext.from(index &Index, owner ItemId) !TypeContext {
 	mut current := owner
 	mut context := TypeContext{ file: index.file }
 	for {
-		context.inherit(current, item, origin)!
+		context.inherit(index, current, item, origin)!
 		parent := item.parent
 		if parent < 0 {
 			break
@@ -65,9 +65,10 @@ pub fn TypeContext.from(index &Index, owner ItemId) !TypeContext {
 	return context
 }
 
-fn (mut c TypeContext) inherit(owner ItemId, item &Item, origin &Origin) ! {
+fn (mut c TypeContext) inherit(index &Index, owner ItemId,
+	item &Item, origin &Origin) ! {
 	parameters := match item.parameters {
-		ParameterList { item.parameters }
+		hir.ParameterList { item.parameters }
 		hir.ParameterError { return error('incomplete generic parameter list') }
 	}
 	if parameters.len() == 0 {
@@ -84,7 +85,10 @@ fn (mut c TypeContext) inherit(owner ItemId, item &Item, origin &Origin) ! {
 		if name in c.slots {
 			continue
 		}
-		source := ParameterOrigin{owner, origin.parameters[slot]}
+		symbol := index.parameter(owner, slot) or {
+			return error('invalid generic parameter slot')
+		}
+		source := ParameterOrigin{origin.parameters[slot], symbol}
 		parameter := TypeParameter{name, source}
 		c.declare(parameter)!
 	}

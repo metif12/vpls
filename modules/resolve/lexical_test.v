@@ -24,7 +24,7 @@ fn (l &Lexical) verify(content string, expected map[string]int) {
 		link := l.definition_at(offset) or { panic(query) }
 		assert link.source.start == offset, query
 		assert link.target.selection.start == target, query
-		assert link.target.owner == l.source.owner
+		assert link.target.symbol.owner == l.source.owner
 	}
 }
 

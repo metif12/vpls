@@ -5,7 +5,7 @@ import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.vfs { FileId }
 
-fn bound_bodies(content string, library string) BodyBindings {
+fn bound_bodies(content string, library string) SourceBindings {
 	mut app := Registry.new(FileId(1))
 	mut lib := Registry.new(FileId(2))
 	parsed := Parse.file(Lexed.new(content)) or { panic(err) }
@@ -18,10 +18,10 @@ fn bound_bodies(content string, library string) BodyBindings {
 		ModuleInput{'lib', [index.index]},
 	]
 	world := World.new(inputs) or { panic(err) }
-	return world.bind_bodies(source) or { panic(err) }
+	return world.bind_source(source) or { panic(err) }
 }
 
-fn (b BodyBindings) check(content string, expected map[string]int) {
+fn (b SourceBindings) check(content string, expected map[string]int) {
 	for query, offset in expected {
 		position := content.index(query) or { panic(query) }
 		link := b.definition_at(position) or {
@@ -87,7 +87,7 @@ fn test_body_module_qualifiers_are_blocked_by_any_lexical_candidate() {
 	inner := content.index('run() } }')?
 	assert bindings.definition_at(inner) == none
 	last := bindings.definition_at(content.last_index('run()')?)?
-	assert last.target.owner.file == FileId(2)
+	assert last.target.symbol.owner.file == FileId(2)
 }
 
 fn test_body_types_and_closure_signatures_use_lexical_generic_parameters() {
@@ -213,11 +213,11 @@ fn test_body_values_use_builtin_fallback_only_after_module_lookup() {
 		ModuleInput{'builtin', [builtin]},
 	]
 	world := World.new(inputs)!
-	bindings := world.bind_bodies(source)!
+	bindings := world.bind_source(source)!
 	first := bindings.definition_at(content.index('builtin_fn()')?)?
-	assert first.target.owner.file == FileId(2)
+	assert first.target.symbol.owner.file == FileId(2)
 	shadowed := bindings.definition_at(content.index('shared_name()')?)?
-	assert shadowed.target.owner.file == FileId(1)
+	assert shadowed.target.symbol.owner.file == FileId(1)
 	local := bindings.definition_at(content.last_index('builtin_fn()')?)?
 	assert local.target.selection.start == content.index('builtin_fn :=')?
 }
@@ -245,14 +245,14 @@ fn test_body_binding_rejects_stale_or_unregistered_file_sources() {
 	after := registry.source(parsed.tree)!
 	assert before.index.ids == after.index.ids
 	world := World.new([ModuleInput{'app', [before.index]}])!
-	bindings := world.bind_bodies(before)!
+	bindings := world.bind_source(before)!
 	point := content.index('use(seed)')? + 4
 	link := bindings.definition_at(point)?
-	if _ := world.bind_bodies(after) {
+	if _ := world.bind_source(after) {
 		assert false
 	}
 	empty := World.new([]ModuleInput{})!
-	if _ := empty.bind_bodies(before) {
+	if _ := empty.bind_source(before) {
 		assert false
 	}
 	assert bindings.definition_at(point)? == link

@@ -26,7 +26,7 @@ fn test_module_resolution_tracks_visibility_edits_and_preserves_old_worlds() {
 	app := ModuleInput{'app', [client]}
 	before := World.new([lib, app])!
 	definition := before.lookup(client_id, 'target').definitions[0]
-	span := before.selection(definition.id)?
+	span := before.declaration(definition.id)?.selection
 	assert source[span.start..span.end] == 'target'
 	changed := '// 中😀\nfn target() {}'
 	store.change('untitled:lib', 2, [Edit{ text: changed }], .utf16)!
@@ -37,13 +37,13 @@ fn test_module_resolution_tracks_visibility_edits_and_preserves_old_worlds() {
 	assert after.lookup(client_id, 'target').definitions.len == 0
 	assert after.lookup(library_id, 'target').definitions[0].id == definition.id
 	assert before.lookup(client_id, 'target').definitions == [definition]
-	assert before.selection(definition.id)? == span
-	assert after.selection(definition.id)? != span
+	assert before.declaration(definition.id)?.selection == span
+	assert after.declaration(definition.id)?.selection != span
 	store.close('untitled:lib')!
 	removed := World.new([app])!
-	assert removed.selection(definition.id) == none
+	assert removed.declaration(definition.id) == none
 	assert !removed.lookup(client_id, 'target').complete
-	assert before.selection(definition.id)? == span
+	assert before.declaration(definition.id)?.selection == span
 }
 
 fn test_unloaded_imports_can_be_resolved_without_retaining_a_negative_result() {

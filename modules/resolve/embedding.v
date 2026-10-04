@@ -146,6 +146,18 @@ mut:
 
 fn (mut s MemberSearch) select(world &World, root MemberScopeId,
 	query MemberQuery) MemberSelection {
+	priority := query.use.promotion()
+	primary := MemberQuery{ ...query, use: priority.primary }
+	selected := s.search(world, root, primary)
+	if selected.rank != .absent || priority.primary == priority.secondary {
+		return selected
+	}
+	secondary := MemberQuery{ ...query, use: priority.secondary }
+	return s.search(world, root, secondary)
+}
+
+fn (mut s MemberSearch) search(world &World, root MemberScopeId,
+	query MemberQuery) MemberSelection {
 	if world.members.embeddings.len == 0 {
 		return MemberSelection{}
 	}
@@ -182,9 +194,15 @@ fn (mut s MemberSearch) visit(world &World, edge EmbeddedScope,
 	entry := &world.members.scopes[edge.source.index]
 	kind := world.members.scopes[edge.target.index].kind
 	access := query.use.embedded(parent, kind) or { return MemberSelection{} }
+	lookup := MemberQuery{ ...query, use: access }
+	methods := access in [.method_value, .method_call]
+	if entry.kind == .alias && methods {
+		return world.select_member(edge.source, lookup) or {
+			MemberSelection{ rank: .primary }
+		}
+	}
 	nominal := Nominal{entry.owner, entry.kind}
 	typ := ValueType{nominal, hir.nominal_shape}
-	lookup := MemberQuery{ ...query, use: access }
 	found := world.direct_member(typ, lookup) or {
 		return MemberSelection{ rank: .primary }
 	}
@@ -193,14 +211,4 @@ fn (mut s MemberSearch) visit(world &World, edge EmbeddedScope,
 		s.pending << world.members.embeddings[edge.target.index].edges
 	}
 	return found.selection
-}
-
-fn (s MemberSelection) merge(other MemberSelection) MemberSelection {
-	if s.rank != other.rank {
-		return if int(s.rank) > int(other.rank) { s } else { other }
-	}
-	left := s.definition or { return s }
-	right := other.definition or { return other }
-	definition := if left.id == right.id { s.definition } else { none }
-	return MemberSelection{definition, s.rank}
 }

@@ -156,5 +156,5 @@ fn (s &RegionSample) check(snapshot &Project, source Source,
 	assert target >= 0, s.content
 	assert link.source.start == offset
 	assert link.target.selection.start == target, s.content
-	assert link.target.owner.file == source.view.id
+	assert link.target.symbol.owner.file == source.view.id
 }

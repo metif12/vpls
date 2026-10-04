@@ -27,7 +27,7 @@ fn test_initializer_dependency_edits_preserve_old_project_origins() {
 	before := Project.new(client.view.revision, inputs)!
 	point := content.index('Item)')?
 	link := before.definition(app, point)?
-	assert link.target.owner.file == lib
+	assert link.target.symbol.owner.file == lib
 	generic_point := content.index('T]()')?
 	generic := before.definition(app, generic_point)?
 	assert generic.target.selection.start == content.index('[T]')? + 1
@@ -78,6 +78,6 @@ fn test_array_field_role_edits_rebind_without_modifying_old_snapshots() {
 	last := [Module[Source]{'app', [latest]}]
 	fresh := Project.new(latest.view.revision, last)!
 	updated := fresh.definition(id, restored.last_index('index')?)?
-	assert updated.target.owner == link.target.owner
+	assert updated.target.symbol.owner == link.target.symbol.owner
 	assert updated.target.selection.start == restored.index('index int')?
 }

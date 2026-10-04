@@ -85,7 +85,7 @@ fn test_type_binding_uses_file_imports_visibility_and_prelude() {
 	]
 	assert binding_targets(bindings.names).map(it.status()) == expected
 	item := bindings.names[0].target.candidates[0].id
-	span := world.selection(item)?
+	span := world.declaration(item)?.selection
 	assert lib_source[span.start..span.end] == 'Item'
 	other_context := TypeContext.new(FileId(3), [])!
 	other := world.bind_types(other_context, refs)
@@ -288,7 +288,7 @@ fn test_item_context_inherits_type_parameters_and_their_origins() {
 	for binding in bindings.parameters.iter() {
 		parameter := context.parameter(binding.target)
 		origin := parameter.origin?
-		assert origin.owner == index.ids[2]
+		assert origin.symbol.owner == index.ids[2]
 		text := source[origin.range.start..origin.range.end]
 		assert text.trim_string_left('@') == parameter.name
 	}
@@ -307,11 +307,12 @@ fn test_method_parameters_shadow_the_enclosing_interface() {
 	for slot in 0 .. bindings.parameters.len() {
 		binding := bindings.parameters[slot]
 		parameter := context.parameter(binding.target)
-		assert parameter.origin?.owner == expected[slot]
+		assert parameter.origin?.symbol.owner == expected[slot]
 	}
 	parent := TypeContext.from(index, index.ids[0])!
 	assert parent.parameters.map(it.name) == ['T', 'U']
-	assert parent.parameter(parent.slots['T']).origin?.owner == index.ids[0]
+	parameter := parent.parameter(parent.slots['T'])
+	assert parameter.origin?.symbol.owner == index.ids[0]
 }
 
 fn test_explicit_method_parameters_are_available_in_receiver_types() {
@@ -323,7 +324,7 @@ fn test_explicit_method_parameters_are_available_in_receiver_types() {
 	assert bindings.names[0].target.status() == .bound
 	assert bindings.parameters.len() == 1
 	parameter := bindings.parameters[0].target
-	assert context.parameter(parameter).origin?.owner == index.ids.last()
+	assert context.parameter(parameter).origin?.symbol.owner == index.ids.last()
 	manual := TypeContext.new(FileId(1), ['T'])!
 	assert manual.parameter(manual.slots['T']).origin == none
 }
@@ -391,7 +392,8 @@ fn test_deep_context_ancestry_and_wide_parameter_lists_are_iterative() {
 	index := type_index(1, source)
 	context := TypeContext.from(index, index.ids.last())!
 	assert context.parameters.map(it.name) == ['T']
-	assert context.parameter(context.slots['T']).origin?.owner == index.ids[0]
+	parameter := context.parameter(context.slots['T'])
+	assert parameter.origin?.symbol.owner == index.ids[0]
 	mut names := []string{cap: 1000}
 	for slot in 0 .. 1000 {
 		names << 'T${slot}'
@@ -421,7 +423,7 @@ fn test_type_navigation_returns_declaration_ranges_without_alias_expansion() {
 	for binding in bindings.names.iter() {
 		id := binding.target.definition()?
 		target := bindings.target(binding.reference)?
-		assert target.owner == id.item
+		assert target.symbol.owner == id.item
 		assert target.range() == index.origin(id.item)?.range
 		span := target.selection
 		assert source[span.start..span.end] == id.name
@@ -447,9 +449,9 @@ fn test_type_navigation_uses_import_and_prelude_definition_files() {
 	for slot, file in expected {
 		binding := bindings.names[slot]
 		target := bindings.target(binding.reference)?
-		assert target.owner.file == file
+		assert target.symbol.owner.file == file
 		id := binding.target.definition()?
-		assert target.selection == world.selection(id)?
+		assert target.selection == world.declaration(id)?.selection
 	}
 }
 
@@ -463,7 +465,7 @@ fn test_type_navigation_preserves_parameter_shadowing_and_escaping() {
 	for slot, owner in expected {
 		binding := bindings.parameters[slot]
 		target := bindings.target(binding.reference)?
-		assert target.owner == owner
+		assert target.symbol.owner == owner
 		assert target.range() == index.origin(owner)?.range
 		span := target.selection
 		text := source[span.start..span.end].trim_string_left('@')
@@ -567,7 +569,7 @@ fn test_definition_links_select_only_the_terminal_type_name() {
 	for spelling, owner in expected {
 		start := source.index(spelling)?
 		link := bindings.definition_at(start)?
-		assert link.target.owner == owner
+		assert link.target.symbol.owner == owner
 		assert link.source.start == start
 		assert link.source.end == start + spelling.len
 		name := bindings.references.name_at(start)?

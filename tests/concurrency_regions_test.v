@@ -58,7 +58,7 @@ fn test_lock_and_asm_operands_rebind_when_dependency_visibility_changes() {
 	before := Project.new(client.view.revision, inputs)!
 	point := content.index('make')?
 	link := before.definition(app, point)?
-	assert link.target.owner.file == lib
+	assert link.target.symbol.owner.file == lib
 	store.set_disk(dependency.view.uri, library.replace('pub ', ''))!
 	updated := store.view(lib)!
 	hidden := File.new(updated.text)!.source(updated, mut lr)!

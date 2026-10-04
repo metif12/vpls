@@ -90,8 +90,8 @@ fn test_enum_and_sql_module_names_follow_dependency_visibility_changes() {
 	type_point := content.index('Row')?
 	value := before.definition(app, value_point)?
 	table := before.definition(app, type_point)?
-	assert value.target.owner.file == lib
-	assert table.target.owner.file == lib
+	assert value.target.symbol.owner.file == lib
+	assert table.target.symbol.owner.file == lib
 	store.set_disk(dependency.view.uri, library.replace('pub ', ''))!
 	updated := store.view(lib)!
 	hidden := File.new(updated.text)!.source(updated, mut lr)!

@@ -60,10 +60,10 @@ fn Campaign.type_bindings() ! {
 		FileId(2): client_source
 	}
 	model := TypeBindingModel{world, sources}
-	model.verify(bindings)
+	model.verify(bindings) or { return error(@FN) }
 	mutated := Campaign.mutate(source.bytes())!.bytestr()
 	recovered := Parse.type_expression(Lexed.new(mutated))!
-	model.tree(context, recovered.tree)
+	model.tree(context, recovered.tree) or { return error(@FN) }
 }
 
 fn Campaign.type_binding_corpus(directory string) ! {
@@ -73,22 +73,22 @@ fn Campaign.type_binding_corpus(directory string) ! {
 	if paths.len == 0 {
 		return error('corpus contains no V sources')
 	}
-	mut roots := 0
-	mut names := 0
+	mut total_roots := 0
+	mut total_names := 0
 	for path in paths {
 		source := os.read_file(path)!
-		parsed := Parse.file(Lexed.new(source))!
+		file := Parse.file(Lexed.new(source))!
 		mut registry := Registry.new(FileId(1))
-		index := registry.update(Surface.lower(parsed.tree))!
+		index := registry.update(Surface.lower(file.tree))!
 		world := World.new([ModuleInput{'input', [index]}])!
 		context := TypeContext.new(FileId(1), [])!
 		model := TypeBindingModel{world, {
 			FileId(1): source
 		}}
-		file_roots, file_names := model.tree(context, parsed.tree)
-		roots += file_roots
-		names += file_names
-		println('file\t${path}\t${file_roots}\t${file_names}')
+		roots, names := model.tree(context, file.tree) or { return error(@FN) }
+		total_roots += roots
+		total_names += names
+		println('file\t${path}\t${roots}\t${names}')
 	}
-	println('files=${paths.len}; roots=${roots}; names=${names}')
+	println('files=${paths.len}; roots=${total_roots}; names=${total_names}')
 }

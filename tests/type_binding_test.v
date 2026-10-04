@@ -42,7 +42,7 @@ fn test_type_bindings_follow_visibility_edits_and_keep_old_targets() {
 	context := TypeContext.from(client, client.ids.last())!
 	before := world.bind_types(context, binding_refs(store, app_id)!)
 	target := before.names[0].target.candidates[0].id
-	span := world.selection(target)?
+	span := world.declaration(target)?.selection
 	assert before.names[0].target.status() == .bound
 	changed := '// 中😀\nstruct Item {}'
 	store.change(lib_uri, 2, [Edit{ text: changed }], .utf16)!
@@ -54,8 +54,8 @@ fn test_type_bindings_follow_visibility_edits_and_keep_old_targets() {
 	assert after.names[0].target.status() == .missing
 	assert after.names[0].target.candidates.len() == 0
 	assert before.names[0].target.status() == .bound
-	assert world.selection(target)? == span
-	assert after_world.selection(target)? != span
+	assert world.declaration(target)?.selection == span
+	assert after_world.declaration(target)?.selection != span
 	store.close(lib_uri)!
 	removed_world := World.new([app])!
 	removed := removed_world.bind_types(context, before.references)
@@ -223,7 +223,7 @@ fn test_full_method_signatures_bind_in_the_declaration_environment() {
 	assert before.parameters.len() == 2
 	assert before.deferred.len() == 0
 	for parameter in before.parameters.iter() {
-		assert context.parameter(parameter.target).origin?.owner == owner
+		assert context.parameter(parameter.target).origin?.symbol.owner == owner
 	}
 	body_edit := source.replace('return OtherBody{}', 'broken := fn(')
 	store.change(uri, 2, [Edit{ text: body_edit }], .utf16)!
@@ -290,8 +290,8 @@ fn test_type_definition_targets_retain_their_bound_world_after_edits() {
 	parameter := before.parameters[0].reference
 	item_target := before.target(item)?
 	parameter_target := before.target(parameter)?
-	assert item_target.owner.file == lib_file
-	assert parameter_target.owner == app.ids.last()
+	assert item_target.symbol.owner.file == lib_file
+	assert parameter_target.symbol.owner == app.ids.last()
 	lib_changed := '// 中😀\n' + lib_source
 	app_changed := '// 中😀\n' + app_source.replace('[T]', '[U]')
 	store.change(lib_uri, 2, [Edit{ text: lib_changed }], .utf16)!
@@ -310,7 +310,7 @@ fn test_type_definition_targets_retain_their_bound_world_after_edits() {
 	assert after.target(after.names[0].reference) == none
 	new_reference := after.names[1].reference
 	new_item := after.target(new_reference)?
-	assert new_item.owner == item_target.owner
+	assert new_item.symbol.owner == item_target.symbol.owner
 	assert new_item.selection != item_target.selection
 	span := new_item.selection
 	assert lib_changed[span.start..span.end] == 'Item'
@@ -347,7 +347,7 @@ fn test_type_position_navigation_tracks_utf16_edits_and_repairs() {
 	point := snapshot.offset(position, .utf16)!
 	link := before.definition_at(point)?
 	assert link.source.start == offset
-	assert link.target.owner == library.ids[0]
+	assert link.target.symbol.owner == library.ids[0]
 	assert snapshot.content == source
 	broken := '// 中😀\n' + source.replace('Item', '')
 	store.change(uri, 2, [Edit{ text: broken }], .utf16)!

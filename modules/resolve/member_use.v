@@ -12,6 +12,8 @@ enum MemberUse as u8 {
 	layout
 	method_value
 	method_call
+	field_value
+	field_call
 }
 
 fn (r ReceiverKind) member_use(kind ReferenceKind) ?MemberUse {
@@ -39,8 +41,7 @@ fn (u MemberUse) embedded(parent NominalKind, target NominalKind) ?MemberUse {
 		return u
 	}
 	return match u {
-		.instance_value { MemberUse.method_value }
-		.instance_call { MemberUse.method_call }
+		.method_value, .method_call { u }
 		else { none }
 	}
 }
@@ -50,27 +51,28 @@ struct MemberPriority {
 	secondary MemberUse
 }
 
-fn (u MemberUse) rank(kind DeclarationKind) MemberRank {
-	method_only := u in [.method_value, .method_call]
-	if method_only && kind != .method {
-		return .absent
-	}
-	if method_only {
-		return if u == .method_call { .primary } else { .secondary }
-	}
-	if kind == .field && u in [.field, .layout] {
-		return .primary
-	}
-	priority := match kind {
-		.field { MemberPriority{.instance_value, .instance_call} }
-		.method { MemberPriority{.instance_call, .instance_value} }
-		.function { MemberPriority{.type_call, .type_value} }
-		.enum_member { MemberPriority{.type_value, .type_call} }
-		else { return .absent }
-	}
+fn (u MemberUse) promotion() MemberPriority {
 	return match u {
-		priority.primary { .primary }
-		priority.secondary { .secondary }
+		.instance_value { MemberPriority{.field_value, .method_value} }
+		.instance_call { MemberPriority{.method_call, .field_call} }
+		else { MemberPriority{u, u} }
+	}
+}
+
+fn (u MemberUse) rank(kind DeclarationKind) MemberRank {
+	primary, secondary := match u {
+		.instance_value { kind == .field, kind == .method }
+		.instance_call { kind == .method, kind == .field }
+		.type_value { kind == .enum_member, kind == .function }
+		.type_call { kind == .function, kind == .enum_member }
+		.field, .layout, .field_value { kind == .field, false }
+		.method_call { kind == .method, false }
+		.field_call { false, kind == .field }
+		.method_value { false, kind == .method }
+	}
+	return match true {
+		primary { .primary }
+		secondary { .secondary }
 		else { .absent }
 	}
 }

@@ -26,7 +26,7 @@ fn (c MemberCase) check() {
 		ModuleInput{'lib', [library.index]},
 	]
 	world := World.new(inputs) or { panic(err) }
-	bound := world.bind_bodies(source) or { panic(err) }
+	bound := world.bind_source(source) or { panic(err) }
 	for query, target in c.expected {
 		point := c.content.index(query) or { panic(query) }
 		link := bound.definition_at(point) or {
@@ -66,12 +66,12 @@ fn test_enum_paths_stop_at_lexical_generic_and_module_shadowing() {
 	content := 'import lib as api\nenum Color { red }\n' +
 		'fn f[Color](api int) { Color.red\napi.Color.red\n' +
 		'call(fn () { api.Color.red }) }\n' +
-		'fn g() { Color := 1\nColor.red }'
+		'fn g() { Color := 1\nColor.red\n}'
 	expected := {
 		'red\napi':  -1
 		'red\ncall': -1
 		'red })':    -1
-		'red }':     -1
+		'red\n}':    -1
 	}
 	case := MemberCase{content, library, expected}
 	case.check()
@@ -468,11 +468,11 @@ fn test_qualified_field_and_return_types_use_their_own_import_environment() {
 		}
 	}
 	world := World.new(inputs)!
-	bound := world.bind_bodies(client?)!
+	bound := world.bind_source(client?)!
 	queries := ['value\napi', 'value }']
 	for query in queries {
 		link := bound.definition_at(app.index(query)?)?
-		assert link.target.owner.file == FileId(3)
+		assert link.target.symbol.owner.file == FileId(3)
 		assert link.target.selection.start == dependency.index('value int')?
 	}
 }
@@ -770,12 +770,12 @@ fn test_methods_across_files_use_the_declaration_import_context() {
 		ModuleInput{'client', [sources[3].index]},
 	]
 	world := World.new(inputs)!
-	bound := world.bind_bodies(sources[3])!
+	bound := world.bind_source(sources[3])!
 	link := bound.definition_at(content.index('number }')?)?
-	assert link.target.owner.file == FileId(1)
+	assert link.target.symbol.owner.file == FileId(1)
 	assert link.target.selection.start == types.index('number int')?
 	method := bound.definition_at(content.index('read().')?)?
-	assert method.target.owner.file == FileId(3)
+	assert method.target.symbol.owner.file == FileId(3)
 	assert method.target.selection.start == methods.index('read()')?
 }
 
@@ -1017,16 +1017,16 @@ fn test_aliases_and_methods_use_their_own_file_imports() {
 		ModuleInput{'client', [sources[3].index]},
 	]
 	world := World.new(inputs)!
-	bound := world.bind_bodies(sources[3])!
+	bound := world.bind_source(sources[3])!
 	for query in ['number\n', 'number }'] {
 		link := bound.definition_at(content.index(query)?)?
-		assert link.target.owner.file == FileId(1)
+		assert link.target.symbol.owner.file == FileId(1)
 		assert link.target.selection.start == types.index('number int')?
 	}
 	inherited := bound.definition_at(content.index('inherited().')?)?
-	assert inherited.target.owner.file == FileId(1)
+	assert inherited.target.symbol.owner.file == FileId(1)
 	own := bound.definition_at(content.index('own().')?)?
-	assert own.target.owner.file == FileId(3)
+	assert own.target.symbol.owner.file == FileId(3)
 }
 
 fn test_alias_method_priority_blocks_ambiguous_and_conditional_fallback() {
@@ -1239,8 +1239,8 @@ fn test_embedded_targets_and_method_results_use_declaration_imports() {
 	embeds := 'import model as data\npub type Alias = data.Base\n' +
 		'pub struct Outer { Alias }'
 	content := 'import lib as api\nstruct Row { number bool }\n' +
-		'fn f(x api.Outer) { x.child.number\nx.read()![0].number\n' +
-		'x.Alias.child.number\nx.hidden\n}'
+		'fn f(x api.Outer) { x.child.number\nx.Alias.read()![0].number\n' +
+		'x.Alias.child.number\nx.read()!\nx.hidden\n}'
 	mut sources := []hir.FileSource{}
 	for slot, text in [models, methods, embeds, content] {
 		parsed := Parse.file(Lexed.new(text))!
@@ -1254,23 +1254,24 @@ fn test_embedded_targets_and_method_results_use_declaration_imports() {
 		ModuleInput{'client', [sources[3].index]},
 	]
 	world := World.new(inputs)!
-	bound := world.bind_bodies(sources[3])!
+	bound := world.bind_source(sources[3])!
 	expected := {
-		'child.number':     models.index('child Row')?
-		'number\nx.read':   models.index('number int')?
-		'number\nx.Alias':  models.index('number int')?
-		'number\nx.hidden': models.index('number int')?
+		'child.number':          models.index('child Row')?
+		'number\nx.Alias.read':  models.index('number int')?
+		'number\nx.Alias.child': models.index('number int')?
+		'number\nx.read':        models.index('number int')?
 	}
 	for query, target in expected {
 		point := content.index(query)?
 		link := bound.definition_at(point)?
-		assert link.target.owner.file == sources[0].index.file
+		assert link.target.symbol.owner.file == sources[0].index.file
 		assert link.target.selection.start == target
 	}
 	method := bound.definition_at(content.index('read()!')?)?
-	assert method.target.owner.file == sources[1].index.file
+	assert method.target.symbol.owner.file == sources[1].index.file
 	assert method.target.selection.start == methods.index('read()')?
 	assert bound.definition_at(content.index('hidden\n')?) == none
+	assert bound.definition_at(content.index('read()!\nx.hidden')?) == none
 }
 
 fn test_embedding_aliases_share_edges_without_hiding_distinct_methods() {
@@ -1300,6 +1301,6 @@ fn test_missing_embedded_name_keeps_promotion_incomplete() {
 	source := registry.source(parsed.tree)!
 	inputs := [ModuleInput{'app', [source.index]}]
 	world := World.new(inputs)!
-	bound := world.bind_bodies(source)!
+	bound := world.bind_source(source)!
 	assert bound.definition_at(content.last_index('number')?) == none
 }

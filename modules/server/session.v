@@ -70,6 +70,8 @@ fn (mut s Session) request(request Request) Response {
 		'textDocument/selectionRange' { return s.selection_ranges(request) }
 		'textDocument/foldingRange' { return s.folding_ranges(request) }
 		'textDocument/definition' { return s.definition(request) }
+		'textDocument/references' { return s.references(request) }
+		'textDocument/documentHighlight' { return s.document_highlights(request) }
 		else {}
 	}
 	fault := Fault{.method_not_found, 'unknown method: ${request.method}'}

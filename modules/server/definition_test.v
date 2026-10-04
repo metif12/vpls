@@ -93,7 +93,8 @@ fn test_definition_rebuilds_visibility_and_retains_old_project_results() {
 	session.set_modules(Membership.new(inputs)!)
 	definition_at(mut session, view.uri, point)
 	reloaded := session.documents.project(store.view(app)!)!
-	assert reloaded.definition(app, offset)?.target.owner != link.target.owner
+	current_link := reloaded.definition(app, offset)?
+	assert current_link.target.symbol != link.target.symbol
 	assert before.definition(app, offset)? == link
 }
 
@@ -228,7 +229,8 @@ fn test_definition_close_drops_cached_project_without_reusing_ids() {
 	assert session.documents.semantics.cached == none
 	store.open(view.uri, 2, content)!
 	current := session.documents.project(store.view(id)!)!
-	assert current.definition(id, offset)?.target.owner != before.target.owner
+	current_link := current.definition(id, offset)?
+	assert current_link.target.symbol != before.target.symbol
 	assert old.definition(id, offset)? == before
 }
 

@@ -38,7 +38,7 @@ fn test_file_type_selection_tracks_edits_and_keeps_old_snapshot_links() {
 	current := snapshot.offset(position, .utf16)!
 	bindings := updated.bind_at(after, current)?
 	new_link := bindings.definition_at(current)?
-	assert new_link.target.owner == link.target.owner
+	assert new_link.target.symbol.owner == link.target.symbol.owner
 	assert new_link.target.selection != link.target.selection
 	broken := changed.replace('[]Item', 'api.')
 	store.change(uri, 3, [Edit{ text: broken }], .utf16)!

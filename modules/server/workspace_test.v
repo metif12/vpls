@@ -30,7 +30,7 @@ fn test_workspace_loading_refreshes_navigation_and_retains_old_project() {
 	view := store.view(app)!
 	before := session.documents.project(view)!
 	offset := view.text.content.index('Item')?
-	assert before.definition(app, offset)?.target.owner.file == lib
+	assert before.definition(app, offset)?.target.symbol.owner.file == lib
 	unchanged := Workspace.read(fs, config, directories)!
 	session.install_workspace(unchanged)!
 	reused := session.documents.project(store.view(app)!)!

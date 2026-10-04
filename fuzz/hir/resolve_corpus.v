@@ -18,7 +18,7 @@ fn Campaign.resolve_corpus(directory string) ! {
 		input := ModuleInput{path, [index]}
 		world := World.new([input])!
 		model := ResolveModel{index, world, source}
-		count += model.verify()
+		count += model.verify() or { return error(@FN) }
 		println('file\t${path}')
 	}
 	println('files=${paths.len}; definitions=${count}')

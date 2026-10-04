@@ -15,13 +15,20 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 		'NamePath, NominalHead, FieldLabel, MemberAccess, StaticMethod }',
 		'import modules.hir { Body, LocalId, ReferenceId, ScopeId,',
 		'BodySource, ReferenceMap, ValueOrigin, TypeShape, MethodHint }',
-		'import modules.resolve { BodyBindings, Lexical }',
+		'import modules.resolve { SourceBindings, Lexical }',
 		'fn contract(body &Body, local LocalId, reference ReferenceId,',
 		'scope ScopeId, source BodySource, bindings Lexical,',
-		'bound BodyBindings) {',
+		'bound SourceBindings) {',
 	].join('\n')
+	valid := [
+		'_ = body.local(local)',
+		'_ = bindings.resolve(reference)',
+		'_ = bound.names.len()',
+		'_ = bound.names[0].selection',
+	].join('\n')
+	write_name := 'mut names := bound.names\nnames[0] = names[0]'
 	cases := {
-		'valid':        '_ = body.local(local)\n_ = bindings.resolve(reference)'
+		'valid':        valid
 		'reference':    '_ = body.local(reference)'
 		'local':        '_ = body.reference(local)'
 		'scope':        '_ = body.contains(local, scope)'
@@ -40,7 +47,8 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 		'optional':     '_ = source.selection(local).start'
 		'visibility':   '_ = body.visibility(reference, local)'
 		'bound':        '_ = bound.definition_at(reference)'
-		'bound_data':   '_ = bound.sites'
+		'bound_data':   '_ = bound.names.values'
+		'bound_write':  write_name
 		'precedence':   '_ = body.local(local).precedes(local)'
 		'initializer':  '_ = ValueInitializer{}'
 		'array_entry':  '_ = ArrayEntry{}'
@@ -85,6 +93,7 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 		'visibility':   'LocalId'
 		'bound':        'int'
 		'bound_data':   'not public'
+		'bound_write':  '[]='
 		'precedence':   'ReferenceId'
 		'initializer':  'must be initialized'
 		'array_entry':  'must be initialized'

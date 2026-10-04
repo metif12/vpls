@@ -38,7 +38,7 @@ fn test_file_type_binding_inherits_the_selected_declaration_environment() {
 		manual := world.bind_types(context, fragment.references)
 		assert_bindings(bound, manual)
 		link := bound.definition_at(offset)?
-		target := source.index.item(link.target.owner)?
+		target := source.index.item(link.target.symbol.owner)?
 		assert target.names[0] == expected
 	}
 	assert world.bind_at(source, text.index('value')?) == none
@@ -79,7 +79,7 @@ fn test_file_type_binding_preserves_visibility_and_uncertain_targets() {
 	offset := text.index('Item')?
 	bound := world.bind_at(source, offset)?
 	link := bound.definition_at(offset)?
-	assert link.target.owner == library.index.ids[0]
+	assert link.target.symbol.owner == library.index.ids[0]
 	for name in ['Hidden', 'FILE', 'Member', 'Unknown'] {
 		point := text.index(name)?
 		bindings := world.bind_at(source, point)?

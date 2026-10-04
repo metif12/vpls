@@ -1,7 +1,7 @@
 module server
 
 import modules.analysis { Project }
-import modules.lsp { DefinitionParams, Location, LocationLink }
+import modules.lsp { Location, LocationLink, PositionParams }
 import modules.vfs { FileId }
 import modules.rpc { Fault, Payload, Request, Response }
 
@@ -10,22 +10,13 @@ fn (mut s Session) definition(request Request) Response {
 	payload := request.params or {
 		return Response.failure(request.id, fault)
 	}
-	params := payload.decode[DefinitionParams]() or {
+	params := payload.decode[PositionParams]() or {
 		return Response.failure(request.id, fault)
 	}
-	position := params.position.position() or {
-		return Response.failure(request.id, Fault{.invalid_params, err.msg()})
-	}
-	view := s.document(params.text_document.uri) or {
+	query := s.project_position(params) or {
 		return Response.failure(request.id, err)
 	}
-	offset := view.text.offset(position, s.documents.encoding) or {
-		return Response.failure(request.id, Fault{.invalid_params, err.msg()})
-	}
-	project := s.documents.project(view) or {
-		return Response.failure(request.id, err)
-	}
-	report := s.definition_report(project, view.id, offset) or {
+	report := s.definition_report(query.project, query.file, query.offset) or {
 		return Response.failure(request.id, err)
 	}
 	return Response{request.id, report}
@@ -37,7 +28,7 @@ fn (s &Session) definition_report(project &Project,
 	source := project.source(file) or {
 		return error('missing source document')
 	}
-	target := project.source(link.target.owner.file) or {
+	target := project.source(link.target.symbol.owner.file) or {
 		return error('missing target document')
 	}
 	encoding := s.documents.encoding

@@ -39,12 +39,12 @@ fn Campaign.type_contexts() ! {
 	origin := context.parameter(first).origin or {
 		return error('missing generated parameter origin')
 	}
-	assert origin.owner == index.ids.last()
+	assert origin.symbol.owner == index.ids.last()
 	model := TypeBindingModel{world, {
 		FileId(1): source
 	}}
-	model.verify(bindings)
-	accepted, rejected := model.contexts(index)
+	model.verify(bindings) or { return error(@FN) }
+	accepted, rejected := model.contexts(index) or { return error(@FN) }
 	assert accepted == index.ids.len && rejected == 0
 	mutated := Campaign.mutate(source.bytes())!.bytestr()
 	Campaign.inspect_type_contexts(mutated)!
@@ -60,7 +60,7 @@ fn Campaign.inspect_type_contexts(source string) !(int, int) {
 	bindings := TypeBindingModel{world, {
 		index.file: source
 	}}
-	return bindings.contexts(index)
+	return bindings.contexts(index) or { return error(@FN) }
 }
 
 fn Campaign.type_context_corpus(directory string) ! {

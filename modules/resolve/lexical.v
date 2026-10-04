@@ -123,6 +123,8 @@ pub fn (l &Lexical) definition_at(offset int) ?DefinitionLink {
 }
 
 fn (l &Lexical) local_target(id LocalId) ?DefinitionTarget {
-	selection := l.source.selection(l.original(id)?)?
-	return DefinitionTarget{selection, l.source.owner, selection}
+	original := l.original(id)?
+	selection := l.source.selection(original)?
+	symbol := original.symbol(l.source.owner)
+	return DefinitionTarget{selection, symbol, selection}
 }

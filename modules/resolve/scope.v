@@ -17,6 +17,11 @@ pub mut:
 	complete    bool = true
 }
 
+struct MemberSelection {
+	definition ?&Definition
+	rank       MemberRank
+}
+
 struct Scope {
 mut:
 	heads       map[string]int
@@ -105,4 +110,39 @@ fn Context.for_item(item Item, parents []Context) Context {
 		flags.set(.conditional)
 	}
 	return Context{parent.module, flags}
+}
+
+fn (s &Scope) select(name string, external bool,
+	use MemberUse) MemberSelection {
+	if !s.complete {
+		return MemberSelection{ rank: .primary }
+	}
+	mut found := ?&Definition(none)
+	mut best := MemberRank.absent
+	mut cursor := s.heads[name]
+	for cursor > 0 {
+		index := cursor - 1
+		cursor = s.links[index]
+		definition := &s.definitions[index]
+		rank := use.rank(definition.kind)
+		if rank == .absent || int(rank) < int(best) {
+			continue
+		}
+		visible := !external || definition.modifiers.has(.exported)
+		unconditional := !definition.modifiers.has(.conditional)
+		unique := rank != best && visible && unconditional
+		found = if unique { ?&Definition(definition) } else { none }
+		best = rank
+	}
+	return MemberSelection{found, best}
+}
+
+fn (s MemberSelection) merge(other MemberSelection) MemberSelection {
+	if s.rank != other.rank {
+		return if int(s.rank) > int(other.rank) { s } else { other }
+	}
+	left := s.definition or { return s }
+	right := other.definition or { return other }
+	definition := if left.id == right.id { s.definition } else { none }
+	return MemberSelection{definition, s.rank}
 }

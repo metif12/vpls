@@ -29,7 +29,7 @@ fn test_body_edits_keep_old_project_links_and_update_current_locations() {
 	current := Project.new(after.view.revision, inputs)!
 	point := changed.index('use(y)')? + 4
 	updated := current.definition(id, point)?
-	assert updated.target.owner == link.target.owner
+	assert updated.target.symbol.owner == link.target.symbol.owner
 	assert updated.target.selection != link.target.selection
 	for encoding in [Encoding.utf8, .utf16, .utf32] {
 		range := after.range(updated.source, encoding)!
@@ -91,7 +91,7 @@ fn test_guard_capture_edits_replace_only_current_snapshot_bindings() {
 	snapshot := Project.new(latest.view.revision, last)!
 	point := restored.index('use(value)')? + 4
 	updated := snapshot.definition(id, point)?
-	assert updated.target.owner == link.target.owner
+	assert updated.target.symbol.owner == link.target.symbol.owner
 	assert updated.target.selection != link.target.selection
 	store.close(before.view.uri)!
 	assert snapshot.definition(id, point)? == updated
@@ -134,8 +134,8 @@ fn test_body_module_bindings_rebuild_when_dependency_exports_change() {
 	typ := content.index('Item')?
 	first := before.definition(app, value)?
 	second := before.definition(app, typ)?
-	assert first.target.owner.file == lib
-	assert second.target.owner.file == lib
+	assert first.target.symbol.owner.file == lib
+	assert second.target.symbol.owner.file == lib
 	store.set_disk(dependency.view.uri, library.replace('pub ', ''))!
 	updated := local_source(store.view(lib)!, mut lib_registry)!
 	reused := client.reuse(store.view(app)!)?

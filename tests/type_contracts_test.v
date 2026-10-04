@@ -30,6 +30,8 @@ fn test_type_binding_targets_and_reference_handles_are_not_interchangeable() {
 		'_ = b.definition_at(0)',
 		'_ = b.references.name_at(0)',
 		'_ = source.at(0)',
+		'_ = source.fragments',
+		'_ = b.references.names',
 		'_ = world.bind_at(source, 0)',
 		'_ = b.names[0].target.status()',
 		'_ = b.names[0].target.candidates[0].id',
@@ -53,6 +55,7 @@ fn test_type_binding_targets_and_reference_handles_are_not_interchangeable() {
 		'r := TypeResolution{...b.names[0].target, state: .bound}',
 		'println(r.status())',
 	].join('\n')
+	source_edit := 'mut view := source\nview.fragments[0] = view.fragments[0]'
 	sources := {
 		'valid':      valid
 		'reference':  '_ = TypeBinding[Builtin]{parameter, .int_}'
@@ -76,7 +79,8 @@ fn test_type_binding_targets_and_reference_handles_are_not_interchangeable() {
 		'offset':     '_ = b.definition_at(typ)'
 		'name':       'n := hir.TypeName{}\nprintln(n)'
 		'link':       'l := resolve.DefinitionLink{}\nprintln(l)'
-		'name_index': '_ = b.references.names'
+		'name_index': 'mut refs := b.references\nrefs.names[0] = refs.names[0]'
+		'fragments':  source_edit
 		'fragment':   '_ = hir.TypeFragment{}'
 		'source':     '_ = hir.FileSource{}'
 		'position':   '_ = source.at(typ)'
@@ -107,7 +111,8 @@ fn test_type_binding_targets_and_reference_handles_are_not_interchangeable() {
 		'offset':     'int'
 		'name':       'must be initialized'
 		'link':       'must be initialized'
-		'name_index': 'not public'
+		'name_index': 'immutable'
+		'fragments':  'immutable'
 		'fragment':   'must be initialized'
 		'source':     'must be initialized'
 		'position':   'int'

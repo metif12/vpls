@@ -63,10 +63,12 @@ pub:
 	text_document_sync  SyncOptions        @[json: 'textDocumentSync']
 	diagnostic_provider ?DiagnosticOptions @[json: 'diagnosticProvider']
 
-	definition       bool = true @[json: 'definitionProvider']
-	document_symbols bool = true @[json: 'documentSymbolProvider']
-	selection_ranges bool = true @[json: 'selectionRangeProvider']
-	folding_ranges   bool = true @[json: 'foldingRangeProvider']
+	definition          bool = true @[json: 'definitionProvider']
+	references          bool = true @[json: 'referencesProvider']
+	document_highlights bool = true @[json: 'documentHighlightProvider']
+	document_symbols    bool = true @[json: 'documentSymbolProvider']
+	selection_ranges    bool = true @[json: 'selectionRangeProvider']
+	folding_ranges      bool = true @[json: 'foldingRangeProvider']
 }
 
 pub fn (c ClientCapabilities) negotiate() ServerCapabilities {

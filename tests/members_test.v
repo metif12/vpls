@@ -45,7 +45,7 @@ fn test_member_indices_follow_identity_when_declarations_move() {
 		point := content.index(query)?
 		old := before.definition(app, point)?
 		current := after.definition(app, point)?
-		assert current.target.owner == old.target.owner
+		assert current.target.symbol.owner == old.target.symbol.owner
 		assert current.target.selection.start == changed.index(target)?
 		assert old.target.selection.start == library.index(target)?
 		assert before.definition(app, point)? == old
@@ -150,7 +150,7 @@ fn test_object_field_links_follow_dependency_types_and_visibility_edits() {
 	for query in queries {
 		point := content.index(query)?
 		old := before.definition(app, point)?
-		assert old.target.owner.file == lib
+		assert old.target.symbol.owner.file == lib
 		assert old.target.selection.start == library.index('field int')?
 		assert after.definition(app, point) == none
 		assert before.definition(app, point)? == old
@@ -178,7 +178,7 @@ fn test_capture_edits_and_parameter_types_invalidate_only_new_snapshots() {
 	modules := [Module[Source]{'app', [updated]}]
 	after := Project.new(next.revision, modules)!
 	current := after.definition(id, changed.index('value }')?)?
-	assert current.target.owner != original.target.owner
+	assert current.target.symbol.owner != original.target.symbol.owner
 	assert current.target.selection.start == content.last_index('value int')?
 	assert before.definition(id, point)? == original
 	uncaptured := changed.replace('[input]', '[]')
@@ -240,9 +240,9 @@ fn test_field_and_return_type_edits_rebind_value_flows_in_new_snapshots() {
 		point := content.index(query)?
 		old := before.definition(app, point)?
 		current := after.definition(app, point)?
-		assert old.target.owner.file == lib
-		assert current.target.owner.file == lib
-		assert old.target.owner != current.target.owner
+		assert old.target.symbol.owner.file == lib
+		assert current.target.symbol.owner.file == lib
+		assert old.target.symbol.owner != current.target.symbol.owner
 		assert old.target.selection.start == library.index('value int')?
 		assert current.target.selection.start == target
 		assert before.definition(app, point)? == old
@@ -326,11 +326,11 @@ fn test_container_and_error_shapes_belong_to_their_snapshots() {
 		point := content.index(form)? + form.last_index('value')?
 		before := snapshots[0].definition(app, point)?
 		after := snapshots[1].definition(app, point)?
-		assert before.target.owner.file == lib
-		assert after.target.owner.file == lib
+		assert before.target.symbol.owner.file == lib
+		assert after.target.symbol.owner.file == lib
 		assert before.target.selection.start == first
 		assert after.target.selection.start == second
-		assert before.target.owner != after.target.owner
+		assert before.target.symbol.owner != after.target.symbol.owner
 		assert snapshots[2].definition(app, point) == none
 		assert snapshots[0].definition(app, point)? == before
 	}
@@ -388,8 +388,8 @@ fn test_method_and_interface_edits_preserve_previous_snapshot_results() {
 		changed := snapshots[1].definition(app, point)?
 		assert old.target.selection.start == first
 		assert changed.target.selection.start == second
-		assert old.target.owner.file == lib
-		assert changed.target.owner.file == lib
+		assert old.target.symbol.owner.file == lib
+		assert changed.target.symbol.owner.file == lib
 		assert snapshots[2].definition(app, point) == none
 		assert snapshots[0].definition(app, point)? == old
 	}

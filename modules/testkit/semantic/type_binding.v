@@ -4,17 +4,17 @@ import modules.ast { Children }
 import modules.hir { Index, ParameterList, TypeId, TypeRefs }
 import modules.lexer { Lexed }
 import modules.parser { Parse }
-import modules.resolve { Entries, EntryIterator, TypeBindings, TypeContext, World }
+import modules.resolve { Entries, EntryIterator, TypeBindings, TypeContext }
 import modules.syntax { Tree }
 import modules.vfs { FileId }
 
 pub struct TypeBindingModel {
 pub:
-	world   &World
+	world   &resolve.World
 	sources map[FileId]string
 }
 
-pub fn (m TypeBindingModel) verify(bindings TypeBindings) int {
+pub fn (m TypeBindingModel) verify(bindings TypeBindings) ?int {
 	context := bindings.context
 	rebuilt := m.world.bind_types(context, bindings.references)
 	assert_bindings(bindings, rebuilt)
@@ -58,36 +58,32 @@ pub fn (m TypeBindingModel) verify(bindings TypeBindings) int {
 			assert bindings.target(binding.reference) == none
 			continue
 		}
-		target := bindings.target(binding.reference) or {
-			panic('missing parameter target')
-		}
-		assert target.owner == origin.owner
+		target := bindings.target(binding.reference)?
+		assert target.symbol.owner == origin.symbol.owner
 		assert target.selection == origin.range
 		m.location(target)
 		source := m.sources[context.file]
 		span := origin.range
-		assert origin.owner.file == context.file
+		assert origin.symbol.owner.file == context.file
 		assert span.start >= 0 && span.end <= source.len
 		declaration := source[span.start..span.end]
 		assert declaration.trim_string_left('@') == expected
 	}
 	for binding in bindings.names.iter() {
-		m.target(binding)
+		m.named(binding)?
 		resolved := binding.target.definition()
 		actual := bindings.target(binding.reference)
 		assert (actual != none) == (resolved != none)
 		target := actual or { continue }
-		id := resolved or { panic('missing definition') }
-		assert target.owner == id.item
-		assert target.selection == m.world.selection(id) or {
-			panic('missing declaration selection')
-		}
+		id := resolved?
+		assert target.symbol.owner == id.item
+		assert target == m.world.declaration(id)?
 		m.location(target)
 	}
 	return count
 }
 
-pub fn (m TypeBindingModel) contexts(index &Index) (int, int) {
+pub fn (m TypeBindingModel) contexts(index &Index) ?(int, int) {
 	mut accepted := 0
 	mut rejected := 0
 	for slot, owner in index.ids {
@@ -101,11 +97,11 @@ pub fn (m TypeBindingModel) contexts(index &Index) (int, int) {
 			continue
 		}
 		probe := '(' + names.map('@' + it).join(',') + ')'
-		parsed := Parse.type_expression(Lexed.new(probe)) or { panic(err) }
+		parsed := Parse.type_expression(Lexed.new(probe)) or { return none }
 		mut roots := Children.new[ast.TypeRef](parsed.tree.root())
-		typ := roots.next() or { panic('missing context probe') }
+		typ := roots.next()?
 		bindings := m.world.bind_types(context, TypeRefs.lower(typ))
-		assert m.verify(bindings) == names.len
+		assert m.verify(bindings)? == names.len
 		assert bindings.parameters.len() == names.len
 	}
 	return accepted, rejected
@@ -126,8 +122,8 @@ fn TypeBindingModel.parameter_names(index &Index, slot int) []string {
 	return names.keys()
 }
 
-fn (m TypeBindingModel) target(binding resolve.TypeBinding[resolve.TypeResolution]) {
-	target := binding.target
+fn (m TypeBindingModel) named(b resolve.TypeBinding[resolve.TypeResolution]) ? {
+	target := b.target
 	count := target.candidates.len()
 	valid_count := match target.status() {
 		.bound, .not_type { count == 1 }
@@ -137,14 +133,15 @@ fn (m TypeBindingModel) target(binding resolve.TypeBinding[resolve.TypeResolutio
 	}
 	assert valid_count
 	for candidate in target.candidates.iter() {
-		span := m.world.selection(candidate.id) or { panic('missing target') }
+		declaration := m.world.declaration(candidate.id)?
+		span := declaration.selection
 		source := m.sources[candidate.id.item.file]
 		assert span.start >= 0 && span.end <= source.len
 		assert source[span.start..span.end] == candidate.id.name
 	}
 }
 
-pub fn (m TypeBindingModel) tree(context TypeContext, tree &Tree) (int, int) {
+pub fn (m TypeBindingModel) tree(context TypeContext, tree &Tree) ?(int, int) {
 	mut roots := 0
 	mut names := 0
 	mut stack := [tree.root().children()]
@@ -157,7 +154,7 @@ pub fn (m TypeBindingModel) tree(context TypeContext, tree &Tree) (int, int) {
 		}
 		if typ := ast.TypeRef.cast(node) {
 			bindings := m.world.bind_types(context, TypeRefs.lower(typ))
-			names += m.verify(bindings)
+			names += m.verify(bindings)?
 			roots++
 			continue
 		}
@@ -167,7 +164,7 @@ pub fn (m TypeBindingModel) tree(context TypeContext, tree &Tree) (int, int) {
 }
 
 fn (m TypeBindingModel) location(target resolve.DefinitionTarget) {
-	source := m.sources[target.owner.file]
+	source := m.sources[target.symbol.owner.file]
 	range := target.range()
 	assert range.start >= 0 && range.end <= source.len
 	assert range.start <= target.selection.start
@@ -184,10 +181,10 @@ pub fn assert_bindings(actual &TypeBindings, expected &TypeBindings) {
 	assert_entries(actual.deferred, expected.deferred)
 }
 
-pub fn assert_entries[T](actual Entries[T], expected Entries[T]) {
-	assert actual.len() == expected.len()
-	for slot in 0 .. actual.len() {
-		equal := actual[slot] == expected[slot]
+pub fn assert_entries[T](got Entries[T], want Entries[T]) {
+	assert got.len() == want.len()
+	for slot in 0 .. got.len() {
+		equal := got[slot] == want[slot]
 		assert equal, 'entry ${slot} differs'
 	}
 }

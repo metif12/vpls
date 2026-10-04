@@ -1,59 +1,7 @@
 module resolve
 
 import modules.ast { DeclarationKind }
-import modules.hir { DefId, Index, ItemId, Modifiers, Reference }
-import modules.syntax { Kind }
-import modules.vfs { FileId }
-
-enum NominalKind as u8 {
-	aggregate
-	alias
-	enumeration
-	interface_type
-}
-
-@[noinit]
-struct Nominal {
-	owner ItemId      @[required]
-	kind  NominalKind @[required]
-}
-
-enum ReceiverKind as u8 {
-	type_name
-	instance
-	callable
-}
-
-@[noinit]
-struct MemberReceiver {
-	typ  ValueType    @[required]
-	kind ReceiverKind @[required]
-}
-
-fn Nominal.from(definition Definition) ?Nominal {
-	kind := match definition.kind {
-		.structure, .union_type { NominalKind.aggregate }
-		.type_alias { NominalKind.alias }
-		.enumeration { NominalKind.enumeration }
-		.interface_type { NominalKind.interface_type }
-		else { return none }
-	}
-	return Nominal{definition.id.item, kind}
-}
-
-fn (n Nominal) alias_owner() ?ItemId {
-	return if n.kind == .alias { n.owner } else { none }
-}
-
-fn NominalKind.owner(kind Kind) ?NominalKind {
-	return match kind {
-		.enum_declaration { NominalKind.enumeration }
-		.type_declaration { NominalKind.alias }
-		.struct_declaration, .union_declaration { NominalKind.aggregate }
-		.interface_declaration { NominalKind.interface_type }
-		else { none }
-	}
-}
+import modules.hir { DefId, Index, ItemId, Modifiers }
 
 struct MemberScope {
 	owner ItemId
@@ -171,9 +119,6 @@ fn (mut m MemberIndex) collect(index &Index, slot int,
 	scope := parent.scope or {
 		return MemberContext{ flags: flags }
 	}
-	if item.kind == .comptime_for {
-		m.scopes[scope.index].scope.complete = false
-	}
 	if item.kind == .embedded_type {
 		owner := m.scopes[scope.index].owner
 		embeds << EmbeddedDraft{owner, index.ids[slot], flags}
@@ -182,15 +127,21 @@ fn (mut m MemberIndex) collect(index &Index, slot int,
 	if m.scopes[scope.index].kind in [.enumeration, .interface_type] {
 		flags.set(.exported)
 	}
-	if item.kind in [.field_declaration, .enum_variant, .interface_method] {
-		context := Context{ modifiers: flags }
-		m.scopes[scope.index].scope.declare(index, slot, context)
-		return MemberContext{}
+	match item.kind {
+		.field_declaration, .enum_variant, .interface_method {
+			context := Context{ modifiers: flags }
+			m.scopes[scope.index].scope.declare(index, slot, context)
+			return MemberContext{}
+		}
+		.comptime_for { m.scopes[scope.index].scope.complete = false }
+		else {}
 	}
-	if item.kind == .member_list || item.kind in containers {
-		return MemberContext{parent.scope, flags}
+	container := item.kind == .member_list || item.kind in containers
+	return if container {
+		MemberContext{parent.scope, flags}
+	} else {
+		MemberContext{}
 	}
-	return MemberContext{}
 }
 
 fn (m &MemberIndex) find(owner ItemId) ?MemberScopeId {
@@ -206,100 +157,4 @@ fn (m &MemberIndex) find(owner ItemId) ?MemberScopeId {
 		return none
 	}
 	return MemberScopeId{start}
-}
-
-@[params]
-struct MemberQuery {
-	module_id int       @[required]
-	name      string    @[required]
-	use       MemberUse @[required]
-}
-
-struct MemberSelection {
-	definition ?&Definition
-	rank       MemberRank
-}
-
-fn (s &Scope) select(name string, external bool,
-	use MemberUse) MemberSelection {
-	if !s.complete {
-		return MemberSelection{ rank: .primary }
-	}
-	mut found := ?&Definition(none)
-	mut best := MemberRank.absent
-	mut cursor := s.heads[name]
-	for cursor > 0 {
-		index := cursor - 1
-		cursor = s.links[index]
-		definition := &s.definitions[index]
-		rank := use.rank(definition.kind)
-		if rank == .absent {
-			continue
-		}
-		if best == .primary && rank == .secondary {
-			continue
-		}
-		visible := !external || definition.modifiers.has(.exported)
-		unconditional := !definition.modifiers.has(.conditional)
-		unique := rank != best && visible && unconditional
-		found = if unique { ?&Definition(definition) } else { none }
-		best = rank
-	}
-	return MemberSelection{found, best}
-}
-
-fn (w &World) member_definition(file FileId, receiver MemberReceiver,
-	reference Reference, mut search MemberSearch) ?Definition {
-	use := receiver.kind.member_use(reference.kind)?
-	caller := w.files[file] or { return none }
-	query := MemberQuery{
-		module_id: caller.module
-		name:      reference.name
-		use:       use
-	}
-	direct := w.direct_member(receiver.typ, query)?
-	mut selected := direct.selection
-	promote := use in [.instance_value, .instance_call, .field]
-	if promote && selected.rank != .primary {
-		inherited := search.select(w, direct.scope, query)
-		preferred := int(inherited.rank) > int(selected.rank)
-		selected = if preferred { inherited } else { selected }
-	}
-	definition := selected.definition?
-	return *definition
-}
-
-struct DirectMember {
-	selection MemberSelection
-	scope     MemberScopeId
-}
-
-fn (w &World) direct_member(value ValueType, query MemberQuery) ?DirectMember {
-	mut typ := value
-	mut shape := typ.shape.dereferenced()
-	if shape.head() != .nominal {
-		return none
-	}
-	mut selected := MemberSelection{}
-	mut scope := w.members.find(typ.nominal.owner)?
-	for {
-		entry := &w.members.scopes[scope.index]
-		file := w.files[entry.owner.file] or { return none }
-		external := query.use != .layout && query.module_id != file.module
-		candidate := entry.scope.select(query.name, external, query.use)
-		preferred := int(candidate.rank) > int(selected.rank)
-		selected = if preferred { candidate } else { selected }
-		owner := typ.nominal.alias_owner() or { break }
-		typ = w.aliases.get(owner)?
-		shape = typ.shape.dereferenced()
-		if shape.head() != .nominal {
-			break
-		}
-		scope = w.members.find(typ.nominal.owner)?
-	}
-	fields := query.use in [.field, .layout]
-	if fields && typ.nominal.kind != .aggregate {
-		return none
-	}
-	return DirectMember{selected, scope}
 }

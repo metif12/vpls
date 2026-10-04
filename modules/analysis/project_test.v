@@ -26,7 +26,7 @@ fn test_project_links_pair_text_indices_and_module_inputs() {
 	before := Project.new(client.view.revision, modules)!
 	offset := content.index('Item')?
 	link := before.definition(app, offset)?
-	assert link.target.owner.file == lib
+	assert link.target.symbol.owner.file == lib
 	assert before.source(lib)?.view.uri == 'file:///lib.v'
 	assert before.definition(app, -1) == none
 	assert before.definition(FileId(999), offset) == none

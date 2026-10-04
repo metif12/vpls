@@ -1,6 +1,6 @@
 module hir
 
-import modules.ast { Children, Name }
+import modules.ast { Children, Name, StaticMethod }
 import modules.syntax { Element, Tree, Walk }
 
 struct Scope {
@@ -15,6 +15,7 @@ mut:
 	origins []Origin
 	imports map[int]Import
 	types   map[int]TypeHint
+	methods map[int]MethodHint
 }
 
 pub fn Surface.lower(tree &Tree) Surface {
@@ -32,6 +33,7 @@ pub fn Surface.lower(tree &Tree) Surface {
 		origins: lowering.origins
 		imports: lowering.imports
 		types:   lowering.types
+		methods: lowering.methods
 	}
 }
 
@@ -44,10 +46,14 @@ fn (mut l Lowering) collect(node Element, parent int) ?Scope {
 	}
 	mut names := []string{}
 	mut spans := []Span{}
-	mut declared := Children.new[Name](node)
-	for name in declared {
-		names << name.text()
-		spans << Span{name.start, name.end}
+	if method := StaticMethod.cast(node) {
+		names << method.name.text()
+		spans << Span{method.name.start, method.name.end}
+	} else {
+		for name in Children.new[Name](node) {
+			names << name.text()
+			spans << Span{name.start, name.end}
+		}
 	}
 	body := if block := node.lookup(.block) {
 		Span{block.start, block.end}
@@ -76,6 +82,9 @@ fn (mut l Lowering) collect(node Element, parent int) ?Scope {
 	}
 	if typ := TypeHint.lower(node) {
 		l.types[l.items.len] = typ
+	}
+	if method := MethodHint.lower(node) {
+		l.methods[l.items.len] = method
 	}
 	l.items << Item{ ...item }
 	l.origins << Origin{ ...origin }

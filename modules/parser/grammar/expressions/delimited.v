@@ -82,8 +82,8 @@ fn (mut p Parser) argument(named bool) Dispatch {
 	if p.current() == .ellipsis {
 		p.bump()
 	}
-	return p.call(Expression{}, Parser.expression,
-		Node{marker, .argument}, Parser.finish)
+	argument := Node{marker, .argument}
+	return p.call(Expression{}, Parser.expression, argument, Parser.finish)
 }
 
 fn (mut p Parser) index_start(marker Marker) Dispatch {
@@ -91,7 +91,8 @@ fn (mut p Parser) index_start(marker Marker) Dispatch {
 		return p.index_end(marker)
 	}
 	if p.definite_type() {
-		return p.call(TypeMode.normal, Parser.parse_type, marker, Parser.index_end)
+		mode := TypeMode.normal
+		return p.call(mode, Parser.parse_type, marker, Parser.index_end)
 	}
 	return p.call(Expression{}, Parser.expression, marker, Parser.index_end)
 }

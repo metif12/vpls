@@ -1,9 +1,13 @@
 module hir
 
 import modules.syntax { Element }
+import modules.ast { StaticMethod }
 
 fn Modifiers.read(node Element) Modifiers {
 	mut flags := Modifiers.zero()
+	if StaticMethod.cast(node) != none {
+		flags.set(.method)
+	}
 	mut children := node.children()
 	for child in children {
 		if child.kind == .token && child.token == .kw_pub {

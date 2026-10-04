@@ -325,3 +325,20 @@ fn test_declaration_type_hints_ignore_bodies_positions_and_type_arguments() {
 		assert hint.qualifier == qualifiers[name]
 	}
 }
+
+fn test_method_hints_separate_receiver_identity_from_name_selection() {
+	content := 'struct Store {}\nfn Store.make() Store {}\n' +
+		'fn (s &Store) read() Store {}\ninterface Reader { read() Store }'
+	before := lower(content)
+	after := lower(content.replace('.', ' /*中*/ .'))
+	assert before.items == after.items
+	assert before.methods == after.methods
+	assert before.items[2].names == ['make']
+	assert before.items[2].modifiers.has(.method)
+	assert before.methods[2].kind == .static_function
+	assert before.methods[2].receiver.name == 'Store'
+	assert before.methods[3].kind == .instance
+	assert before.methods[3].receiver.shape.head() == .reference
+	span := before.origins[2].names[0]
+	assert content[span.start..span.end] == 'make'
+}

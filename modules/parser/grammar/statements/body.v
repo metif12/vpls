@@ -74,7 +74,8 @@ fn (mut p Parser) statement() Dispatch {
 		.kw_assert {
 			p.bump()
 			expr := Expression{ rules: line_expression }
-			return p.call(expr, Parser.expression, marker, Parser.assert_message)
+			message := Rule[Marker](Parser.assert_message)
+			return p.call(expr, Parser.expression, marker, message)
 		}
 		else {}
 	}

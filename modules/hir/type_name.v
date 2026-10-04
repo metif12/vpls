@@ -10,7 +10,7 @@ pub:
 }
 
 fn TypeName.lower(node Element, reference TypeId) ?TypeName {
-	mut last := ?Element(none)
+	mut last := if node.kind == .token { ?Element(node) } else { none }
 	for child in node.children() {
 		significant := child.kind == .token && !child.token.is_trivia()
 		last = if significant { child } else { last }

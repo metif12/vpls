@@ -57,6 +57,7 @@ pub fn (l Local) precedes(reference ReferenceId) bool {
 
 pub enum ReferenceKind as u8 {
 	value
+	callee
 	type_name
 	signature_type
 	capture

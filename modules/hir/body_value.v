@@ -18,7 +18,7 @@ fn (mut l BodyLowering) value(node Element, scope ScopeId,
 	}
 	mut origin := l.value_root(current, scope, role)?
 	for index := l.value_steps.len - 1; index >= 0; index-- {
-		origin = l.value_step(l.value_steps[index], origin, scope, role)
+		origin = l.value_step(index, origin, scope, role)
 	}
 	return origin
 }
@@ -111,12 +111,14 @@ fn (mut l BodyLowering) value_root(node Element, scope ScopeId,
 	return none
 }
 
-fn (mut l BodyLowering) value_step(step ValueStep, origin ValueOrigin,
+fn (mut l BodyLowering) value_step(index int, origin ValueOrigin,
 	scope ScopeId, role ReferenceKind) ValueOrigin {
+	step := l.value_steps[index]
 	if use := step.projection {
 		return l.project(origin, use)
 	}
-	reference := l.path_part(step.syntax, scope, role, origin)
+	kind := l.member_role(index, role)
+	reference := l.path_part(step.syntax, scope, kind, origin)
 	return ValueOrigin{ reference: reference }
 }
 
@@ -141,5 +143,25 @@ fn (mut l BodyLowering) type_value(typ ShapedType,
 	scope ScopeId) ValueOrigin {
 	reference := l.path(typ.head.path, scope, .signature_type)
 	l.annotations << TypeAnnotation{reference, typ.shape}
-	return l.project(ValueOrigin{ reference: reference }, .construct)
+	return l.project(ValueOrigin{ reference: reference }, .typed)
+}
+
+fn (l &BodyLowering) member_role(index int, role ReferenceKind) ReferenceKind {
+	if role != .value {
+		return role
+	}
+	for cursor := index - 1; cursor >= 0; cursor-- {
+		kind := l.value_steps[cursor].member_role() or { continue }
+		return kind
+	}
+	return role
+}
+
+fn (s ValueStep) member_role() ?ReferenceKind {
+	use := s.projection or { return ReferenceKind.value }
+	return match use {
+		.call { ReferenceKind.callee }
+		.application, .specialize { none }
+		else { ReferenceKind.value }
+	}
 }

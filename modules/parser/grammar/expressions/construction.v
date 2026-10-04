@@ -98,8 +98,11 @@ fn (mut p Parser) typed_value(node Node) Dispatch {
 fn (mut p Parser) braced_expression(marker Marker) Dispatch {
 	first := p.peek()
 	next := p.significant_after(p.next)
-	query := first == .kw_if
-		|| (first == .identifier && p.input.kinds[next] != .colon)
+	query := match first {
+		.kw_if { true }
+		.identifier { p.input.kinds[next] != .colon }
+		else { false }
+	}
 	kind := if query { Kind.query_expression } else { Kind.map_expression }
 	return p.construction(Node{marker, kind})
 }
@@ -107,8 +110,8 @@ fn (mut p Parser) braced_expression(marker Marker) Dispatch {
 fn (mut p Parser) construction(node Node) Dispatch {
 	body := p.events.start()
 	p.expect(.left_brace)
-	return p.call(Node{body, node.kind}, Parser.construct_items,
-		node, Parser.finish)
+	fields := Node{body, node.kind}
+	return p.call(fields, Parser.construct_items, node, Parser.finish)
 }
 
 fn (mut p Parser) construct_boundary() bool {
@@ -172,7 +175,8 @@ fn (mut p Parser) construct_item(owner Node) Dispatch {
 			.map_expression { Kind.map_entry }
 			else { Kind.field_initializer }
 		}
-		return p.call(expr, Parser.expression, Node{marker, kind}, Parser.finish)
+		entry := Node{marker, kind}
+		return p.call(expr, Parser.expression, entry, Parser.finish)
 	}
 	node := Node{marker, owner.kind}
 	return p.call(expr, Parser.expression, node, Parser.entry_value)

@@ -95,7 +95,8 @@ fn (mut p Parser) for_head(marker Marker, left Completed) Dispatch {
 	if _ := p.assignment_kind() {
 		node := Node{p.events.precede(left), .expression_statement}
 		statement := Statement{ node: node }
-		return p.call(statement, Parser.statement_value, marker, Parser.for_condition)
+		condition := Rule[Marker](Parser.for_condition)
+		return p.call(statement, Parser.statement_value, marker, condition)
 	}
 	if p.current() == .semicolon {
 		return p.for_condition(marker)

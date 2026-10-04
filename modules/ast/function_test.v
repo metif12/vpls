@@ -86,3 +86,25 @@ fn test_recovery_views_do_not_invent_missing_signature_parts() {
 		assert Parameter.cast(function.syntax) == none
 	}
 }
+
+fn test_static_method_view_refines_owner_and_terminal_name() {
+	forms := {
+		'fn Store.make() {}':            true
+		'fn Store. /*中*/ @map[T]() {}': true
+		'fn make() {}':                  false
+		'fn (s Store) make() {}':        false
+		'fn C.make()':                   false
+		'fn api.Store.make() {}':        false
+	}
+	for content, expected in forms {
+		parsed := Parse.file(Lexed.new(content))!
+		mut nodes := parsed.tree.root().children()
+		method := StaticMethod.cast(nodes.node()?) or {
+			assert !expected, content
+			continue
+		}
+		assert expected, content
+		assert method.owner.text() == 'Store'
+		assert method.owner.end < method.name.start
+	}
+}

@@ -636,3 +636,175 @@ fn test_checked_indices_do_not_unwrap_optional_elements_twice() {
 		case.check()
 	}
 }
+
+fn test_instance_static_and_interface_members_keep_distinct_access_modes() {
+	library := 'pub struct Row { pub: number int }\n' +
+		'pub struct Store { pub: field Row }\n' +
+		'pub interface Reader { field Row\nread() Row }\n' +
+		'pub fn (s Store) read() Row {}\n' +
+		'pub fn (s &Store) pointer() Row {}\n' +
+		'pub fn (mut s Store) update() Row {}\n' +
+		'fn (s Store) hidden() Row {}\n' +
+		'pub fn Store.make() Store {}'
+	forms := {
+		'store.read().number':            true
+		'store.pointer().number':         true
+		'store.update().number':          true
+		'(&store).read().number':         true
+		'api.Store.make().read().number': true
+		'reader.field.number':            true
+		'reader.read().number':           true
+		'rows[0].read().number':          true
+		'store.hidden().number':          false
+		'api.Store.read().number':        false
+		'store.make().read().number':     false
+		'api.Reader.read().number':       false
+		'api.Reader{}.field.number':      false
+		'rows.read().number':             false
+	}
+	header := 'import lib as api\n' +
+		'fn f(store api.Store, reader api.Reader, rows []api.Store) {\n'
+	for form, valid in forms {
+		content := header + form + '\n}'
+		target := if valid { library.index('number int')? } else { -1 }
+		expected := {
+			'number\n}': target
+		}
+		case := MemberCase{content, library, expected}
+		case.check()
+	}
+}
+
+fn test_method_calls_and_reads_resolve_field_collisions_by_context() {
+	library := 'pub struct Row { pub: number int }\n' +
+		'pub struct Store { pub: read Row }\n' +
+		'pub fn (s Store) read() Row {}\n' +
+		'pub fn (s Store) generic[T]() Row {}'
+	content := 'import lib as api\nfn f(store api.Store) {\n' +
+		'store.read.number\nstore.read().number\n' +
+		'cb := store.read\ncb().number\nstore.generic[int]().number }'
+	expected := {
+		'read.number':           library.index('read Row')?
+		'read().':               library.index('read() Row')?
+		'number\ncb':            library.index('number int')?
+		'number\nstore.generic': -1
+		'generic[int]':          library.index('generic[T]')?
+		'number }':              library.index('number int')?
+	}
+	case := MemberCase{content, library, expected}
+	case.check()
+}
+
+fn test_callable_copies_and_captures_keep_return_types() {
+	library := 'pub struct Row { pub: number int }\n' +
+		'pub struct Store {}\npub fn (s Store) read() ![]Row {}\n' +
+		'pub fn make() ?Row {}\npub fn Store.new() Store {}'
+	forms := {
+		'call := api.make\ncall()?.number':                       true
+		'call := store.read\ncall()![0].number':                  true
+		'call := store.read\ncopy := call\ncopy()![0].number':    true
+		'call := store.read\nfn [call] () { call()![0].number }': true
+		'call := store.read\nfn () { call()![0].number }':        false
+		'call := api.Store.new\ncall().read()![0].number':        true
+		'call := api.Store\ncall().read()![0].number':            false
+	}
+	for form, valid in forms {
+		content := 'import lib as api\nfn f(store api.Store) {\n' + form + '\n}'
+		query := if form.ends_with('}') { 'number }' } else { 'number\n}' }
+		target := if valid { library.index('number int')? } else { -1 }
+		expected := {
+			query: target
+		}
+		case := MemberCase{content, library, expected}
+		case.check()
+	}
+}
+
+fn test_ambiguous_conditional_and_parameterized_methods_remain_unknown() {
+	library := 'pub struct Row { pub: number int }\n' +
+		'pub struct Store {}\npub struct Box[T] {}\n' +
+		'pub fn (s Store) read() Row {}\n' +
+		'pub fn (s Store) read() Row {}\n' +
+		'@[if debug]\npub fn (s Store) gated() Row {}\n' +
+		'pub fn (s Box[int]) specialized() Row {}\n' +
+		'pub fn (s Box[T]) generic() Row {}\n' +
+		'pub fn (s []Store) container() Row {}'
+	forms := [
+		'store.read()',
+		'store.gated()',
+		'box.specialized()',
+		'box.generic()',
+		'store.container()',
+	]
+	for form in forms {
+		content := 'import lib as api\n' +
+			'fn f(store api.Store, box api.Box[string]) { ' +
+			form + '.number }'
+		expected := {
+			'number }': -1
+		}
+		case := MemberCase{content, library, expected}
+		case.check()
+	}
+}
+
+fn test_methods_across_files_use_the_declaration_import_context() {
+	types := 'pub struct Row { pub: number int }'
+	data := 'pub struct Store {}'
+	methods := 'import lib as model\n' +
+		'pub fn (s Store) read() model.Row {}\n' +
+		'pub fn Store.make() Store {}'
+	content := 'import app as api\nstruct Row { number bool }\n' +
+		'fn f() { api.Store.make().read().number }'
+	mut sources := []hir.FileSource{}
+	for slot, text in [types, data, methods, content] {
+		parsed := Parse.file(Lexed.new(text))!
+		assert parsed.diagnostics.len == 0
+		mut registry := Registry.new(FileId(slot + 1))
+		sources << registry.source(parsed.tree)!
+	}
+	inputs := [
+		ModuleInput{'lib', [sources[0].index]},
+		ModuleInput{'app', [sources[1].index, sources[2].index]},
+		ModuleInput{'client', [sources[3].index]},
+	]
+	world := World.new(inputs)!
+	bound := world.bind_bodies(sources[3])!
+	link := bound.definition_at(content.index('number }')?)?
+	assert link.target.owner.file == FileId(1)
+	assert link.target.selection.start == types.index('number int')?
+	method := bound.definition_at(content.index('read().')?)?
+	assert method.target.owner.file == FileId(3)
+	assert method.target.selection.start == methods.index('read()')?
+}
+
+fn test_deep_method_result_chains_do_not_expand_bodies_or_recurse() {
+	library := 'pub struct Row { pub: number int }\n' +
+		'pub fn (r Row) next() Row { return r.next() }'
+	expression := 'row' + '.next()'.repeat(10000) + '.number'
+	content := 'import lib as api\nfn f(row api.Row) { ' + expression + ' }'
+	expected := {
+		'number }': library.index('number int')?
+	}
+	case := MemberCase{content, library, expected}
+	case.check()
+}
+
+fn test_member_visibility_and_conditional_priorities_do_not_fall_through() {
+	library := 'pub struct Row { pub: number int }\n' +
+		'pub struct Store { hidden Row\npub: gated Row }\n' +
+		'pub fn (s Store) hidden() Row {}\n' +
+		'@[if debug]\npub fn (s Store) gated() Row {}'
+	content := 'import lib as api\nfn f(store api.Store) {\n' +
+		'store.hidden.number\nstore.hidden().number\n' +
+		'store.gated.number\nstore.gated().number }'
+	expected := {
+		'hidden.number': -1
+		'hidden().':     library.index('hidden() Row')?
+		'gated.number':  library.index('gated Row')?
+		'gated().':      -1
+		'number }':      -1
+	}
+	case := MemberCase{content, library, expected}
+	case.check()
+}

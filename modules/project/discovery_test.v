@@ -50,8 +50,8 @@ fn test_discovery_only_reads_selected_files_and_retains_conditional_edges() {
 		'$else { import local }\nimport net.\nfn f() { broken }'
 	config := BuildConfig.new(.linux, .amd64)
 	search := Search.read(fs, '/app', ['/stdlib'])!
-	workspace := Workspace.discover(fs, config, Directory{'main', '/app'},
-		search)!
+	entry := Directory{'main', '/app'}
+	workspace := Workspace.discover(fs, config, entry, search)!
 	assert workspace.modules.len == 4
 	assert workspace.dependencies[0].path == 'dep'
 	assert workspace.dependencies[1].path == 'local'

@@ -68,6 +68,7 @@ fn (m Model) node(refs TypeRefs, id TypeId) {
 		child := refs.origin(operand.typ)
 		assert span.start <= child.start && child.end <= span.end
 		signature := operand.role in [
+			.owner_type,
 			.receiver_type,
 			.parameter_type,
 			.return_type,
@@ -136,7 +137,7 @@ fn (m Model) names(refs TypeRefs) {
 			named[refs.origin(id).start] = id
 		}
 	}
-	mut checked := 0
+	mut checked := m.owner_name(refs, named)
 	for node in m.root.walk() {
 		if node.kind !in [.named_type, .qualified_type] {
 			continue
@@ -180,4 +181,30 @@ fn (m Model) name(node Element, id TypeId, refs TypeRefs) {
 	assert hit.reference == id
 	assert hit.selection.start == last.start
 	assert hit.selection.end == last.end
+}
+
+fn (m Model) owner_name(refs TypeRefs, named map[int]TypeId) int {
+	if m.root.kind != .function_declaration {
+		return 0
+	}
+	if m.root.lookup(.receiver) != none {
+		return 0
+	}
+	declaration := m.root.lookup(.declaration_name) or { return 0 }
+	mut tokens := declaration.children()
+	owner := tokens.token() or { return 0 }
+	dot := tokens.token() or { return 0 }
+	member := tokens.token() or { return 0 }
+	if owner.token != .identifier || dot.token != .dot {
+		return 0
+	}
+	word := member.token == .identifier || member.token.is_keyword()
+	if !word || tokens.token() != none {
+		return 0
+	}
+	id := named[owner.start] or { panic('missing static owner type') }
+	span := refs.origin(id)
+	assert span.start == owner.start && span.end == owner.end
+	m.name(owner, id, refs)
+	return 1
 }

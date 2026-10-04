@@ -15,8 +15,8 @@ fn (mut p Parser) aggregate_bases(node Node) Dispatch {
 }
 
 fn (mut p Parser) implements_items(marker Marker) Dispatch {
-	return p.call(TypeMode.normal, Parser.parse_type,
-		marker, Parser.implements_separator)
+	separator := Rule[Marker](Parser.implements_separator)
+	return p.call(TypeMode.normal, Parser.parse_type, marker, separator)
 }
 
 fn (mut p Parser) implements_separator(marker Marker) Dispatch {

@@ -56,3 +56,28 @@ pub fn (p Parameter) typ() ?TypeRef {
 	mut types := Children.new[TypeRef](p.syntax)
 	return types.next()
 }
+
+@[noinit]
+pub struct StaticMethod {
+pub:
+	owner Element @[required]
+	name  Element @[required]
+}
+
+pub fn StaticMethod.cast(node Element) ?StaticMethod {
+	if node.kind != .function_declaration || node.lookup(.receiver) != none {
+		return none
+	}
+	name := node.lookup(.declaration_name)?
+	mut parts := name.children()
+	owner := parts.token()?
+	if owner.token != .identifier || parts.token()?.token != .dot {
+		return none
+	}
+	member := parts.token()?
+	valid := member.token == .identifier || member.token.is_keyword()
+	if !valid || parts.token() != none {
+		return none
+	}
+	return StaticMethod{owner, member}
+}

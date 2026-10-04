@@ -1,6 +1,6 @@
 module hir
 
-import modules.ast { Function }
+import modules.ast { Function, StaticMethod }
 import modules.syntax { Element, Walk }
 import strings
 
@@ -16,6 +16,10 @@ mut:
 }
 
 fn Signature.receiver(node Element) string {
+	if StaticMethod.cast(node) != none {
+		name := node.lookup(.declaration_name) or { return '' }
+		return Signature.encode(name, false)
+	}
 	function := Function.cast(node) or { return '' }
 	parameter := function.receiver() or { return '' }
 	typ := parameter.typ() or { return '' }

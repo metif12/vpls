@@ -15,9 +15,8 @@ struct ImportEdge {
 }
 
 struct FileScope {
-	module  int
-	index   &Index
-	members MemberIndex
+	module int
+	index  &Index
 mut:
 	types    ValueTypes
 	imports  []ImportEdge
@@ -27,9 +26,10 @@ mut:
 @[heap; noinit]
 pub struct World {
 mut:
-	paths  map[string]int
-	scopes []Scope
-	files  map[FileId]FileScope
+	paths   map[string]int
+	scopes  []Scope
+	files   map[FileId]FileScope
+	members MemberIndex
 }
 
 pub fn World.new(inputs []ModuleInput) !&World {
@@ -42,6 +42,7 @@ pub fn World.new(inputs []ModuleInput) !&World {
 		types := ValueTypes.new(world, file.index)
 		world.files[id] = FileScope{ ...file, types: types }
 	}
+	world.members = MemberIndex.new(world)
 	return world
 }
 
@@ -67,7 +68,6 @@ fn (mut w World) add_file(index &Index, module_id int) ! {
 	mut file := FileScope{
 		module:   module_id
 		index:    index
-		members:  MemberIndex.new(index)
 		complete: true
 	}
 	for slot, item in index.surface.items {

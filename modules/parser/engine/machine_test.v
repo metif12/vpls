@@ -8,8 +8,8 @@ fn test_queue_does_not_execute_grammar() {
 	mut p := Parser{ input: Lexed.new('x') }
 	root := p.events.start()
 	group := p.events.start()
-	next := p.read(Expression{}, Parser.expression,
-		group, Parser.verify_received_name)
+	receive := NodeRule[Marker](Parser.verify_received_name)
+	next := p.read(Expression{}, Parser.expression, group, receive)
 	assert p.cursor == 0
 	assert p.machine.expressions.items.len == 1
 	assert p.machine.markers_receivers.items.len == 1

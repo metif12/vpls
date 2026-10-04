@@ -31,13 +31,13 @@ pub fn Client.initialize(capabilities string) !&Client {
 }
 
 pub fn (mut c Client) notify(method string, params string) !Action {
-	body := '{"jsonrpc":"2.0","method":${json2.encode(method)},' +
-		'"params":${params}}'
+	name := json2.encode(method)
+	body := '{"jsonrpc":"2.0","method":${name},"params":${params}}'
 	return c.session.handle(Codec{}.decode(body)!)
 }
 
 pub fn (mut c Client) request(method string, params string) !Response {
-	body := '{"jsonrpc":"2.0","id":1,"method":${json2.encode(method)},' +
-		'"params":${params}}'
+	name := json2.encode(method)
+	body := '{"jsonrpc":"2.0","id":1,"method":${name},"params":${params}}'
 	return c.session.handle(Codec{}.decode(body)!) as Response
 }

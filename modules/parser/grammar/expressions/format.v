@@ -117,7 +117,8 @@ fn (mut p Parser) format_parts(marker Marker) Dispatch {
 		return p.complete(marker, .format_spec)
 	}
 	if p.current() == .left_paren {
-		return p.call(p.events.start(), Parser.atom, marker, Parser.format_parts)
+		resume := Rule[Marker](Parser.format_parts)
+		return p.call(p.events.start(), Parser.atom, marker, resume)
 	}
 	p.bump()
 	return p.queue(marker, Parser.format_parts)

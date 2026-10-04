@@ -50,8 +50,8 @@ fn test_declaration_snapshot_matches_a_fresh_analysis_after_edits() {
 		'fn incomplete(x []',
 	]
 	for version, source in sources {
-		store.change('untitled:cold', i32(version + 2), [Edit{ text: source }],
-			.utf16)!
+		edit := Edit{ text: source }
+		store.change('untitled:cold', i32(version + 2), [edit], .utf16)!
 		view := store.view(id)!
 		file := File.new(view.text)!
 		warm := registry.update(Surface.lower(file.syntax.tree))!

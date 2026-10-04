@@ -157,8 +157,12 @@ fn (mut s Scanner) comment() Kind {
 
 fn (mut s Scanner) directive() Kind {
 	start := s.offset
-	shebang := s.peek(1) == `!` && (start == 0
-		|| (start == 3 && s.source.starts_with('\xef\xbb\xbf')))
+	leading := match start {
+		0 { true }
+		3 { s.source.starts_with('\xef\xbb\xbf') }
+		else { false }
+	}
+	shebang := leading && s.peek(1) == `!`
 	for s.offset < s.source.len && s.peek(0) !in [`\r`, `\n`] {
 		s.offset++
 	}

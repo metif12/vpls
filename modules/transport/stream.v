@@ -90,8 +90,8 @@ fn (mut s Stream) header() !Header {
 			continue
 		}
 		end := bytes.len
-		terminated := bytes[end - 4] == `\r` && bytes[end - 3] == `\n`
-			&& bytes[end - 2] == `\r`
+		line_end := bytes[end - 4] == `\r` && bytes[end - 3] == `\n`
+		terminated := line_end && bytes[end - 2] == `\r`
 		if terminated {
 			return Header{bytes[..bytes.len - 4].bytestr()}
 		}

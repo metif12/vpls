@@ -80,17 +80,15 @@ fn (mut p Parser) function_parameters(node Node) Dispatch {
 
 fn (mut p Parser) function_return(node Node) Dispatch {
 	returns := !p.line_break && !p.declaration_start() && p.type_start()
-	if node.kind == .function_type {
-		if returns {
-			return p.call(TypeMode.normal, Parser.parse_type, node, Parser.finish)
-		}
-		return p.complete(node.marker, node.kind)
+	finish := match node.kind {
+		.function_type { Rule[Node](Parser.finish) }
+		else { Rule[Node](Parser.function_body) }
 	}
 	if returns {
-		return p.call(TypeMode.normal, Parser.parse_type,
-			node, Parser.function_body)
+		mode := TypeMode.normal
+		return p.call(mode, Parser.parse_type, node, finish)
 	}
-	return p.function_body(node)
+	return finish(mut p, node)
 }
 
 fn (mut p Parser) function_body(node Node) Dispatch {

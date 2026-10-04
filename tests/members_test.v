@@ -217,8 +217,8 @@ fn test_field_and_return_type_edits_rebind_value_flows_in_new_snapshots() {
 		Module[Source]{'lib', [imported]},
 	]
 	before := Project.new(view.revision, inputs)!
-	changed := '// 中😀\n' + library.replace('leaf Leaf', 'leaf Other')
-		.replace('make() Branch', 'make() Alternate')
+	fields := library.replace('leaf Leaf', 'leaf Other')
+	changed := '// 中😀\n' + fields.replace('make() Branch', 'make() Alternate')
 	store.set_disk(dependency.uri, changed)!
 	next := store.view(lib)!
 	updated := File.new(next.text)!.source(next, mut lr)!
@@ -333,5 +333,64 @@ fn test_container_and_error_shapes_belong_to_their_snapshots() {
 		assert before.target.owner != after.target.owner
 		assert snapshots[2].definition(app, point) == none
 		assert snapshots[0].definition(app, point)? == before
+	}
+}
+
+fn test_method_and_interface_edits_preserve_previous_snapshot_results() {
+	mut store := Store.new()
+	declarations := 'struct First { pub: number int }\n' +
+		'struct Second { pub: number int }\n'
+	api := 'pub struct Store {}\n' +
+		'pub interface Reader { item First\nread() First }\n' +
+		'pub fn (s Store) read() First {}\n' +
+		'pub fn Store.make() First {}'
+	renamed := api.replace('read', 'removed').replace('make', 'gone')
+	removed := renamed.replace('item First', 'item int')
+	versions := [
+		declarations + api,
+		'/*中😀*/ ' + declarations + api.replace('First', 'Second'),
+		declarations + removed,
+	]
+	forms := [
+		'store.read().number',
+		'api.Store.make().number',
+		'reader.item.number',
+		'reader.read().number',
+		'cb := store.read\nfn [cb] () { cb().number }',
+	]
+	content := 'import lib as api\n' +
+		'fn f(store api.Store, reader api.Reader) {\n' +
+		forms.join('\n') + '\n}'
+	lib := store.set_disk('file:///method-library.v', versions[0])!
+	app := store.open('untitled:method-snapshots', 1, content)!
+	mut lr := Registry.new(lib)
+	mut ar := Registry.new(app)
+	view := store.view(app)!
+	client := File.new(view.text)!.source(view, mut ar)!
+	mut snapshots := []&Project{}
+	for library in versions {
+		store.set_disk('file:///method-library.v', library)!
+		dependency := store.view(lib)!
+		imported := File.new(dependency.text)!.source(dependency, mut lr)!
+		reused := client.reuse(store.view(app)!)?
+		inputs := [
+			Module[Source]{'app', [reused]},
+			Module[Source]{'lib', [imported]},
+		]
+		snapshots << Project.new(reused.view.revision, inputs)!
+	}
+	store.close(view.uri)!
+	first := versions[0].index('number int')?
+	second := versions[1].last_index('number int')?
+	for form in forms {
+		point := content.index(form)? + form.last_index('number')?
+		old := snapshots[0].definition(app, point)?
+		changed := snapshots[1].definition(app, point)?
+		assert old.target.selection.start == first
+		assert changed.target.selection.start == second
+		assert old.target.owner.file == lib
+		assert changed.target.owner.file == lib
+		assert snapshots[2].definition(app, point) == none
+		assert snapshots[0].definition(app, point)? == old
 	}
 }

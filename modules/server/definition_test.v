@@ -41,8 +41,8 @@ fn test_definition_projects_cross_file_ranges_in_all_encodings() {
 		lib_text := store.view(lib)!.text
 		start := lib_text.position(lib_content.index('Item')?, encoding)!
 		assert links[0].target_selection_range.start == start
-		assert links[0].target_range.end == lib_text.position(lib_content.len,
-			encoding)!
+		end := lib_text.position(lib_content.len, encoding)!
+		assert links[0].target_range.end == end
 	}
 	current := session.analysis(view.uri)!
 	assert voidptr(current.file) == voidptr(analyzed.file)
@@ -539,6 +539,50 @@ fn (mut s Session) check_member_links(view View) ! {
 	}
 	for query, target in expected {
 		offset := content.index(query) or { panic(query) }
+		point := view.text.position(offset, s.documents.encoding)!
+		response := definition_at(mut s, view.uri, point)
+		payload := response.outcome as Payload
+		links := payload.decode[[]LocationLink]()!
+		assert links.len == 1
+		start := view.text.position(target, s.documents.encoding)!
+		assert links[0].origin_selection_range.start == point
+		assert links[0].target_selection_range.start == start
+	}
+}
+
+fn test_method_and_interface_links_use_precise_names_in_all_encodings() {
+	mut store := Store.new()
+	content := 'struct Row { number int }\nstruct Store {}\n' +
+		'interface Reader { item Row\nread() Row }\n' +
+		'fn (s Store) inspect() Row {}\nfn Store.make() Store {}\n' +
+		'fn f(store Store, reader Reader) {\n' +
+		'/*中😀*/ Store.make().inspect().number\n' +
+		'reader.read().number\nreader.item.number\n' +
+		'cb := store.inspect\ncb().number\n}'
+	id := store.open('untitled:method-links', 1, content)!
+	mut session := Session.new(store)
+	session.state = .running
+	session.definition_links = true
+	view := store.view(id)!
+	for encoding in [Encoding.utf8, .utf16, .utf32] {
+		session.documents.encoding = encoding
+		session.check_method_links(view)!
+	}
+}
+
+fn (mut s Session) check_method_links(view View) ! {
+	content := view.text.content
+	queries := {
+		'Store.make() Store': 'Store {}'
+		'make().':            'make() Store'
+		'inspect().':         'inspect() Row'
+		'read().':            'read() Row'
+		'item.number':        'item Row'
+		'number\n}':          'number int'
+	}
+	for query, declaration in queries {
+		offset := content.index(query) or { panic(query) }
+		target := content.index(declaration) or { panic(declaration) }
 		point := view.text.position(offset, s.documents.encoding)!
 		response := definition_at(mut s, view.uri, point)
 		payload := response.outcome as Payload

@@ -79,6 +79,21 @@ fn Campaign.body_names() ! {
 		'copy := &record\ncopy[0]!.field':       'field'
 		'copy := &record\ncopy[0]?.field':       'blocked_field'
 	}
+	method_forms := {
+		'record.inspect()':                                'inspect'
+		'api.Item.create()':                               'create'
+		'reader.fetch_row()':                              'fetch_row'
+		'reader.item.field':                               'field'
+		'reader.fetch_row().field':                        'field'
+		'record.inspect().field':                          'field'
+		'api.Item.create().field':                         'field'
+		'cb := record.inspect\ncb().field':                'field'
+		'cb := api.make\ncopy := cb\ncopy().field':        'field'
+		'cb := record.inspect\nfn [cb] () { cb().field }': 'field'
+		'record.create().field':                           'blocked_field'
+		'api.Item.inspect().field':                        'blocked_field'
+		'api.Reader{}.item.field':                         'blocked_field'
+	}
 	choices := forms.keys()
 	prefix := '/* 中😀 */ '.repeat(rand.intn(3)!)
 	complete := rand.intn(4)! != 0
@@ -88,9 +103,10 @@ fn Campaign.body_names() ! {
 		'\$for field in T.fields { const generated = 1 }\n'
 	}
 	header := prefix + 'import lib as api { value }\n' + generated
+	function := 'fn f[T](seed int, record api.Item, reader api.Reader) {\n'
 	mut sample := BodyNameSample{
 		module_complete: complete
-		content:         header + 'fn f[T](seed int, record api.Item) {\n'
+		content:         header + function
 	}
 	sample.fragment('api.Color.red', 'red')
 	sample.fragment('x := api.Item{field: seed}', 'field')
@@ -109,6 +125,9 @@ fn Campaign.body_names() ! {
 	for form, target in forms_with_shapes {
 		sample.fragment(form, target)
 	}
+	for form, target in method_forms {
+		sample.fragment(form, target)
+	}
 	shape := sample.shaped_flow()!
 	sample.content += '}'
 	library := prefix + 'pub struct Item { hidden int\npub:\nfield int }\n' +
@@ -116,6 +135,9 @@ fn Campaign.body_names() ! {
 		'pub fn make() Item { return Item{} }\n' +
 		'pub fn box() Holder { return Holder{} }\n' +
 		'pub fn maybe() ?Item { return none }\n' +
+		'pub interface Reader { item Item\nfetch_row() Item }\n' +
+		'pub fn (i Item) inspect() Item { return i }\n' +
+		'pub fn Item.create() Item { return Item{} }\n' +
 		'pub fn fetch() !Item {}\npub fn rows() []Item {}\n' +
 		'pub fn fixed() [3]Item {}\n' +
 		'pub fn mapped() map[string]Item {}\n' + shape +
@@ -180,6 +202,9 @@ fn (s &BodyNameSample) check(snapshot &Project, app FileId, lib FileId,
 		'red',
 		'field',
 		'hidden',
+		'inspect',
+		'create',
+		'fetch_row',
 	]!
 	for offset, name in s.queries {
 		external := name in external_names

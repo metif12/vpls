@@ -56,6 +56,7 @@ fn TypeKind.from(kind Kind) TypeKind {
 
 pub enum TypeRole as u8 {
 	operand
+	owner_type
 	receiver_type
 	parameter_type
 	return_type

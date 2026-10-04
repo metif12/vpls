@@ -3,6 +3,7 @@ module hir
 pub enum ValueUse as u8 {
 	invalid
 	construct
+	typed
 	call
 	application
 	specialize

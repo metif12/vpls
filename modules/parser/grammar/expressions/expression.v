@@ -163,15 +163,15 @@ fn (mut p Parser) tail(expr Expression, left Completed) Dispatch {
 	}
 	node := Node{marker, kind}
 	if operator in [.kw_is, .kw_as] {
-		return p.wrapped(TypeMode.normal, Parser.parse_type,
-			node, expr, Parser.tail)
+		type_rule := Rule[TypeMode](Parser.parse_type)
+		return p.wrapped(TypeMode.normal, type_rule, node, expr, Parser.tail)
 	}
 	operand := Expression{binding.right, rules}
-	if operator == .kw_in {
-		return p.wrapped(operand, Parser.membership_operand,
-			node, expr, Parser.tail)
+	parse := match operator {
+		.kw_in { Rule[Expression](Parser.membership_operand) }
+		else { Rule[Expression](Parser.expression) }
 	}
-	return p.wrapped(operand, Parser.expression, node, expr, Parser.tail)
+	return p.wrapped(operand, parse, node, expr, Parser.tail)
 }
 
 fn (mut p Parser) field_boundary() bool {

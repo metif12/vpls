@@ -22,8 +22,8 @@ fn test_enum_and_reflection_edits_rebind_without_changing_old_snapshots() {
 	field := old.definition(id, field_point)?
 	assert member.target.selection.start == content.index('first = 9')?
 	assert field.target.selection.start == content.index('field in T')?
-	changed := '// 中😀\n' + content.replace('first = 9', 'renamed = 9')
-		.replace('field in T', 'other in T')
+	renamed := content.replace('first = 9', 'renamed = 9')
+	changed := '// 中😀\n' + renamed.replace('field in T', 'other in T')
 	store.change(before.view.uri, 2, [Edit{ text: changed }], .utf16)!
 	view = store.view(id)!
 	after := File.new(view.text)!.source(view, mut registry)!

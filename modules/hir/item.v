@@ -41,6 +41,7 @@ pub:
 	origins []Origin
 	imports map[int]Import
 	types   map[int]TypeHint
+	methods map[int]MethodHint
 }
 
 const item_kinds = [

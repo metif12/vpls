@@ -100,7 +100,8 @@ fn (mut p Parser) type_parentheses(marker Marker, kind Kind) Dispatch {
 	if kind == .typeof_type {
 		p.bump()
 		p.expect(.left_paren)
-		return p.call(Expression{}, Parser.expression, marker, Parser.typeof_end)
+		finish := Rule[Marker](Parser.typeof_end)
+		return p.call(Expression{}, Parser.expression, marker, finish)
 	}
 	mut list_marker := marker
 	mut list_kind := kind

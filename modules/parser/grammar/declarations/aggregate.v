@@ -128,8 +128,8 @@ fn (mut p Parser) field_declaration(marker Marker, owner Kind) Dispatch {
 		generic = p.input.kinds[p.significant_after(end)] != .left_paren
 	}
 	if next == .dot || generic {
-		return p.call(TypeMode.normal, Parser.parse_type,
-			embedded, Parser.member_attributes)
+		finish := Rule[Node](Parser.member_attributes)
+		return p.call(TypeMode.normal, Parser.parse_type, embedded, finish)
 	}
 	mut name := p.events.start()
 	p.bump()
@@ -142,8 +142,11 @@ fn (mut p Parser) field_declaration(marker Marker, owner Kind) Dispatch {
 		return p.member_attributes(embedded)
 	}
 	p.events.complete(name, .declaration_name)
-	method_start := p.current() == .left_paren
-		|| (p.current() == .left_bracket && p.peek() != .right_bracket)
+	method_start := match p.current() {
+		.left_paren { true }
+		.left_bracket { p.peek() != .right_bracket }
+		else { false }
+	}
 	if owner == .interface_declaration && method_start {
 		return p.function_generics(Node{marker, .interface_method})
 	}

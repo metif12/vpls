@@ -12,15 +12,20 @@ pub:
 }
 
 fn TypeHint.lower(node Element) ?TypeHint {
-	if node.kind !in [.field_declaration, .function_declaration] {
-		return none
+	match node.kind {
+		.field_declaration, .function_declaration, .interface_method {}
+		else { return none }
 	}
 	mut types := Children.new[ast.TypeRef](node)
 	typ := ShapedType.lower(types.next()?, .nominal)?
-	head := typ.head
 	if types.next() != none {
 		return none
 	}
+	return TypeHint.from(typ)
+}
+
+fn TypeHint.from(typ ShapedType) ?TypeHint {
+	head := typ.head
 	root := head.path.root.text().trim_string_left('@')
 	mut tail := head.path.tail
 	tail.token() or { return TypeHint{ name: root, shape: typ.shape } }

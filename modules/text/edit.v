@@ -21,8 +21,8 @@ pub fn (s &Snapshot) edit(edit Edit, encoding Encoding) !&Snapshot {
 		return Snapshot.new(edit.text)
 	}
 	reversed_lines := range.start.line > range.end.line
-	reversed_columns := range.start.line == range.end.line
-		&& range.start.character > range.end.character
+	same_line := range.start.line == range.end.line
+	reversed_columns := same_line && range.start.character > range.end.character
 	if reversed_lines || reversed_columns {
 		return error('reversed edit range')
 	}

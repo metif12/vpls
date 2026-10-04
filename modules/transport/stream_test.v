@@ -56,6 +56,8 @@ fn test_every_truncated_frame_prefix() {
 }
 
 fn test_invalid_headers() {
+	json_header := 'Content-Length: 1\r\n' +
+		'Content-Type: application/vscode-jsonrpc;'
 	headers := [
 		'Content-Length: -1',
 		'Content-Length: +1',
@@ -67,14 +69,11 @@ fn test_invalid_headers() {
 		'Content-Length: 1\nX: y',
 		'Content-Length: 1\r\nContent-Type: text/plain; charset=utf-16',
 		'Content-Length: 1\r\nContent-Type: x; charset=utf8; charset=utf8',
-		'Content-Length: 1\r\nContent-Type: application/vscode-jsonrpc;' +
-			' charset="',
-		'Content-Length: 1\r\nContent-Type: application/vscode-jsonrpc;' +
-			' charset="utf-8',
+		json_header + ' charset="',
+		json_header + ' charset="utf-8',
 		'Content-Length: 1\r\nContent-Type: application/',
 		'Content-Length: 1\r\nContent-Type: application/a/b',
-		'Content-Length: 1\r\nContent-Type: application/vscode-jsonrpc;' +
-			' charset=utf-8; charset=utf-8',
+		json_header + ' charset=utf-8; charset=utf-8',
 		'X: y',
 		': 0',
 		'💥: x',

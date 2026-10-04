@@ -25,7 +25,9 @@ pub:
 
 pub fn Declaration.cast(node Element) ?Declaration {
 	kind := DeclarationKind.from(node.kind)?
-	method := kind == .function && node.lookup(.receiver) != none
+	instance := node.lookup(.receiver) != none
+	qualified := StaticMethod.cast(node) != none
+	method := kind == .function && (instance || qualified)
 	return Declaration{node, if method { .method } else { kind }}
 }
 

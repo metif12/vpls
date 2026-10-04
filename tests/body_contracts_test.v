@@ -12,9 +12,9 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 		'module main',
 		'import modules.ast { ArrayEntry, ValueInitializer,',
 		'AssemblyOperand, SelectArm, ReflectionLoop, SqlRegion, EnumBody,',
-		'NamePath, NominalHead, FieldLabel, MemberAccess }',
+		'NamePath, NominalHead, FieldLabel, MemberAccess, StaticMethod }',
 		'import modules.hir { Body, LocalId, ReferenceId, ScopeId,',
-		'BodySource, ReferenceMap, ValueOrigin, TypeShape }',
+		'BodySource, ReferenceMap, ValueOrigin, TypeShape, MethodHint }',
 		'import modules.resolve { BodyBindings, Lexical }',
 		'fn contract(body &Body, local LocalId, reference ReferenceId,',
 		'scope ScopeId, source BodySource, bindings Lexical,',
@@ -61,6 +61,8 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 		'projection':   '_ = body.projections'
 		'shape':        '_ = TypeShape{}'
 		'shape_data':   '_ = body.annotation(reference).layers'
+		'method_view':  '_ = StaticMethod{}'
+		'method_hint':  '_ = MethodHint{}'
 	}
 	expected := {
 		'valid':        ''
@@ -103,6 +105,8 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 		'projection':   'not public'
 		'shape':        'must be initialized'
 		'shape_data':   'not public'
+		'method_view':  'must be initialized'
+		'method_hint':  'must be initialized'
 	}
 	path := directory + '/contract.v'
 	compiler := os.quoted_path(@VEXE)

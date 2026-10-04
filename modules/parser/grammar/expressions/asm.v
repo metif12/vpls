@@ -55,7 +55,8 @@ fn (mut p Parser) asm_items(node Node) Dispatch {
 	}
 	marker := p.events.start()
 	if node.kind in [.asm_outputs, .asm_inputs] {
-		return p.call(marker, Parser.asm_constraint_start, node, Parser.asm_items)
+		items := Rule[Node](Parser.asm_items)
+		return p.call(marker, Parser.asm_constraint_start, node, items)
 	}
 	if current in [.identifier, .number] && p.peek() == .colon {
 		p.bump()
@@ -158,7 +159,8 @@ fn (mut p Parser) asm_constraint_start(marker Marker) Dispatch {
 	if current == .left_paren {
 		p.bump()
 		expr := Expression{}
-		return p.call(expr, Parser.expression, marker, Parser.asm_constraint_end)
+		finish := Rule[Marker](Parser.asm_constraint_end)
+		return p.call(expr, Parser.expression, marker, finish)
 	}
 	return p.then(Parser.asm_token, marker, Parser.asm_constraint)
 }

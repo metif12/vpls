@@ -352,12 +352,12 @@ fn test_expression_origins_preserve_projections_and_trivia_independence() {
 		uses[body.local(id).name] = projections
 		assert !body.local(id).precedes(origin.reference)
 	}
-	construct := [ValueUse.construct]
+	annotation := [ValueUse.typed]
 	copy := []ValueUse{}
 	address := [ValueUse.construct, .address]
 	call := [ValueUse.call]
 	expected := {
-		'input':       construct
+		'input':       annotation
 		'copied':      copy
 		'constructed': address
 		'called':      call

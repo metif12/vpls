@@ -161,3 +161,20 @@ fn test_wide_grouped_signature_has_one_type_and_one_edge_per_slot() {
 	span := refs.origin(operands[0].typ)
 	assert source[span.start..span.end] == '[]int'
 }
+
+fn test_static_owner_is_a_type_reference_and_not_an_instance_parameter() {
+	content := 'fn Store.make(value int) Store {}'
+	parsed := Parse.file(Lexed.new(content))!
+	mut nodes := parsed.tree.root().children()
+	function := ast.Function.cast(nodes.node()?)?
+	refs := TypeRefs.lower(function)
+	mut roles := []TypeRole{}
+	for operand in refs.operands(refs.root()) {
+		roles << operand.role
+	}
+	expected := [TypeRole.owner_type, .parameter_type, .return_type]
+	assert roles == expected
+	name := refs.name_at(content.index('Store.make')?)?
+	assert refs.get(name.reference).text == 'Store'
+	assert name.selection.end - name.selection.start == 5
+}

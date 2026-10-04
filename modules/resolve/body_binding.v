@@ -84,7 +84,7 @@ fn (mut b BodyBinder) unqualified(id ReferenceId,
 	origin := l.source.body.types.get(original) or { return target }
 	typ := b.receivers.get(origin.reference) or { return target }
 	projected := b.project(typ, origin) or { return target }
-	if projected.kind == .instance {
+	if projected.kind in [.instance, .callable] {
 		b.receivers.set(id, projected)
 	}
 	return target
@@ -169,7 +169,7 @@ fn (mut b BodyBinder) definition(id ReferenceId,
 		return target
 	}
 	typ := b.world.value_type(definition.id.item) or { return target }
-	kind := if definition.kind == .function {
+	kind := if definition.kind in [.function, .method] {
 		ReceiverKind.callable
 	} else {
 		ReceiverKind.instance

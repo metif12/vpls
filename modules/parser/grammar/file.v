@@ -46,7 +46,8 @@ fn (mut p Parser) file_items_once() Dispatch {
 			return p.complete(marker, .directive)
 		}
 		.attribute_start {
-			return p.call(false, Parser.attributes, marker, Parser.file_declaration)
+			declaration := Rule[Marker](Parser.file_declaration)
+			return p.call(false, Parser.attributes, marker, declaration)
 		}
 		else { return p.file_declaration(marker) }
 	}
@@ -96,12 +97,13 @@ fn (mut p Parser) const_declaration(marker Marker) Dispatch {
 	p.type_qualification()
 	p.events.complete(name, .declaration_name)
 	node := Node{marker, .const_declaration}
+	finish := Rule[Node](Parser.statement_end)
 	if foreign {
-		return p.call(TypeMode.normal, Parser.parse_type, node, Parser.statement_end)
+		return p.call(TypeMode.normal, Parser.parse_type, node, finish)
 	}
 	p.expect(.assign)
 	expr := Expression{ rules: line_expression }
-	return p.call(expr, Parser.expression, node, Parser.statement_end)
+	return p.call(expr, Parser.expression, node, finish)
 }
 
 fn (mut p Parser) initializer() Dispatch {
@@ -156,7 +158,8 @@ fn (mut p Parser) alias_items(marker Marker) Dispatch {
 		return p.complete(marker, .sum_type)
 	}
 	p.bump()
-	return p.call(TypeMode.normal, Parser.parse_type, marker, Parser.alias_items)
+	next := Rule[Marker](Parser.alias_items)
+	return p.call(TypeMode.normal, Parser.parse_type, marker, next)
 }
 
 fn (mut p Parser) parameter_declaration() Dispatch {

@@ -1,6 +1,6 @@
 module hir
 
-import modules.ast { Children }
+import modules.ast { Children, StaticMethod }
 import modules.syntax { Element, Kind, Walk }
 import strings
 
@@ -27,6 +27,14 @@ pub fn TypeRefs.lower[T](view T) TypeRefs {
 	}
 	node := view.syntax
 	mut lowering := TypeLowering{}
+	if method := StaticMethod.cast(node) {
+		frame := TypeFrame{
+			node: method.owner
+			role: .owner_type
+			walk: Walk.empty(node.tree)
+		}
+		lowering.append(frame, .named, method.owner.text())
+	}
 	mut stack := [TypeFrame{node, .operand, 0, node.children()}]
 	for stack.len > 0 {
 		lowering.advance(mut stack)

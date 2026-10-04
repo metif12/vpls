@@ -50,18 +50,6 @@ pub fn NominalHead.cast(node Element) ?NominalHead {
 	return NominalHead{path, children}
 }
 
-pub fn (t TypeRef) nominal() ?NominalHead {
-	mut node := t.syntax
-	for node.kind in [.reference_type, .parenthesized_type] {
-		mut children := Children.new[TypeRef](node)
-		node = children.next()?.syntax
-		if children.next() != none {
-			return none
-		}
-	}
-	return NominalHead.cast(node)
-}
-
 @[noinit]
 pub struct FieldLabel {
 pub:

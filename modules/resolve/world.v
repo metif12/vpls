@@ -19,7 +19,7 @@ struct FileScope {
 	index   &Index
 	members MemberIndex
 mut:
-	types    NominalTypes
+	types    ValueTypes
 	imports  []ImportEdge
 	complete bool
 }
@@ -39,7 +39,7 @@ pub fn World.new(inputs []ModuleInput) !&World {
 		world.add_module(input)!
 	}
 	for id, file in world.files {
-		types := NominalTypes.new(world, file.index)
+		types := ValueTypes.new(world, file.index)
 		world.files[id] = FileScope{ ...file, types: types }
 	}
 	return world

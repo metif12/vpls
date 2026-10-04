@@ -61,6 +61,24 @@ fn Campaign.body_names() ! {
 		'api := seed\napi.Color.red':                   'blocked_red'
 		'api := seed\nx := api.Item{field: seed}':      'blocked_field'
 	}
+	forms_with_shapes := {
+		'api.rows()[0].field':                   'field'
+		'api.fixed()[0].field':                  'field'
+		"api.mapped()['k'].field":               'field'
+		'api.maybe()?.field':                    'field'
+		'api.fetch()!.field':                    'field'
+		'api.fetch() or { return }.field':       'field'
+		'(*(&record)).field':                    'field'
+		'(*record).field':                       'blocked_field'
+		'api.maybe()!.field':                    'blocked_field'
+		'api.fetch()?.field':                    'blocked_field'
+		'api.rows()[0]?.field':                  'blocked_field'
+		'api.rows()[0]!.field':                  'field'
+		'copy := &api.rows()\ncopy[0].field':    'field'
+		'copy := &api.rows()\ncopy[0][0].field': 'blocked_field'
+		'copy := &record\ncopy[0]!.field':       'field'
+		'copy := &record\ncopy[0]?.field':       'blocked_field'
+	}
 	choices := forms.keys()
 	prefix := '/* 中😀 */ '.repeat(rand.intn(3)!)
 	complete := rand.intn(4)! != 0
@@ -88,12 +106,19 @@ fn Campaign.body_names() ! {
 		form := choices[rand.intn(choices.len)!]
 		sample.fragment(form, forms[form])
 	}
+	for form, target in forms_with_shapes {
+		sample.fragment(form, target)
+	}
+	shape := sample.shaped_flow()!
 	sample.content += '}'
 	library := prefix + 'pub struct Item { hidden int\npub:\nfield int }\n' +
 		'pub struct Holder { pub: item Item }\n' +
 		'pub fn make() Item { return Item{} }\n' +
 		'pub fn box() Holder { return Holder{} }\n' +
 		'pub fn maybe() ?Item { return none }\n' +
+		'pub fn fetch() !Item {}\npub fn rows() []Item {}\n' +
+		'pub fn fixed() [3]Item {}\n' +
+		'pub fn mapped() map[string]Item {}\n' + shape +
 		'pub const value = 42\npub enum Color { red }'
 	sample.verify(library)!
 	mutated := Campaign.mutate(sample.content.bytes())!.bytestr()
@@ -183,4 +208,35 @@ fn (s &BodyNameSample) target(name string, offset int, library string) int {
 		'seed' { s.content.index('seed int') or { panic('seed') } }
 		else { library.index(name.trim_string_left('@')) or { panic(name) } }
 	}
+}
+
+fn (mut s BodyNameSample) shaped_flow() !string {
+	forms := {
+		'&':           '*'
+		'[]':          '[0]'
+		'[3]':         '[0]'
+		'map[string]': "['k']"
+	}
+	choices := forms.keys()
+	mut typ := 'Item'
+	mut operations := []string{}
+	for _ in 0 .. rand.intn(8)! + 1 {
+		layer := choices[rand.intn(choices.len)!]
+		typ = layer + typ
+		operations << forms[layer]
+	}
+	wrapper := ['?', '!', ''][rand.intn(3)!]
+	typ = wrapper + typ
+	mut expression := 'api.shaped()' + wrapper
+	for index := operations.len - 1; index >= 0; index-- {
+		operation := operations[index]
+		expression = if operation == '*' {
+			'(*(${expression}))'
+		} else {
+			'(${expression})${operation}'
+		}
+	}
+	s.fragment('copy := ${expression}\ncopy.field', 'field')
+	s.fragment('(${expression})[0].field', 'blocked_field')
+	return 'pub fn shaped() ${typ} {}\n'
 }

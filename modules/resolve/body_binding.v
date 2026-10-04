@@ -67,7 +67,7 @@ fn (mut b BodyBinder) target(id ReferenceId) ?DefinitionTarget {
 	target := b.receivers.get(receiver.reference) or {
 		return b.imported(id, receiver, reference)
 	}
-	projected := target.project(receiver.use)?
+	projected := b.project(target, receiver)?
 	definition := b.world.member_definition(context.file, projected, reference)?
 	return b.definition(id, definition)
 }
@@ -83,18 +83,27 @@ fn (mut b BodyBinder) unqualified(id ReferenceId,
 	target := l.local_target(original)?
 	origin := l.source.body.types.get(original) or { return target }
 	typ := b.receivers.get(origin.reference) or { return target }
-	projected := typ.project(origin.use) or { return target }
+	projected := b.project(typ, origin) or { return target }
 	if projected.kind == .instance {
 		b.receivers.set(id, projected)
 	}
 	return target
 }
 
+fn (b &BodyBinder) project(receiver MemberReceiver,
+	origin hir.ValueOrigin) ?MemberReceiver {
+	mut projected := receiver
+	for use in b.lexical.source.body.projections(origin) {
+		projected = projected.project(use)?
+	}
+	return projected
+}
+
 fn (mut b BodyBinder) imported(id ReferenceId, receiver hir.ValueOrigin,
 	reference Reference) ?DefinitionTarget {
 	l := &b.lexical
 	root := l.source.body.reference(receiver.reference)
-	if receiver.use != .identity || root.receiver != none {
+	if !receiver.plain() || root.receiver != none {
 		return none
 	}
 	if reference.kind in [.field, .layout_field] {
@@ -154,16 +163,18 @@ fn (mut b BodyBinder) definition(id ReferenceId,
 	selection := b.world.selection(definition.id)?
 	target := b.world.target(definition.id.item, selection)?
 	if nominal := Nominal.from(definition) {
-		b.receivers.set(id, MemberReceiver{nominal, .type_name})
+		shape := b.lexical.source.body.annotation(id)
+		typ := ValueType{nominal, shape}
+		b.receivers.set(id, MemberReceiver{typ, .type_name})
 		return target
 	}
-	nominal := b.world.value_type(definition.id.item) or { return target }
+	typ := b.world.value_type(definition.id.item) or { return target }
 	kind := if definition.kind == .function {
 		ReceiverKind.callable
 	} else {
 		ReceiverKind.instance
 	}
-	b.receivers.set(id, MemberReceiver{nominal, kind})
+	b.receivers.set(id, MemberReceiver{typ, kind})
 	return target
 }
 

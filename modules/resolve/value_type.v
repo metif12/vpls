@@ -1,18 +1,18 @@
 module resolve
 
-import modules.hir { Index, ItemId, NominalType }
+import modules.hir { Index, ItemId, TypeHint }
 
-struct NominalFact {
+struct ValueFact {
 	owner ItemId
-	typ   Nominal
+	typ   ValueType
 }
 
-struct NominalTypes {
-	facts []NominalFact
+struct ValueTypes {
+	facts []ValueFact
 }
 
-fn NominalTypes.new(world &World, index &Index) NominalTypes {
-	mut facts := []NominalFact{}
+fn ValueTypes.new(world &World, index &Index) ValueTypes {
+	mut facts := []ValueFact{}
 	for slot, hint in index.surface.types {
 		if hint.qualifier.len == 0 && hint.name in builtin_types {
 			continue
@@ -20,13 +20,13 @@ fn NominalTypes.new(world &World, index &Index) NominalTypes {
 		owner := index.ids[slot]
 		context := TypeContext.from(index, owner) or { continue }
 		typ := world.nominal_type(context, hint) or { continue }
-		facts << NominalFact{owner, typ}
+		facts << ValueFact{owner, ValueType{typ, hint.shape}}
 	}
 	facts.sort(a.owner < b.owner)
-	return NominalTypes{facts}
+	return ValueTypes{facts}
 }
 
-fn (w &World) value_type(owner ItemId) ?Nominal {
+fn (w &World) value_type(owner ItemId) ?ValueType {
 	file := w.files[owner.file] or { return none }
 	facts := file.types.facts
 	mut start := 0
@@ -43,7 +43,7 @@ fn (w &World) value_type(owner ItemId) ?Nominal {
 	return facts[start].typ
 }
 
-fn (w &World) nominal_type(context TypeContext, hint NominalType) ?Nominal {
+fn (w &World) nominal_type(context TypeContext, hint TypeHint) ?Nominal {
 	if hint.name in context.slots && hint.qualifier.len == 0 {
 		return none
 	}

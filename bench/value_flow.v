@@ -12,6 +12,9 @@ fn (b Benchmark) run_value_flows() ! {
 }
 
 fn (b Benchmark) value_flow_size(count int) ! {
+	library := 'struct Leaf { pub: value int }\n' +
+		'pub struct Branch { pub: child Leaf }\n' +
+		'pub fn make() Branch { return Branch{} }'
 	forms := {
 		'copy':      '{ copy := input\ncopy.child.value }'
 		'reference': '{ copy := &(api.Branch{})\ncopy.child.value }'
@@ -22,15 +25,12 @@ fn (b Benchmark) value_flow_size(count int) ! {
 	header := 'import lib as api\nfn f(input api.Branch) {\n'
 	for name, form in forms {
 		content := header + (form + '\n').repeat(count) + '}'
-		b.value_flow_case(content, '${name}/${count}')!
+		b.value_flow_case(content, library, '${name}/${count}')!
 	}
 }
 
-fn (b Benchmark) value_flow_case(content string, label string) ! {
+fn (b Benchmark) value_flow_case(content string, library string, label string) ! {
 	mut store := Store.new()
-	library := 'struct Leaf { pub: value int }\n' +
-		'pub struct Branch { pub: child Leaf }\n' +
-		'pub fn make() Branch { return Branch{} }'
 	lib := store.set_disk('file:///value-flow-lib.v', library)!
 	app := store.open('untitled:value-flows', 1, content)!
 	mut lr := Registry.new(lib)

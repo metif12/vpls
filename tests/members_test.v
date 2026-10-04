@@ -276,3 +276,62 @@ fn test_initializer_edits_remove_dependent_copy_and_capture_types() {
 	local := after.definition(id, changed.index('copy.value')?)?
 	assert local.target.selection.start == changed.index('copy :=')?
 }
+
+fn test_container_and_error_shapes_belong_to_their_snapshots() {
+	mut store := Store.new()
+	declarations := 'struct Row { pub: value int }\n' +
+		'struct Other { pub: value int }\n'
+	typed := 'pub struct Batch { pub: pointer &Row\nrows []Row\n' +
+		'fixed [3]Row\nmapped map[string]Row\nmaybe ?Row }\n' +
+		'pub fn fetch() ![]Row {}'
+	bare := 'pub struct Batch { pub: pointer Row\nrows Row\n' +
+		'fixed Row\nmapped Row\nmaybe Row }\npub fn fetch() ?[]Row {}'
+	libraries := [
+		declarations + typed,
+		'/*中😀*/ ' + declarations + typed.replace('Row', 'Other'),
+		declarations + bare,
+	]
+	forms := [
+		'(*batch.pointer).value',
+		'batch.rows[0].value',
+		'batch.fixed[0].value',
+		"batch.mapped['key'].value",
+		'batch.maybe?.value',
+		'api.fetch()![0].value',
+	]
+	content := 'import lib as api\nfn f(batch api.Batch) {\n' +
+		forms.join('\n') + '\n}'
+	lib := store.set_disk('file:///shapes.v', libraries[0])!
+	app := store.open('untitled:shape-snapshots', 1, content)!
+	mut lr := Registry.new(lib)
+	mut ar := Registry.new(app)
+	view := store.view(app)!
+	client := File.new(view.text)!.source(view, mut ar)!
+	mut snapshots := []&Project{}
+	for library in libraries {
+		store.set_disk('file:///shapes.v', library)!
+		dependency := store.view(lib)!
+		imported := File.new(dependency.text)!.source(dependency, mut lr)!
+		reused := client.reuse(store.view(app)!)?
+		inputs := [
+			Module[Source]{'app', [reused]},
+			Module[Source]{'lib', [imported]},
+		]
+		snapshots << Project.new(reused.view.revision, inputs)!
+	}
+	store.close(view.uri)!
+	first := libraries[0].index('value int')?
+	second := libraries[1].last_index('value int')?
+	for form in forms {
+		point := content.index(form)? + form.last_index('value')?
+		before := snapshots[0].definition(app, point)?
+		after := snapshots[1].definition(app, point)?
+		assert before.target.owner.file == lib
+		assert after.target.owner.file == lib
+		assert before.target.selection.start == first
+		assert after.target.selection.start == second
+		assert before.target.owner != after.target.owner
+		assert snapshots[2].definition(app, point) == none
+		assert snapshots[0].definition(app, point)? == before
+	}
+}

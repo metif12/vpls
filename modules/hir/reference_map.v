@@ -8,7 +8,7 @@ mut:
 
 pub fn ReferenceMap.new[T](body &Body) ReferenceMap[T] {
 	return hir.ReferenceMap[T]{
-		values: []?T{len: body.references.len}
+		values: []?T{len: body.references.len, init: none}
 	}
 }
 

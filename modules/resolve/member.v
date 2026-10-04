@@ -21,27 +21,38 @@ enum ReceiverKind as u8 {
 }
 
 @[noinit]
+struct ValueType {
+	nominal Nominal       @[required]
+	shape   hir.TypeShape @[required]
+}
+
+@[noinit]
 struct MemberReceiver {
-	nominal Nominal      @[required]
-	kind    ReceiverKind @[required]
+	typ  ValueType    @[required]
+	kind ReceiverKind @[required]
 }
 
 fn (r MemberReceiver) project(use hir.ValueUse) ?MemberReceiver {
-	valid := match use {
-		.identity { true }
-		.instance { r.kind == .instance }
-		.construct { r.kind == .type_name }
-		.call { r.kind == .callable }
-		.application { r.kind in [.type_name, .callable] }
+	kind := match use {
+		.construct { ReceiverKind.type_name }
+		.call { ReceiverKind.callable }
+		.application, .specialize { r.kind }
+		else { ReceiverKind.instance }
 	}
-	if !valid {
+	if r.kind != kind {
 		return none
 	}
-	kind := match use {
-		.construct, .call { ReceiverKind.instance }
-		else { r.kind }
+	if use == .specialize {
+		return if kind == .instance { none } else { r }
 	}
-	return MemberReceiver{r.nominal, kind}
+	if use == .application && kind != .instance {
+		return r
+	}
+	if use in [.construct, .call] {
+		return MemberReceiver{r.typ, .instance}
+	}
+	shape := r.typ.shape.project(use)?
+	return MemberReceiver{ValueType{r.typ.nominal, shape}, .instance}
 }
 
 fn (r ReceiverKind) member_kind(kind ReferenceKind) ?MemberKind {
@@ -181,7 +192,10 @@ fn (s &Scope) unique(name string, external bool) ?Definition {
 fn (w &World) member_definition(file FileId, receiver MemberReceiver,
 	reference Reference) ?Definition {
 	expected := receiver.kind.member_kind(reference.kind)?
-	nominal := receiver.nominal
+	if receiver.typ.shape.dereferenced().head() != .nominal {
+		return none
+	}
+	nominal := receiver.typ.nominal
 	owner := w.files[nominal.owner.file] or { return none }
 	member := owner.members.find(nominal.owner)?
 	if member.kind != expected {

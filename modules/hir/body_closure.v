@@ -77,7 +77,6 @@ fn (mut l BodyLowering) arguments(function Function,
 
 fn (mut l BodyLowering) parameter_type(parameter Parameter,
 	scope ScopeId) ?ValueOrigin {
-	head := parameter.typ()?.nominal()?
-	reference := l.path(head.path, scope, .signature_type)
-	return ValueOrigin{reference, .construct}
+	typ := ShapedType.lower(parameter.typ()?, .nominal)?
+	return l.type_value(typ, scope)
 }

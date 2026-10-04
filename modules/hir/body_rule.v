@@ -14,7 +14,6 @@ enum BodyRule as u8 {
 	reflection_loop
 	conditional_regions
 	sql_region
-	handler
 	closure
 	lambda
 	type_declaration
@@ -77,14 +76,14 @@ const body_rules = BodyRule.table({
 	Kind.typeof_type:            BodyRule.children
 	Kind.array_initializer:      BodyRule.array
 	Kind.builtin_expression:     BodyRule.builtin
-	Kind.bracket_application:    BodyRule.children
+	Kind.bracket_application:    BodyRule.value
 	Kind.block:                  BodyRule.scope
 	Kind.for_statement:          BodyRule.scope
 	Kind.match_branch:           BodyRule.scope
 	Kind.local_declaration:      BodyRule.initializer
 	Kind.iterator_clause:        BodyRule.initializer
 	Kind.if_expression:          BodyRule.branch
-	Kind.or_expression:          BodyRule.handler
+	Kind.or_expression:          BodyRule.value
 	Kind.function_expression:    BodyRule.closure
 	Kind.lambda_expression:      BodyRule.lambda
 	Kind.struct_declaration:     BodyRule.type_declaration
@@ -109,13 +108,13 @@ const body_rules = BodyRule.table({
 	Kind.match_body:             BodyRule.children
 	Kind.expression_statement:   BodyRule.children
 	Kind.expression_list:        BodyRule.children
-	Kind.prefix_expression:      BodyRule.children
+	Kind.prefix_expression:      BodyRule.value
 	Kind.binary_expression:      BodyRule.children
-	Kind.postfix_expression:     BodyRule.children
-	Kind.group_expression:       BodyRule.children
+	Kind.postfix_expression:     BodyRule.value
+	Kind.group_expression:       BodyRule.value
 	Kind.map_expression:         BodyRule.children
 	Kind.member_expression:      BodyRule.value
-	Kind.index_expression:       BodyRule.children
+	Kind.index_expression:       BodyRule.value
 	Kind.slice_expression:       BodyRule.children
 	Kind.string_expression:      BodyRule.children
 	Kind.interpolation:          BodyRule.children

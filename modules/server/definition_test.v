@@ -501,7 +501,12 @@ fn test_member_links_keep_source_and_target_coordinates() {
 		'__offsetof(Record, value)\ninput.value\n' +
 		'item := Record{}\nitem.value\ncb := fn [item] () { item.value }\n' +
 		'copy := (input)\ncopy.value\nref := &(Record{})\nref.value\n' +
-		'(make()).child.value\nlast() }'
+		'(make()).child.value\nlast() }' +
+		'\nfn shapes(pointer &Record, rows []Record, fixed [2]Record, ' +
+		'mapped map[string]Record, optional ?Record) {\n' +
+		'/*中😀*/ (*pointer).value\nrows[0].value\nfixed[0].value\n' +
+		"mapped['key'].value\noptional?.value\nfinish() }\n" +
+		'fn fetch() !Record {}\nfn consume() { fetch()!.value\n}'
 	id := store.open('untitled:member-links', 1, content)!
 	mut session := Session.new(store)
 	session.state = .running
@@ -516,15 +521,21 @@ fn test_member_links_keep_source_and_target_coordinates() {
 fn (mut s Session) check_member_links(view View) ! {
 	content := view.text.content
 	expected := {
-		'red\n':        content.index('red }') or { panic('red') }
-		'value:':       content.index('value int') or { panic('value') }
-		'value)':       content.index('value int') or { panic('value') }
-		'value\nitem':  content.index('value int') or { panic('value') }
-		'value\ncb':    content.index('value int') or { panic('value') }
-		'value }':      content.index('value int') or { panic('value') }
-		'value\nref':   content.index('value int') or { panic('value') }
-		'value\n(make': content.index('value int') or { panic('value') }
-		'value\nlast':  content.index('value int') or { panic('value') }
+		'red\n':           content.index('red }') or { panic('red') }
+		'value:':          content.index('value int') or { panic('value') }
+		'value)':          content.index('value int') or { panic('value') }
+		'value\nitem':     content.index('value int') or { panic('value') }
+		'value\ncb':       content.index('value int') or { panic('value') }
+		'value }':         content.index('value int') or { panic('value') }
+		'value\nref':      content.index('value int') or { panic('value') }
+		'value\n(make':    content.index('value int') or { panic('value') }
+		'value\nrows':     content.index('value int') or { panic('value') }
+		'value\nfixed':    content.index('value int') or { panic('value') }
+		'value\nmapped':   content.index('value int') or { panic('value') }
+		'value\noptional': content.index('value int') or { panic('value') }
+		'value\nfinish':   content.index('value int') or { panic('value') }
+		'value\n}':        content.index('value int') or { panic('value') }
+		'value\nlast':     content.index('value int') or { panic('value') }
 	}
 	for query, target in expected {
 		offset := content.index(query) or { panic(query) }

@@ -37,27 +37,6 @@ fn test_field_labels_require_a_named_initializer() {
 	assert labels == ['value', '@type', 'nested', 'value']
 }
 
-fn test_parameter_nominal_heads_preserve_pointer_and_container_boundaries() {
-	forms := {
-		'Record':         true
-		'&api.Record[T]': true
-		'&&Record':       true
-		'?Record':        false
-		'!Record':        false
-		'[]Record':       false
-		'[3]Record':      false
-		'map[int]Record': false
-		'chan Record':    false
-		'fn () Record':   false
-	}
-	for content, expected in forms {
-		parsed := Parse.type_expression(Lexed.new(content))!
-		mut nodes := parsed.tree.root().children()
-		typ := TypeRef.cast(nodes.node()?)?
-		assert (typ.nominal() != none) == expected, content
-	}
-}
-
 fn test_member_access_refines_the_receiver_and_complete_field_token() {
 	forms := {
 		'call().field':         true

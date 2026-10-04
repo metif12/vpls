@@ -40,7 +40,7 @@ pub:
 	items   []Item
 	origins []Origin
 	imports map[int]Import
-	types   map[int]NominalType
+	types   map[int]TypeHint
 }
 
 const item_kinds = [

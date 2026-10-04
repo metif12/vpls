@@ -475,3 +475,164 @@ fn test_qualified_field_and_return_types_use_their_own_import_environment() {
 		assert link.target.selection.start == dependency.index('value int')?
 	}
 }
+
+fn test_shaped_parameters_project_only_valid_members() {
+	library := 'pub struct Row { pub: value int }'
+	forms := {
+		'pointer.value':                     true
+		'(*pointer).value':                  true
+		'(*(*double)).value':                true
+		'(*row).value':                      false
+		'(&rows)[0][0].value':               false
+		'([]api.Row{len: 1})[0].value':      true
+		'([3]api.Row{})[0].value':           true
+		"(map[string]api.Row{})['k'].value": true
+		'rows[0].value':                     true
+		'fixed[0].value':                    true
+		"mapped['k'].value":                 true
+		"nested[0]['k'][0].value":           true
+		'(&rows)[0].value':                  true
+		'pointer[0].value':                  true
+		'pointer[0]!.value':                 true
+		'rows.value':                        false
+		'fixed.value':                       false
+		'mapped.value':                      false
+		'optional.value':                    false
+		'optional?.value':                   true
+		'optional!.value':                   false
+		'optional or { row }.value':         true
+		'optional or { row } or {}.value':   false
+		'row?.value':                        false
+		'row!.value':                        false
+		'row[0].value':                      false
+		'rows[0]!.value':                    true
+		'rows[0]?.value':                    false
+		'rows[0] or { row }.value':          true
+		"mapped['k']!.value":                true
+		"mapped['k']?.value":                false
+		'rows[0..1].value':                  false
+		'rows[0, 1].value':                  false
+		'unknown[0].value':                  false
+	}
+	header := 'import lib as api\nfn f[T](row api.Row, pointer &api.Row, ' +
+		'double &&api.Row, rows []api.Row, fixed [3]api.Row, ' +
+		'mapped map[string]api.Row, nested []map[string][3]api.Row, ' +
+		'optional ?api.Row, unknown []T) {\n'
+	for form, valid in forms {
+		content := header + form + '\n}'
+		expected := {
+			'value\n}': if valid { library.index('value int')? } else { -1 }
+		}
+		case := MemberCase{content, library, expected}
+		case.check()
+	}
+}
+
+fn test_declared_field_and_call_shapes_compose_without_unwrapping_early() {
+	library := 'pub struct Row { pub: value int }\n' +
+		'pub struct Batch { pub: rows []Row\nfixed [3]&Row\n' +
+		'mapped map[string]Row\noptional ?Row }\n' +
+		'pub fn rows() []Row {}\npub fn fixed() [3]Row {}\n' +
+		'pub fn mapped() map[string]Row {}\n' +
+		'pub fn maybe() ?Batch {}\npub fn fetch() !Batch {}\n' +
+		'pub fn unknown[T]() []T {}\n'
+	forms := {
+		'batch.rows[0].value':                    true
+		'(*batch.fixed[0]).value':                true
+		"batch.mapped['k'].value":                true
+		'batch.optional?.value':                  true
+		'api.rows()[0].value':                    true
+		'api.fixed()[0].value':                   true
+		"api.mapped()['k'].value":                true
+		'api.maybe()?.rows[0].value':             true
+		'api.fetch()!.rows[0].value':             true
+		'api.fetch() or { batch }.value':         false
+		'api.fetch() or { batch }.rows[0].value': true
+		'api.maybe().rows[0].value':              false
+		'api.fetch().rows[0].value':              false
+		'api.maybe()!.rows[0].value':             false
+		'api.fetch()?.rows[0].value':             false
+		'api.unknown[int]()[0].value':            false
+		'api.rows[0].value':                      false
+	}
+	for form, valid in forms {
+		content := 'import lib as api\nfn f(batch api.Batch) {\n' + form + '\n}'
+		target := if valid { library.index('value int')? } else { -1 }
+		expected := {
+			'value\n}': target
+		}
+		case := MemberCase{content, library, expected}
+		case.check()
+	}
+}
+
+fn test_unwrapped_copies_guards_and_captures_keep_lexical_boundaries() {
+	library := 'pub struct Row { pub: value int }\n' +
+		'pub fn maybe() ?Row {}\npub fn fetch() !Row {}\n'
+	content := 'import lib as api\nfn f(rows []api.Row, index int) {\n' +
+		'copy := rows[index]\nfn [copy] () { copy.value }\n' +
+		'if found := api.maybe() { found.value\n' +
+		'fn [found] () { found.value } } else { found.value }\n' +
+		'if item := api.fetch() { item.value }\n' +
+		'if item := rows[index] { item.value }\n' +
+		'fallback := api.fetch() or { err\nreturn }\nfallback.value\n' +
+		'if bad := copy { bad.value }\nerr\n}'
+	field := library.index('value int')?
+	expected := {
+		'index]':                   content.index('index int')?
+		'value }\nif':              field
+		'value\nfn':                field
+		'value } } else':           field
+		'value }\nif item':         -1
+		'value }\nif item := rows': field
+		'value }\nfallback':        field
+		'value\nif bad':            field
+		'value }\nerr':             -1
+		'err\n}':                   -1
+	}
+	case := MemberCase{content, library, expected}
+	case.check()
+}
+
+fn test_deep_type_layers_and_recursive_element_members_are_iterative() {
+	library := 'pub struct Row { pub: children []Row\nvalue int }'
+	depth := 10000
+	typ := '[]'.repeat(depth) + 'api.Row'
+	expression := 'rows' + '[0]'.repeat(depth) + '.value'
+	content := 'import lib as api\nfn f(rows ${typ}) { ${expression} }'
+	expected := {
+		'value }': library.index('value int')?
+	}
+	case := MemberCase{content, library, expected}
+	case.check()
+	chain := 'row' + '.children[0]'.repeat(depth) + '.value'
+	recursive := 'import lib as api\nfn f(row api.Row) { ${chain} }'
+	chained := MemberCase{recursive, library, expected}
+	chained.check()
+}
+
+fn test_checked_indices_do_not_unwrap_optional_elements_twice() {
+	library := 'pub struct Row { pub: value int }'
+	forms := {
+		'rows[0]!.value':                false
+		'rows[0] or { none }.value':     false
+		'rows[0] or { none }?.value':    true
+		"mapped['k']!?.value":           true
+		"mapped['k'] or { none }.value": false
+		'rows[0]?.value':                false
+	}
+	header := 'import lib as api\n' +
+		'fn f(rows []?api.Row, mapped map[string]?api.Row) { '
+	resolved := {
+		'value }': library.index('value int')?
+	}
+	unresolved := {
+		'value }': -1
+	}
+	for form, valid in forms {
+		content := header + form + ' }'
+		expected := if valid { resolved } else { unresolved }
+		case := MemberCase{content, library, expected}
+		case.check()
+	}
+}

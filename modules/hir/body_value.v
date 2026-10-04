@@ -1,27 +1,15 @@
 module hir
 
-import modules.ast { MemberAccess, NamePath }
+import modules.ast { Children, MemberAccess, NamePath }
 import modules.syntax { Element }
 
-enum ValueStepKind as u8 {
-	member
-	call
-	address
-	application
-}
-
 struct ValueStep {
-	kind   ValueStepKind
-	syntax Element
+	syntax     Element
+	projection ?ValueUse
 }
 
 fn (mut l BodyLowering) value(node Element, scope ScopeId,
 	role ReferenceKind) ?ValueOrigin {
-	match node.kind {
-		.member_expression, .call_expression, .group_expression {}
-		.prefix_expression, .bracket_application, .expression_list {}
-		else { return l.value_root(node, scope, role) }
-	}
 	mut current := node
 	l.value_steps.clear()
 	for {
@@ -30,7 +18,7 @@ fn (mut l BodyLowering) value(node Element, scope ScopeId,
 	}
 	mut origin := l.value_root(current, scope, role)?
 	for index := l.value_steps.len - 1; index >= 0; index-- {
-		origin = l.value_step(l.value_steps[index], origin, scope, role)?
+		origin = l.value_step(l.value_steps[index], origin, scope, role)
 	}
 	return origin
 }
@@ -38,7 +26,7 @@ fn (mut l BodyLowering) value(node Element, scope ScopeId,
 fn (mut l BodyLowering) value_operand(node Element,
 	scope ScopeId) ?Element {
 	if member := MemberAccess.cast(node) {
-		l.value_steps << ValueStep{.member, member.name}
+		l.value_steps << ValueStep{member.name, none}
 		return member.receiver
 	}
 	mut children := node.children()
@@ -46,21 +34,27 @@ fn (mut l BodyLowering) value_operand(node Element,
 		child := children.node()?
 		return if children.node() == none { child } else { none }
 	}
-	kind := match node.kind {
-		.call_expression { ValueStepKind.call }
-		.bracket_application { ValueStepKind.application }
-		.prefix_expression { ValueStepKind.address }
-		else { return none }
+	if node.kind == .or_expression {
+		operand := l.handler(node, scope)?
+		l.value_steps << ValueStep{node, ValueUse.unwrap}
+		return operand
 	}
-	if kind == .address {
-		operator := children.token()?
-		if operator.token != .ampersand {
+	mut use := ValueUse.from(node)?
+	operand := children.node()?
+	if use in [.index, .application] {
+		mut indices := children
+		argument := indices.node()?
+		single := indices.node() == none
+		indexable := single && ast.TypeRef.cast(argument) == none
+		if use == .index && !indexable {
 			return none
 		}
+		if use == .application && !indexable {
+			use = .specialize
+		}
 	}
-	operand := children.node()?
-	mut visit_arguments := kind == .application
-	if kind == .call {
+	mut visit_arguments := use in [.application, .specialize, .index]
+	if use == .call {
 		implicit := BodyFrame.implicit_receiver(node) != none
 		visit_arguments = !implicit || BodyFrame.explicit_argument(node)
 	}
@@ -68,49 +62,84 @@ fn (mut l BodyLowering) value_operand(node Element,
 		frame := BodyFrame{ scope: scope, walk: children }
 		l.enqueue(frame)
 	}
-	l.value_steps << ValueStep{kind, node}
+	l.value_steps << ValueStep{node, use}
 	return operand
+}
+
+fn ValueUse.from(node Element) ?ValueUse {
+	mut children := node.children()
+	if node.kind == .prefix_expression {
+		return match children.token()?.token {
+			.ampersand { ValueUse.address }
+			.star { ValueUse.dereference }
+			else { none }
+		}
+	}
+	if node.kind == .postfix_expression {
+		return match children.token()?.token {
+			.question { ValueUse.option }
+			.bang { ValueUse.result }
+			else { none }
+		}
+	}
+	return match node.kind {
+		.call_expression { ValueUse.call }
+		.bracket_application { ValueUse.application }
+		.index_expression { ValueUse.index }
+		else { none }
+	}
 }
 
 fn (mut l BodyLowering) value_root(node Element, scope ScopeId,
 	role ReferenceKind) ?ValueOrigin {
-	path := match node.kind {
+	named := match node.kind {
 		.struct_expression { return l.construction(node, scope) }
-		.name, .named_type, .qualified_type { NamePath.cast(node)? }
-		.member_expression, .call_expression {
-			l.children(node, scope, role)
-			return none
-		}
-		else {
-			frame := BodyFrame.region(node, scope)
-			l.enqueue(frame)
-			return none
-		}
+		.array_initializer, .map_expression { return l.container(node, scope) }
+		.name, .named_type, .qualified_type { true }
+		else { false }
 	}
-	reference := l.path(path, scope, role)
-	return ValueOrigin{ reference: reference }
+	if named {
+		path := NamePath.cast(node)?
+		reference := l.path(path, scope, role)
+		return ValueOrigin{ reference: reference }
+	}
+	frame := match body_rules[int(node.kind)] {
+		.value { BodyFrame{ scope: scope, role: role, walk: node.children() } }
+		else { BodyFrame.region(node, scope) }
+	}
+	l.enqueue(frame)
+	return none
 }
 
 fn (mut l BodyLowering) value_step(step ValueStep, origin ValueOrigin,
-	scope ScopeId, role ReferenceKind) ?ValueOrigin {
-	if step.kind == .member {
-		reference := l.path_part(step.syntax, scope, role, origin)
-		return ValueOrigin{ reference: reference }
+	scope ScopeId, role ReferenceKind) ValueOrigin {
+	if use := step.projection {
+		return l.project(origin, use)
 	}
-	use := match step.kind {
-		.call { ValueUse.call }
-		.application { ValueUse.application }
-		.address { ValueUse.instance }
-		.member { return none }
+	reference := l.path_part(step.syntax, scope, role, origin)
+	return ValueOrigin{ reference: reference }
+}
+
+fn (mut l BodyLowering) container(node Element,
+	scope ScopeId) ?ValueOrigin {
+	mut outer := TypeLayer.nominal
+	if node.kind == .array_initializer {
+		l.array(node, scope)
+		mut children := node.children()
+		children.token()?
+		fixed := children.next()?.token != .right_bracket
+		outer = if fixed { .fixed_array } else { .array }
+	} else {
+		l.children(node, scope, .value)
 	}
-	if origin.use == .identity {
-		return ValueOrigin{origin.reference, use}
-	}
-	if step.kind == .address && origin.use != .application {
-		return origin
-	}
-	if step.kind == .call && origin.use == .application {
-		return ValueOrigin{origin.reference, .call}
-	}
-	return none
+	mut types := Children.new[ast.TypeRef](node)
+	typ := ShapedType.lower(types.next()?, outer)?
+	return l.type_value(typ, scope)
+}
+
+fn (mut l BodyLowering) type_value(typ ShapedType,
+	scope ScopeId) ValueOrigin {
+	reference := l.path(typ.head.path, scope, .signature_type)
+	l.annotations << TypeAnnotation{reference, typ.shape}
+	return l.project(ValueOrigin{ reference: reference }, .construct)
 }

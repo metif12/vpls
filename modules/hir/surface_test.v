@@ -306,10 +306,13 @@ fn test_declaration_type_hints_ignore_bodies_positions_and_type_arguments() {
 	after := lower('// 中😀\n' + content.replace('api.', 'api. /*中*/ '))
 	assert before.types == after.types
 	expected := {
-		'plain':   'Leaf'
-		'next':    'Leaf'
-		'generic': 'T'
-		'make':    'Leaf'
+		'plain':    'Leaf'
+		'next':     'Leaf'
+		'generic':  'T'
+		'make':     'Leaf'
+		'sequence': 'Leaf'
+		'optional': 'Leaf'
+		'fallible': 'Leaf'
 	}
 	qualifiers := {
 		'next': 'api'

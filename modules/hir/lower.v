@@ -14,7 +14,7 @@ mut:
 	items   []Item
 	origins []Origin
 	imports map[int]Import
-	types   map[int]NominalType
+	types   map[int]TypeHint
 }
 
 pub fn Surface.lower(tree &Tree) Surface {
@@ -74,7 +74,7 @@ fn (mut l Lowering) collect(node Element, parent int) ?Scope {
 	if imported := Import.lower(node) {
 		l.imports[l.items.len] = imported
 	}
-	if typ := NominalType.lower(node) {
+	if typ := TypeHint.lower(node) {
 		l.types[l.items.len] = typ
 	}
 	l.items << Item{ ...item }

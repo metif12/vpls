@@ -37,6 +37,8 @@ mut:
 	types           LocalMap[ValueOrigin]
 	frames          []BodyFrame
 	value_steps     []ValueStep
+	projections     []ValueUse
+	annotations     []TypeAnnotation
 }
 
 fn BodySource.lower[T](view T, owner ItemId) ?BodySource {
@@ -58,11 +60,13 @@ fn BodySource.lower[T](view T, owner ItemId) ?BodySource {
 	lowering.local_sites.sort(a.selection.start < b.selection.start)
 	lowering.reference_sites.sort(a.selection.start < b.selection.start)
 	body := &Body{
-		scopes:     LexicalScope.index(lowering.scopes)
-		locals:     lowering.locals
-		references: lowering.references
-		captures:   lowering.captures
-		types:      lowering.types
+		scopes:      LexicalScope.index(lowering.scopes)
+		projections: lowering.projections
+		annotations: lowering.annotations
+		locals:      lowering.locals
+		references:  lowering.references
+		captures:    lowering.captures
+		types:       lowering.types
 	}
 	return BodySource{
 		definitions: lowering.definitions
@@ -82,7 +86,7 @@ fn (mut l BodyLowering) declarations(node Element,
 		l.declare(name.text(), span, kind, scope)
 	}
 	if origin := typ {
-		l.local_types(start, origin)
+		l.local_types(start, l.locals.len, origin)
 	}
 }
 
@@ -103,12 +107,12 @@ fn (mut l BodyLowering) finish(frame BodyFrame) {
 	start := l.locals.len
 	l.bindings(binding.names, binding.kind, frame.scope)
 	if typ := binding.typ {
-		l.local_types(start, typ)
+		l.local_types(start, l.locals.len, typ)
 	}
 }
 
-fn (mut l BodyLowering) local_types(start int, typ ValueOrigin) {
-	for index in start .. l.locals.len {
+fn (mut l BodyLowering) local_types(start int, end int, typ ValueOrigin) {
+	for index in start .. end {
 		l.types.insert(LocalId{index}, typ)
 	}
 }
@@ -141,7 +145,6 @@ fn (mut l BodyLowering) visit(node Element, frame BodyFrame) {
 		.reflection_loop { l.reflection_loop(node, parent) }
 		.conditional_regions { l.conditional_regions(node, parent) }
 		.sql_region { l.sql_region(node, parent) }
-		.handler { l.handler(node, parent) }
 		.closure { l.closure(node, parent) }
 		.lambda { l.lambda(node, parent) }
 		.type_declaration { l.type_declaration(node, parent) }
@@ -183,7 +186,7 @@ fn (mut l BodyLowering) construction(node Element,
 	if fields := node.lookup(.construction_body) {
 		l.field_labels(fields, receiver, scope)
 	}
-	return ValueOrigin{receiver, .construct}
+	return l.project(ValueOrigin{ reference: receiver }, .construct)
 }
 
 fn (mut l BodyLowering) field_labels(node Element,

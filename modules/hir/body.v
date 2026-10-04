@@ -66,7 +66,9 @@ pub enum ReferenceKind as u8 {
 
 @[heap; noinit]
 pub struct Body {
-	scopes []LexicalScope @[required]
+	scopes      []LexicalScope @[required]
+	projections []ValueUse
+	annotations []TypeAnnotation
 pub:
 	locals     []Local
 	references []Reference

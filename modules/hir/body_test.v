@@ -321,7 +321,7 @@ fn test_local_type_edges_keep_signature_origins_separate() {
 		assert body.reference(origin.reference).name == 'Record'
 		names << body.local(id).name
 	}
-	assert names == ['self', 'input', 'local']
+	assert names == ['self', 'input', 'array', 'local']
 	for site in source.references {
 		assert body.reference(site.id).kind != .signature_type
 	}
@@ -342,17 +342,25 @@ fn test_expression_origins_preserve_projections_and_trivia_independence() {
 	assert *before.body == *after.body
 	assert before.references != after.references
 	body := before.body
-	mut uses := map[string]ValueUse{}
+	mut uses := map[string][]ValueUse{}
 	for id in body.declarations() {
 		origin := body.types.get(id) or { continue }
-		uses[body.local(id).name] = origin.use
+		mut projections := []ValueUse{}
+		for use in body.projections(origin) {
+			projections << use
+		}
+		uses[body.local(id).name] = projections
 		assert !body.local(id).precedes(origin.reference)
 	}
+	construct := [ValueUse.construct]
+	copy := []ValueUse{}
+	address := [ValueUse.construct, .address]
+	call := [ValueUse.call]
 	expected := {
-		'input':       ValueUse.construct
-		'copied':      ValueUse.identity
-		'constructed': ValueUse.construct
-		'called':      ValueUse.call
+		'input':       construct
+		'copied':      copy
+		'constructed': address
+		'called':      call
 	}
 	assert uses == expected
 }

@@ -1,0 +1,60 @@
+module hir
+
+import modules.ast
+import modules.lexer { Lexed }
+import modules.parser { Parse }
+
+fn test_type_shapes_preserve_layers_and_reject_unknown_heads() {
+	forms := {
+		'Row':                   ''
+		'&api.Row[T]':           'reference'
+		'&&Row':                 'reference,reference'
+		'[]&Row':                'array,reference'
+		'[3][]Row':              'fixed_array,array'
+		'map[int]?[]Row':        'map,optional,array'
+		'!map[string][size]Row': 'fallible,map,fixed_array'
+		'chan Row':              'unknown'
+		'fn () Row':             'unknown'
+		'(Row, Row)':            'unknown'
+	}
+	for content, expected in forms {
+		parsed := Parse.type_expression(Lexed.new(content))!
+		mut children := parsed.tree.root().children()
+		typ := ast.TypeRef.cast(children.node()?)?
+		shaped := ShapedType.lower(typ, .nominal) or {
+			assert expected == 'unknown', content
+			continue
+		}
+		mut actual := []string{}
+		for layer in shaped.shape.layers {
+			actual << layer.str()
+		}
+		assert actual.join(',') == expected, content
+	}
+}
+
+fn test_shape_projections_are_immutable_and_validate_each_layer() {
+	layers := [TypeLayer.optional, .array, .reference, .map, .fallible]
+	shape := TypeShape{ layers: layers }
+	assert shape.project(.index) == none
+	assert shape.project(.result) == none
+	sequence := shape.project(.option)?
+	assert sequence.head() == .array
+	pointer := sequence.project(.index)?
+	assert pointer.head() == .reference
+	mapped := pointer.project(.dereference)?
+	assert mapped.head() == .map
+	fallible := mapped.project(.index)?
+	assert fallible.head() == .fallible
+	assert fallible.project(.option) == none
+	nominal := fallible.project(.result)?
+	assert nominal.head() == .nominal
+	assert nominal.project(.dereference) == none
+	address := sequence.project(.address)?.project(.address)?
+	assert address.project(.dereference)?.dereferenced() == sequence
+	assert address.project(.index)? == address.project(.dereference)?
+	assert address.project(.checked_index)? == address.project(.index)?
+	assert sequence.project(.address)?.project(.index)? == pointer
+	assert shape.layers == layers
+	assert shape.cursor == 0
+}

@@ -394,3 +394,64 @@ fn test_method_and_interface_edits_preserve_previous_snapshot_results() {
 		assert snapshots[0].definition(app, point)? == old
 	}
 }
+
+fn test_alias_edits_rebind_shapes_cycles_and_keep_old_snapshots() {
+	mut store := Store.new()
+	declarations := 'struct First { pub: number int }\n' +
+		'struct Second { pub: number int }\n'
+	aliases := 'pub type Alias = First\npub type Chain = Alias\n' +
+		'pub fn make() Chain {}'
+	versions := [
+		declarations + aliases,
+		'/*中😀*/ ' + declarations + aliases.replace('= First', '= Second'),
+		declarations + aliases.replace('= First', '= []First'),
+		declarations + aliases.replace('= First', '= Chain'),
+		declarations + aliases.replace('= First', '= Missing'),
+	]
+	forms := [
+		'x.number',
+		'api.make().number',
+		'copy := x\nfn [copy] () { copy.number }',
+	]
+	content := 'import lib as api\nfn f(x api.Chain) {\n' +
+		forms.join('\n') + '\nx[0].number\n}'
+	lib := store.set_disk('file:///aliases.v', versions[0])!
+	app := store.open('untitled:alias-snapshots', 1, content)!
+	mut lr := Registry.new(lib)
+	mut ar := Registry.new(app)
+	view := store.view(app)!
+	client := File.new(view.text)!.source(view, mut ar)!
+	mut snapshots := []&Project{}
+	for library in versions {
+		store.set_disk('file:///aliases.v', library)!
+		dependency := store.view(lib)!
+		imported := File.new(dependency.text)!.source(dependency, mut lr)!
+		reused := client.reuse(store.view(app)!)?
+		inputs := [
+			Module[Source]{'app', [reused]},
+			Module[Source]{'lib', [imported]},
+		]
+		snapshots << Project.new(reused.view.revision, inputs)!
+	}
+	store.close(view.uri)!
+	first := versions[0].index('number int')?
+	second := versions[1].last_index('number int')?
+	for form in forms {
+		point := content.index(form)? + form.last_index('number')?
+		old := snapshots[0].definition(app, point)?
+		changed := snapshots[1].definition(app, point)?
+		assert old.target.selection.start == first
+		assert changed.target.selection.start == second
+		assert snapshots[2].definition(app, point) == none
+		assert snapshots[3].definition(app, point) == none
+		assert snapshots[4].definition(app, point) == none
+		assert snapshots[0].definition(app, point)? == old
+	}
+	point := content.last_index('number')?
+	assert snapshots[0].definition(app, point) == none
+	assert snapshots[1].definition(app, point) == none
+	link := snapshots[2].definition(app, point)?
+	assert link.target.selection.start == versions[2].index('number int')?
+	assert snapshots[3].definition(app, point) == none
+	assert snapshots[4].definition(app, point) == none
+}

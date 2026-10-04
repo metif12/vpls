@@ -129,6 +129,7 @@ fn Campaign.body_names() ! {
 		sample.fragment(form, target)
 	}
 	shape := sample.shaped_flow()!
+	aliases := sample.alias_flow()!
 	sample.content += '}'
 	library := prefix + 'pub struct Item { hidden int\npub:\nfield int }\n' +
 		'pub struct Holder { pub: item Item }\n' +
@@ -141,7 +142,7 @@ fn Campaign.body_names() ! {
 		'pub fn fetch() !Item {}\npub fn rows() []Item {}\n' +
 		'pub fn fixed() [3]Item {}\n' +
 		'pub fn mapped() map[string]Item {}\n' + shape +
-		'pub const value = 42\npub enum Color { red }'
+		'pub const value = 42\npub enum Color { red }\n' + aliases
 	sample.verify(library)!
 	mutated := Campaign.mutate(sample.content.bytes())!.bytestr()
 	if utf8.validate_str(mutated) {
@@ -214,7 +215,8 @@ fn (s &BodyNameSample) check(snapshot &Project, app FileId, lib FileId,
 			name in ['T', 'U', 'seed']
 		}
 		link := snapshot.definition(app, offset) or {
-			assert !visible, '${name}: ${s.content}'
+			message := '${name}@${offset}: ${s.content}\n${library}'
+			assert !visible, message
 			continue
 		}
 		assert visible, '${name}: ${s.content}'
@@ -264,4 +266,51 @@ fn (mut s BodyNameSample) shaped_flow() !string {
 	s.fragment('copy := ${expression}\ncopy.field', 'field')
 	s.fragment('(${expression})[0].field', 'blocked_field')
 	return 'pub fn shaped() ${typ} {}\n'
+}
+
+fn (mut s BodyNameSample) alias_flow() !string {
+	forms := {
+		'':            ''
+		'&':           '*'
+		'[]':          '[0]'
+		'[3]':         '[0]'
+		'map[string]': "['k']"
+		'?':           '?'
+	}
+	choices := forms.keys()
+	mut declarations := 'pub type Shape0 = Item\n'
+	mut operations := []string{}
+	depth := rand.intn(10)! + 1
+	for i in 1 .. depth + 1 {
+		layer := choices[rand.intn(choices.len)!]
+		declarations += 'pub type Shape${i} = ${layer}Shape${i - 1}\n'
+		operations << forms[layer]
+	}
+	mut expression := 'api.aliased()'
+	mut steps := ''
+	for i := operations.len - 1; i >= 0; i-- {
+		steps += 'step${i} := ${expression}\n'
+		operation := operations[i]
+		expression = if operation == '*' {
+			'(*step${i})'
+		} else {
+			'step${i}${operation}'
+		}
+	}
+	s.fragment(steps + 'copy := ${expression}\ncopy.field', 'field')
+	s.fragment('api.Shape0{field: seed}', 'field')
+	s.fragment('api.result_alias()!.field', 'field')
+	s.fragment('api.Paint.red', 'red')
+	s.fragment('api.reader_alias().item.field', 'field')
+	s.fragment('api.reader_alias().fetch_row().field', 'field')
+	s.fragment('api.Shape0{}.inspect().field', 'field')
+	s.fragment('api.Shape0.create().field', 'field')
+	s.fragment('api.Shape0{}.own().field', 'field')
+	s.fragment('api.loop()[0].field', 'blocked_field')
+	return declarations + 'pub fn aliased() Shape${depth} {}\n' +
+		'pub fn result_alias() !Shape0 {}\n' +
+		'pub type Paint = Color\npub type ReaderAlias = Reader\n' +
+		'pub fn reader_alias() ReaderAlias {}\n' +
+		'pub fn (a Shape0) own() Shape0 {}\n' +
+		'pub type Loop = []Loop\npub fn loop() Loop {}\n'
 }

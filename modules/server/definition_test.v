@@ -593,3 +593,42 @@ fn (mut s Session) check_method_links(view View) ! {
 		assert links[0].target_selection_range.start == start
 	}
 }
+
+fn test_alias_links_preserve_names_across_all_encodings() {
+	mut store := Store.new()
+	content := 'struct Row { number int }\ntype Alias = Row\n' +
+		'fn (a Alias) read() Alias {}\nfn Alias.make() Alias {}\n' +
+		'fn f() { /*中😀*/ Alias.make().read().number }'
+	id := store.open('untitled:alias-links', 1, content)!
+	mut session := Session.new(store)
+	session.state = .running
+	session.definition_links = true
+	view := store.view(id)!
+	for encoding in [Encoding.utf8, .utf16, .utf32] {
+		session.documents.encoding = encoding
+		session.check_alias_links(view)!
+	}
+}
+
+fn (mut s Session) check_alias_links(view View) ! {
+	content := view.text.content
+	queries := {
+		'Alias.make() Alias': 'Alias ='
+		'Alias.make().':      'Alias ='
+		'make().':            'make() Alias'
+		'read().':            'read() Alias'
+		'number }':           'number int'
+	}
+	for query, declaration in queries {
+		offset := content.index(query) or { panic(query) }
+		target := content.index(declaration) or { panic(declaration) }
+		point := view.text.position(offset, s.documents.encoding)!
+		response := definition_at(mut s, view.uri, point)
+		payload := response.outcome as Payload
+		links := payload.decode[[]LocationLink]()!
+		assert links.len == 1
+		start := view.text.position(target, s.documents.encoding)!
+		assert links[0].origin_selection_range.start == point
+		assert links[0].target_selection_range.start == start
+	}
+}

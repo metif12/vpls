@@ -4,6 +4,7 @@ import modules.hir { Registry }
 import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.vfs { FileId }
+import strings
 
 struct MemberCase {
 	content  string
@@ -281,7 +282,7 @@ fn test_unknown_value_types_never_become_type_names_or_import_aliases() {
 		'__offsetof(copy, value)\ncopy{value: 1} }'
 	expected := {
 		'value\nalias':    -1
-		'value\narray':    -1
+		'value\narray':    content.index('value int')?
 		'value\noptional': -1
 		'value\ncolor':    -1
 		'red\n':           -1
@@ -804,6 +805,249 @@ fn test_member_visibility_and_conditional_priorities_do_not_fall_through() {
 		'gated.number':  library.index('gated Row')?
 		'gated().':      -1
 		'number }':      -1
+	}
+	case := MemberCase{content, library, expected}
+	case.check()
+}
+
+fn test_aggregate_aliases_preserve_names_and_inherit_field_types() {
+	library := 'pub struct Leaf { pub: number int }\n' +
+		'pub struct Row { hidden int\npub: child Leaf }\n' +
+		'pub type Alias = Row\npub type Chain = Alias\n' +
+		'pub fn make() Chain {}\npub union Choice { pub: member Leaf }\n' +
+		'pub type Selected = Choice'
+	content := 'import lib as api\nfn f(x api.Chain, u api.Selected) {\n' +
+		'api.Chain{child: api.Leaf{}}\nx.child.number\n' +
+		'copy := x\nfn [copy] () { copy.child.number }\n' +
+		'api.make().child.number\nx.hidden\n' +
+		'__offsetof(api.Chain, hidden)\n' +
+		'api.Selected{member: api.Leaf{}}\nu.member.number\n}'
+	expected := {
+		'Chain{':        library.index('Chain =')?
+		'child:':        library.index('child Leaf')?
+		'child.number':  library.index('child Leaf')?
+		'number\n':      library.index('number int')?
+		'number }':      library.index('number int')?
+		'number\nx':     library.index('number int')?
+		'hidden\n':      -1
+		'hidden)':       library.index('hidden int')?
+		'member:':       library.index('member Leaf')?
+		'member.number': library.index('member Leaf')?
+		'number\n}':     library.index('number int')?
+	}
+	case := MemberCase{content, library, expected}
+	case.check()
+}
+
+fn test_enum_and_interface_aliases_keep_distinct_member_modes() {
+	library := 'pub enum Color { red }\npub type Paint = Color\n' +
+		'pub struct Row { pub: number int }\n' +
+		'pub interface Reader { item Row\nread() Row }\n' +
+		'pub type Source = Reader\npub type Service = Source'
+	content := 'import lib as api\nfn f(s api.Service, c api.Paint) {\n' +
+		'api.Paint.red\nc.red\ns.item.number\ns.read().number\n' +
+		'cb := s.read\ncb().number\n' +
+		'api.Paint{red: 1}\napi.Service{item: api.Row{}}\n' +
+		'api.Service{}.item\n__offsetof(api.Service, item) }'
+	expected := {
+		'red\nc':      library.index('red }')?
+		'red\ns':      -1
+		'item.number': library.index('item Row')?
+		'read().':     library.index('read() Row')?
+		'number\ns':   library.index('number int')?
+		'number\ncb':  library.index('number int')?
+		'number\napi': library.index('number int')?
+		'red:':        -1
+		'item:':       -1
+		'item\n':      -1
+		'item)':       -1
+	}
+	case := MemberCase{content, library, expected}
+	case.check()
+}
+
+fn test_alias_shapes_project_across_type_boundaries_without_flattening() {
+	library := 'pub struct Row { pub: number int }\n' +
+		'pub type Alias = Row\npub type Ref = &Alias\n' +
+		'pub type Rows = []Alias\npub type Fixed = [3]Ref\n' +
+		'pub type Table = map[string]Rows\npub type Maybe = ?Table\n' +
+		'pub type Matrix = []Rows\npub fn load() !Table {}'
+	content := 'import lib as api\n' +
+		'fn f(r api.Ref, a api.Rows, f api.Fixed, t api.Table,\n' +
+		'm api.Maybe, p &api.Rows, nested api.Matrix) {\n' +
+		'r.number\n(*r).number\na[0].number\nf[0].number\n' +
+		"t['k'][0].number\nm?['k'][0].number\np[0].number\n" +
+		'nested[0][0].number\n' +
+		"api.load()!['k'][0].number\n" +
+		'a.number\na[0][0].number\nm.number\nm!.number\n}'
+	valid := [
+		'number\n(*',
+		'number\na[',
+		'number\nf[',
+		'number\nt[',
+		'number\nm?',
+		'number\np[',
+		'number\nnested',
+		'number\napi.',
+		'number\na.number',
+	]
+	mut expected := map[string]int{}
+	for query in valid {
+		expected[query] = library.index('number int')?
+	}
+	invalid := [
+		'number\na[0][',
+		'number\nm.number',
+		'number\nm!',
+		'number\n}',
+	]
+	for query in invalid {
+		expected[query] = -1
+	}
+	case := MemberCase{content, library, expected}
+	case.check()
+}
+
+fn test_alias_methods_override_inherit_and_keep_bound_return_types() {
+	library := 'pub struct Row { pub: number int }\n' +
+		'pub fn (r Row) base() Row {}\npub fn Row.make() Row {}\n' +
+		'pub fn (r Row) choose() Row {}\n' +
+		'pub type Alias = Row\npub type Chain = Alias\n' +
+		'pub fn (r Alias) choose() Alias {}\n' +
+		'pub fn (r Alias) number() Alias {}\n' +
+		'pub fn Alias.create() Chain {}\n' +
+		'pub type Rows = []Chain\npub fn (r Rows) first() Chain {}'
+	content := 'import lib as api\nfn f(x api.Chain, rows api.Rows) {\n' +
+		'x.choose().number\nx.base().number\nx.number\nx.number().number\n' +
+		'api.Chain.make().number\napi.Chain.create().number\n' +
+		'rows.first().number\nrows[0].choose().number\n' +
+		'cb := x.choose\nfn [cb] () { cb().number }\n' +
+		'ptr := &x\nptr[0].choose().number\n' +
+		'api.Chain.choose()\nx.create()\n}'
+	expected := {
+		'choose().number\nx.base': library.index('choose() Alias')?
+		'base().':                 library.index('base() Row')?
+		'number\nx.number()':      library.index('number int')?
+		'number().':               library.index('number() Alias')?
+		'make().':                 library.index('make() Row')?
+		'create().':               library.index('create() Chain')?
+		'first().':                library.index('first() Chain')?
+		'choose().number\ncb':     library.index('choose() Alias')?
+		'choose\nfn':              library.index('choose() Alias')?
+		'number }':                library.index('number int')?
+		'choose().number\napi':    library.index('choose() Alias')?
+		'choose()\nx':             -1
+		'create()\n':              -1
+	}
+	case := MemberCase{content, library, expected}
+	case.check()
+}
+
+fn test_invalid_alias_graphs_and_preferred_methods_block_fallback() {
+	library := 'pub struct Row { pub: number int }\n' +
+		'pub fn (r Row) read() Row {}\npub type Alias = Row\n' +
+		'fn (a Alias) read() Row {}\npub type Loop = Other\n' +
+		'pub type Other = []Loop\npub type Missing = Absent\n' +
+		'pub type Failure = !Row\npub type Generic[T] = Row\n' +
+		'pub struct Box[T] { pub: number int }\n' +
+		'pub type Applied = Box[int]\npub type Choice = Row | Box[int]'
+	content := 'import lib as api\n' +
+		'fn f(a api.Alias, loop api.Loop, missing api.Missing,\n' +
+		'failed api.Failure, generic api.Generic[int],\n' +
+		'applied api.Applied, choice api.Choice) {\n' +
+		'a.read().number\nloop[0].number\nmissing.number\n' +
+		'failed!.number\ngeneric.number\napplied.number\nchoice.number\n}'
+	queries := [
+		'read().',
+		'number\nloop',
+		'number\nmissing',
+		'number\nfailed',
+		'number\ngeneric',
+		'number\napplied',
+		'number\nchoice',
+		'number\n}',
+	]
+	mut expected := map[string]int{}
+	for query in queries {
+		expected[query] = -1
+	}
+	case := MemberCase{content, library, expected}
+	case.check()
+}
+
+fn test_long_alias_chains_and_cycles_use_an_iterative_graph() {
+	mut source := strings.new_builder(300000)
+	source.write_string('struct Row { number int }\ntype Alias0 = Row\n')
+	for i in 1 .. 10000 {
+		source.write_string('type Alias${i} = Alias${i - 1}\n')
+	}
+	source.write_string('fn f(x Alias9999) { x.number }')
+	content := source.str()
+	expected := {
+		'number }': content.index('number int')?
+	}
+	case := MemberCase{content, '', expected}
+	case.check()
+	cyclic := content.replace('Alias0 = Row', 'Alias0 = Alias9999')
+	missing := {
+		'number }': -1
+	}
+	blocked := MemberCase{cyclic, '', missing}
+	blocked.check()
+}
+
+fn test_aliases_and_methods_use_their_own_file_imports() {
+	types := 'pub struct Row { pub: number int }\n' +
+		'pub fn (r Row) inherited() Row {}'
+	aliases := 'import lib as model\npub type Alias = model.Row'
+	methods := 'import lib as result\n' +
+		'pub fn (a Alias) own() result.Row {}'
+	content := 'import app as api\nstruct Row { number bool }\n' +
+		'fn f(a api.Alias) { a.number\na.inherited().number\na.own().number }'
+	mut sources := []hir.FileSource{}
+	for slot, text in [types, aliases, methods, content] {
+		parsed := Parse.file(Lexed.new(text))!
+		assert parsed.diagnostics.len == 0
+		mut registry := Registry.new(FileId(slot + 1))
+		sources << registry.source(parsed.tree)!
+	}
+	inputs := [
+		ModuleInput{'lib', [sources[0].index]},
+		ModuleInput{'app', [sources[1].index, sources[2].index]},
+		ModuleInput{'client', [sources[3].index]},
+	]
+	world := World.new(inputs)!
+	bound := world.bind_bodies(sources[3])!
+	for query in ['number\n', 'number }'] {
+		link := bound.definition_at(content.index(query)?)?
+		assert link.target.owner.file == FileId(1)
+		assert link.target.selection.start == types.index('number int')?
+	}
+	inherited := bound.definition_at(content.index('inherited().')?)?
+	assert inherited.target.owner.file == FileId(1)
+	own := bound.definition_at(content.index('own().')?)?
+	assert own.target.owner.file == FileId(3)
+}
+
+fn test_alias_method_priority_blocks_ambiguous_and_conditional_fallback() {
+	library := 'pub struct Row { pub: number int }\n' +
+		'pub fn (r Row) read() Row {}\npub fn Row.make() Row {}\n' +
+		'pub type Gated = Row\npub type Duplicate = Row\n' +
+		'pub type Alias = Row\n' +
+		'@[if debug]\npub fn (a Gated) read() Row {}\n' +
+		'pub fn (a Duplicate) read() Row {}\n' +
+		'pub fn (a Duplicate) read() Row {}\n' +
+		'pub fn Alias.make() Alias {}'
+	content := 'import lib as api\n' +
+		'fn f(g api.Gated, d api.Duplicate) {\n' +
+		'g.read().number\nd.read().number\napi.Alias.make().number }'
+	expected := {
+		'read().number\nd':   -1
+		'number\nd':          -1
+		'read().number\napi': -1
+		'number\napi':        -1
+		'make().':            library.index('make() Alias')?
+		'number }':           library.index('number int')?
 	}
 	case := MemberCase{content, library, expected}
 	case.check()

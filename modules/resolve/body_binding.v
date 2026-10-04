@@ -94,7 +94,7 @@ fn (b &BodyBinder) project(receiver MemberReceiver,
 	origin hir.ValueOrigin) ?MemberReceiver {
 	mut projected := receiver
 	for use in b.lexical.source.body.projections(origin) {
-		projected = projected.project(use)?
+		projected = b.world.project(projected, use)?
 	}
 	return projected
 }
@@ -161,14 +161,16 @@ fn (mut b BodyBinder) declaration(id ReferenceId, found Resolution,
 fn (mut b BodyBinder) definition(id ReferenceId,
 	definition Definition) ?DefinitionTarget {
 	selection := b.world.selection(definition.id)?
-	target := b.world.target(definition.id.item, selection)?
+	owner := definition.id.item
+	target := b.world.target(owner, selection)?
 	if nominal := Nominal.from(definition) {
 		shape := b.lexical.source.body.annotation(id)
 		typ := ValueType{nominal, shape}
 		b.receivers.set(id, MemberReceiver{typ, .type_name})
 		return target
 	}
-	typ := b.world.value_type(definition.id.item) or { return target }
+	file := b.world.files[owner.file] or { return target }
+	typ := file.types.get(owner) or { return target }
 	kind := if definition.kind in [.function, .method] {
 		ReceiverKind.callable
 	} else {

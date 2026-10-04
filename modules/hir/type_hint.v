@@ -13,7 +13,8 @@ pub:
 
 fn TypeHint.lower(node Element) ?TypeHint {
 	match node.kind {
-		.field_declaration, .function_declaration, .interface_method {}
+		.field_declaration, .function_declaration {}
+		.interface_method, .type_declaration {}
 		else { return none }
 	}
 	mut types := Children.new[ast.TypeRef](node)
@@ -21,7 +22,13 @@ fn TypeHint.lower(node Element) ?TypeHint {
 	if types.next() != none {
 		return none
 	}
-	return TypeHint.from(typ)
+	supported := match true {
+		node.kind != .type_declaration { true }
+		typ.head.arguments != none { false }
+		TypeLayer.fallible in typ.shape.layers { false }
+		else { true }
+	}
+	return if supported { TypeHint.from(typ) } else { none }
 }
 
 fn TypeHint.from(typ ShapedType) ?TypeHint {

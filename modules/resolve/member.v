@@ -7,6 +7,7 @@ import modules.vfs { FileId }
 
 enum NominalKind as u8 {
 	aggregate
+	alias
 	enumeration
 	interface_type
 }
@@ -24,47 +25,15 @@ enum ReceiverKind as u8 {
 }
 
 @[noinit]
-struct ValueType {
-	nominal Nominal       @[required]
-	shape   hir.TypeShape @[required]
-}
-
-@[noinit]
 struct MemberReceiver {
 	typ  ValueType    @[required]
 	kind ReceiverKind @[required]
 }
 
-fn (r MemberReceiver) project(use hir.ValueUse) ?MemberReceiver {
-	construction := use == .construct && r.typ.shape.head() == .nominal
-	if construction && r.typ.nominal.kind != .aggregate {
-		return none
-	}
-	kind := match use {
-		.construct, .typed { ReceiverKind.type_name }
-		.call { ReceiverKind.callable }
-		.application, .specialize { r.kind }
-		else { ReceiverKind.instance }
-	}
-	if r.kind != kind {
-		return none
-	}
-	if use == .specialize {
-		return if kind == .instance { none } else { r }
-	}
-	if use == .application && kind != .instance {
-		return r
-	}
-	if use in [.construct, .typed, .call] {
-		return MemberReceiver{r.typ, .instance}
-	}
-	shape := r.typ.shape.project(use)?
-	return MemberReceiver{ValueType{r.typ.nominal, shape}, .instance}
-}
-
 fn Nominal.from(definition Definition) ?Nominal {
 	kind := match definition.kind {
 		.structure, .union_type { NominalKind.aggregate }
+		.type_alias { NominalKind.alias }
 		.enumeration { NominalKind.enumeration }
 		.interface_type { NominalKind.interface_type }
 		else { return none }
@@ -72,9 +41,14 @@ fn Nominal.from(definition Definition) ?Nominal {
 	return Nominal{definition.id.item, kind}
 }
 
+fn (n Nominal) alias_owner() ?ItemId {
+	return if n.kind == .alias { n.owner } else { none }
+}
+
 fn NominalKind.owner(kind Kind) ?NominalKind {
 	return match kind {
 		.enum_declaration { NominalKind.enumeration }
+		.type_declaration { NominalKind.alias }
 		.struct_declaration, .union_declaration { NominalKind.aggregate }
 		.interface_declaration { NominalKind.interface_type }
 		else { none }
@@ -218,18 +192,23 @@ fn (m &MemberIndex) find(owner ItemId) ?MemberScopeId {
 	return MemberScopeId{start}
 }
 
-fn (s &Scope) unique(name string, external bool, use MemberUse) ?Definition {
+struct MemberSelection {
+	definition ?&Definition
+	rank       MemberRank
+}
+
+fn (s &Scope) select(name string, external bool,
+	use MemberUse) MemberSelection {
 	if !s.complete {
-		return none
+		return MemberSelection{ rank: .primary }
 	}
-	mut found := ?Definition(none)
+	mut found := ?&Definition(none)
 	mut best := MemberRank.absent
-	mut certain := false
 	mut cursor := s.heads[name]
 	for cursor > 0 {
 		index := cursor - 1
 		cursor = s.links[index]
-		definition := s.definitions[index]
+		definition := &s.definitions[index]
 		rank := use.rank(definition.kind)
 		if rank == .absent {
 			continue
@@ -239,28 +218,41 @@ fn (s &Scope) unique(name string, external bool, use MemberUse) ?Definition {
 		}
 		visible := !external || definition.modifiers.has(.exported)
 		unconditional := !definition.modifiers.has(.conditional)
-		certain = rank != best && visible && unconditional
+		unique := rank != best && visible && unconditional
+		found = if unique { ?&Definition(definition) } else { none }
 		best = rank
-		found = definition
 	}
-	return if certain { found } else { none }
+	return MemberSelection{found, best}
 }
 
 fn (w &World) member_definition(file FileId, receiver MemberReceiver,
 	reference Reference) ?Definition {
 	use := receiver.kind.member_use(reference.kind)?
-	if receiver.typ.shape.dereferenced().head() != .nominal {
-		return none
-	}
-	nominal := receiver.typ.nominal
-	fields := use in [.field, .layout]
-	if fields && nominal.kind != .aggregate {
-		return none
-	}
-	owner := w.files[nominal.owner.file] or { return none }
-	member := w.members.find(nominal.owner)?
 	caller := w.files[file] or { return none }
-	external := use != .layout && caller.module != owner.module
-	scope := &w.members.scopes[member.index].scope
-	return scope.unique(reference.name, external, use)
+	mut typ := receiver.typ
+	mut shape := typ.shape.dereferenced()
+	mut selected := MemberSelection{}
+	for shape.head() == .nominal {
+		candidate := typ.nominal.select(w, caller.module, reference.name, use)?
+		preferred := int(candidate.rank) > int(selected.rank)
+		selected = if preferred { candidate } else { selected }
+		owner := typ.nominal.alias_owner() or { break }
+		typ = w.aliases.get(owner)?
+		shape = typ.shape.dereferenced()
+	}
+	fields := use in [.field, .layout]
+	if fields && typ.nominal.kind != .aggregate {
+		return none
+	}
+	definition := selected.definition?
+	return *definition
+}
+
+fn (n Nominal) select(world &World, module_id int,
+	name string, use MemberUse) ?MemberSelection {
+	member := world.members.find(n.owner)?
+	owner := world.files[n.owner.file] or { return none }
+	external := use != .layout && module_id != owner.module
+	scope := &world.members.scopes[member.index].scope
+	return scope.select(name, external, use)
 }

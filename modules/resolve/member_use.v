@@ -34,8 +34,8 @@ fn (r ReceiverKind) member_use(kind ReferenceKind) ?MemberUse {
 
 enum MemberRank as u8 {
 	absent
-	primary
 	secondary
+	primary
 }
 
 struct MemberPriority {

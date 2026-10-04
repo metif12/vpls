@@ -58,3 +58,34 @@ fn test_shape_projections_are_immutable_and_validate_each_layer() {
 	assert shape.layers == layers
 	assert shape.cursor == 0
 }
+
+fn test_alias_hints_keep_shape_and_reject_unresolved_representations() {
+	forms := {
+		'Row':             ''
+		'api.Row':         ''
+		'&Row':            'reference'
+		'[]Row':           'array'
+		'[3]Row':          'fixed_array'
+		'map[string]?Row': 'map,optional'
+		'!Row':            'unknown'
+		'Box[int]':        'unknown'
+		'Row | Other':     'unknown'
+		'fn () Row':       'unknown'
+	}
+	for form, expected in forms {
+		parsed := Parse.file(Lexed.new('type Alias = ${form}'))!
+		assert parsed.diagnostics.len == 0
+		surface := Surface.lower(parsed.tree)
+		hint := surface.types[0] or {
+			assert expected == 'unknown', form
+			continue
+		}
+		mut layers := []string{}
+		for layer in hint.shape.layers {
+			layers << layer.str()
+		}
+		assert layers.join(',') == expected, form
+		assert hint.name == 'Row'
+		assert hint.qualifier == if form == 'api.Row' { 'api' } else { '' }
+	}
+}

@@ -25,7 +25,7 @@ fn test_file_source_selects_declaration_fragments_at_exact_name_bytes() {
 		'Argument':      'callback'
 		'Result':        'callback'
 		'Nested':        'value'
-		'Embedded':      ''
+		'Embedded':      'Embedded'
 		'Input':         'call'
 		'Reply':         'call'
 		'u16':           'Code'

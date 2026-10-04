@@ -89,3 +89,32 @@ fn test_alias_hints_keep_shape_and_reject_unresolved_representations() {
 		assert hint.qualifier == if form == 'api.Row' { 'api' } else { '' }
 	}
 }
+
+fn test_embedded_names_and_hints_preserve_terminal_source_positions() {
+	forms := {
+		'Row':          'nominal'
+		'api.Row':      'nominal'
+		'&api.Row':     'reference'
+		'&&Row':        'reference'
+		'api.Row[int]': 'unknown'
+	}
+	for form, head in forms {
+		content := 'struct Outer { ' + form + ' }'
+		parsed := Parse.file(Lexed.new(content))!
+		assert parsed.diagnostics.len == 0, form
+		surface := Surface.lower(parsed.tree)
+		slot := surface.items.len - 1
+		item := surface.items[slot]
+		assert item.kind == .embedded_type
+		assert item.names == ['Row']
+		origin := surface.origins[slot].names[0]
+		assert origin.start == content.index('Row')?
+		assert content[origin.start..origin.end] == 'Row'
+		hint := surface.types[slot] or {
+			assert head == 'unknown', form
+			continue
+		}
+		assert hint.name == 'Row'
+		assert hint.shape.head().str() == head
+	}
+}

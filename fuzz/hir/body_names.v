@@ -130,6 +130,7 @@ fn Campaign.body_names() ! {
 	}
 	shape := sample.shaped_flow()!
 	aliases := sample.alias_flow()!
+	embeds := sample.embedding_flow()!
 	sample.content += '}'
 	library := prefix + 'pub struct Item { hidden int\npub:\nfield int }\n' +
 		'pub struct Holder { pub: item Item }\n' +
@@ -142,7 +143,7 @@ fn Campaign.body_names() ! {
 		'pub fn fetch() !Item {}\npub fn rows() []Item {}\n' +
 		'pub fn fixed() [3]Item {}\n' +
 		'pub fn mapped() map[string]Item {}\n' + shape +
-		'pub const value = 42\npub enum Color { red }\n' + aliases
+		'pub const value = 42\npub enum Color { red }\n' + aliases + embeds
 	sample.verify(library)!
 	mutated := Campaign.mutate(sample.content.bytes())!.bytestr()
 	if utf8.validate_str(mutated) {
@@ -313,4 +314,40 @@ fn (mut s BodyNameSample) alias_flow() !string {
 		'pub fn reader_alias() ReaderAlias {}\n' +
 		'pub fn (a Shape0) own() Shape0 {}\n' +
 		'pub type Loop = []Loop\npub fn loop() Loop {}\n'
+}
+
+fn (mut s BodyNameSample) embedding_flow() !string {
+	depth := rand.intn(8)! + 1
+	mut declarations := 'pub struct Embed0 { Item }\n'
+	for i in 1 .. depth + 1 {
+		previous := 'Embed${i - 1}'
+		reference := if rand.intn(2)! == 0 { '&' } else { '' }
+		declarations += 'pub struct Left${i} { ${reference}${previous} }\n'
+		declarations += 'pub struct Right${i} { ${previous} }\n'
+		parents := 'Left${i}\nRight${i}'
+		declarations += 'pub struct Embed${i} { ${parents} }\n'
+	}
+	declarations += 'pub type Embedded = Embed${depth}\n'
+	declarations += 'pub struct Conflict { pub: field int }\n'
+	declarations += 'pub struct Ambiguous { Embedded\nConflict }\n'
+	declarations += 'pub interface Extended { Reader }\n'
+	declarations += 'pub fn extended() Extended {}\n'
+	declarations += 'pub interface BadReader { &Reader }\n'
+	declarations += 'pub fn bad_reader() BadReader {}\n'
+	declarations += 'pub type EmbeddedReaderAlias = Reader\n'
+	declarations += 'pub struct AliasReader { EmbeddedReaderAlias }\n'
+	declarations += 'pub struct Invalid { Embedded\nAbsent }\n'
+	declarations += 'pub struct Recursive { &Recursive\nEmbedded }\n'
+	s.fragment('x := api.Embedded{}\nx.field', 'field')
+	s.fragment('x := api.Embedded{}\nx.Item.field', 'field')
+	s.fragment('x := api.Embedded{}\nx.inspect().field', 'field')
+	s.fragment('api.Embedded{field: seed}', 'field')
+	s.fragment('api.extended().fetch_row().field', 'field')
+	s.fragment('api.bad_reader().item.field', 'blocked_field')
+	s.fragment('api.AliasReader{}.fetch_row().field', 'blocked_field')
+	s.fragment('x := api.Ambiguous{}\nx.field', 'blocked_field')
+	s.fragment('x := api.Invalid{}\nx.field', 'blocked_field')
+	s.fragment('x := api.Recursive{}\nx.field', 'blocked_field')
+	s.fragment('x := []api.Embedded{}\nx.field', 'blocked_field')
+	return declarations
 }

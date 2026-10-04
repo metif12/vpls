@@ -455,3 +455,48 @@ fn test_alias_edits_rebind_shapes_cycles_and_keep_old_snapshots() {
 	assert snapshots[3].definition(app, point) == none
 	assert snapshots[4].definition(app, point) == none
 }
+
+fn test_embedding_edits_rebind_edges_visibility_and_preserve_snapshots() {
+	mut store := Store.new()
+	declarations := 'struct First { pub: number int }\n' +
+		'struct Second { pub: number int }\n'
+	versions := [
+		declarations + 'pub struct Outer { First }',
+		'/*中😀*/ ' + declarations + 'pub struct Outer { Second }',
+		declarations + 'pub struct Outer { First\nSecond }',
+		declarations + 'pub struct Outer { &Outer }',
+		declarations + 'pub struct Outer { Missing }',
+		declarations.replace('pub:', '') + 'pub struct Outer { First }',
+	]
+	content := 'import lib as api\nfn f(x api.Outer) { x.number }'
+	lib := store.set_disk('file:///embedding.v', versions[0])!
+	app := store.open('untitled:embedding-snapshots', 1, content)!
+	mut lr := Registry.new(lib)
+	mut ar := Registry.new(app)
+	view := store.view(app)!
+	client := File.new(view.text)!.source(view, mut ar)!
+	mut snapshots := []&Project{}
+	for library in versions {
+		store.set_disk('file:///embedding.v', library)!
+		dependency := store.view(lib)!
+		imported := File.new(dependency.text)!.source(dependency, mut lr)!
+		reused := client.reuse(store.view(app)!)?
+		inputs := [
+			Module[Source]{'app', [reused]},
+			Module[Source]{'lib', [imported]},
+		]
+		snapshots << Project.new(reused.view.revision, inputs)!
+	}
+	point := content.index('number')?
+	original := snapshots[0].definition(app, point)?
+	assert original.target.selection.start == versions[0].index('number int')?
+	changed := snapshots[1].definition(app, point)?
+	second := versions[1].last_index('number int')?
+	assert changed.target.selection.start == second
+	for snapshot in snapshots[2..] {
+		assert snapshot.definition(app, point) == none
+	}
+	store.close(view.uri)!
+	assert snapshots[0].definition(app, point)? == original
+	assert snapshots[1].definition(app, point)? == changed
+}

@@ -74,7 +74,8 @@ struct MemberContext {
 
 struct MemberIndex {
 mut:
-	scopes []MemberScope
+	scopes     []MemberScope
+	embeddings []Embedding
 }
 
 struct MethodDraft {
@@ -83,26 +84,35 @@ struct MethodDraft {
 	flags Modifiers
 }
 
+struct EmbeddedDraft {
+	parent ItemId
+	owner  ItemId
+	flags  Modifiers
+}
+
 fn MemberIndex.new(world &World) MemberIndex {
 	mut members := MemberIndex{}
 	mut methods := []MethodDraft{}
+	mut embeds := []EmbeddedDraft{}
 	for _, file in world.files {
-		members.file(file.index, mut methods)
+		members.file(file.index, mut methods, mut embeds)
 	}
 	members.scopes.sort(a.owner < b.owner)
 	for method in methods {
 		members.method(world, method)
 	}
+	members.inherit(world, embeds)
 	for mut entry in members.scopes {
 		entry.scope.index()
 	}
 	return members
 }
 
-fn (mut m MemberIndex) file(index &Index, mut methods []MethodDraft) {
+fn (mut m MemberIndex) file(index &Index, mut methods []MethodDraft,
+	mut embeds []EmbeddedDraft) {
 	mut parents := []MemberContext{cap: index.surface.items.len}
 	for slot in 0 .. index.surface.items.len {
-		context := m.collect(index, slot, mut parents, mut methods)
+		context := m.collect(index, slot, mut parents, mut methods, mut embeds)
 		parents << context
 	}
 }
@@ -135,7 +145,8 @@ fn (mut m MemberIndex) method(world &World, draft MethodDraft) {
 }
 
 fn (mut m MemberIndex) collect(index &Index, slot int,
-	mut parents []MemberContext, mut methods []MethodDraft) MemberContext {
+	mut parents []MemberContext, mut methods []MethodDraft,
+	mut embeds []EmbeddedDraft) MemberContext {
 	item := index.surface.items[slot]
 	parent := parents[item.parent] or { MemberContext{} }
 	if item.kind == .member_section && item.parent >= 0 {
@@ -162,6 +173,11 @@ fn (mut m MemberIndex) collect(index &Index, slot int,
 	}
 	if item.kind == .comptime_for {
 		m.scopes[scope.index].scope.complete = false
+	}
+	if item.kind == .embedded_type {
+		owner := m.scopes[scope.index].owner
+		embeds << EmbeddedDraft{owner, index.ids[slot], flags}
+		return MemberContext{}
 	}
 	if m.scopes[scope.index].kind in [.enumeration, .interface_type] {
 		flags.set(.exported)
@@ -190,6 +206,13 @@ fn (m &MemberIndex) find(owner ItemId) ?MemberScopeId {
 		return none
 	}
 	return MemberScopeId{start}
+}
+
+@[params]
+struct MemberQuery {
+	module_id int       @[required]
+	name      string    @[required]
+	use       MemberUse @[required]
 }
 
 struct MemberSelection {
@@ -226,33 +249,57 @@ fn (s &Scope) select(name string, external bool,
 }
 
 fn (w &World) member_definition(file FileId, receiver MemberReceiver,
-	reference Reference) ?Definition {
+	reference Reference, mut search MemberSearch) ?Definition {
 	use := receiver.kind.member_use(reference.kind)?
 	caller := w.files[file] or { return none }
-	mut typ := receiver.typ
-	mut shape := typ.shape.dereferenced()
-	mut selected := MemberSelection{}
-	for shape.head() == .nominal {
-		candidate := typ.nominal.select(w, caller.module, reference.name, use)?
-		preferred := int(candidate.rank) > int(selected.rank)
-		selected = if preferred { candidate } else { selected }
-		owner := typ.nominal.alias_owner() or { break }
-		typ = w.aliases.get(owner)?
-		shape = typ.shape.dereferenced()
+	query := MemberQuery{
+		module_id: caller.module
+		name:      reference.name
+		use:       use
 	}
-	fields := use in [.field, .layout]
-	if fields && typ.nominal.kind != .aggregate {
-		return none
+	direct := w.direct_member(receiver.typ, query)?
+	mut selected := direct.selection
+	promote := use in [.instance_value, .instance_call, .field]
+	if promote && selected.rank != .primary {
+		inherited := search.select(w, direct.scope, query)
+		preferred := int(inherited.rank) > int(selected.rank)
+		selected = if preferred { inherited } else { selected }
 	}
 	definition := selected.definition?
 	return *definition
 }
 
-fn (n Nominal) select(world &World, module_id int,
-	name string, use MemberUse) ?MemberSelection {
-	member := world.members.find(n.owner)?
-	owner := world.files[n.owner.file] or { return none }
-	external := use != .layout && module_id != owner.module
-	scope := &world.members.scopes[member.index].scope
-	return scope.select(name, external, use)
+struct DirectMember {
+	selection MemberSelection
+	scope     MemberScopeId
+}
+
+fn (w &World) direct_member(value ValueType, query MemberQuery) ?DirectMember {
+	mut typ := value
+	mut shape := typ.shape.dereferenced()
+	if shape.head() != .nominal {
+		return none
+	}
+	mut selected := MemberSelection{}
+	mut scope := w.members.find(typ.nominal.owner)?
+	for {
+		entry := &w.members.scopes[scope.index]
+		file := w.files[entry.owner.file] or { return none }
+		external := query.use != .layout && query.module_id != file.module
+		candidate := entry.scope.select(query.name, external, query.use)
+		preferred := int(candidate.rank) > int(selected.rank)
+		selected = if preferred { candidate } else { selected }
+		owner := typ.nominal.alias_owner() or { break }
+		typ = w.aliases.get(owner)?
+		shape = typ.shape.dereferenced()
+		if shape.head() != .nominal {
+			break
+		}
+		scope = w.members.find(typ.nominal.owner)?
+	}
+	fields := query.use in [.field, .layout]
+	if fields && typ.nominal.kind != .aggregate {
+		return none
+	}
+	return DirectMember{selected, scope}
 }

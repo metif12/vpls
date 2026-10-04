@@ -1,6 +1,6 @@
 module hir
 
-import modules.ast { Children, Name, StaticMethod }
+import modules.ast { Children, EmbeddedType, Name, StaticMethod }
 import modules.syntax { Element, Tree, Walk }
 
 struct Scope {
@@ -49,6 +49,10 @@ fn (mut l Lowering) collect(node Element, parent int) ?Scope {
 	if method := StaticMethod.cast(node) {
 		names << method.name.text()
 		spans << Span{method.name.start, method.name.end}
+	} else if embedded := EmbeddedType.cast(node) {
+		name := embedded.name
+		names << name.text()
+		spans << Span{name.start, name.end}
 	} else {
 		for name in Children.new[Name](node) {
 			names << name.text()

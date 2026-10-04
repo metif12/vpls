@@ -632,3 +632,42 @@ fn (mut s Session) check_alias_links(view View) ! {
 		assert links[0].target_selection_range.start == start
 	}
 }
+
+fn test_embedding_links_preserve_names_across_all_encodings() {
+	mut store := Store.new()
+	content := 'struct Row { number int }\nstruct Outer { &Row }\n' +
+		'fn (x Row) read() Row {}\n' +
+		'fn f(x Outer) { /*中😀*/ x.Row.read().number\nx.number }'
+	id := store.open('untitled:embedding-links', 1, content)!
+	mut session := Session.new(store)
+	session.state = .running
+	session.definition_links = true
+	view := store.view(id)!
+	for encoding in [Encoding.utf8, .utf16, .utf32] {
+		session.documents.encoding = encoding
+		session.check_embedding_links(view)!
+	}
+}
+
+fn (mut s Session) check_embedding_links(view View) ! {
+	content := view.text.content
+	queries := {
+		'Row }':     'Row {'
+		'Row.read':  'Row }'
+		'read().':   'read() Row'
+		'number\nx': 'number int'
+		'number }':  'number int'
+	}
+	for query, declaration in queries {
+		offset := content.index(query) or { panic(query) }
+		target := content.index(declaration) or { panic(declaration) }
+		point := view.text.position(offset, s.documents.encoding)!
+		response := definition_at(mut s, view.uri, point)
+		payload := response.outcome as Payload
+		links := payload.decode[[]LocationLink]()!
+		assert links.len == 1
+		start := view.text.position(target, s.documents.encoding)!
+		assert links[0].origin_selection_range.start == point
+		assert links[0].target_selection_range.start == start
+	}
+}

@@ -203,3 +203,21 @@ fn test_volatile_name_and_modifier_have_distinct_field_names() {
 	expected := ['Item', 'volatile', 'state', 'volatile', 'volatile']
 	assert shape.texts[.declaration_name] == expected
 }
+
+fn test_reference_embeddings_use_type_grammar_and_recover_at_members() {
+	content := 'struct Outer { &api.Inner\n&&Base\npub: value int }'
+	parsed := Parse.file(Lexed.new(content))!
+	assert parsed.diagnostics.len == 0
+	shape := Shape.new(parsed.tree, [.embedded_type, .field_declaration])
+	expected := ['&api.Inner', '&&Base']
+	assert shape.texts[.embedded_type] == expected
+	assert shape.texts[.field_declaration] == ['value int']
+	assert parsed.tree.root().text() == content
+	broken := 'struct Outer { &\n}\nfn next() {}'
+	recovered := Parse.file(Lexed.new(broken))!
+	assert recovered.diagnostics.len > 0
+	assert recovered.tree.root().text() == broken
+	mut children := recovered.tree.root().children()
+	assert children.next()?.kind == .struct_declaration
+	assert children.next()?.kind == .function_declaration
+}

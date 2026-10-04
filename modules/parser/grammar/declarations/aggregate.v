@@ -85,6 +85,12 @@ fn (mut p Parser) member_items_once(scope Scope) Dispatch {
 }
 
 fn (mut p Parser) member_declaration(node Node) Dispatch {
+	reference := p.current() in [.ampersand, .logical_and]
+	if reference && node.kind != .enum_declaration {
+		embedded := Node{node.marker, .embedded_type}
+		finish := Rule[Node](Parser.member_attributes)
+		return p.call(TypeMode.normal, Parser.parse_type, embedded, finish)
+	}
 	word := p.current() == .identifier || p.current().is_keyword()
 	if !word {
 		p.report(.unexpected_token, .identifier)

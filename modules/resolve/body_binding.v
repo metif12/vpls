@@ -20,9 +20,10 @@ pub fn (w &World) bind_bodies(source &hir.FileSource) !BodyBindings {
 		return error('body source belongs to a different world snapshot')
 	}
 	mut sites := []NameSite[DefinitionTarget]{}
+	mut search := MemberSearch{}
 	for body in source.bodies {
 		mut binder := BodyBinder.new(w, source.index, body)
-		binder.collect(mut sites)
+		binder.collect(mut sites, mut search)
 	}
 	sites.sort(a.selection.start < b.selection.start)
 	return BodyBindings{sites}
@@ -43,7 +44,8 @@ fn BodyBinder.new(world &World, index &hir.Index, body BodySource) BodyBinder {
 	}
 }
 
-fn (mut b BodyBinder) collect(mut sites []NameSite[DefinitionTarget]) {
+fn (mut b BodyBinder) collect(mut sites []NameSite[DefinitionTarget],
+	mut search MemberSearch) {
 	l := &b.lexical
 	mut origins := hir.ReferenceMap.new[Span](l.source.body)
 	for site in l.source.references {
@@ -54,21 +56,29 @@ fn (mut b BodyBinder) collect(mut sites []NameSite[DefinitionTarget]) {
 		sites << NameSite[DefinitionTarget]{target, site.selection}
 	}
 	for id in l.source.body.uses() {
-		target := b.target(id) or { continue }
+		target := b.target(id, mut search) or { continue }
 		selection := origins.get(id) or { continue }
 		sites << NameSite[DefinitionTarget]{target, selection}
 	}
 }
 
-fn (mut b BodyBinder) target(id ReferenceId) ?DefinitionTarget {
+fn (mut b BodyBinder) target(id ReferenceId,
+	mut search MemberSearch) ?DefinitionTarget {
 	reference := b.lexical.source.body.reference(id)
-	receiver := reference.receiver or { return b.unqualified(id, reference) }
+	receiver := reference.receiver or {
+		return b.unqualified(id, reference)
+	}
 	context := b.context?
 	target := b.receivers.get(receiver.reference) or {
 		return b.imported(id, receiver, reference)
 	}
 	projected := b.project(target, receiver)?
-	definition := b.world.member_definition(context.file, projected, reference)?
+	definition := b.world.member_definition(
+		context.file,
+		projected,
+		reference,
+		mut search,
+	)?
 	return b.definition(id, definition)
 }
 

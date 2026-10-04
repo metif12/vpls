@@ -14,7 +14,7 @@ pub:
 fn TypeHint.lower(node Element) ?TypeHint {
 	match node.kind {
 		.field_declaration, .function_declaration {}
-		.interface_method, .type_declaration {}
+		.interface_method, .type_declaration, .embedded_type {}
 		else { return none }
 	}
 	mut types := Children.new[ast.TypeRef](node)
@@ -23,7 +23,7 @@ fn TypeHint.lower(node Element) ?TypeHint {
 		return none
 	}
 	supported := match true {
-		node.kind != .type_declaration { true }
+		node.kind !in [.type_declaration, .embedded_type] { true }
 		typ.head.arguments != none { false }
 		TypeLayer.fallible in typ.shape.layers { false }
 		else { true }

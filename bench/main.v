@@ -43,6 +43,7 @@ fn main() {
 	benchmark.run_type_shapes() or { panic(err) }
 	benchmark.run_callables() or { panic(err) }
 	benchmark.run_aliases() or { panic(err) }
+	benchmark.run_embeddings() or { panic(err) }
 	benchmark.run_type_contexts() or { panic(err) }
 	benchmark.run_signatures() or { panic(err) }
 }

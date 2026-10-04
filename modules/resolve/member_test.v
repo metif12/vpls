@@ -1052,3 +1052,254 @@ fn test_alias_method_priority_blocks_ambiguous_and_conditional_fallback() {
 	case := MemberCase{content, library, expected}
 	case.check()
 }
+
+fn test_embedded_fields_keep_declaration_identity_and_propagate_types() {
+	library := 'pub struct Leaf { hidden int\npub: number int }\n' +
+		'pub struct Mid { Leaf }\npub struct Outer { &Mid }\n' +
+		'pub type Alias = Outer'
+	content := 'import lib as api\nfn f(x api.Alias) {\n' +
+		'x.Mid.Leaf.number\nx.Leaf.number\nx.number\n' +
+		'copy := x.Mid\nfn [copy] () { copy.number }\n' +
+		'api.Outer{number: 1}\napi.Outer{Mid: &api.Mid{}}\n' +
+		'__offsetof(api.Outer, Mid)\n__offsetof(api.Outer, number)\n' +
+		'x.hidden\nx.Leaf.hidden\napi.Outer.number\n}'
+	expected := {
+		'Mid.Leaf':       library.index('Mid }')?
+		'Leaf.number':    library.index('Leaf }')?
+		'number\nx.Leaf': library.index('number int')?
+		'number\ncopy':   library.index('number int')?
+		'number }':       library.index('number int')?
+		'number:':        library.index('number int')?
+		'Mid:':           library.index('Mid }')?
+		'Mid)':           library.index('Mid }')?
+		'number)':        -1
+		'hidden\nx':      -1
+		'hidden\napi':    -1
+		'number\n}':      -1
+	}
+	case := MemberCase{content, library, expected}
+	case.check()
+}
+
+fn test_embedding_merges_diamonds_and_rejects_distinct_origins_at_any_depth() {
+	content := 'struct Leaf { number int }\nstruct Left { Leaf }\n' +
+		'struct Right { Leaf }\nstruct Diamond { Left\nRight }\n' +
+		'struct Other { number int }\nstruct Clash { Left\nOther }\n' +
+		'struct Direct { Clash\nnumber int }\n' +
+		'struct Nested { Direct }\n' +
+		'fn f(d Diamond, c Clash, x Direct, n Nested) {\n' +
+		'd.number\nc.number\nx.number\nn.number\nd.Leaf.number\n}'
+	expected := {
+		'number\nc':   content.index('number int')?
+		'number\nx':   -1
+		'number\nn':   content.last_index('number int')?
+		'number\nd':   -1
+		'Leaf.number': -1
+		'number\n}':   -1
+	}
+	case := MemberCase{content, '', expected}
+	case.check()
+}
+
+fn test_promoted_methods_keep_priority_overrides_and_callable_facts() {
+	library := 'pub struct Row { pub: number int }\n' +
+		'pub fn (x Row) read() Row {}\npub fn Row.make() Row {}\n' +
+		'pub struct Mid { Row }\npub struct Outer { Mid\npub: read int }\n' +
+		'pub fn (x Outer) number() Row {}\n' +
+		'pub struct Override { Mid }\npub fn (x Override) read() Row {}\n' +
+		'pub type Alias = Row\npub fn (x Alias) read() Alias {}\n' +
+		'pub struct Holder { Alias }'
+	content := 'import lib as api\n' +
+		'fn f(x api.Outer, y api.Override, a api.Holder) {\n' +
+		'x.read\nx.read().number\nx.number\nx.number().number\n' +
+		'y.read().number\na.read().number\n' +
+		'cb := x.read\ncb().number\n' +
+		'bound := x.Mid.read\nfn [bound] () { bound().number }\n' +
+		'api.Outer.make().number\n}'
+	expected := {
+		'read\nx':            library.index('read int')?
+		'read().number\nx':   library.index('read() Row')?
+		'number\nx.number()': library.index('number int')?
+		'number().':          library.index('number() Row')?
+		'read().number\na':   library.last_index('read() Row')?
+		'read().number\ncb':  library.index('read() Alias')?
+		'number\nbound':      -1
+		'number }':           library.index('number int')?
+		'make().':            -1
+		'number\n}':          -1
+	}
+	case := MemberCase{content, library, expected}
+	case.check()
+}
+
+fn test_interface_embeddings_promote_requirements_without_instance_fields() {
+	library := 'pub struct Row { pub: number int }\n' +
+		'pub interface Base { item Row\nread() Row }\n' +
+		'pub interface Left { Base }\npub interface Right { Base }\n' +
+		'pub interface Reader { Left\nRight }\n' +
+		'pub interface Other { read() Row }\n' +
+		'pub interface Clash { Reader\nOther }\n' +
+		'pub interface Pointer { &Base }\n' +
+		'pub type Alias = Base\npub interface Aliased { Alias }'
+	content := 'import lib as api\n' +
+		'fn f(r api.Reader, c api.Clash, p api.Pointer, a api.Aliased) {\n' +
+		'r.item.number\nr.read().number\nr.Base\nr.Left\n' +
+		'cb := r.read\nfn [cb] () { cb().number }\nc.read().number\n' +
+		'p.item.number\na.read().number\n}'
+	expected := {
+		'item.number':      library.index('item Row')?
+		'read().number\nr': library.index('read() Row')?
+		'number\nr':        library.index('number int')?
+		'Base\nr':          -1
+		'Left\n':           -1
+		'number }':         library.index('number int')?
+		'read().number\np': -1
+		'number\n}':        -1
+	}
+	case := MemberCase{content, library, expected}
+	case.check()
+}
+
+fn test_incomplete_and_cyclic_embeddings_block_only_promoted_members() {
+	content := 'struct Leaf { number int }\n' +
+		'struct Missing { Leaf\nAbsent\nown int }\n' +
+		'struct Cycle { Leaf\n&Cycle\nown int }\n' +
+		'struct Box[T] { number int }\nstruct Applied { Box[int] }\n' +
+		'struct Conditional { Leaf\n$if linux { Leaf } }\n' +
+		'fn f(m Missing, c Cycle, a Applied, x Conditional) {\n' +
+		'm.number\nm.own\nc.number\nc.own\na.number\nx.number\n}'
+	expected := {
+		'number\nm': -1
+		'own\nc':    content.index('own int')?
+		'number\nc': -1
+		'own\na':    content.last_index('own int')?
+		'number\nx': -1
+		'number\n}': -1
+	}
+	case := MemberCase{content, '', expected}
+	case.check()
+}
+
+fn test_deep_embeddings_and_exponential_diamonds_use_bounded_iteration() {
+	mut source := strings.new_builder(600000)
+	source.write_string('struct Leaf { number int }\nstruct Node0 { Leaf }\n')
+	for i in 1 .. 10000 {
+		source.write_string('struct Node${i} { Node${i - 1} }\n')
+	}
+	source.write_string('fn f(x Node9999) { x.number }')
+	content := source.str()
+	expected := {
+		'number }': content.index('number int')?
+	}
+	case := MemberCase{content, '', expected}
+	case.check()
+	cyclic := content.replace('Node0 { Leaf', 'Node0 { Node9999')
+	missing := {
+		'number }': -1
+	}
+	blocked := MemberCase{cyclic, '', missing}
+	blocked.check()
+	mut diamond := strings.new_builder(10000)
+	diamond.write_string('struct Leaf { number int }\nstruct Left0 { Leaf }\n')
+	diamond.write_string('struct Right0 { Leaf }\n')
+	for i in 1 .. 80 {
+		parents := 'Left${i - 1}\nRight${i - 1}'
+		diamond.write_string('struct Left${i} { ${parents} }\n')
+		diamond.write_string('struct Right${i} { ${parents} }\n')
+	}
+	diamond.write_string('fn f(x Left79) { x.number }')
+	wide := MemberCase{diamond.str(), '', expected}
+	wide.check()
+}
+
+fn test_embedded_interfaces_in_structs_promote_only_methods() {
+	content := 'struct Row { number int }\n' +
+		'interface Base { item Row\nread() Row }\n' +
+		'interface Reader { Base }\nstruct Outer { Reader }\n' +
+		'fn f(x Outer) { x.read().number\nx.item.number\n' +
+		'x.Reader.item.number\nOuter{item: Row{}} }'
+	expected := {
+		'read().':               content.index('read() Row')?
+		'number\nx.item':        content.index('number int')?
+		'item.number\nx.Reader': -1
+		'number\nx.Reader':      -1
+		'item.number\nOuter':    content.index('item Row')?
+		'number\nOuter':         content.index('number int')?
+		'item:':                 -1
+	}
+	case := MemberCase{content, '', expected}
+	case.check()
+}
+
+fn test_embedded_targets_and_method_results_use_declaration_imports() {
+	models := 'pub struct Row { pub: number int }\n' +
+		'pub struct Base { hidden int\npub: child Row }'
+	methods := 'import model as result\n' +
+		'pub fn (x Base) read() ![]result.Row {}'
+	embeds := 'import model as data\npub type Alias = data.Base\n' +
+		'pub struct Outer { Alias }'
+	content := 'import lib as api\nstruct Row { number bool }\n' +
+		'fn f(x api.Outer) { x.child.number\nx.read()![0].number\n' +
+		'x.Alias.child.number\nx.hidden\n}'
+	mut sources := []hir.FileSource{}
+	for slot, text in [models, methods, embeds, content] {
+		parsed := Parse.file(Lexed.new(text))!
+		assert parsed.diagnostics.len == 0
+		mut registry := Registry.new(FileId(slot + 1))
+		sources << registry.source(parsed.tree)!
+	}
+	inputs := [
+		ModuleInput{'model', [sources[0].index, sources[1].index]},
+		ModuleInput{'lib', [sources[2].index]},
+		ModuleInput{'client', [sources[3].index]},
+	]
+	world := World.new(inputs)!
+	bound := world.bind_bodies(sources[3])!
+	expected := {
+		'child.number':     models.index('child Row')?
+		'number\nx.read':   models.index('number int')?
+		'number\nx.Alias':  models.index('number int')?
+		'number\nx.hidden': models.index('number int')?
+	}
+	for query, target in expected {
+		point := content.index(query)?
+		link := bound.definition_at(point)?
+		assert link.target.owner.file == sources[0].index.file
+		assert link.target.selection.start == target
+	}
+	method := bound.definition_at(content.index('read()!')?)?
+	assert method.target.owner.file == sources[1].index.file
+	assert method.target.selection.start == methods.index('read()')?
+	assert bound.definition_at(content.index('hidden\n')?) == none
+}
+
+fn test_embedding_aliases_share_edges_without_hiding_distinct_methods() {
+	content := 'struct Row { number int }\n' +
+		'fn (x Row) read() Row {}\n' +
+		'type Alias = Row\nfn (x Alias) read() Alias {}\n' +
+		'struct First { Alias\nRow }\nstruct Second { Row\nAlias }\n' +
+		'fn f(a First, b Second) { a.read().number\nb.read().number\n' +
+		'a.number\nb.number }'
+	expected := {
+		'read().number\nb': -1
+		'read().number\na': -1
+		'number\na':        -1
+		'number\nb.number': content.index('number int')?
+		'number }':         content.index('number int')?
+	}
+	case := MemberCase{content, '', expected}
+	case.check()
+}
+
+fn test_missing_embedded_name_keeps_promotion_incomplete() {
+	content := 'struct Leaf { number int }\n' +
+		'struct Outer { Leaf\n& }\nfn f(x Outer) { x.number }'
+	parsed := Parse.file(Lexed.new(content))!
+	assert parsed.diagnostics.len > 0
+	mut registry := Registry.new(FileId(1))
+	source := registry.source(parsed.tree)!
+	inputs := [ModuleInput{'app', [source.index]}]
+	world := World.new(inputs)!
+	bound := world.bind_bodies(source)!
+	assert bound.definition_at(content.last_index('number')?) == none
+}

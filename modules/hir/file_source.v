@@ -122,3 +122,17 @@ pub fn (s &FileSource) at(offset int) ?TypeFragment {
 		s.fragments[location.fragment]
 	}
 }
+
+fn (s &FileSource) body(owner ItemId) ?BodySource {
+	mut start, mut end := 0, s.bodies.len
+	for start < end {
+		middle := start + (end - start) / 2
+		past := s.bodies[middle].owner < owner
+		start = if past { middle + 1 } else { start }
+		end = if past { end } else { middle }
+	}
+	if start == s.bodies.len || s.bodies[start].owner != owner {
+		return none
+	}
+	return s.bodies[start]
+}

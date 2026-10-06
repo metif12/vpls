@@ -21,6 +21,7 @@ mut:
 	fold_options     lsp.FoldingOptions
 	definition_links bool
 	hover_format     lsp.MarkupKind
+	token_options    lsp.TokenOptions
 }
 
 pub fn Session.new(documents &vfs.Store) &Session {
@@ -70,6 +71,11 @@ fn (mut s Session) request(request Request) Response {
 		'textDocument/documentSymbol' { return s.document_symbols(request) }
 		'textDocument/selectionRange' { return s.selection_ranges(request) }
 		'textDocument/foldingRange' { return s.folding_ranges(request) }
+		'textDocument/semanticTokens/full',
+		'textDocument/semanticTokens/range',
+		'textDocument/semanticTokens/full/delta' {
+			return s.semantic_tokens(request)
+		}
 		'textDocument/hover' { return s.hover(request) }
 		'textDocument/definition' { return s.definition(request) }
 		'textDocument/references' { return s.references(request) }
@@ -106,7 +112,13 @@ fn (mut s Session) initialize(request Request) Response {
 		s.hover_format = hover.format()
 	}
 	s.documents.encoding = initialized.capabilities.encoding()
-	capabilities := initialized.capabilities.negotiate()
+	s.token_options = initialized.capabilities.tokens() or {
+		return Response.failure(request.id, fault)
+	}
+	capabilities := lsp.ServerCapabilities{
+		...initialized.capabilities.negotiate()
+		semantic_tokens: s.token_options.provider
+	}
 	info := lsp.ServerInfo{'vpl', '0.1.0'}
 	result := lsp.InitializeResult{capabilities, info}
 	s.state = .initializing

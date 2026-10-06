@@ -18,7 +18,7 @@ pub fn (p InputPosition) position() !text.Position {
 	return text.Position{int(line), int(character)}
 }
 
-struct InputRange {
+pub struct InputRange {
 	start InputPosition @[required]
 	end   InputPosition @[required]
 }
@@ -80,13 +80,21 @@ pub fn (p DidChangeParams) edits() ![]Edit {
 fn (c ContentChange) edit() !Edit {
 	raw := c.range or { return Edit{ text: c.text } }
 	range := json2.decode[lsp.InputRange](raw, strict: true)!
-	start := range.start.position()!
-	end := range.end.position()!
-	return Edit{text.Range{start, end}, c.text}
+	return Edit{range.range()!, c.text}
 }
 
 pub struct LogMessage {
 pub:
 	typ     i32 = 1 @[json: 'type']
 	message string
+}
+
+pub fn (r InputRange) range() !text.Range {
+	start := r.start.position()!
+	end := r.end.position()!
+	reversed := end.line == start.line && end.character < start.character
+	if end.line < start.line || reversed {
+		return error('reversed range')
+	}
+	return text.Range{start, end}
 }

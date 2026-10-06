@@ -18,8 +18,9 @@ pub:
 	diagnostic      ?DiagnosticClientCapabilities
 	definition      ?DefinitionCapabilities
 	hover           ?HoverCapabilities
-	document_symbol ?SymbolCapabilities  @[json: 'documentSymbol']
-	folding_range   ?FoldingCapabilities @[json: 'foldingRange']
+	semantic_tokens ?SemanticCapabilities @[json: 'semanticTokens']
+	document_symbol ?SymbolCapabilities   @[json: 'documentSymbol']
+	folding_range   ?FoldingCapabilities  @[json: 'foldingRange']
 }
 
 pub struct DiagnosticClientCapabilities {
@@ -62,6 +63,7 @@ pub struct ServerCapabilities {
 pub:
 	position_encoding   string             @[json: 'positionEncoding']
 	text_document_sync  SyncOptions        @[json: 'textDocumentSync']
+	semantic_tokens     ?SemanticProvider  @[json: 'semanticTokensProvider']
 	diagnostic_provider ?DiagnosticOptions @[json: 'diagnosticProvider']
 
 	hover               bool = true @[json: 'hoverProvider']
@@ -95,4 +97,10 @@ pub struct SyncOptions {
 pub:
 	open_close bool = true @[json: 'openClose']
 	change     i32  = 2
+}
+
+pub fn (c ClientCapabilities) tokens() !TokenOptions {
+	document := c.text_document or { return TokenOptions{} }
+	capabilities := document.semantic_tokens or { return TokenOptions{} }
+	return capabilities.options()
 }

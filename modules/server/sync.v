@@ -14,6 +14,7 @@ mut:
 	lost      map[string]i32
 	analyses  map[FileId]?Analyzed
 	semantics ProjectInputs
+	tokens    TokenCache
 }
 
 fn (d &Documents) view(uri string) !View {
@@ -44,7 +45,8 @@ fn (mut d Documents) open(payload Payload) ! {
 	params := payload.decode[lsp.DidOpenParams]()!
 	document := params.text_document
 	version := document.version()!
-	d.store.open(document.uri, version, document.text)!
+	id := d.store.open(document.uri, version, document.text)!
+	d.tokens.remove(id)
 	d.lost.delete(document.uri)
 }
 
@@ -54,6 +56,7 @@ fn (mut d Documents) close(payload Payload) ! {
 	d.store.close(uri)!
 	d.lost.delete(uri)
 	id := d.store.id(uri) or { return }
+	d.tokens.remove(id)
 	d.close_analysis(id)
 }
 

@@ -24,20 +24,7 @@ pub fn (s &FileSource) presentation(symbol SymbolId) ?Presentation {
 }
 
 fn (s &FileSource) local_presentation(symbol SymbolId) ?Presentation {
-	mut start, mut end := 0, s.bodies.len
-	for start < end {
-		middle := start + (end - start) / 2
-		past := s.bodies[middle].owner < symbol.owner
-		start = if past { middle + 1 } else { start }
-		end = if past { end } else { middle }
-	}
-	if start == s.bodies.len {
-		return none
-	}
-	body := s.bodies[start]
-	if body.owner != symbol.owner {
-		return none
-	}
+	body := s.body(symbol.owner)?
 	id := LocalId{symbol.slot}
 	location := body.definitions.get(id)?
 	local := body.body.local(id)

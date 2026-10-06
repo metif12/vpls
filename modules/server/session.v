@@ -20,6 +20,7 @@ mut:
 	symbol_options   lsp.SymbolOptions
 	fold_options     lsp.FoldingOptions
 	definition_links bool
+	hover_format     lsp.MarkupKind
 }
 
 pub fn Session.new(documents &vfs.Store) &Session {
@@ -69,6 +70,7 @@ fn (mut s Session) request(request Request) Response {
 		'textDocument/documentSymbol' { return s.document_symbols(request) }
 		'textDocument/selectionRange' { return s.selection_ranges(request) }
 		'textDocument/foldingRange' { return s.folding_ranges(request) }
+		'textDocument/hover' { return s.hover(request) }
 		'textDocument/definition' { return s.definition(request) }
 		'textDocument/references' { return s.references(request) }
 		'textDocument/documentHighlight' { return s.document_highlights(request) }
@@ -100,6 +102,8 @@ fn (mut s Session) initialize(request Request) Response {
 		s.symbol_options = options.options()
 		definition := document.definition or { lsp.DefinitionCapabilities{} }
 		s.definition_links = definition.link_support
+		hover := document.hover or { lsp.HoverCapabilities{} }
+		s.hover_format = hover.format()
 	}
 	s.documents.encoding = initialized.capabilities.encoding()
 	capabilities := initialized.capabilities.negotiate()

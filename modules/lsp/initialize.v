@@ -17,6 +17,7 @@ pub struct TextDocumentCapabilities {
 pub:
 	diagnostic      ?DiagnosticClientCapabilities
 	definition      ?DefinitionCapabilities
+	hover           ?HoverCapabilities
 	document_symbol ?SymbolCapabilities  @[json: 'documentSymbol']
 	folding_range   ?FoldingCapabilities @[json: 'foldingRange']
 }
@@ -63,6 +64,7 @@ pub:
 	text_document_sync  SyncOptions        @[json: 'textDocumentSync']
 	diagnostic_provider ?DiagnosticOptions @[json: 'diagnosticProvider']
 
+	hover               bool = true @[json: 'hoverProvider']
 	definition          bool = true @[json: 'definitionProvider']
 	references          bool = true @[json: 'referencesProvider']
 	document_highlights bool = true @[json: 'documentHighlightProvider']

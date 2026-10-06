@@ -242,6 +242,20 @@ pub fn (e Element) children() Walk {
 	}
 }
 
+pub fn (e Element) trivia() Walk {
+	children := e.children()
+	mut index, mut offset := children.end, e.end
+	for index > children.index {
+		entry := e.tree.entries[index - 1]
+		if entry.kind != .token || !entry.token.is_trivia() {
+			break
+		}
+		index--
+		offset -= entry.width
+	}
+	return Walk{ ...children, index: index, offset: offset }
+}
+
 pub fn (e Element) walk() Walk {
 	return Walk{
 		tree:   e.tree

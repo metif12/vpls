@@ -12,7 +12,8 @@ fn (mut l BodyLowering) parameters(node Element, scope ScopeId) {
 			continue
 		}
 		span := Span{token.start, token.end}
-		l.declare(token.text(), span, .type_parameter, scope)
+		origin := LocalOrigin{span, span}
+		l.declare(token.text(), origin, .type_parameter, scope)
 	}
 }
 

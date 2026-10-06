@@ -165,8 +165,8 @@ fn test_signature_defaults_precede_function_regions_without_overlapping() {
 	mut registry := Registry.new(FileId(1))
 	source := registry.source(parsed.tree)!
 	assert source.bodies.len == 2
-	initializer := source.bodies[0]
-	function := source.bodies[1]
+	function := source.bodies[0]
+	initializer := source.bodies[1]
 	assert initializer.range.end <= function.range.start
 	assert source.index.item(initializer.owner)?.names == ['cb']
 	assert source.index.item(function.owner)?.names == ['f']
@@ -183,7 +183,7 @@ fn test_nested_type_defaults_preserve_pending_outer_initializer_coverage() {
 	mut registry := Registry.new(FileId(1))
 	source := registry.source(parsed.tree)!
 	assert source.bodies.len == 2
-	expected := ['factory', 'value']
+	expected := ['value', 'factory']
 	for slot, body in source.bodies {
 		item := source.index.item(body.owner)?
 		assert item.names == [expected[slot]]

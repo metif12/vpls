@@ -46,10 +46,9 @@ fn (m ItemModel) names(surface Surface, slot int) {
 		assert span.start < span.end && span.end <= origin.range.end
 		assert m.spelling(span) == item.names[index]
 	}
-	if body := origin.body {
-		assert origin.range.start <= body.start
-		assert body.start <= body.end && body.end <= origin.range.end
-	}
+	assert origin.range.start <= origin.signature.start
+	assert origin.signature.start <= origin.signature.end
+	assert origin.signature.end <= origin.range.end
 	if item.parameters is hir.ParameterError {
 		assert origin.parameters.len == 0
 		return

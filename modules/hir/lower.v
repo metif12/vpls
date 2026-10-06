@@ -7,6 +7,7 @@ struct Scope {
 	parent int
 mut:
 	walk Walk
+	docs Span
 }
 
 struct Lowering {
@@ -20,13 +21,15 @@ mut:
 
 pub fn Surface.lower(tree &Tree) Surface {
 	mut lowering := Lowering{}
-	mut scopes := [Scope{-1, tree.root().children()}]
+	root := Scope{ parent: -1, walk: tree.root().children() }
+	mut scopes := [root]
 	for scopes.len > 0 {
 		mut scope := scopes.pop()
 		node := scope.walk.next() or { continue }
+		next := lowering.collect(node, scope.parent, scope.docs)
+		scope.documentation(node)
 		scopes << scope
-		next := lowering.collect(node, scope.parent) or { continue }
-		scopes << next
+		scopes << next or { continue }
 	}
 	return Surface{
 		items:   lowering.items
@@ -37,12 +40,12 @@ pub fn Surface.lower(tree &Tree) Surface {
 	}
 }
 
-fn (mut l Lowering) collect(node Element, parent int) ?Scope {
+fn (mut l Lowering) collect(node Element, parent int, docs Span) ?Scope {
 	if node.kind in [.token, .block, .function_expression] {
 		return none
 	}
 	if node.kind !in item_kinds {
-		return Scope{parent, node.children()}
+		return Scope{ parent: parent, walk: node.children() }
 	}
 	mut names := []string{}
 	mut spans := []Span{}
@@ -59,17 +62,13 @@ fn (mut l Lowering) collect(node Element, parent int) ?Scope {
 			spans << Span{name.start, name.end}
 		}
 	}
-	body := if block := node.lookup(.block) {
-		Span{block.start, block.end}
-	} else {
-		none
-	}
 	parameters, positions := TypeParameters.lower(node)
 	origin := Origin{
-		range:      Span{node.start, node.end}
-		names:      spans
-		body:       body
-		parameters: positions
+		range:         Span{node.start, node.end}
+		names:         spans
+		signature:     Span.signature(node)
+		documentation: docs
+		parameters:    positions
 	}
 	item := Item{
 		kind:       node.kind
@@ -80,7 +79,7 @@ fn (mut l Lowering) collect(node Element, parent int) ?Scope {
 		modifiers:  Modifiers.read(node)
 		parameters: parameters
 	}
-	next := Scope{l.items.len, node.children()}
+	next := Scope{ parent: l.items.len, walk: node.children() }
 	if imported := Import.lower(node) {
 		l.imports[l.items.len] = imported
 	}

@@ -28,10 +28,11 @@ pub:
 
 pub struct Origin {
 pub:
-	range      Span
-	names      []Span
-	body       ?Span
-	parameters []Span
+	range         Span
+	names         []Span
+	signature     Span
+	documentation Span
+	parameters    []Span
 }
 
 @[noinit]

@@ -45,6 +45,7 @@ fn main() {
 	benchmark.run_aliases() or { panic(err) }
 	benchmark.run_embeddings() or { panic(err) }
 	benchmark.run_references() or { panic(err) }
+	benchmark.run_hovers() or { panic(err) }
 	benchmark.run_type_contexts() or { panic(err) }
 	benchmark.run_signatures() or { panic(err) }
 }

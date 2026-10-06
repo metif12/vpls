@@ -2,6 +2,34 @@ module syntax
 
 import strings
 
+fn test_trailing_trivia_borrows_only_contiguous_final_tokens() {
+	events := [
+		Event{ action: .start, kind: .root },
+		Event{ action: .start, kind: .name },
+		Event{ action: .token, token: .identifier, width: 1 },
+		Event{ action: .token, token: .whitespace, width: 1 },
+		Event{ action: .token, token: .line_comment, width: 3 },
+		Event{ action: .token, token: .whitespace, width: 1 },
+		Event{ action: .finish },
+		Event{ action: .token, token: .eof },
+		Event{ action: .finish },
+	]
+	tree := Tree.build('x\n//d\n', events)!
+	name := tree.root().lookup(.name)?
+	mut tail := name.trivia()
+	expected := ['\n', '//d', '\n']
+	for value in expected {
+		token := tail.next()?
+		assert token.text() == value
+		assert voidptr(token.tree) == voidptr(tree)
+		mut nested := token.trivia()
+		assert nested.next() == none
+	}
+	assert tail.next() == none
+	mut root_tail := tree.root().trivia()
+	assert root_tail.next() == none
+}
+
 fn test_forward_parents_build_relative_tree() {
 	events := [
 		Event{ action: .start, kind: .root },

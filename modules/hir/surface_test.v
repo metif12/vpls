@@ -19,8 +19,8 @@ fn test_surface_separates_positions_bodies_and_declaration_facts() {
 	assert before.items.len == 2
 	assert before.items[0].names == ['f']
 	assert before.items[1].names == ['size']
-	assert before.origins[0].body?.start == 16
-	assert before.origins[1].body == none
+	assert before.origins[0].signature == Span{0, 15}
+	assert before.origins[1].signature == before.origins[1].range
 	assert before.items != lower('fn f(x string) int {}\nconst size = 2').items
 	assert before.items != lower('fn f(x int) int {}\nconst size = 3').items
 }

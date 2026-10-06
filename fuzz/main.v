@@ -62,6 +62,7 @@ fn main() {
 		Campaign.type_sources() or { panic(err) }
 		Campaign.project_definitions() or { panic(err) }
 		Campaign.reference_sets() or { panic(err) }
+		Campaign.hovers() or { panic(err) }
 		Campaign.workspaces() or { panic(err) }
 		Campaign.discovery() or { panic(err) }
 		Campaign.bodies() or { panic(err) }
@@ -105,6 +106,7 @@ fn main() {
 	println('${iterations} file type sources and mutations passed')
 	println('${iterations} project definitions and mutations passed')
 	println('${iterations} reference sets and mutations passed')
+	println('${iterations} hover models and mutations passed')
 	println('${iterations} workspace configurations and refreshes passed')
 	println('${iterations} lexical scopes and body mutations passed')
 	println('${iterations} select, lock and asm scope combinations passed')

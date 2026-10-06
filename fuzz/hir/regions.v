@@ -31,10 +31,17 @@ fn Campaign.regions() ! {
 	assert file.syntax.diagnostics.len == 0, sample.content
 	mut registry := Registry.new(id)
 	semantics := registry.source(file.syntax.tree)!
+	mut regions := semantics.bodies.map(it.range)
+	regions.sort(a.start < b.start)
 	mut end := 0
-	for body in semantics.bodies {
-		assert end <= body.range.start, sample.content
-		end = body.range.end
+	for region in regions {
+		assert end <= region.start, sample.content
+		end = region.end
+	}
+	for slot in 1 .. semantics.bodies.len {
+		previous := semantics.bodies[slot - 1].owner
+		current := semantics.bodies[slot].owner
+		assert previous < current
 	}
 	source := file.source(view, mut registry)!
 	inputs := [Module[Source]{'app', [source]}]

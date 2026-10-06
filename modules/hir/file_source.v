@@ -56,7 +56,7 @@ pub fn (mut r Registry) source(tree &Tree) !FileSource {
 		covered.pending << body.range
 		bodies << BodySource{ ...body }
 	}
-	bodies.sort(a.range.start < b.range.start)
+	bodies.sort(a.owner < b.owner)
 	lowering.locations.sort(a.selection.start < b.selection.start)
 	return FileSource{
 		index:     index

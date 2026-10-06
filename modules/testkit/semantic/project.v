@@ -31,6 +31,12 @@ pub fn (m ProjectModel) verify(source Source) int {
 		source.range(link.source, .utf16) or { panic(err) }
 		target.range(link.target.selection, .utf16) or { panic(err) }
 		m.reference(id, link)
+		hover := m.project.hover(id, token.start) or {
+			panic('missing hover at ${token.start}: ${view.text.content}')
+		}
+		assert hover.range == link.source
+		assert hover.signature().len > 0
+		hover.documentation()
 		links++
 	}
 	assert m.project.definition(id, -1) == none

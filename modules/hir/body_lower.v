@@ -30,7 +30,7 @@ mut:
 	scopes          []ScopeDraft
 	locals          []Local
 	references      []Reference
-	definitions     LocalMap[Span]
+	definitions     LocalMap[LocalOrigin]
 	local_sites     []NameSite[LocalId]
 	reference_sites []NameSite[ReferenceId]
 	captures        LocalMap[ReferenceId]
@@ -81,16 +81,18 @@ fn BodySource.lower[T](view T, owner ItemId) ?BodySource {
 fn (mut l BodyLowering) declarations(node Element,
 	kind LocalKind, scope ScopeId, typ ?ValueOrigin) {
 	start := l.locals.len
+	signature := Span.signature(node)
 	for name in Children.new[Name](node) {
 		span := Span{name.start, name.end}
-		l.declare(name.text(), span, kind, scope)
+		origin := LocalOrigin{span, signature}
+		l.declare(name.text(), origin, kind, scope)
 	}
 	if origin := typ {
 		l.local_types(start, l.locals.len, origin)
 	}
 }
 
-fn (mut l BodyLowering) declare(name string, span Span,
+fn (mut l BodyLowering) declare(name string, origin LocalOrigin,
 	kind LocalKind, scope ScopeId) {
 	key := name.trim_string_left('@')
 	if key == '_' || key.len == 0 {
@@ -98,8 +100,8 @@ fn (mut l BodyLowering) declare(name string, span Span,
 	}
 	id := LocalId{l.locals.len}
 	l.locals << Local{key, scope, l.references.len, kind}
-	l.definitions.insert(id, span)
-	l.local_sites << NameSite[LocalId]{id, span}
+	l.definitions.insert(id, origin)
+	l.local_sites << NameSite[LocalId]{id, origin.selection}
 }
 
 fn (mut l BodyLowering) finish(frame BodyFrame) {
@@ -128,7 +130,8 @@ fn (mut l BodyLowering) binding(binding Binding,
 	kind LocalKind, scope ScopeId) {
 	token := binding.token
 	span := Span{token.start, token.end}
-	l.declare(token.text(), span, kind, scope)
+	origin := LocalOrigin{span, span}
+	l.declare(token.text(), origin, kind, scope)
 }
 
 fn (mut l BodyLowering) visit(node Element, frame BodyFrame) {

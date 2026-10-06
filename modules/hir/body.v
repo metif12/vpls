@@ -191,9 +191,14 @@ pub fn NameSite.at[T](sites []NameSite[T], offset int) ?NameSite[T] {
 	return if offset < site.selection.start { none } else { site }
 }
 
+struct LocalOrigin {
+	selection Span
+	signature Span
+}
+
 @[noinit]
 pub struct BodySource {
-	definitions LocalMap[Span] @[required]
+	definitions LocalMap[LocalOrigin] @[required]
 pub:
 	owner      ItemId
 	range      Span
@@ -203,5 +208,5 @@ pub:
 }
 
 pub fn (s &BodySource) selection(id LocalId) ?Span {
-	return s.definitions.get(id)
+	return s.definitions.get(id)?.selection
 }

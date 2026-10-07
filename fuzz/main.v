@@ -10,17 +10,21 @@ struct Campaign {
 }
 
 fn main() {
-	handled := Campaign.command(os.args) or { panic(err) }
+	Campaign.run(os.args) or { panic(err) }
+}
+
+fn Campaign.run(args []string) ! {
+	handled := Campaign.command(args)!
 	if handled {
 		return
 	}
-	iterations := if os.args.len > 1 {
-		strconv.atoi(os.args[1]) or { panic(err) }
+	iterations := if args.len > 1 {
+		strconv.atoi(args[1])!
 	} else {
 		10000
 	}
-	seed := if os.args.len > 2 {
-		strconv.parse_uint(os.args[2], 10, 32) or { panic(err) }
+	seed := if args.len > 2 {
+		strconv.parse_uint(args[2], 10, 32)!
 	} else {
 		u64(24092026)
 	}
@@ -29,47 +33,47 @@ fn main() {
 	campaign := Campaign{}
 	println('iterations=${iterations}; seed=${seed}')
 	for iteration in 0 .. iterations {
-		campaign.generate() or { panic(err) }
-		Campaign.text_edits() or { panic(err) }
-		Campaign.lex_source() or { panic(err) }
-		Campaign.expression() or { panic(err) }
-		Campaign.type_expression() or { panic(err) }
-		Campaign.source_file() or { panic(err) }
-		Campaign.control_flow() or { panic(err) }
-		Campaign.match_expression() or { panic(err) }
-		Campaign.effect_statements() or { panic(err) }
-		Campaign.handler_expression() or { panic(err) }
-		Campaign.function_expression() or { panic(err) }
-		Campaign.global_declarations() or { panic(err) }
-		Campaign.attributed_declarations() or { panic(err) }
-		Campaign.member_attributes() or { panic(err) }
-		Campaign.runtime_expression() or { panic(err) }
-		Campaign.extended_declarations() or { panic(err) }
-		Campaign.grammar_expression() or { panic(err) }
-		Campaign.recovery_sequence() or { panic(err) }
-		Campaign.diagnostic_edits() or { panic(err) }
-		Campaign.document_symbols() or { panic(err) }
-		Campaign.typed_views() or { panic(err) }
-		Campaign.selection_ranges() or { panic(err) }
-		Campaign.folding_ranges() or { panic(err) }
-		Campaign.declaration_items() or { panic(err) }
-		Campaign.module_resolution() or { panic(err) }
-		Campaign.type_references() or { panic(err) }
-		Campaign.type_bindings() or { panic(err) }
-		Campaign.type_contexts() or { panic(err) }
-		Campaign.signatures() or { panic(err) }
-		Campaign.type_hits() or { panic(err) }
-		Campaign.type_sources() or { panic(err) }
-		Campaign.project_definitions() or { panic(err) }
-		Campaign.reference_sets() or { panic(err) }
-		Campaign.hovers() or { panic(err) }
-		Campaign.semantic_tokens() or { panic(err) }
-		Campaign.signature_help() or { panic(err) }
-		Campaign.workspaces() or { panic(err) }
-		Campaign.discovery() or { panic(err) }
-		Campaign.bodies() or { panic(err) }
-		Campaign.body_names() or { panic(err) }
-		Campaign.regions() or { panic(err) }
+		campaign.generate()!
+		Campaign.text_edits()!
+		Campaign.lex_source()!
+		Campaign.expression()!
+		Campaign.type_expression()!
+		Campaign.source_file()!
+		Campaign.control_flow()!
+		Campaign.match_expression()!
+		Campaign.effect_statements()!
+		Campaign.handler_expression()!
+		Campaign.function_expression()!
+		Campaign.global_declarations()!
+		Campaign.attributed_declarations()!
+		Campaign.member_attributes()!
+		Campaign.runtime_expression()!
+		Campaign.extended_declarations()!
+		Campaign.grammar_expression()!
+		Campaign.recovery_sequence()!
+		Campaign.diagnostic_edits()!
+		Campaign.document_symbols()!
+		Campaign.typed_views()!
+		Campaign.selection_ranges()!
+		Campaign.folding_ranges()!
+		Campaign.declaration_items()!
+		Campaign.module_resolution()!
+		Campaign.type_references()!
+		Campaign.type_bindings()!
+		Campaign.type_contexts()!
+		Campaign.signatures()!
+		Campaign.type_hits()!
+		Campaign.type_sources()!
+		Campaign.project_definitions()!
+		Campaign.reference_sets()!
+		Campaign.hovers()!
+		Campaign.semantic_tokens()!
+		Campaign.signature_help()!
+		Campaign.workspaces()!
+		Campaign.discovery()!
+		Campaign.bodies()!
+		Campaign.body_names()!
+		Campaign.regions()!
 		if (iteration + 1) % 10000 == 0 {
 			println('completed=${iteration + 1}')
 		}

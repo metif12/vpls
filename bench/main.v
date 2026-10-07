@@ -8,46 +8,50 @@ struct Benchmark {
 }
 
 fn main() {
-	iterations := if os.args.len > 1 {
-		strconv.atoi(os.args[1]) or { panic(err) }
+	Benchmark.run(os.args) or { panic(err) }
+}
+
+fn Benchmark.run(args []string) ! {
+	iterations := if args.len > 1 {
+		strconv.atoi(args[1])!
 	} else {
 		20000
 	}
 	assert iterations > 0
 	benchmark := Benchmark{iterations}
-	benchmark.run_protocol() or { panic(err) }
-	benchmark.run_text() or { panic(err) }
+	benchmark.run_protocol()!
+	benchmark.run_text()!
 	benchmark.run_lexer()
-	benchmark.run_parser() or { panic(err) }
-	benchmark.run_diagnostics() or { panic(err) }
-	benchmark.run_symbols() or { panic(err) }
-	benchmark.run_ast() or { panic(err) }
-	benchmark.run_selections() or { panic(err) }
-	benchmark.run_folding() or { panic(err) }
-	benchmark.run_items() or { panic(err) }
-	benchmark.run_resolve() or { panic(err) }
-	benchmark.run_type_refs() or { panic(err) }
-	benchmark.run_type_bindings() or { panic(err) }
-	benchmark.run_type_navigation() or { panic(err) }
-	benchmark.run_type_sources() or { panic(err) }
-	benchmark.run_projects() or { panic(err) }
-	benchmark.run_workspaces() or { panic(err) }
-	benchmark.run_discovery() or { panic(err) }
-	benchmark.run_bodies() or { panic(err) }
-	benchmark.run_body_names() or { panic(err) }
-	benchmark.run_regions() or { panic(err) }
-	benchmark.run_concurrency_regions() or { panic(err) }
-	benchmark.run_language_regions() or { panic(err) }
-	benchmark.run_members() or { panic(err) }
-	benchmark.run_value_flows() or { panic(err) }
-	benchmark.run_type_shapes() or { panic(err) }
-	benchmark.run_callables() or { panic(err) }
-	benchmark.run_aliases() or { panic(err) }
-	benchmark.run_embeddings() or { panic(err) }
-	benchmark.run_references() or { panic(err) }
-	benchmark.run_hovers() or { panic(err) }
-	benchmark.run_semantic_tokens() or { panic(err) }
-	benchmark.run_signature_help() or { panic(err) }
-	benchmark.run_type_contexts() or { panic(err) }
-	benchmark.run_signatures() or { panic(err) }
+	benchmark.run_parser()!
+	benchmark.run_diagnostics()!
+	benchmark.run_symbols()!
+	benchmark.run_ast()!
+	benchmark.run_selections()!
+	benchmark.run_folding()!
+	benchmark.run_items()!
+	benchmark.run_resolve()!
+	benchmark.run_type_refs()!
+	benchmark.run_type_bindings()!
+	benchmark.run_type_navigation()!
+	benchmark.run_type_sources()!
+	benchmark.run_projects()!
+	benchmark.run_workspaces()!
+	benchmark.run_discovery()!
+	benchmark.run_bodies()!
+	benchmark.run_body_names()!
+	benchmark.run_regions()!
+	benchmark.run_concurrency_regions()!
+	benchmark.run_language_regions()!
+	benchmark.run_members()!
+	benchmark.run_value_flows()!
+	benchmark.run_type_shapes()!
+	benchmark.run_callables()!
+	benchmark.run_aliases()!
+	benchmark.run_embeddings()!
+	benchmark.run_references()!
+	benchmark.run_hovers()!
+	benchmark.run_semantic_tokens()!
+	benchmark.run_signature_help()!
+	benchmark.run_type_contexts()!
+	benchmark.run_signatures()!
 }

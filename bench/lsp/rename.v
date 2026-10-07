@@ -4,7 +4,7 @@ import modules.lexer { Identifier }
 import modules.lsp { WorkspaceEdit }
 import modules.rpc { Codec, Payload, Request, Response }
 import modules.testkit.protocol { Client }
-import modules.testkit.semantic { RenameModel }
+import modules.testkit.semantic { LocalModel }
 import strings
 
 fn (b Benchmark) run_rename() ! {
@@ -22,7 +22,7 @@ fn (b Benchmark) rename_size(size int) ! {
 	}
 	builder.write_string('use(value)\n}')
 	content := builder.str()
-	model := RenameModel.new(content)!
+	model := LocalModel.new(content)!
 	name := Identifier.new('renamed')!
 	mut sampling := Sampling{ iterations: b.iterations }
 	mut checksum := u64(0)

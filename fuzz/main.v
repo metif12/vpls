@@ -72,6 +72,7 @@ fn Campaign.run(args []string) ! {
 		Campaign.type_definitions()!
 		Campaign.workspace_symbols()!
 		Campaign.local_rename()!
+		Campaign.local_completion()!
 		Campaign.workspaces()!
 		Campaign.discovery()!
 		Campaign.bodies()!
@@ -121,6 +122,7 @@ fn Campaign.run(args []string) ! {
 	println('${iterations} type definition models and mutations passed')
 	println('${iterations} workspace symbol models and mutations passed')
 	println('${iterations} local rename models and mutations passed')
+	println('${iterations} local completion models and mutations passed')
 	println('${iterations} workspace configurations and refreshes passed')
 	println('${iterations} lexical scopes and body mutations passed')
 	println('${iterations} select, lock and asm scope combinations passed')

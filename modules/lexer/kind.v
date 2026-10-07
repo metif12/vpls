@@ -134,7 +134,7 @@ pub fn (k Kind) is_keyword() bool {
 	return value >= u8(Kind.kw_as) && value <= u8(Kind.kw_volatile)
 }
 
-fn Kind.word(word string) Kind {
+pub fn Kind.word(word string) Kind {
 	return match word {
 		'as' { .kw_as }
 		'asm' { .kw_asm }

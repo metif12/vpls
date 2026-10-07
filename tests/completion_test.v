@@ -1,0 +1,169 @@
+module main
+
+import json2
+import modules.lsp { CompletionList }
+import modules.project { Membership, Module }
+import modules.rpc { Id, Payload, RemoteError, Request }
+import modules.testkit.protocol { Client }
+import modules.text { Edit, Encoding }
+import modules.vfs { FileId }
+
+fn completion_at(mut client Client, point string) !CompletionList {
+	params := '{"textDocument":{"uri":"untitled:completion"},' +
+		'"position":${point}}'
+	response := client.request('textDocument/completion', params)!
+	return (response.outcome as Payload).decode[CompletionList]()
+}
+
+fn test_completion_projects_unicode_edits_in_all_encodings() {
+	encodings := {
+		'utf-8':  Encoding.utf8
+		'utf-16': .utf16
+		'utf-32': .utf32
+	}
+	for label, encoding in encodings {
+		check_completion_encoding(label, encoding)!
+	}
+}
+
+fn check_completion_encoding(label string, encoding Encoding) ! {
+	mut client := Client.start(label)!
+	content := 'fn f(value int) { /* 中😀 */ use(vawrong) }'
+	id := client.store.open('untitled:completion', 1, content)!
+	view := client.store.view(id)!
+	start := content.index('vawrong') or { return error('missing name') }
+	point := view.text.position(start + 2, encoding)!
+	report := completion_at(mut client, json2.encode(point))!
+	assert report.items.len == 1
+	assert !report.is_incomplete
+	item := report.items[0]
+	assert item.label == 'value'
+	assert item.kind == ?int(6)
+	assert item.sort_text == 'value'
+	assert item.filter_text == 'value'
+	edit := Edit{item.text_edit.range, item.text_edit.new_text}
+	changed := view.text.edit(edit, encoding)!
+	assert changed.content == content.replace('vawrong', 'value')
+	assert client.store.view(id)!.text.content == content
+}
+
+fn test_completion_limits_refreshes_and_retains_old_results() {
+	mut client := Client.initialize('{}')!
+	content := 'fn f(alpha int, beta int) { use() }'
+	id := client.store.open('untitled:completion', 1, content)!
+	client.session.set_completion_limit(1)!
+	offset := content.index(') }')?
+	point := '{"line":0,"character":${offset}}'
+	first := completion_at(mut client, point)!
+	assert first.items.len == 1
+	assert first.items[0].label == 'alpha'
+	assert first.is_incomplete
+	client.session.set_completion_limit(2)!
+	full := completion_at(mut client, point)!
+	assert full.items.len == 2
+	assert !full.is_incomplete
+	changed := content.replace('alpha', 'gamma')
+	params := '{"textDocument":{"uri":"untitled:completion","version":2},' +
+		'"contentChanges":[{"text":${json2.encode(changed)}}]}'
+	client.notify('textDocument/didChange', params)!
+	latest := completion_at(mut client, point)!
+	assert latest.items.map(it.label) == ['beta', 'gamma']
+	assert first.items[0].label == 'alpha'
+	assert client.store.view(id)!.text.content == changed
+	if _ := client.session.set_completion_limit(0) {
+		assert false
+	}
+}
+
+fn test_completion_escapes_keywords_and_omits_unsupported_kind() {
+	capabilities := '{"textDocument":{"completion":' +
+		'{"completionItemKind":{"valueSet":[]}}}}'
+	mut client := Client.initialize(capabilities)!
+	content := 'fn f(@type int) { use(@ty) }'
+	client.store.open('untitled:completion', 1, content)!
+	offset := content.index('@ty)')? + 3
+	report := completion_at(mut client,
+		'{"line":0,"character":${offset}}')!
+	assert report.items.len == 1
+	item := report.items[0]
+	assert item.label == '@type'
+	assert item.text_edit.new_text == '@type'
+	assert item.kind == none
+	assert !json2.encode(item).contains('"kind"')
+}
+
+fn test_completion_validates_lifecycle_positions_and_synchronization() {
+	mut client := Client.initialize('{}')!
+	client.store.open('untitled:completion', 1, 'fn f(value int) { use() }')!
+	params := '{"textDocument":{"uri":"untitled:completion"},' +
+		'"position":{"line":0,"character":22}}'
+	for invalid in ['{}', '[]', params.replace('22', '-1')] {
+		result := client.request('textDocument/completion', invalid)!
+		assert (result.outcome as RemoteError).code == -32602
+	}
+	broken := '{"textDocument":{"uri":"untitled:completion","version":2},' +
+		'"contentChanges":[{"range":{},"text":"x"}]}'
+	client.notify('textDocument/didChange', broken)!
+	lost := client.request('textDocument/completion', params)!
+	assert (lost.outcome as RemoteError).code == -32801
+	close := '{"textDocument":{"uri":"untitled:completion"}}'
+	client.notify('textDocument/didClose', close)!
+	closed := client.request('textDocument/completion', params)!
+	assert (closed.outcome as RemoteError).code == -32602
+	client.store.open('untitled:completion', 5,
+		'fn f(value int) { use() }')!
+	reopened := client.request('textDocument/completion', params)!
+	assert reopened.outcome is Payload
+	client.session.handle(Request{Id(i32(2)), 'shutdown', none})
+	late := client.request('textDocument/completion', params)!
+	assert (late.outcome as RemoteError).code == -32600
+}
+
+fn test_completion_checks_dependency_sync_and_unicode_boundaries() {
+	mut client := Client.initialize('{}')!
+	library := client.store.open('untitled:lib', 1, 'pub struct Row {}')!
+	content := 'import lib\nfn f(value lib.Row) { /* 😀 */ use(va) }'
+	app := client.store.open('untitled:completion', 1, content)!
+	modules := [
+		Module[FileId]{'lib', [library]},
+		Module[FileId]{'app', [app]},
+	]
+	client.session.set_modules(Membership.new(modules)!)
+	view := client.store.view(app)!
+	offset := content.index('va)')? + 2
+	point := view.text.position(offset, .utf16)!
+	report := completion_at(mut client, json2.encode(point))!
+	assert report.items.len == 1
+	unicode := view.text.position(content.index('😀')?, .utf16)!
+	character := unicode.character + 1
+	invalid := '{"textDocument":{"uri":"untitled:completion"},' +
+		'"position":{"line":1,"character":${character}}}'
+	broken_position := client.request('textDocument/completion', invalid)!
+	assert (broken_position.outcome as RemoteError).code == -32602
+	broken := '{"textDocument":{"uri":"untitled:lib","version":2},' +
+		'"contentChanges":[{"range":{},"text":"x"}]}'
+	client.notify('textDocument/didChange', broken)!
+	params := '{"textDocument":{"uri":"untitled:completion"},' +
+		'"position":${json2.encode(point)}}'
+	lost := client.request('textDocument/completion', params)!
+	assert (lost.outcome as RemoteError).code == -32801
+}
+
+fn test_completion_filters_escaped_and_unescaped_prefixes() {
+	cases := {
+		'ty':  '@type'
+		'@ty': '@type'
+		'@pa': 'parameter'
+	}
+	for prefix, expected in cases {
+		mut client := Client.initialize('{}')!
+		content := 'fn f(@type int, parameter int) { use(${prefix}) }'
+		client.store.open('untitled:completion', 1, content)!
+		offset := content.index(') }')?
+		point := '{"line":0,"character":${offset}}'
+		report := completion_at(mut client, point)!
+		assert report.items.len == 1
+		assert report.items[0].label == expected
+		assert report.items[0].filter_text.starts_with(prefix)
+	}
+}

@@ -8,14 +8,14 @@ import modules.resolve { Entries }
 import modules.vfs { FileId, Store }
 import strings
 
-pub struct RenameModel {
+pub struct LocalModel {
 pub:
 	project &Project
 	file    &File
 	id      FileId
 }
 
-pub fn RenameModel.new(content string) !RenameModel {
+pub fn LocalModel.new(content string) !LocalModel {
 	mut store := Store.new()
 	file := store.open('untitled:rename-model', 1, content)!
 	view := store.view(file)!
@@ -24,10 +24,10 @@ pub fn RenameModel.new(content string) !RenameModel {
 	source := parsed.source(view, mut registry)!
 	inputs := [Module[Source]{'app', [source]}]
 	snapshot := Project.new(view.revision, inputs)!
-	return RenameModel{snapshot, parsed, file}
+	return LocalModel{snapshot, parsed, file}
 }
 
-pub fn (m &RenameModel) verify(ranges Entries[Span], name Identifier) !string {
+pub fn (m &LocalModel) verify(ranges Entries[Span], name Identifier) !string {
 	content := m.file.text.content
 	mut output := strings.new_builder(content.len)
 	mut previous := 0
@@ -41,7 +41,7 @@ pub fn (m &RenameModel) verify(ranges Entries[Span], name Identifier) !string {
 	}
 	output.write_string(content[previous..])
 	changed := output.str()
-	after := RenameModel.new(changed)!
+	after := LocalModel.new(changed)!
 	assert after.file.diagnostics().len == 0, changed
 	mut left := m.file.syntax.tree.walk()
 	mut right := after.file.syntax.tree.walk()

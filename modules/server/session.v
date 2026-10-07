@@ -25,6 +25,8 @@ mut:
 	token_options         lsp.TokenOptions
 	signature_options     lsp.SignatureOptions
 	versioned_edits       bool
+	completion_limit      int  = 128
+	completion_kind       ?int = 6
 }
 
 pub fn Session.new(documents &vfs.Store) &Session {
@@ -81,6 +83,7 @@ fn (mut s Session) request(request Request) Response {
 			return s.semantic_tokens(request)
 		}
 		'textDocument/hover' { return s.hover(request) }
+		'textDocument/completion' { return s.completion(request) }
 		'textDocument/signatureHelp' { return s.signature_help(request) }
 		'textDocument/definition' { return s.navigation(request, .definition) }
 		'textDocument/typeDefinition' {
@@ -109,6 +112,8 @@ fn (mut s Session) initialize(request Request) Response {
 		return Response.failure(request.id, fault)
 	}
 	if document := initialized.capabilities.text_document {
+		completion := document.completion or { lsp.CompletionCapabilities{} }
+		s.completion_kind = completion.kind()
 		folds := document.folding_range or { lsp.FoldingCapabilities{} }
 		s.fold_options = folds.options() or {
 			invalid := Fault{.invalid_params, err.msg()}

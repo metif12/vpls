@@ -55,6 +55,7 @@ fn Benchmark.run(args []string) ! {
 	benchmark.run_type_definitions()!
 	benchmark.run_workspace_symbols()!
 	benchmark.run_rename()!
+	benchmark.run_completion()!
 	benchmark.run_type_contexts()!
 	benchmark.run_signatures()!
 }

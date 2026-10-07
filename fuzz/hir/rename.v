@@ -2,7 +2,7 @@ module main
 
 import encoding.utf8
 import modules.lexer { Identifier }
-import modules.testkit.semantic { RenameModel }
+import modules.testkit.semantic { LocalModel }
 import rand
 
 fn Campaign.local_rename() ! {
@@ -27,7 +27,7 @@ fn Campaign.local_rename() ! {
 	conflict := rand.intn(3)! == 0
 	content += if conflict { 'use(${name.text})\n}' } else { '}' }
 	Campaign.rename_mutation(content, name)!
-	model := RenameModel.new(content)!
+	model := LocalModel.new(content)!
 	target := model.project.prepare_rename(model.id, declaration, model.file)!
 	ranges := target.edits(name) or {
 		assert conflict, '${content}\n${err}'
@@ -44,7 +44,7 @@ fn Campaign.local_rename() ! {
 fn Campaign.rename_mutation(content string, name Identifier) ! {
 	mutated := Campaign.mutate(content.bytes())!.bytestr()
 	if !utf8.validate_str(mutated) { return }
-	model := RenameModel.new(mutated)!
+	model := LocalModel.new(mutated)!
 	if model.file.diagnostics().len > 0 {
 		return
 	}

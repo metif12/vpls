@@ -23,6 +23,7 @@ pub:
 pub struct TextDocumentCapabilities {
 pub:
 	diagnostic      ?DiagnosticClientCapabilities
+	completion      ?CompletionCapabilities
 	definition      ?DefinitionCapabilities
 	type_definition ?DefinitionCapabilities @[json: 'typeDefinition']
 	hover           ?HoverCapabilities
@@ -76,6 +77,7 @@ pub:
 	diagnostic_provider ?DiagnosticOptions @[json: 'diagnosticProvider']
 	signature_help      SignatureProvider  @[json: 'signatureHelpProvider']
 	rename              ?RenameOptions     @[json: 'renameProvider']
+	completion          CompletionProvider @[json: 'completionProvider']
 
 	hover               bool = true @[json: 'hoverProvider']
 	definition          bool = true @[json: 'definitionProvider']

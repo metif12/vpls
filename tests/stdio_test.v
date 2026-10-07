@@ -490,3 +490,38 @@ fn test_stdio_local_rename_returns_versioned_edits() {
 	client.send('{"jsonrpc":"2.0","method":"exit"}')
 	assert client.wait()! == 0
 }
+
+fn test_stdio_completion_projects_local_edits() {
+	mut client := Client.start()
+	defer { client.close() }
+	init := '{"jsonrpc":"2.0","id":1,"method":"initialize",' +
+		'"params":{"capabilities":{}}}'
+	client.send(init)
+	initialized := client.response()!
+	result := initialized['result']! as map[string]json2.Any
+	providers := result['capabilities']! as map[string]json2.Any
+	completion := providers['completionProvider']! as map[string]json2.Any
+	assert !completion['resolveProvider']!.bool()
+	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	open := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
+		'"params":{"textDocument":{"uri":"untitled:completion",' +
+		'"languageId":"v","version":1,' +
+		'"text":"fn f(value int) { use(va) }"}}}'
+	client.send(open)
+	params := '{"textDocument":{"uri":"untitled:completion"},' +
+		'"position":{"line":0,"character":24}}'
+	request := '{"jsonrpc":"2.0","id":2,' +
+		'"method":"textDocument/completion","params":${params}}'
+	client.send(request)
+	response := client.response()!
+	body := json2.encode(response['result']!)
+	report := json2.decode[lsp.CompletionList](body)!
+	assert report.items.len == 1
+	assert report.items[0].label == 'value'
+	assert report.items[0].text_edit.range.start.character == 22
+	assert report.items[0].text_edit.range.end.character == 24
+	client.send('{"jsonrpc":"2.0","id":3,"method":"shutdown"}')
+	client.response()!
+	client.send('{"jsonrpc":"2.0","method":"exit"}')
+	assert client.wait()! == 0
+}

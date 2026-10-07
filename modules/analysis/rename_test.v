@@ -1,7 +1,7 @@
 module analysis
 
 import modules.lexer { Identifier }
-import modules.testkit.semantic { RenameModel }
+import modules.testkit.semantic { LocalModel }
 
 fn test_local_rename_preserves_shadowing_and_nested_captures() {
 	content := 'fn f(value int) { before(value)\n' +
@@ -17,7 +17,7 @@ fn test_local_rename_preserves_shadowing_and_nested_captures() {
 		'value) } }',
 		'value) }',
 	]
-	model := RenameModel.new(content)!
+	model := LocalModel.new(content)!
 	point := content.index('value int')?
 	target := model.project.prepare_rename(model.id, point, model.file) or {
 		panic('${content}: ${err}')
@@ -49,7 +49,7 @@ fn test_local_rename_rejects_both_directions_of_capture_and_duplicates() {
 	]
 	name := Identifier.new('other')!
 	for content in conflicts {
-		model := RenameModel.new(content)!
+		model := LocalModel.new(content)!
 		point := content.index('value')?
 		target := model.project.prepare_rename(model.id, point, model.file)!
 		if _ := target.edits(name) {
@@ -66,7 +66,7 @@ fn test_local_rename_allows_disjoint_bindings_and_predeclaration_uses() {
 	]
 	name := Identifier.new('other')!
 	for content in cases {
-		model := RenameModel.new(content)!
+		model := LocalModel.new(content)!
 		point := content.index('value')?
 		target := model.project.prepare_rename(model.id, point, model.file)!
 		ranges := target.edits(name)!
@@ -89,7 +89,7 @@ fn test_local_rename_refuses_unknown_references_and_opaque_syntax() {
 	]
 	for body in bodies {
 		content := 'fn f(value int) { ${body} }'
-		model := RenameModel.new(content)!
+		model := LocalModel.new(content)!
 		point := content.index('value')?
 		if _ := model.project.prepare_rename(model.id, point, model.file) {
 			assert false, content
@@ -100,7 +100,7 @@ fn test_local_rename_refuses_unknown_references_and_opaque_syntax() {
 fn test_local_rename_handles_keyword_escapes_interpolation_and_receivers() {
 	content := 'struct Row {}\nfn (row Row) f(@type int) {\n' +
 		"println('中😀 \${@type} \${row}')\n}"
-	model := RenameModel.new(content)!
+	model := LocalModel.new(content)!
 	point := content.index('@type')?
 	target := model.project.prepare_rename(model.id, point, model.file) or {
 		panic('${content}: ${err}')
@@ -125,7 +125,7 @@ fn test_local_rename_covers_loop_guard_receive_and_implicit_boundaries() {
 	}
 	name := Identifier.new('renamed')!
 	for content, count in cases {
-		model := RenameModel.new(content)!
+		model := LocalModel.new(content)!
 		point := content.index('value')?
 		target := model.project.prepare_rename(model.id, point, model.file)!
 		ranges := target.edits(name)!
@@ -136,7 +136,7 @@ fn test_local_rename_covers_loop_guard_receive_and_implicit_boundaries() {
 
 fn test_local_rename_rejects_reserved_names_and_implicit_capture() {
 	content := 'fn f(value int) { use([]int{len: 2, init: value + index}) }'
-	model := RenameModel.new(content)!
+	model := LocalModel.new(content)!
 	target := model.project.prepare_rename(model.id, 5, model.file)!
 	for input in ['index', 'int', 'map', 'thread', 'Upper', '_value'] {
 		name := Identifier.new(input)!
@@ -150,12 +150,12 @@ fn test_local_rename_rejects_reserved_names_and_implicit_capture() {
 
 fn test_local_rename_refuses_nonlocals_and_mismatched_text_snapshots() {
 	content := 'const value = 1\nfn f() { use(value) }'
-	model := RenameModel.new(content)!
+	model := LocalModel.new(content)!
 	point := content.index('value')?
 	if _ := model.project.prepare_rename(model.id, point, model.file) {
 		assert false
 	}
-	other := RenameModel.new('fn f(value int) { use(value) }')!
+	other := LocalModel.new('fn f(value int) { use(value) }')!
 	if _ := other.project.prepare_rename(other.id, 5, model.file) {
 		assert false
 	}

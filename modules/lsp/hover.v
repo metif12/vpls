@@ -12,8 +12,8 @@ pub:
 	content_format ?[]string @[json: 'contentFormat']
 }
 
-pub fn (c HoverCapabilities) format() MarkupKind {
-	formats := c.content_format or { return .plaintext }
+pub fn MarkupKind.preferred(supported ?[]string) MarkupKind {
+	formats := supported or { return .plaintext }
 	for format in formats {
 		match format {
 			'plaintext' { return .plaintext }

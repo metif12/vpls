@@ -168,11 +168,10 @@ pub fn (mut i LocalIterator) next() ?LocalId {
 	return id
 }
 
-@[noinit]
 pub struct NameSite[T] {
 pub:
-	id        T
-	selection Span
+	id        T    @[required]
+	selection Span @[required]
 }
 
 pub fn NameSite.at[T](sites []NameSite[T], offset int) ?NameSite[T] {

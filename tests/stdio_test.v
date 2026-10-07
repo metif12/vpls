@@ -5,6 +5,7 @@ import os
 import strconv
 import time
 import modules.text { Position, Range }
+import modules.lsp { LabelOffsets, SignatureHelp }
 
 struct Client {
 mut:
@@ -101,6 +102,61 @@ fn test_stdio_interactive_lifecycle() {
 	assert client.wait()! == 0
 	assert client.process.stderr_slurp() == ''
 	assert client.pending == ''
+}
+
+fn test_stdio_signature_help_edits_close_and_reopen() {
+	mut client := Client.start()
+	defer { client.close() }
+	initialize := '{"jsonrpc":"2.0","id":0,"method":"initialize",' +
+		'"params":{"capabilities":{"textDocument":{"signatureHelp":{' +
+		'"signatureInformation":{"parameterInformation":{' +
+		'"labelOffsetSupport":true}}}}}}}'
+	client.send(initialize)
+	client.response()!
+	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	content := 'fn target(a int, b int) {}\nfn f() { target(1, 2) }'
+	opened := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
+		'"params":{"textDocument":{"uri":"untitled:signature",' +
+		'"languageId":"v","version":1,"text":${json2.encode(content)}}}}'
+	client.send(opened)
+	query := '{"jsonrpc":"2.0","id":1,"method":' +
+		'"textDocument/signatureHelp","params":{"textDocument":' +
+		'{"uri":"untitled:signature"},"position":{"line":1,"character":19}}}'
+	client.send(query)
+	first := client.response()!
+	initial_json := first['result']!.json_str()
+	initial := json2.decode[SignatureHelp[LabelOffsets]](initial_json)!
+	assert initial.signatures[0].label == 'fn target(a int, b int)'
+	assert initial.active_parameter? == 1
+	changed := content.replace('a int, b int', 'rest ...int')
+	change := '{"jsonrpc":"2.0","method":"textDocument/didChange",' +
+		'"params":{"textDocument":{"uri":"untitled:signature","version":2},' +
+		'"contentChanges":[{"text":${json2.encode(changed)}}]}}'
+	client.send(change)
+	client.send(query)
+	second := client.response()!
+	updated_json := second['result']!.json_str()
+	updated := json2.decode[SignatureHelp[LabelOffsets]](updated_json)!
+	assert updated.signatures[0].label == 'fn target(rest ...int)'
+	assert updated.active_parameter? == 0
+	closed := '{"jsonrpc":"2.0","method":"textDocument/didClose",' +
+		'"params":{"textDocument":{"uri":"untitled:signature"}}}'
+	client.send(closed)
+	client.send(query)
+	missing := client.response()!
+	fault := missing['error']! as map[string]json2.Any
+	assert fault['code']!.int() == -32602
+	client.send(opened)
+	client.send(query)
+	reopened := client.response()!
+	restored_json := reopened['result']!.json_str()
+	restored := json2.decode[SignatureHelp[LabelOffsets]](restored_json)!
+	assert restored == initial
+	client.send('{"jsonrpc":"2.0","id":2,"method":"shutdown"}')
+	client.response()!
+	client.send('{"jsonrpc":"2.0","method":"exit"}')
+	assert client.wait()! == 0
+	assert client.process.stderr_slurp() == ''
 }
 
 fn test_stdio_document_sync_errors_are_notifications() {

@@ -18,9 +18,10 @@ pub:
 	diagnostic      ?DiagnosticClientCapabilities
 	definition      ?DefinitionCapabilities
 	hover           ?HoverCapabilities
-	semantic_tokens ?SemanticCapabilities @[json: 'semanticTokens']
-	document_symbol ?SymbolCapabilities   @[json: 'documentSymbol']
-	folding_range   ?FoldingCapabilities  @[json: 'foldingRange']
+	signature_help  ?SignatureCapabilities @[json: 'signatureHelp']
+	semantic_tokens ?SemanticCapabilities  @[json: 'semanticTokens']
+	document_symbol ?SymbolCapabilities    @[json: 'documentSymbol']
+	folding_range   ?FoldingCapabilities   @[json: 'foldingRange']
 }
 
 pub struct DiagnosticClientCapabilities {
@@ -65,6 +66,7 @@ pub:
 	text_document_sync  SyncOptions        @[json: 'textDocumentSync']
 	semantic_tokens     ?SemanticProvider  @[json: 'semanticTokensProvider']
 	diagnostic_provider ?DiagnosticOptions @[json: 'diagnosticProvider']
+	signature_help      SignatureProvider  @[json: 'signatureHelpProvider']
 
 	hover               bool = true @[json: 'hoverProvider']
 	definition          bool = true @[json: 'definitionProvider']

@@ -15,13 +15,14 @@ enum State {
 @[heap; noinit]
 pub struct Session {
 mut:
-	state            State
-	documents        Documents
-	symbol_options   lsp.SymbolOptions
-	fold_options     lsp.FoldingOptions
-	definition_links bool
-	hover_format     lsp.MarkupKind
-	token_options    lsp.TokenOptions
+	state             State
+	documents         Documents
+	symbol_options    lsp.SymbolOptions
+	fold_options      lsp.FoldingOptions
+	definition_links  bool
+	hover_format      lsp.MarkupKind
+	token_options     lsp.TokenOptions
+	signature_options lsp.SignatureOptions
 }
 
 pub fn Session.new(documents &vfs.Store) &Session {
@@ -77,6 +78,7 @@ fn (mut s Session) request(request Request) Response {
 			return s.semantic_tokens(request)
 		}
 		'textDocument/hover' { return s.hover(request) }
+		'textDocument/signatureHelp' { return s.signature_help(request) }
 		'textDocument/definition' { return s.definition(request) }
 		'textDocument/references' { return s.references(request) }
 		'textDocument/documentHighlight' { return s.document_highlights(request) }
@@ -109,7 +111,9 @@ fn (mut s Session) initialize(request Request) Response {
 		definition := document.definition or { lsp.DefinitionCapabilities{} }
 		s.definition_links = definition.link_support
 		hover := document.hover or { lsp.HoverCapabilities{} }
-		s.hover_format = hover.format()
+		s.hover_format = lsp.MarkupKind.preferred(hover.content_format)
+		signature := document.signature_help or { lsp.SignatureCapabilities{} }
+		s.signature_options = signature.options()
 	}
 	s.documents.encoding = initialized.capabilities.encoding()
 	s.token_options = initialized.capabilities.tokens() or {

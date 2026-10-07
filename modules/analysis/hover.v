@@ -7,10 +7,15 @@ import strings
 
 @[noinit]
 pub struct Hover {
-	text         &Snapshot
-	presentation Presentation
+	Description
 pub:
 	range Span
+}
+
+@[noinit]
+pub struct Description {
+	text         &Snapshot
+	presentation Presentation
 }
 
 pub fn (p &Project) hover(file FileId, offset int) ?Hover {
@@ -18,17 +23,18 @@ pub fn (p &Project) hover(file FileId, offset int) ?Hover {
 	target := p.files[link.target.symbol.owner.file] or { return none }
 	source := target.source
 	presentation := source.semantics.presentation(link.target.symbol)?
-	return Hover{source.view.text, presentation, link.source}
+	description := Description{source.view.text, presentation}
+	return Hover{description, link.source}
 }
 
-pub fn (h Hover) signature() string {
+pub fn (h Description) signature() string {
 	span := h.presentation.signature
 	value := h.text.content[span.start..span.end]
 	prefix := h.presentation.prefix
 	return if prefix.len == 0 { value } else { '${prefix} ${value}' }
 }
 
-pub fn (h Hover) documentation() string {
+pub fn (h Description) documentation() string {
 	span := h.presentation.documentation
 	if span.start == span.end {
 		return ''

@@ -19,7 +19,8 @@ fn test_hover_negotiation_respects_client_preference_and_defaults() {
 	]
 	for index, input in formats {
 		capability := json2.decode[HoverCapabilities](input)!
-		assert capability.format() == expected[index]
+		format := MarkupKind.preferred(capability.content_format)
+		assert format == expected[index]
 	}
 	encoded := json2.encode(ClientCapabilities{}.negotiate())
 	assert encoded.contains('"hoverProvider":true')

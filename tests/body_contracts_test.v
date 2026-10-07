@@ -14,7 +14,8 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 		'AssemblyOperand, SelectArm, ReflectionLoop, SqlRegion, EnumBody,',
 		'NamePath, NominalHead, FieldLabel, MemberAccess, StaticMethod }',
 		'import modules.hir { Body, LocalId, ReferenceId, ScopeId,',
-		'BodySource, ReferenceMap, ValueOrigin, TypeShape, MethodHint }',
+		'BodySource, ReferenceMap, ValueOrigin,',
+		'TypeShape, MethodHint, NameSite }',
 		'import modules.resolve { SourceBindings, Lexical }',
 		'fn contract(body &Body, local LocalId, reference ReferenceId,',
 		'scope ScopeId, source BodySource, bindings Lexical,',
@@ -25,6 +26,7 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 		'_ = bindings.resolve(reference)',
 		'_ = bound.names.len()',
 		'_ = bound.names[0].selection',
+		'_ = NameSite[LocalId]{id: local, selection: hir.Span{}}',
 	].join('\n')
 	write_name := 'mut names := bound.names\nnames[0] = names[0]'
 	cases := {
@@ -71,6 +73,8 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 		'shape_data':   '_ = body.annotation(reference).layers'
 		'method_view':  '_ = StaticMethod{}'
 		'method_hint':  '_ = MethodHint{}'
+		'site_id':      '_ = NameSite[LocalId]{selection: hir.Span{}}'
+		'site_range':   '_ = NameSite[LocalId]{id: local}'
 	}
 	expected := {
 		'valid':        ''
@@ -116,6 +120,8 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 		'shape_data':   'not public'
 		'method_view':  'must be initialized'
 		'method_hint':  'must be initialized'
+		'site_id':      'must be initialized'
+		'site_range':   'must be initialized'
 	}
 	path := directory + '/contract.v'
 	compiler := os.quoted_path(@VEXE)

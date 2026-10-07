@@ -40,6 +40,10 @@ fn LocalIndex.new(body &Body) LocalIndex {
 		order := body.scope_order(local.scope)
 		ordered << LocalOrder{id, local.name, order}
 	}
+	return LocalIndex.from(body, mut ordered)
+}
+
+fn LocalIndex.from(body &Body, mut ordered []LocalOrder) LocalIndex {
 	ordered.sort_with_compare(fn (a &LocalOrder, b &LocalOrder) int {
 		if a.name != b.name {
 			return if a.name < b.name { -1 } else { 1 }
@@ -54,16 +58,16 @@ fn LocalIndex.new(body &Body) LocalIndex {
 		index.locals << entry.id
 	}
 	mut parents := []LocalScopeId{}
-	for slot, id in index.locals {
-		index.declare(body, id, slot, mut parents)
+	for slot, entry in ordered {
+		index.declare(body, entry, slot, mut parents)
 	}
 	return index
 }
 
-fn (mut i LocalIndex) declare(body &Body, id LocalId, slot int,
+fn (mut i LocalIndex) declare(body &Body, entry LocalOrder, slot int,
 	mut parents []LocalScopeId) {
-	local := body.local(id)
-	mut range := i.names[local.name] or {
+	local := body.local(entry.id)
+	mut range := i.names[entry.name] or {
 		parents.clear()
 		LocalRange{i.scopes.len, i.scopes.len}
 	}
@@ -77,7 +81,7 @@ fn (mut i LocalIndex) declare(body &Body, id LocalId, slot int,
 	parents << LocalScopeId{i.scopes.len}
 	i.scopes << LocalScope{local.scope, parent, slot, slot + 1}
 	range = LocalRange{range.start, i.scopes.len}
-	i.names[local.name] = range
+	i.names[entry.name] = range
 }
 
 fn (i &LocalIndex) enclosing(body &Body, scope ScopeId,

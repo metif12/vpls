@@ -5,7 +5,7 @@ import os
 import strconv
 import time
 import modules.text { Position, Range }
-import modules.lsp { LabelOffsets, SignatureHelp }
+import modules.lsp { LabelOffsets, SignatureHelp, WorkspaceEdit }
 
 struct Client {
 mut:
@@ -448,6 +448,43 @@ fn test_stdio_workspace_symbol_search_spans_open_documents() {
 	assert remaining.len == 1
 	last := remaining[0] as map[string]json2.Any
 	assert last['name']!.str() == 'Second'
+	client.send('{"jsonrpc":"2.0","id":3,"method":"shutdown"}')
+	client.response()!
+	client.send('{"jsonrpc":"2.0","method":"exit"}')
+	assert client.wait()! == 0
+}
+
+fn test_stdio_local_rename_returns_versioned_edits() {
+	mut client := Client.start()
+	defer { client.close() }
+	capabilities := '{"workspace":' +
+		'{"workspaceEdit":{"documentChanges":true}}}'
+	init := '{"jsonrpc":"2.0","id":1,"method":"initialize",' +
+		'"params":{"capabilities":${capabilities}}}'
+	client.send(init)
+	initialized := client.response()!
+	result := initialized['result']! as map[string]json2.Any
+	providers := result['capabilities']! as map[string]json2.Any
+	rename := providers['renameProvider']! as map[string]json2.Any
+	assert rename['prepareProvider']!.bool()
+	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	open := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
+		'"params":{"textDocument":{"uri":"untitled:rename",' +
+		'"languageId":"v","version":4,"text":"fn f(x int) { use(x) }"}}}'
+	client.send(open)
+	params := '{"textDocument":{"uri":"untitled:rename"},' +
+		'"position":{"line":0,"character":5},"newName":"value"}'
+	request := '{"jsonrpc":"2.0","id":2,"method":"textDocument/rename",' +
+		'"params":${params}}'
+	client.send(request)
+	response := client.response()!
+	body := json2.encode(response['result']!)
+	report := json2.decode[WorkspaceEdit](body)!
+	assert report.document_changes.len == 1
+	change := report.document_changes[0]
+	assert change.text_document.version == 4
+	assert change.edits.len == 2
+	assert change.edits[0].new_text == 'value'
 	client.send('{"jsonrpc":"2.0","id":3,"method":"shutdown"}')
 	client.response()!
 	client.send('{"jsonrpc":"2.0","method":"exit"}')

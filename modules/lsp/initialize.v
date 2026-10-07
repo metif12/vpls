@@ -16,7 +16,8 @@ pub:
 
 pub struct WorkspaceCapabilities {
 pub:
-	symbol ?SymbolCapabilities
+	symbol         ?SymbolCapabilities
+	workspace_edit ?WorkspaceEditCapabilities @[json: 'workspaceEdit']
 }
 
 pub struct TextDocumentCapabilities {
@@ -74,6 +75,7 @@ pub:
 	semantic_tokens     ?SemanticProvider  @[json: 'semanticTokensProvider']
 	diagnostic_provider ?DiagnosticOptions @[json: 'diagnosticProvider']
 	signature_help      SignatureProvider  @[json: 'signatureHelpProvider']
+	rename              ?RenameOptions     @[json: 'renameProvider']
 
 	hover               bool = true @[json: 'hoverProvider']
 	definition          bool = true @[json: 'definitionProvider']
@@ -92,15 +94,10 @@ pub fn (c ClientCapabilities) negotiate() ServerCapabilities {
 		.utf16 { 'utf-16' }
 		.utf32 { 'utf-32' }
 	}
-	mut provider := ?DiagnosticOptions(none)
-	if document := c.text_document {
-		if _ := document.diagnostic {
-			provider = DiagnosticOptions{}
-		}
-	}
 	return ServerCapabilities{
 		position_encoding:   name
-		diagnostic_provider: provider
+		diagnostic_provider: DiagnosticOptions.negotiate(c)
+		rename:              RenameOptions.negotiate(c)
 	}
 }
 

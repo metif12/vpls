@@ -63,7 +63,7 @@ pub fn (l &Lexical) resolve(id ReferenceId) ?LocalId {
 	if reference.receiver != none {
 		return none
 	}
-	first := l.visible(id)?
+	first := l.visible(id, reference.name)?
 	return l.binding(id, first)
 }
 
@@ -83,11 +83,11 @@ fn (l &Lexical) binding(id ReferenceId, first LocalEntry) ?LocalId {
 	return if first.duplicate { none } else { first.id }
 }
 
-fn (l &Lexical) visible(id ReferenceId) ?LocalEntry {
+fn (l &Lexical) visible(id ReferenceId, name &string) ?LocalEntry {
 	body := l.source.body
 	i := &l.index
 	reference := body.reference(id)
-	range := i.names[reference.name] or { return none }
+	range := i.names[*name] or { return none }
 	order := body.scope_order(reference.scope)
 	mut start, mut end := range.start, range.end
 	for start < end {

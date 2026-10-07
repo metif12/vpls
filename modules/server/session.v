@@ -24,6 +24,7 @@ mut:
 	hover_format          lsp.MarkupKind
 	token_options         lsp.TokenOptions
 	signature_options     lsp.SignatureOptions
+	versioned_edits       bool
 }
 
 pub fn Session.new(documents &vfs.Store) &Session {
@@ -86,6 +87,8 @@ fn (mut s Session) request(request Request) Response {
 			return s.navigation(request, .type_definition)
 		}
 		'textDocument/references' { return s.references(request) }
+		'textDocument/prepareRename' { return s.prepare_rename(request) }
+		'textDocument/rename' { return s.rename(request) }
 		'textDocument/documentHighlight' { return s.document_highlights(request) }
 		else {}
 	}
@@ -134,6 +137,7 @@ fn (mut s Session) initialize(request Request) Response {
 		...initialized.capabilities.negotiate()
 		semantic_tokens: s.token_options.provider
 	}
+	s.versioned_edits = capabilities.rename != none
 	info := lsp.ServerInfo{'vpl', '0.1.0'}
 	result := lsp.InitializeResult{capabilities, info}
 	s.state = .initializing

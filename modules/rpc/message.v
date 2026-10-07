@@ -12,6 +12,7 @@ pub enum Code {
 	internal_error   = -32603
 	not_initialized  = -32002
 	content_modified = -32801
+	request_failed   = -32803
 }
 
 pub struct Fault {

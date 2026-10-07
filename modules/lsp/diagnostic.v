@@ -11,6 +11,11 @@ pub:
 	workspace_diagnostics   bool @[json: 'workspaceDiagnostics']
 }
 
+fn DiagnosticOptions.negotiate(client &ClientCapabilities) ?DiagnosticOptions {
+	_ := client.text_document?.diagnostic?
+	return DiagnosticOptions{}
+}
+
 pub struct DiagnosticParams {
 pub:
 	text_document      DocumentIdentifier @[json: 'textDocument'; required]

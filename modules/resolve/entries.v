@@ -5,7 +5,6 @@ pub struct Entries[T] {
 	values []T
 }
 
-@[noinit]
 pub struct EntryIterator[T] {
 	values []T
 mut:
@@ -25,7 +24,7 @@ pub fn (e Entries[T]) [] (index int) T {
 }
 
 pub fn (e Entries[T]) iter() EntryIterator[T] {
-	return EntryIterator[T]{ values: e.values }
+	return resolve.EntryIterator[T]{ values: e.values }
 }
 
 pub fn (mut e EntryIterator[T]) next() ?T {

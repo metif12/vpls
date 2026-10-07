@@ -78,7 +78,7 @@ fn (mut b BodyBinder) target(id ReferenceId,
 fn (mut b BodyBinder) unqualified(id ReferenceId,
 	reference Reference) ?DefinitionTarget {
 	l := &b.lexical
-	first := l.visible(id) or {
+	first := l.visible(id, reference.name) or {
 		return b.module_target(id, reference)
 	}
 	local := l.binding(id, first)?
@@ -127,7 +127,7 @@ fn (mut b BodyBinder) imported(id ReferenceId, receiver hir.ValueOrigin,
 	if reference.kind in [.field, .layout_field] {
 		return none
 	}
-	if l.visible(receiver.reference) != none {
+	if l.visible(receiver.reference, root.name) != none {
 		return none
 	}
 	context := b.context?

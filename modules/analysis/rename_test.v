@@ -1,0 +1,167 @@
+module analysis
+
+import modules.lexer { Identifier }
+import modules.testkit.semantic { RenameModel }
+
+fn test_local_rename_preserves_shadowing_and_nested_captures() {
+	content := 'fn f(value int) { before(value)\n' +
+		'{ value := 2\ninner(value) }\n' +
+		'cb := fn [value] () { use(value)\n' +
+		'nested := fn [value] () { again(value) } }\nafter(value) }'
+	expected := [
+		'value int',
+		'value)\n{',
+		'value] () { use',
+		'value)\nnested',
+		'value] () { again',
+		'value) } }',
+		'value) }',
+	]
+	model := RenameModel.new(content)!
+	point := content.index('value int')?
+	target := model.project.prepare_rename(model.id, point, model.file) or {
+		panic('${content}: ${err}')
+	}
+	name := Identifier.new('renamed')!
+	ranges := target.edits(name)!
+	assert ranges.len() == expected.len
+	for slot, query in expected {
+		offset := if slot == expected.len - 1 {
+			content.last_index(query)?
+		} else {
+			content.index(query)?
+		}
+		assert ranges[slot].start == offset
+	}
+	changed := model.verify(ranges, name)!
+	assert changed.contains('value := 2\ninner(value)')
+	assert changed.contains('fn [renamed]')
+}
+
+fn test_local_rename_rejects_both_directions_of_capture_and_duplicates() {
+	conflicts := [
+		'fn f(value int, other int) { use(value) }',
+		'fn f(value int) { { other := 1\nuse(value) } }',
+		'fn f(value int) { use(other) }',
+		'fn f(value int) { other := 1 }',
+		'fn f(value int) { cb := fn [value] (other int) { use(value) } }',
+		'fn f(value int) { cb := fn [value] () { use(other) } }',
+	]
+	name := Identifier.new('other')!
+	for content in conflicts {
+		model := RenameModel.new(content)!
+		point := content.index('value')?
+		target := model.project.prepare_rename(model.id, point, model.file)!
+		if _ := target.edits(name) {
+			assert false, content
+		}
+	}
+}
+
+fn test_local_rename_allows_disjoint_bindings_and_predeclaration_uses() {
+	cases := [
+		'fn f() { use(other)\nvalue := 1\nuse(value) }',
+		'fn f() { { other := 1\nuse(other) }\nvalue := 1\nuse(value) }',
+		'fn f(value int) { { other := 1\nuse(other) }\nuse(value) }',
+	]
+	name := Identifier.new('other')!
+	for content in cases {
+		model := RenameModel.new(content)!
+		point := content.index('value')?
+		target := model.project.prepare_rename(model.id, point, model.file)!
+		ranges := target.edits(name)!
+		model.verify(ranges, name)!
+	}
+}
+
+fn test_local_rename_refuses_unknown_references_and_opaque_syntax() {
+	bodies := [
+		'cb := fn () { use(value) }',
+		'use(items.map(it + value))',
+		'use(items.filter(it > value))',
+		"js'console.log(value)'",
+		'value := 2\nuse(value)',
+		'\$if debug { use(value) }',
+		'asm amd64 { nop }',
+		'\n#inject value\n',
+		'use(value',
+		"println('unterminated)",
+	]
+	for body in bodies {
+		content := 'fn f(value int) { ${body} }'
+		model := RenameModel.new(content)!
+		point := content.index('value')?
+		if _ := model.project.prepare_rename(model.id, point, model.file) {
+			assert false, content
+		}
+	}
+}
+
+fn test_local_rename_handles_keyword_escapes_interpolation_and_receivers() {
+	content := 'struct Row {}\nfn (row Row) f(@type int) {\n' +
+		"println('中😀 \${@type} \${row}')\n}"
+	model := RenameModel.new(content)!
+	point := content.index('@type')?
+	target := model.project.prepare_rename(model.id, point, model.file) or {
+		panic('${content}: ${err}')
+	}
+	name := Identifier.new('value')!
+	ranges := target.edits(name)!
+	assert ranges.len() == 2
+	model.verify(ranges, name)!
+	receiver_at := content.index('row Row')?
+	receiver := model.project.prepare_rename(model.id, receiver_at, model.file)!
+	renamed := Identifier.new('self')!
+	assert receiver.edits(renamed)!.len() == 2
+	model.verify(receiver.edits(renamed)!, renamed)!
+}
+
+fn test_local_rename_covers_loop_guard_receive_and_implicit_boundaries() {
+	cases := {
+		'fn f() { for value in items { use(value) } }':                2
+		'fn f() { if value := maybe() { use(value) } }':               2
+		'fn f() { select { value := <-ch { use(value) } } }':          2
+		'fn f(value int) { use([]int{len: 2, init: value + index}) }': 2
+	}
+	name := Identifier.new('renamed')!
+	for content, count in cases {
+		model := RenameModel.new(content)!
+		point := content.index('value')?
+		target := model.project.prepare_rename(model.id, point, model.file)!
+		ranges := target.edits(name)!
+		assert ranges.len() == count, content
+		model.verify(ranges, name)!
+	}
+}
+
+fn test_local_rename_rejects_reserved_names_and_implicit_capture() {
+	content := 'fn f(value int) { use([]int{len: 2, init: value + index}) }'
+	model := RenameModel.new(content)!
+	target := model.project.prepare_rename(model.id, 5, model.file)!
+	for input in ['index', 'int', 'map', 'thread', 'Upper', '_value'] {
+		name := Identifier.new(input)!
+		if _ := target.edits(name) {
+			assert false, input
+		}
+	}
+	keyword := Identifier.new('@type')!
+	model.verify(target.edits(keyword)!, keyword)!
+}
+
+fn test_local_rename_refuses_nonlocals_and_mismatched_text_snapshots() {
+	content := 'const value = 1\nfn f() { use(value) }'
+	model := RenameModel.new(content)!
+	point := content.index('value')?
+	if _ := model.project.prepare_rename(model.id, point, model.file) {
+		assert false
+	}
+	other := RenameModel.new('fn f(value int) { use(value) }')!
+	if _ := other.project.prepare_rename(other.id, 5, model.file) {
+		assert false
+	}
+	for position in [-1, 0, 10, 1000] {
+		if _ := other.project.prepare_rename(other.id, position, other.file) {
+			assert false, position.str()
+		}
+	}
+}

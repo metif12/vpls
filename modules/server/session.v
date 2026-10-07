@@ -143,7 +143,7 @@ fn (mut s Session) initialize(request Request) Response {
 		semantic_tokens: s.token_options.provider
 	}
 	s.versioned_edits = capabilities.rename != none
-	info := lsp.ServerInfo{'vpl', '0.1.0'}
+	info := lsp.ServerInfo{'vpls', '0.1.0'}
 	result := lsp.InitializeResult{capabilities, info}
 	s.state = .initializing
 	return Response.success(request.id, result)

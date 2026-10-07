@@ -35,7 +35,7 @@ pub fn (m DiagnosticModel) verify(report FullDiagnosticReport) ! {
 	}
 	for item in report.items {
 		assert item.severity == 1
-		assert item.source == 'vpl'
+		assert item.source == 'vpls'
 		assert item.message.len > 0
 	}
 }

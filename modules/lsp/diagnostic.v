@@ -2,7 +2,7 @@ module lsp
 
 import modules.text { Range }
 
-pub const syntax_diagnostics = 'vpl.syntax'
+pub const syntax_diagnostics = 'vpls.syntax'
 
 pub struct DiagnosticOptions {
 pub:
@@ -28,7 +28,7 @@ pub:
 	range    Range
 	severity int = 1
 	code     string
-	source   string = 'vpl'
+	source   string = 'vpls'
 	message  string
 }
 

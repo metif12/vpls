@@ -22,7 +22,7 @@ fn test_diagnostic_edit_cycle_and_unchanged_wire_shape() {
 	assert report.items[0].range.start == Position{0, 8}
 	assert report.items[0].range.end == Position{0, 8}
 	previous := '{"textDocument":{"uri":"untitled:x"},' +
-		'"identifier":"vpl.syntax","previousResultId":' +
+		'"identifier":"vpls.syntax","previousResultId":' +
 		'${json2.encode(report.result_id)}}'
 	second := client.request('textDocument/diagnostic', previous)!
 	unchanged := second.outcome as Payload

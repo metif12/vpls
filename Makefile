@@ -10,7 +10,7 @@ export V_C_ERROR_BUG_REPORT_DISABLED := 1
 .PHONY: all check test unit integration fuzz bench fmt clean
 
 all: | $(BUILD)/tmp
-	$(V) $(VFLAGS) -o $(BUILD)/vpl .
+	$(V) $(VFLAGS) -o $(BUILD)/vpls .
 
 $(BUILD)/tmp:
 	mkdir -p $(BUILD)/tmp $(BUILD)/cache

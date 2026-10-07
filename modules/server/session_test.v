@@ -22,7 +22,7 @@ fn test_lifecycle_and_id_preservation() {
 	assert response.id? == Id('')
 	assert response.outcome is Payload
 	result := response.outcome as Payload
-	assert result.decode[InitializeResult]()!.server_info.name == 'vpl'
+	assert result.decode[InitializeResult]()!.server_info.name == 'vpls'
 	assert session.state == .initializing
 	note := '{"jsonrpc":"2.0","method":"initialized","params":{}}'
 	assert session.handle(codec.decode(note)!) is Silent

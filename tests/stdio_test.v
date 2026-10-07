@@ -14,7 +14,7 @@ mut:
 }
 
 fn Client.start() Client {
-	mut process := os.new_process(@VMODROOT + '/build/vpl')
+	mut process := os.new_process(@VMODROOT + '/build/vpls')
 	process.set_redirect_stdio()
 	process.run()
 	return Client{ process: process }
@@ -249,7 +249,7 @@ fn test_stdio_diagnostics_full_and_unchanged() {
 	result := initialized['result']! as map[string]json2.Any
 	capabilities := result['capabilities']! as map[string]json2.Any
 	provider := capabilities['diagnosticProvider']! as map[string]json2.Any
-	assert provider['identifier']! as string == 'vpl.syntax'
+	assert provider['identifier']! as string == 'vpls.syntax'
 	assert !provider['interFileDependencies']!.bool()
 	assert !provider['workspaceDiagnostics']!.bool()
 	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')

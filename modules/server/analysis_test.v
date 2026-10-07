@@ -50,7 +50,7 @@ fn test_report_converts_unicode_ranges_in_all_encodings() {
 		width := if encoding == .utf8 { 2 } else { 1 }
 		assert item.range.end == text.Position{0, character + width}
 		assert item.severity == 1
-		assert item.source == 'vpl'
+		assert item.source == 'vpls'
 		encoded := Payload.from(report)
 		assert encoded.decode[lsp.FullDiagnosticReport]()! == report
 	}

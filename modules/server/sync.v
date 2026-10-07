@@ -15,6 +15,7 @@ mut:
 	analyses  map[FileId]?Analyzed
 	semantics ProjectInputs
 	tokens    TokenCache
+	symbols   SymbolCache
 }
 
 fn (d &Documents) view(uri string) !View {

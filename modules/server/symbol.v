@@ -1,9 +1,15 @@
 module server
 
 import modules.analysis
-import modules.lsp { DocumentSymbol, DocumentSymbols, Location, SymbolInformation }
+import modules.lsp { DocumentSymbol, Location, SymbolInformation }
 import modules.rpc { Fault, Payload, Request, Response }
-import modules.text { Range }
+import modules.text { Encoding, Range, Snapshot }
+
+struct SymbolOptions {
+mut:
+	document  lsp.SymbolOptions
+	workspace lsp.SymbolOptions
+}
 
 fn (mut s Session) document_symbols(request Request) Response {
 	fault := Fault{.invalid_params, 'expected document symbol parameters'}
@@ -13,39 +19,56 @@ fn (mut s Session) document_symbols(request Request) Response {
 	params := payload.decode[lsp.DocumentSymbolParams]() or {
 		return Response.failure(request.id, fault)
 	}
-	analyzed := s.analysis(params.text_document.uri) or {
+	view := s.document(params.text_document.uri) or {
 		return Response.failure(request.id, err)
 	}
-	report := s.symbol_report(analyzed.file, params.text_document.uri) or {
+	rows := s.documents.symbol_rows(view) or {
 		return Response.failure(request.id, err)
 	}
-	return Response{request.id, report}
+	report := SymbolReport{
+		text:     view.text
+		uri:      view.uri
+		rows:     rows
+		options:  s.symbols.document
+		encoding: s.documents.encoding
+	}
+	payload_result := report.encode() or {
+		return Response.failure(request.id, err)
+	}
+	return Response{request.id, payload_result}
 }
 
-fn (s &Session) symbol_report(file &analysis.File, uri string) !Payload {
-	if s.symbol_options.hierarchical {
-		items := s.symbols[DocumentSymbol](file, uri)!
-		return Payload.from(DocumentSymbols{items})
+struct SymbolReport {
+	text     &Snapshot
+	uri      string
+	rows     []analysis.Symbol
+	options  lsp.SymbolOptions
+	encoding Encoding
+}
+
+fn (r SymbolReport) encode() !Payload {
+	if r.options.hierarchical {
+		items := r.symbols[DocumentSymbol]()!
+		return Payload.from(lsp.DocumentSymbols{items})
 	}
-	items := s.symbols[SymbolInformation](file, uri)!
+	items := r.symbols[SymbolInformation]()!
 	return Payload.from(items)
 }
 
-fn (s &Session) symbols[T](file &analysis.File, uri string) ![]T {
-	if s.symbol_options.is_empty() {
+fn (r SymbolReport) symbols[T]() ![]T {
+	if r.options.is_empty() {
 		return []T{}
 	}
-	symbols := file.symbols()
+	symbols := r.rows
 	mut items := []T{cap: symbols.len}
 	for index in 0 .. symbols.len {
-		items << s.symbol[T](file, symbols, index, uri)!
+		items << r.symbol[T](index)!
 	}
 	return items
 }
 
-fn (s &Session) symbol[T](file &analysis.File, rows []analysis.Symbol,
-	index int, uri string) !T {
-	symbol := rows[index]
+fn (r SymbolReport) symbol[T](index int) !T {
+	symbol := r.rows[index]
 	preferred, fallback := match symbol.kind {
 		.function { 12, 12 }
 		.method { 6, 6 }
@@ -58,20 +81,21 @@ fn (s &Session) symbol[T](file &analysis.File, rows []analysis.Symbol,
 		.constant { 14, 14 }
 		.global { 13, 13 }
 	}
-	kind := s.symbol_options.kind(preferred, fallback)
-	encoding := s.documents.encoding
-	start := file.text.position(symbol.start, encoding)!
-	end := file.text.position(symbol.end, encoding)!
+	kind := r.options.kind(preferred, fallback)
+	encoding := r.encoding
+	start := r.text.position(symbol.start, encoding)!
+	end := r.text.position(symbol.end, encoding)!
 	range := Range{start, end}
 	$if T is lsp.DocumentSymbol {
-		selected := file.text.position(symbol.selection_start, encoding)!
-		finish := file.text.position(symbol.selection_end, encoding)!
+		selected := r.text.position(symbol.selection_start, encoding)!
+		finish := r.text.position(symbol.selection_end, encoding)!
 		selection := Range{selected, finish}
 		return DocumentSymbol{symbol.name, kind, range, selection, symbol.parent}
 	} $else $if T is lsp.SymbolInformation {
 		owner := symbol.parent
-		name := if owner < 0 { ?string(none) } else { rows[owner].name }
-		return SymbolInformation{symbol.name, kind, Location{uri, range}, name}
+		name := if owner < 0 { ?string(none) } else { r.rows[owner].name }
+		location := Location{r.uri, range}
+		return SymbolInformation{symbol.name, kind, location, name}
 	} $else {
 		$compile_error('unsupported document symbol format')
 	}

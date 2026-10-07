@@ -9,8 +9,14 @@ pub:
 
 pub struct ClientCapabilities {
 pub:
+	workspace     ?WorkspaceCapabilities
 	general       ?GeneralCapabilities
 	text_document ?TextDocumentCapabilities @[json: 'textDocument']
+}
+
+pub struct WorkspaceCapabilities {
+pub:
+	symbol ?SymbolCapabilities
 }
 
 pub struct TextDocumentCapabilities {
@@ -74,6 +80,7 @@ pub:
 	type_definition     bool = true @[json: 'typeDefinitionProvider']
 	references          bool = true @[json: 'referencesProvider']
 	document_highlights bool = true @[json: 'documentHighlightProvider']
+	workspace_symbols   bool = true @[json: 'workspaceSymbolProvider']
 	document_symbols    bool = true @[json: 'documentSymbolProvider']
 	selection_ranges    bool = true @[json: 'selectionRangeProvider']
 	folding_ranges      bool = true @[json: 'foldingRangeProvider']

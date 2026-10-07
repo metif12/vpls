@@ -42,6 +42,7 @@ fn (mut d Documents) analyze(view View) !Analyzed {
 }
 
 fn (mut d Documents) forget(id FileId) {
+	d.symbols.remove(id)
 	if id !in d.analyses {
 		return
 	}

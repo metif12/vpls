@@ -55,6 +55,15 @@ pub fn (s &Store) view(id FileId) !View {
 	return View{id, entry.uri, s.revision, none, snapshot}
 }
 
+pub fn (s &Store) open_files() []FileId {
+	mut ids := []FileId{}
+	for index, entry in s.files {
+		_ := entry.overlay or { continue }
+		ids << FileId(index)
+	}
+	return ids
+}
+
 pub fn (mut s Store) open(uri string, version i32, content string) !FileId {
 	if uri.len == 0 {
 		return error('empty document URI')

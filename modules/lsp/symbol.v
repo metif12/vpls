@@ -5,6 +5,11 @@ import json2
 import strings
 import math.bits
 
+pub struct WorkspaceSymbolParams {
+pub:
+	query string @[required]
+}
+
 pub struct DocumentSymbolParams {
 pub:
 	text_document DocumentIdentifier @[json: 'textDocument'; required]

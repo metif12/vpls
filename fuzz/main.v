@@ -70,6 +70,7 @@ fn Campaign.run(args []string) ! {
 		Campaign.semantic_tokens()!
 		Campaign.signature_help()!
 		Campaign.type_definitions()!
+		Campaign.workspace_symbols()!
 		Campaign.workspaces()!
 		Campaign.discovery()!
 		Campaign.bodies()!
@@ -117,6 +118,7 @@ fn Campaign.run(args []string) ! {
 	println('${iterations} semantic token models and mutations passed')
 	println('${iterations} signature help models and mutations passed')
 	println('${iterations} type definition models and mutations passed')
+	println('${iterations} workspace symbol models and mutations passed')
 	println('${iterations} workspace configurations and refreshes passed')
 	println('${iterations} lexical scopes and body mutations passed')
 	println('${iterations} select, lock and asm scope combinations passed')

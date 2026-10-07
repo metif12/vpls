@@ -94,3 +94,8 @@ fn (s &Snapshot) boundary(offset int) ! {
 		return error('byte offset splits a Unicode scalar')
 	}
 }
+
+pub fn (s &Snapshot) storage_bytes() int {
+	lines := s.index.lines.cap * int(sizeof(Line))
+	return int(sizeof(Snapshot)) + s.content.len + 1 + lines
+}

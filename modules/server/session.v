@@ -17,7 +17,7 @@ pub struct Session {
 mut:
 	state                 State
 	documents             Documents
-	symbol_options        lsp.SymbolOptions
+	symbols               SymbolOptions
 	fold_options          lsp.FoldingOptions
 	definition_links      bool
 	type_definition_links bool
@@ -71,6 +71,7 @@ fn (mut s Session) request(request Request) Response {
 	match request.method {
 		'textDocument/diagnostic' { return s.diagnostic(request) }
 		'textDocument/documentSymbol' { return s.document_symbols(request) }
+		'workspace/symbol' { return s.workspace_symbols(request) }
 		'textDocument/selectionRange' { return s.selection_ranges(request) }
 		'textDocument/foldingRange' { return s.folding_ranges(request) }
 		'textDocument/semanticTokens/full',
@@ -111,7 +112,7 @@ fn (mut s Session) initialize(request Request) Response {
 			return Response.failure(request.id, invalid)
 		}
 		options := document.document_symbol or { lsp.SymbolCapabilities{} }
-		s.symbol_options = options.options()
+		s.symbols.document = options.options()
 		definition := document.definition or { lsp.DefinitionCapabilities{} }
 		s.definition_links = definition.link_support
 		types := document.type_definition or { lsp.DefinitionCapabilities{} }
@@ -120,6 +121,10 @@ fn (mut s Session) initialize(request Request) Response {
 		s.hover_format = lsp.MarkupKind.preferred(hover.content_format)
 		signature := document.signature_help or { lsp.SignatureCapabilities{} }
 		s.signature_options = signature.options()
+	}
+	if workspace := initialized.capabilities.workspace {
+		options := workspace.symbol or { lsp.SymbolCapabilities{} }
+		s.symbols.workspace = options.options()
 	}
 	s.documents.encoding = initialized.capabilities.encoding()
 	s.token_options = initialized.capabilities.tokens() or {

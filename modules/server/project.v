@@ -31,6 +31,7 @@ pub fn (mut s Session) set_modules(membership Membership) {
 		ProjectInputs.release(id, mut p.registries)
 	}
 	s.documents.tokens.clear()
+	s.documents.symbols.clear()
 	p.modules = membership
 	p.cached = none
 }

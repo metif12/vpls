@@ -356,26 +356,33 @@ fn test_stdio_folding_ranges_follow_incremental_edits() {
 	assert client.wait()! == 0
 }
 
-fn test_stdio_definition_links_follow_edits_and_close() {
-	mut client := Client.start()
-	defer { client.close() }
+fn test_stdio_navigation_links_follow_edits_and_close() {
+	for method in ['definition', 'typeDefinition'] {
+		mut client := Client.start()
+		defer { client.close() }
+		client.navigation_transcript(method)!
+	}
+}
+
+fn (mut client Client) navigation_transcript(method string) ! {
 	init := '{"jsonrpc":"2.0","id":1,"method":"initialize",' +
 		'"params":{"capabilities":{"textDocument":' +
-		'{"definition":{"linkSupport":true}}}}}'
+		'{"${method}":{"linkSupport":true}}}}}'
 	client.send(init)
 	initialized := client.response()!
 	result := initialized['result']! as map[string]json2.Any
 	capabilities := result['capabilities']! as map[string]json2.Any
-	assert capabilities['definitionProvider']!.bool()
+	assert capabilities['${method}Provider']!.bool()
 	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
-	content := 'struct Item {}\nfn f() Item {}'
+	content := 'struct Item {}\nfn f(x Item) { use(x) }'
 	opened := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
 		'"params":{"textDocument":{"uri":"untitled:x","languageId":"v",' +
 		'"version":1,"text":${json2.encode(content)}}}}'
 	client.send(opened)
+	character := if method == 'definition' { 7 } else { 19 }
 	query := '{"jsonrpc":"2.0","id":"中😀","method":' +
-		'"textDocument/definition","params":{"textDocument":' +
-		'{"uri":"untitled:x"},"position":{"line":1,"character":7}}}'
+		'"textDocument/${method}","params":{"textDocument":' +
+		'{"uri":"untitled:x"},"position":{"line":1,"character":${character}}}}'
 	client.send(query)
 	before := client.response()!
 	assert before['id']!.str() == '中😀'

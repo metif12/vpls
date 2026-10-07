@@ -14,6 +14,24 @@ pub:
 	owner ItemId @[required]
 }
 
+@[noinit]
+pub struct LocalSource {
+pub:
+	source BodySource @[required]
+	id     LocalId    @[required]
+}
+
+pub fn (s &FileSource) local(symbol SymbolId) ?LocalSource {
+	if symbol.kind != .local {
+		return none
+	}
+	body := s.body(symbol.owner)?
+	if symbol.slot < 0 || symbol.slot >= body.body.locals.len {
+		return none
+	}
+	return LocalSource{body, LocalId{symbol.slot}}
+}
+
 pub fn (a SymbolId) < (b SymbolId) bool {
 	if a.owner != b.owner {
 		return a.owner < b.owner

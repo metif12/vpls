@@ -77,12 +77,12 @@ struct ValueTypes {
 	facts []ValueFact
 }
 
-fn (t &ValueTypes) get(owner ItemId) ?ValueType {
+fn (t ValueTypes) get(owner ItemId) ?ValueType {
 	slot := t.find(owner)?
 	return t.facts[slot].typ
 }
 
-fn (t &ValueTypes) find(owner ItemId) ?int {
+fn (t ValueTypes) find(owner ItemId) ?int {
 	facts := t.facts
 	mut start := 0
 	mut end := facts.len

@@ -24,10 +24,9 @@ pub fn (s &FileSource) presentation(symbol SymbolId) ?Presentation {
 }
 
 fn (s &FileSource) local_presentation(symbol SymbolId) ?Presentation {
-	body := s.body(symbol.owner)?
-	id := LocalId{symbol.slot}
-	location := body.definitions.get(id)?
-	local := body.body.local(id)
+	site := s.local(symbol)?
+	location := site.source.definitions.get(site.id)?
+	local := site.source.body.local(site.id)
 	return Presentation{
 		prefix:    local.kind.label()
 		signature: location.signature

@@ -20,6 +20,7 @@ fn test_project_sources_and_membership_have_distinct_types() {
 		'm := Module[Source]{"app", [source]}',
 		'p := Project.new(view.revision, [m])!',
 		'_ = p.definition(view.id, 0)',
+		'_ = p.type_definition(view.id, 0)',
 		'_ = source.view',
 		'member := Membership.new([Module[FileId]{"app", [view.id]}])!',
 		'_ = view.id in member.owners',

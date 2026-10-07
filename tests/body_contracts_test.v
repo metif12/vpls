@@ -15,7 +15,7 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 		'NamePath, NominalHead, FieldLabel, MemberAccess, StaticMethod }',
 		'import modules.hir { Body, LocalId, ReferenceId, ScopeId,',
 		'BodySource, ReferenceMap, ValueOrigin,',
-		'TypeShape, MethodHint, NameSite }',
+		'TypeShape, MethodHint, NameSite, LocalSource }',
 		'import modules.resolve { SourceBindings, Lexical }',
 		'fn contract(body &Body, local LocalId, reference ReferenceId,',
 		'scope ScopeId, source BodySource, bindings Lexical,',
@@ -39,6 +39,7 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 		'constructor':  '_ = LocalId{}'
 		'body':         '_ = Body{}'
 		'source':       '_ = BodySource{}'
+		'local_source': '_ = LocalSource{}'
 		'backing':      '_ = bindings.index'
 		'origin':       '_ = source.selection(reference)'
 		'mutable':      'body.locals[0].name = "other"'
@@ -86,6 +87,7 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 		'constructor':  'must be initialized'
 		'body':         'must be initialized'
 		'source':       'must be initialized'
+		'local_source': 'must be initialized'
 		'backing':      'not public'
 		'origin':       'LocalId'
 		'mutable':      'immutable'

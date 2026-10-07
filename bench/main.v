@@ -52,6 +52,7 @@ fn Benchmark.run(args []string) ! {
 	benchmark.run_hovers()!
 	benchmark.run_semantic_tokens()!
 	benchmark.run_signature_help()!
+	benchmark.run_type_definitions()!
 	benchmark.run_type_contexts()!
 	benchmark.run_signatures()!
 }

@@ -37,6 +37,7 @@ struct ProjectSource {
 
 @[heap; noinit]
 pub struct Project {
+	world       &World
 	files       map[FileId]ProjectSource
 	occurrences ReferenceIndex
 pub:
@@ -59,7 +60,7 @@ pub fn Project.new[T](revision u64, modules []Module[T]) !&Project {
 		bound[id] = ProjectSource{source, bindings}
 	}
 	occurrences := ReferenceIndex.new(bound)
-	return &Project{bound, occurrences, revision}
+	return &Project{world, bound, occurrences, revision}
 }
 
 fn Project.input[T](m Module[T], revision u64,

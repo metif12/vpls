@@ -17,6 +17,7 @@ pub struct TextDocumentCapabilities {
 pub:
 	diagnostic      ?DiagnosticClientCapabilities
 	definition      ?DefinitionCapabilities
+	type_definition ?DefinitionCapabilities @[json: 'typeDefinition']
 	hover           ?HoverCapabilities
 	signature_help  ?SignatureCapabilities @[json: 'signatureHelp']
 	semantic_tokens ?SemanticCapabilities  @[json: 'semanticTokens']
@@ -70,6 +71,7 @@ pub:
 
 	hover               bool = true @[json: 'hoverProvider']
 	definition          bool = true @[json: 'definitionProvider']
+	type_definition     bool = true @[json: 'typeDefinitionProvider']
 	references          bool = true @[json: 'referencesProvider']
 	document_highlights bool = true @[json: 'documentHighlightProvider']
 	document_symbols    bool = true @[json: 'documentSymbolProvider']

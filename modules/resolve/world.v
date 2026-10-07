@@ -66,7 +66,7 @@ fn (w &World) value_types(index &Index) ValueTypes {
 	mut facts := []ValueFact{}
 	for slot, hint in index.surface.types {
 		fact := w.type_fact(index, slot, hint) or { continue }
-		facts << fact
+		facts << ValueFact{ ...fact }
 	}
 	facts.sort(a.owner < b.owner)
 	return ValueTypes{facts}

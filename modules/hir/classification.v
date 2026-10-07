@@ -24,8 +24,8 @@ pub fn (s &FileSource) classify(symbol SymbolId) SymbolClass {
 		item := s.index.item(symbol.owner) or { return .unknown }
 		return item.classify()
 	}
-	body := s.body(symbol.owner) or { return .unknown }
-	local := body.body.locals[symbol.slot] or { return .unknown }
+	site := s.local(symbol) or { return .unknown }
+	local := site.source.body.local(site.id)
 	return local.kind.classify()
 }
 

@@ -13,6 +13,7 @@ fn (b Benchmark) run_discovery() ! {
 	sampling := Benchmark{int_max(1, b.iterations / 100)}
 	for size in [10, 1000] {
 		sampling.discovery(size)!
+		sampling.capture_tree(size)!
 	}
 }
 
@@ -61,4 +62,34 @@ fn (b Benchmark) discovery(size int) ! {
 	}
 	b.report('discovery/${size}/initialize', initialize.elapsed[1..])
 	println('discovery/${size} checksum=${checksum}')
+}
+
+fn (b Benchmark) capture_tree(size int) ! {
+	mut fs := Memory{}
+	mut names := ['v.mod', 'main.v']
+	fs.contents['/app/v.mod'] = 'Module {}'
+	fs.contents['/app/main.v'] = 'fn main() {}'
+	for index in 0 .. size {
+		name := 'tool-${index}'
+		names << name
+		path := '/app/' + name
+		fs.directories[path] = ['item.v']
+		fs.contents[path + '/item.v'] = 'pub struct Item${index} {}'
+	}
+	fs.directories['/app'] = names
+	config := BuildConfig.new(.linux, .amd64)
+	search := Search.read(fs, '/app', [])!
+	mut store := Store.new()
+	mut capture := Sampling{ iterations: b.iterations }
+	mut checksum := u64(0)
+	for capture.next() {
+		workspace := search.capture(fs, config, '/app')!
+		set := WorkspaceSet.new(workspace)!
+		membership := set.install(mut store, project.empty_membership)!
+		assert membership.modules.len == size + 1
+		assert membership.owners.len == size + 1
+		checksum += u64(membership.owners.len)
+	}
+	b.report('discovery/${size}/unimported', capture.elapsed[1..])
+	println('discovery/${size}/unimported checksum=${checksum}')
 }

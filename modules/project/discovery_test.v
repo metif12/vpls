@@ -235,6 +235,42 @@ fn test_workspace_capture_container_directories_and_canonical_cycles() {
 	assert loaded.contents.len == 1
 }
 
+fn test_workspace_capture_includes_nested_modules_below_source_directories() {
+	listing := {
+		'/app':              ['v.mod', 'main.v', 'child', 'tools-bin', '.cache']
+		'/app/child':        ['item.v', 'nested', 'again']
+		'/app/child/nested': ['item.v', 'hidden_windows.v', 'hidden_test.v']
+		'/app/tools-bin':    ['item.v']
+		'/app/.cache':       ['item.v']
+	}
+	contents := {
+		'/app/v.mod':               'Module {}'
+		'/app/main.v':              'module main\nfn main() {}'
+		'/app/child/item.v':        'module child\npub struct Child {}'
+		'/app/child/nested/item.v': 'module nested\npub struct Nested {}'
+		'/app/tools-bin/item.v':    'module main\nfn tool() {}'
+	}
+	aliases := {
+		'/app/child/again': '/app'
+	}
+	mut fs := Memory{
+		directories: listing
+		contents:    contents
+		aliases:     aliases
+	}
+	config := BuildConfig.new(.linux, .amd64)
+	search := Search.read(fs, '/app', [])!
+	loaded := search.capture(fs, config, '/app')!
+	expected := ['/app', '/app/tools-bin', '/app/child', '/app/child/nested']
+	assert loaded.modules.map(it.path.identity()) == expected
+	assert loaded.contents.len == 4
+	assert loaded.dependencies().len == 0
+	fs.failures['/app/child/nested'] = true
+	if _ := search.capture(fs, config, '/app') {
+		assert false
+	}
+}
+
 fn test_workspace_group_install_is_atomic_and_keeps_shared_dependencies() {
 	mut fs := discovery_files()
 	config := BuildConfig.new(.linux, .amd64)

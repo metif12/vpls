@@ -696,3 +696,62 @@ fn test_stdio_imports_are_resolved_in_their_own_module() {
 	assert client.wait()! == 0
 	assert client.process.stderr_slurp() == ''
 }
+
+fn test_stdio_workspace_includes_unimported_nested_modules() {
+	root := @VMODROOT + '/build/stdio_nested_${os.getpid()}'
+	child := root + '/tools-bin/lib'
+	os.mkdir_all(child)!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(root + '/v.mod', 'Module {}')!
+	os.write_file(root + '/main.v', 'module main\nfn main() {}')!
+	os.write_file(child + '/types.v', 'module lib\npub struct Nested {}')!
+	content := 'module lib\nfn use(value Nested) Nested {\n return value\n}'
+	os.write_file(child + '/main.v', content)!
+	mut client := Client.start()
+	defer { client.close() }
+	folder := lsp.WorkspaceFolder{'file://${root}', 'nested'}
+	client.initialize_workspace([folder], 'utf-16')!
+	query := '{"query":"Nested"}'
+	before := client.call('workspace/symbol', query)!
+	symbols := json2.decode[[]lsp.SymbolInformation](before.json_str())!
+	assert symbols.len == 1
+	assert symbols[0].location.uri == 'file://${child}/types.v'
+	uri := 'file://${child}/main.v'
+	params := '{"textDocument":{"uri":"${uri}"},' +
+		'"position":{"line":1,"character":14}}'
+	definition := client.call('textDocument/definition', params)!
+	locations := json2.decode[[]lsp.Location](definition.json_str())!
+	assert locations.len == 1
+	assert locations[0].uri == symbols[0].location.uri
+	assert locations[0].range == Range{Position{1, 11}, Position{1, 17}}
+	opened := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
+		'"params":{"textDocument":{"uri":"${uri}","languageId":"v",' +
+		'"version":1,"text":${json2.encode(content)}}}}'
+	client.send(opened)
+	completion := params.replace('"line":1', '"line":2')
+	result := client.call('textDocument/completion',
+		completion.replace('"character":14', '"character":10'))!
+	items := json2.decode[lsp.CompletionList](result.json_str())!.items
+	assert items.map(it.label) == ['value']
+	overlay_text := json2.encode('module lib\nfn overlay() {}')
+	changed := '{"jsonrpc":"2.0","method":"textDocument/didChange",' +
+		'"params":{"textDocument":{"uri":"${uri}","version":2},' +
+		'"contentChanges":[{"text":${overlay_text}}]}}'
+	client.send(changed)
+	overlay := client.call('workspace/symbol', '{"query":"overlay"}')!
+	assert (overlay as []json2.Any).len == 1
+	closed := '{"jsonrpc":"2.0","method":"textDocument/didClose",' +
+		'"params":{"textDocument":{"uri":"${uri}"}}}'
+	client.send(closed)
+	gone := client.call('workspace/symbol', '{"query":"overlay"}')!
+	assert (gone as []json2.Any).len == 0
+	assert client.call('textDocument/definition', params)!.json_str() ==
+		definition.json_str()
+	client.send(opened)
+	restored := client.call('workspace/symbol', query)!
+	assert restored.json_str() == before.json_str()
+	client.call('shutdown', '')!
+	client.send('{"jsonrpc":"2.0","method":"exit"}')
+	assert client.wait()! == 0
+	assert client.process.stderr_slurp() == ''
+}

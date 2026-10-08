@@ -76,6 +76,7 @@ fn Campaign.run(args []string) ! {
 		Campaign.local_completion()!
 		Campaign.workspaces()!
 		Campaign.discovery()!
+		Campaign.workspace_capture()!
 		Campaign.import_contexts()!
 		Campaign.bodies()!
 		Campaign.body_names()!

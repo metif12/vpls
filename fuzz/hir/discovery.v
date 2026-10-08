@@ -76,3 +76,33 @@ fn Campaign.discovery() ! {
 	mutated := Campaign.mutate(manifest.bytes())!.bytestr()
 	Manifest.parse(mutated) or { return }
 }
+
+fn Campaign.workspace_capture() ! {
+	size := 2 + rand.intn(14)!
+	mut fs := Memory{}
+	mut expected := []string{cap: size}
+	fs.contents['/app/v.mod'] = 'Module {}'
+	for index in 0 .. size {
+		parent := if index == 0 { '/app' } else { expected[rand.intn(index)!] }
+		path := if index == 0 { parent } else { '${parent}/node-${index}' }
+		if index > 0 { fs.directories[parent] << 'node-${index}' }
+		fs.directories[path] = ['item.v', 'omitted_test.v', '.hidden']
+		fs.contents[path + '/item.v'] = 'pub struct Item${index} {}'
+		expected << path
+	}
+	fs.directories['/app'] << 'v.mod'
+	fs.directories[expected.last()] << 'cycle'
+	fs.aliases[expected.last() + '/cycle'] = '/app'
+	config := BuildConfig.new(.linux, .amd64)
+	search := Search.read(fs, '/app', [])!
+	workspace := search.capture(fs, config, '/app')!
+	set := WorkspaceSet.new(workspace)!
+	mut store := Store.new()
+	membership := set.install(mut store, project.empty_membership)!
+	mut actual := membership.modules.map(it.path.identity())
+	expected.sort()
+	actual.sort()
+	assert actual == expected
+	assert membership.owners.len == size
+	assert workspace.dependencies().len == 0
+}

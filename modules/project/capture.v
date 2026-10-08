@@ -12,17 +12,11 @@ pub fn (search &Search) capture(fs FileSystem, config &BuildConfig,
 		if path in seen { continue }
 		seen[path] = true
 		listing := DirectoryListing.read(fs, path)!
-		if discovery.seed(listing) { continue }
+		files := config.select(listing.entries)
+		if files.len > 0 { discovery.schedule(path) }
 		listing.descend(fs, mut pending)!
 	}
 	return discovery.finish()
-}
-
-fn (mut d Discovery) seed(listing DirectoryListing) bool {
-	files := d.config.select(listing.entries)
-	if files.len == 0 { return false }
-	d.schedule(listing.path)
-	return true
 }
 
 struct DirectoryListing {
@@ -39,7 +33,7 @@ fn DirectoryListing.read(fs FileSystem, path string) !DirectoryListing {
 fn (d DirectoryListing) descend(fs FileSystem, mut pending []string) ! {
 	for entry in d.entries {
 		if entry.kind != .directory { continue }
-		if !entry.name.is_identifier() { continue }
+		if entry.name.starts_with('.') { continue }
 		child := os.join_path_single(d.path, entry.name)
 		pending << fs.canonical(child)!
 	}

@@ -41,7 +41,7 @@ fn Campaign.check_module(path string, config BuildConfig) !(int, int) {
 	mut store := Store.new()
 	loaded_set := WorkspaceSet.new(loaded)!
 	membership := loaded_set.install(mut store, project.empty_membership)!
-	files := membership.groups[0].modules[0].files
+	files := membership.modules[0].files
 	if files.len == 0 {
 		return 0, 0
 	}

@@ -56,7 +56,7 @@ fn test_file_type_binding_rejects_mixed_snapshots_and_incomplete_contexts() {
 	assert world.bind_at(absent, offset) == none
 	assert world.bind_at(source, min_int) == none
 	assert world.bind_at(source, max_int) == none
-	for parameters in ['T U', 'T, T', 'int'] {
+	for parameters in ['T,, U', 'T, T', 'int'] {
 		broken := 'fn f[${parameters}](value T) {}'
 		invalid := source_types(3, broken)
 		invalid_world := World.new([ModuleInput{'app', [invalid.index]}])!

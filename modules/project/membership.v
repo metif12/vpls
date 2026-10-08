@@ -3,94 +3,70 @@ module project
 import modules.vfs { FileId, Store }
 
 @[noinit]
-pub struct ModuleGroup {
+pub struct ModuleScope {
 pub:
-	modules []Module[FileId] @[required]
+	start int
+	end   int
 }
+
+pub const empty_scope = ModuleScope{}
 
 @[noinit]
 pub struct Membership {
 pub:
-	groups []ModuleGroup  @[required]
-	owners map[FileId]int @[required]
+	modules []Module[FileId]       @[required]
+	owners  map[FileId]ModuleScope @[required]
 }
 
 pub const empty_membership = Membership{
-	groups: []
-	owners: map[FileId]int{}
+	modules: []
+	owners:  map[FileId]ModuleScope{}
 }
 
 struct MembershipBuilder {
 mut:
-	groups []ModuleGroup
-	owners map[FileId]int
+	modules []Module[FileId]
+	owners  map[FileId]ModuleScope
 }
 
-pub fn Membership.new(groups ...[]Module[FileId]) !Membership {
+pub fn Membership.new(namespaces ...[]Module[FileId]) !Membership {
+	mut capacity := 0
+	for modules in namespaces {
+		capacity += modules.len
+	}
 	mut builder := MembershipBuilder{
-		groups: []ModuleGroup{cap: groups.len}
+		modules: []Module[FileId]{cap: capacity}
 	}
-	for group in groups {
-		builder.add(group)!
+	for modules in namespaces {
+		builder.add(modules)!
 	}
-	return Membership{builder.groups, builder.owners}
+	return Membership{builder.modules, builder.owners}
 }
 
 fn (mut b MembershipBuilder) add(modules []Module[FileId]) ! {
 	mut paths := map[string]bool{}
 	mut files := map[FileId]bool{}
-	mut owned := []Module[FileId]{cap: modules.len}
+	start := b.modules.len
 	for input in modules {
 		input.register(mut paths, mut files)!
-		owned << Module[FileId]{input.path, input.files.clone()}
+		b.modules << Module[FileId]{input.path, input.files.clone()}
 	}
-	b.include(owned, files)
+	b.include(start, files)
 }
 
 fn (mut b MembershipBuilder) load(workspace &Workspace, store &Store) ! {
 	mut files := map[FileId]bool{}
-	mut modules := []Module[FileId]{cap: workspace.modules.len}
+	start := b.modules.len
 	for input in workspace.modules {
-		modules << input.registered(store, mut files)!
+		b.modules << input.registered(store, mut files)!
 	}
-	b.include(modules, files)
+	b.include(start, files)
 }
 
-fn (mut b MembershipBuilder) include(modules []Module[FileId],
-	files map[FileId]bool) {
-	index := b.groups.len
+fn (mut b MembershipBuilder) include(start int, files map[FileId]bool) {
+	scope := ModuleScope{start, b.modules.len}
 	for id, _ in files {
 		if id in b.owners { continue }
-		b.owners[id] = index
+		b.owners[id] = scope
 	}
-	b.groups << ModuleGroup{modules}
-}
-
-fn (m Module[T]) register(mut paths map[string]bool,
-	mut files map[FileId]bool) ! {
-	if m.path.len == 0 || m.path in paths {
-		return error('module paths must be nonempty and unique')
-	}
-	paths[m.path] = true
-	before := files.len
-	for id in m.files {
-		files[id] = true
-	}
-	if files.len - before != m.files.len {
-		return error('a file may belong to only one module')
-	}
-}
-
-fn (m Module[T]) registered(store &Store,
-	mut files map[FileId]bool) !Module[FileId] {
-	$if T !is string {
-		$compile_error('expected module URI inputs')
-	}
-	mut ids := []FileId{len: m.files.len}
-	for index, uri in m.files {
-		id := store.id(uri) or { return error('workspace not installed') }
-		ids[index] = id
-		files[id] = true
-	}
-	return Module[FileId]{m.path, ids}
 }

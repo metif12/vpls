@@ -1,6 +1,6 @@
 module project
 
-import modules.vfs { Store }
+import modules.vfs { FileId, Store }
 
 @[noinit]
 pub struct WorkspaceSet {
@@ -29,11 +29,15 @@ pub fn (w &WorkspaceSet) install(mut store Store,
 		removed << view.uri
 	}
 	store.update_disk(w.contents, removed)!
+	mut capacity := 0
+	for workspace in w.workspaces {
+		capacity += workspace.modules.len
+	}
 	mut builder := MembershipBuilder{
-		groups: []ModuleGroup{cap: w.workspaces.len}
+		modules: []Module[FileId]{cap: capacity}
 	}
 	for workspace in w.workspaces {
 		builder.load(workspace, store)!
 	}
-	return Membership{builder.groups, builder.owners}
+	return Membership{builder.modules, builder.owners}
 }

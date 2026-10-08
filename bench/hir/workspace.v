@@ -39,7 +39,7 @@ fn (b Benchmark) workspace(size int) ! {
 		current := Workspace.read(fs, config, directories)!
 		current_set := WorkspaceSet.new(current)!
 		membership := current_set.install(mut store, previous)!
-		checksum += u64(membership.groups[0].modules[0].files.len)
+		checksum += u64(membership.modules[0].files.len)
 	}
 	b.report('workspace/${size}/refresh', capture.elapsed[1..])
 	println('workspace/${size} checksum=${checksum}')

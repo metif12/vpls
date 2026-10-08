@@ -50,6 +50,7 @@ fn Campaign.run(args []string) ! {
 		Campaign.runtime_expression()!
 		Campaign.extended_declarations()!
 		Campaign.grammar_expression()!
+		Campaign.repository_grammar()!
 		Campaign.recovery_sequence()!
 		Campaign.diagnostic_edits()!
 		Campaign.document_symbols()!
@@ -75,6 +76,7 @@ fn Campaign.run(args []string) ! {
 		Campaign.local_completion()!
 		Campaign.workspaces()!
 		Campaign.discovery()!
+		Campaign.import_contexts()!
 		Campaign.bodies()!
 		Campaign.body_names()!
 		Campaign.regions()!

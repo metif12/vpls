@@ -108,7 +108,7 @@ fn test_workspace_configuration_switch_deletion_and_empty_membership() {
 	deleted := Workspace.read(fs, config, directories)!
 	session.install_workspace(deleted)!
 	installed := session.documents.semantics.modules
-	assert installed.groups[0].modules[1].files.len == 0
+	assert installed.modules[1].files.len == 0
 	content := 'struct Item {}\nfn f() Item {}'
 	store.open('file:///app/main.v', 1, content)!
 	cleared := Workspace.read(fs, config, [])!

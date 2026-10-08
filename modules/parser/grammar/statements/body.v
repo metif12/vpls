@@ -14,10 +14,33 @@ struct Statement {
 }
 
 fn (mut p Parser) statement_end(node Node) Dispatch {
-	continued := node.kind == .assignment_statement && p.current() == .identifier
-	if !continued {
-		p.separator()
+	current := p.current()
+	if current == .semicolon {
+		p.bump()
+		return p.complete(node.marker, node.kind)
 	}
+	boundary := current in [.eof, .right_brace, .right_paren, .kw_else]
+	if p.line_break || boundary { return p.complete(node.marker, node.kind) }
+	attributed := node.kind in [.local_declaration, .assignment_statement]
+	if attributed && current == .attribute_start {
+		return p.call(true, Parser.attributes, node, Parser.statement_close)
+	}
+	return p.statement_close(node)
+}
+
+fn (mut p Parser) statement_close(node Node) Dispatch {
+	sequential := match node.kind {
+		.local_declaration, .assignment_statement { true }
+		.expression_statement, .return_statement, .assert_statement { true }
+		else { false }
+	}
+	continued := match p.current() {
+		.identifier, .kw_break, .kw_continue, .kw_return, .kw_goto { true }
+		.kw_mut, .kw_static, .kw_shared, .kw_atomic, .kw_volatile { true }
+		.kw_if, .kw_for, .kw_defer, .kw_assert, .kw_unsafe { true }
+		else { false }
+	}
+	if !sequential || !continued { p.separator() }
 	return p.complete(node.marker, node.kind)
 }
 
@@ -131,9 +154,9 @@ fn (mut p Parser) local_declaration(marker Marker) Dispatch {
 	for {
 		current := p.current()
 		modifier := current in [.kw_mut, .kw_static, .kw_volatile]
-		if !modifier && current !in [.kw_shared, .kw_atomic] {
-			break
-		}
+		sharing := current in [.kw_shared, .kw_atomic]
+		if !modifier && !sharing { break }
+		if sharing && p.peek() != .identifier { break }
 		p.bump()
 	}
 	node := Node{marker, .local_declaration}

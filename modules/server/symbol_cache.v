@@ -49,9 +49,8 @@ fn (mut c SymbolCache) remove(id FileId) {
 
 fn (mut d Documents) symbol_rows(view View) ![]Symbol {
 	if memo := d.symbols.entries[view.id] {
-		if voidptr(memo.text) == voidptr(view.text) {
-			return memo.rows
-		}
+		same_snapshot := voidptr(memo.text) == voidptr(view.text)
+		if same_snapshot { return memo.rows }
 	}
 	d.symbols.remove(view.id)
 	analyzed := d.analyze(view)!

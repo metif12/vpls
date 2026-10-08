@@ -95,6 +95,7 @@ pub enum Kind as u8 {
 	union_type
 	declaration_name
 	generic_parameters
+	type_constraint
 	declaration_parameters
 	receiver
 	block

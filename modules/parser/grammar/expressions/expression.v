@@ -22,12 +22,14 @@ fn (mut p Parser) expression(expr Expression) Dispatch {
 			Power.prefix
 		}
 		.ampersand, .arrow { Power.address }
+		.ellipsis { Power.lowest }
 		.kw_spawn, .kw_go { Power.lowest }
 		else { return p.primary(marker, expr.rules) }
 	}
 	p.bump()
 	kind := match current {
 		.kw_spawn, .kw_go { syntax.Kind.launch_expression }
+		.ellipsis { syntax.Kind.update_expression }
 		else { syntax.Kind.prefix_expression }
 	}
 	operand := Expression{power, expr.rules}
@@ -128,6 +130,8 @@ fn (mut p Parser) tail(expr Expression, left Completed) Dispatch {
 		.kw_or, .dot, .logical_and, .logical_or, .pipe { true }
 		.less, .less_equal, .greater, .greater_equal { true }
 		.equal, .not_equal { true }
+		.slash, .percent, .left_shift, .right_shift { true }
+		.unsigned_shift, .caret { true }
 		else { false }
 	}
 	if current == .left_paren && p.events.kind(left) == .name {

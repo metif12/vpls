@@ -45,10 +45,11 @@ fn test_project_sources_and_membership_have_distinct_types() {
 		'manifest':   '_ = project.Manifest{}'
 		'raw_load':   'session.install_workspace([view])!'
 		'members':    '_ = project.Membership{}'
-		'groups':     '_ = project.ModuleGroup{}'
+		'resolved':   '_ = project.ResolvedModule{}'
+		'scope':      '_ = project.ModuleScope{}'
 		'batch':      '_ = project.WorkspaceSet{}'
 		'session':    '_ = Session.new()'
-		'owners':     member + '\nm.owners[view.id] = 0'
+		'owners':     member + '\nm.owners[view.id] = project.empty_scope'
 		'wrong_ids':  'm := [Module[Source]{"x", [source]}]\n' +
 			'_ = Membership.new(m)!'
 	}
@@ -70,7 +71,8 @@ fn test_project_sources_and_membership_have_distinct_types() {
 		'manifest':   'must be initialized'
 		'raw_load':   'Workspace'
 		'members':    'must be initialized'
-		'groups':     'must be initialized'
+		'resolved':   '@[noinit]'
+		'scope':      '@[noinit]'
 		'batch':      'must be initialized'
 		'session':    'argument'
 		'owners':     'immutable'

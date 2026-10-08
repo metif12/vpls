@@ -29,6 +29,9 @@ fn (mut p Parser) type_items(list TypeList) Dispatch {
 		return p.close_type_list(list)
 	}
 	p.repeat(list, Parser.type_next)
+	if list.node.kind == .generic_parameters {
+		return Dispatch{Parser.generic_parameter}
+	}
 	if list.node.kind in [.parameter_list, .declaration_parameters, .receiver] {
 		return p.queue(list, Parser.type_parameter)
 	}
@@ -48,23 +51,18 @@ fn (mut p Parser) type_next(list TypeList, checkpoint Checkpoint) Dispatch {
 }
 
 fn (mut p Parser) type_list_boundary(list TypeList) bool {
-	closing := if list.node.kind == .generic_type {
-		lexer.Kind.right_bracket
-	} else {
-		lexer.Kind.right_paren
-	}
 	declared := list.node.kind == .declaration_parameters
 	parameter_name := declared && p.current() == .kw_type
 	declaration := p.declaration_start() && !parameter_name
 	return match p.current() {
 		.eof, .right_paren, .right_bracket, .left_brace, .right_brace { true }
 		.interpolation_end, .string_end, .semicolon, .colon, .kw_else { true }
-		else { p.current() == closing || declaration }
+		else { declaration }
 	}
 }
 
 fn (mut p Parser) close_type_list(list TypeList) Dispatch {
-	closing := if list.node.kind == .generic_type {
+	closing := if list.node.kind in [.generic_type, .generic_parameters] {
 		lexer.Kind.right_bracket
 	} else {
 		lexer.Kind.right_paren
@@ -78,8 +76,12 @@ fn (mut p Parser) type_parameter(list TypeList) Dispatch {
 		return p.parameter_declaration()
 	}
 	marker := p.events.start()
-	shared := p.current() in [.kw_shared, .kw_atomic] && p.peek() == .identifier
-	if p.current() == .kw_mut || shared {
+	modifier := match p.current() {
+		.kw_mut { true }
+		.kw_shared, .kw_atomic { p.peek() == .identifier }
+		else { false }
+	}
+	if modifier {
 		p.bump()
 	}
 	array_name := p.current() == .identifier && p.peek() == .left_bracket

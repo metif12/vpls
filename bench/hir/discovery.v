@@ -2,10 +2,8 @@ module main
 
 import modules.project {
 	BuildConfig,
-	Directory,
 	Manifest,
 	Search,
-	Workspace,
 	WorkspaceSet,
 }
 import modules.testkit.io { Memory }
@@ -32,7 +30,7 @@ fn (b Benchmark) discovery(size int) ! {
 	fs.directories['/app'] = names
 	fs.contents['/app/v.mod'] = manifest
 	config := BuildConfig.new(.linux, .amd64)
-	entry := Directory{'m0', '/app/m0'}
+	entry := '/app/m0'
 	mut metadata := Sampling{ iterations: b.iterations }
 	mut checksum := u64(0)
 	for metadata.next() {
@@ -40,26 +38,26 @@ fn (b Benchmark) discovery(size int) ! {
 	}
 	b.report('discovery/${size}/manifest', metadata.elapsed[1..])
 	search := Search.read(fs, '/app', [])!
-	initial := Workspace.discover(fs, config, entry, search)!
+	initial := search.discover(fs, config, entry)!
 	mut store := Store.new()
 	initial_set := WorkspaceSet.new(initial)!
 	membership := initial_set.install(mut store, project.empty_membership)!
 	mut capture := Sampling{ iterations: b.iterations }
 	for capture.next() {
-		workspace := Workspace.discover(fs, config, entry, search)!
+		workspace := search.discover(fs, config, entry)!
 		workspace_set := WorkspaceSet.new(workspace)!
 		installed := workspace_set.install(mut store, membership)!
-		checksum += u64(installed.groups[0].modules.len)
+		checksum += u64(installed.modules.len)
 	}
 	b.report('discovery/${size}/refresh', capture.elapsed[1..])
 	mut initialize := Sampling{ iterations: b.iterations }
 	for initialize.next() {
-		discovered := Search.read(fs, entry.path, [])!
-		workspace := discovered.capture(fs, config, entry.path)!
+		discovered := Search.read(fs, entry, [])!
+		workspace := discovered.capture(fs, config, entry)!
 		workspace_set := WorkspaceSet.new(workspace)!
 		installed := workspace_set.install(mut store, membership)!
-		assert installed.groups[0].modules.len == size
-		checksum += u64(installed.groups[0].modules.len)
+		assert installed.modules.len == size
+		checksum += u64(installed.modules.len)
 	}
 	b.report('discovery/${size}/initialize', initialize.elapsed[1..])
 	println('discovery/${size} checksum=${checksum}')

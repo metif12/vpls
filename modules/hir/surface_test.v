@@ -262,7 +262,7 @@ fn test_incomplete_parameter_lists_are_not_published_as_valid_names() {
 		'fn f[T, U]() {}':  true
 		'fn f[T,]() {}':    true
 		'fn f[^a, T]() {}': true
-		'fn f[T U]() {}':   false
+		'fn f[T U]() {}':   true
 		'fn f[T, U() {}':   false
 		'fn f[]() {}':      false
 		'fn f[T, 42]() {}': false
@@ -341,4 +341,15 @@ fn test_method_hints_separate_receiver_identity_from_name_selection() {
 	assert before.methods[3].receiver.shape.head() == .reference
 	span := before.origins[2].names[0]
 	assert content[span.start..span.end] == 'make'
+}
+
+fn test_generic_constraints_do_not_become_parameter_names() {
+	source := 'fn f[T pkg.Named, U Numeric](value T) U {}'
+	surface := lower(source)
+	parameters := surface.items[0].parameters as ParameterList
+	assert parameters.len() == 2
+	assert parameters.get(0) == 'T'
+	assert parameters.get(1) == 'U'
+	spans := surface.origins[0].parameters
+	assert spans.map(source[it.start..it.end]) == ['T', 'U']
 }

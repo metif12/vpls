@@ -138,8 +138,12 @@ fn (mut p Parser) type_declaration(marker Marker) Dispatch {
 	p.type_qualification()
 	p.events.complete(name, .declaration_name)
 	if p.current() == .left_bracket {
-		p.name_list(.generic_parameters)
+		return p.then(Parser.generic_parameters, marker, Parser.type_alias)
 	}
+	return p.type_alias(marker)
+}
+
+fn (mut p Parser) type_alias(marker Marker) Dispatch {
 	p.expect(.assign)
 	return p.read(TypeMode.normal, Parser.parse_type, marker, Parser.alias_value)
 }
@@ -160,32 +164,4 @@ fn (mut p Parser) alias_items(marker Marker) Dispatch {
 	p.bump()
 	next := Rule[Marker](Parser.alias_items)
 	return p.call(TypeMode.normal, Parser.parse_type, marker, next)
-}
-
-fn (mut p Parser) parameter_declaration() Dispatch {
-	marker := p.events.start()
-	node := Node{marker, .parameter}
-	if p.current() == .ellipsis {
-		return p.call(TypeMode.normal, Parser.parse_type, node, Parser.finish)
-	}
-	if p.current() in [.kw_mut, .kw_shared, .kw_atomic] {
-		p.bump()
-	}
-	if p.current() == .identifier && p.peek() == .right_paren {
-		return p.call(TypeMode.normal, Parser.parse_type, node, Parser.finish)
-	}
-	mut name := p.events.start()
-	if p.current() == .kw_type {
-		p.bump()
-	} else {
-		p.expect(.identifier)
-	}
-	for p.current() == .comma {
-		p.events.complete(name, .parameter_name)
-		p.bump()
-		name = p.events.start()
-		p.expect(.identifier)
-	}
-	p.events.complete(name, .parameter_name)
-	return p.call(TypeMode.normal, Parser.parse_type, node, Parser.finish)
 }

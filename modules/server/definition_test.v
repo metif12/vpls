@@ -139,8 +139,8 @@ fn test_definition_configuration_is_owned_and_transactional() {
 	input := Module[FileId]{'app', files}
 	session.set_modules(Membership.new([input])!)
 	files.clear()
-	configured := session.documents.semantics.modules.groups[0]
-	assert configured.modules[0].files == [id]
+	configured := session.documents.semantics.modules.modules
+	assert configured[0].files == [id]
 	view := store.view(id)!
 	before := session.documents.project(view)!
 	invalid := [Module[FileId]{'a', [id]}, Module[FileId]{'b', [id]}]

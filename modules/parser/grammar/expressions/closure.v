@@ -1,40 +1,30 @@
 module parser
 
-import modules.syntax { Kind }
+import modules.syntax { Marker }
 
-fn (mut p Parser) name_list(kind Kind) {
+fn (mut p Parser) function_expression(marker Marker) Dispatch {
+	node := Node{marker, .function_expression}
+	if p.current() == .left_bracket {
+		p.closure_bindings()
+	}
+	return p.function_generics(node)
+}
+
+fn (mut p Parser) closure_bindings() {
 	marker := p.events.start()
 	p.bump()
-	if kind == .import_symbols {
-		p.import_symbols(marker)
-		return
-	}
-	if p.current() == .right_bracket && kind != .closure_bindings {
-		p.expect(.identifier)
-	}
-	for !p.names_boundary() {
+	for !p.closure_boundary() {
 		cursor := p.checkpoint()
-		if kind == .closure_bindings {
-			p.closure_binding()
-		} else if p.current() == .caret {
-			p.lifetime()
-		} else if p.current() == .identifier {
-			p.bump()
-		} else {
-			p.report(.unexpected_token, .identifier)
-			p.bump()
-		}
-		if p.names_boundary() {
-			break
-		}
+		p.closure_binding()
+		if p.closure_boundary() { break }
 		p.expect(.comma)
 		p.progress(cursor)
 	}
 	p.expect(.right_bracket)
-	p.events.complete(marker, kind)
+	p.events.complete(marker, .closure_bindings)
 }
 
-fn (mut p Parser) names_boundary() bool {
+fn (mut p Parser) closure_boundary() bool {
 	return match p.current() {
 		.left_paren, .right_paren, .right_bracket { true }
 		.left_brace, .right_brace { true }

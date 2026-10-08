@@ -4,8 +4,6 @@ module project
 pub struct Workspace {
 	modules  []Module[string]  @[required]
 	contents map[string]string @[required]
-pub:
-	dependencies []Dependency
 }
 
 pub fn Workspace.read(fs FileSystem, config &BuildConfig,
@@ -16,7 +14,7 @@ pub fn Workspace.read(fs FileSystem, config &BuildConfig,
 	mut roots := map[string]bool{}
 	for directory in directories {
 		root := directory.resolve(fs, mut paths, mut roots)!
-		files := directory.read(fs, config, root, mut contents)!
+		files := Directory.read(fs, config, root, mut contents)!
 		modules << Module[string]{directory.module_path, files}
 	}
 	return Workspace{ modules: modules, contents: contents }
@@ -28,4 +26,13 @@ fn (w &Workspace) merge(mut contents map[string]string) ! {
 		if previous != content { return error('conflicting source: ${uri}') }
 		contents[uri] = content
 	}
+}
+
+pub fn (w &Workspace) dependencies() []Dependency {
+	mut dependencies := []Dependency{}
+	for module_input in w.modules {
+		path := module_input.path
+		if path is ResolvedModule { dependencies << path.dependencies }
+	}
+	return dependencies
 }

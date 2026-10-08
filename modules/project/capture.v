@@ -1,8 +1,6 @@
 module project
 
 import os
-import modules.lexer { Lexed }
-import modules.parser { Parse }
 
 pub fn (search &Search) capture(fs FileSystem, config &BuildConfig,
 	root string) !Workspace {
@@ -14,36 +12,17 @@ pub fn (search &Search) capture(fs FileSystem, config &BuildConfig,
 		if path in seen { continue }
 		seen[path] = true
 		listing := DirectoryListing.read(fs, path)!
-		if discovery.seed(listing)! { continue }
+		if discovery.seed(listing) { continue }
 		listing.descend(fs, mut pending)!
 	}
 	return discovery.finish()
 }
 
-fn (mut d Discovery) seed(listing DirectoryListing) !bool {
+fn (mut d Discovery) seed(listing DirectoryListing) bool {
 	files := d.config.select(listing.entries)
 	if files.len == 0 { return false }
-	entry := d.search.entry(d.fs, listing.path, files[0])!
-	d.schedule(entry.module_path, entry)!
+	d.schedule(listing.path)
 	return true
-}
-
-fn (s &Search) entry(fs FileSystem, path string, file string) !Directory {
-	for root in s.roots {
-		if !path.starts_with(root + os.path_separator) { continue }
-		relative := path[root.len + 1..]
-		name := relative.replace(os.path_separator, '.')
-		return Directory{name, path}
-	}
-	text := fs.read(os.join_path_single(path, file))!
-	parsed := Parse.file(Lexed.new(text))!
-	header := parsed.tree.root().lookup(.module_declaration) or {
-		return Directory{'main', path}
-	}
-	mut tokens := header.walk()
-	tokens.token() or { return error('missing module keyword') }
-	name := tokens.token() or { return error('missing module name') }
-	return Directory{name.text(), path}
 }
 
 struct DirectoryListing {

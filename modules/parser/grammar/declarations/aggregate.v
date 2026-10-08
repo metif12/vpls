@@ -3,6 +3,12 @@ module parser
 import modules.syntax { Marker, Kind }
 import modules.lexer
 
+enum MemberForm as u8 {
+	field
+	embedded
+	method
+}
+
 fn (mut p Parser) aggregate_declaration(marker Marker) Dispatch {
 	mut kind := match p.current() {
 		.kw_struct { Kind.struct_declaration }
@@ -29,7 +35,7 @@ fn (mut p Parser) aggregate_declaration(marker Marker) Dispatch {
 		return p.call(mode, Parser.parse_type, node, Parser.aggregate_bases)
 	}
 	if kind != .enum_declaration && p.current() == .left_bracket {
-		p.name_list(.generic_parameters)
+		return p.then(Parser.generic_parameters, node, Parser.aggregate_bases)
 	}
 	return p.aggregate_bases(node)
 }
@@ -127,13 +133,8 @@ fn (mut p Parser) field_declaration(marker Marker, owner Kind) Dispatch {
 		.eof, .semicolon, .right_brace, .assign, .attribute_start {}
 		else { p.bump() }
 	}
-	next := p.peek()
-	mut generic := next == .left_bracket && !p.bracket_type_at(p.next)
-	if generic && owner == .interface_declaration {
-		end := p.bracket_end(p.next)
-		generic = p.input.kinds[p.significant_after(end)] != .left_paren
-	}
-	if next == .dot || generic {
+	form := p.member_form(owner)
+	if form == .embedded {
 		finish := Rule[Node](Parser.member_attributes)
 		return p.call(TypeMode.normal, Parser.parse_type, embedded, finish)
 	}
@@ -148,13 +149,9 @@ fn (mut p Parser) field_declaration(marker Marker, owner Kind) Dispatch {
 		return p.member_attributes(embedded)
 	}
 	p.events.complete(name, .declaration_name)
-	method_start := match p.current() {
-		.left_paren { true }
-		.left_bracket { p.peek() != .right_bracket }
-		else { false }
-	}
-	if owner == .interface_declaration && method_start {
-		return p.function_generics(Node{marker, .interface_method})
+	if form == .method {
+		method := Node{marker, .interface_method}
+		return p.function_generics(method)
 	}
 	for p.current() == .comma {
 		p.bump()
@@ -165,6 +162,19 @@ fn (mut p Parser) field_declaration(marker Marker, owner Kind) Dispatch {
 	node := Node{marker, .field_declaration}
 	mode := TypeMode.normal
 	return p.call(mode, Parser.parse_type, node, Parser.field_initializer)
+}
+
+fn (mut p Parser) member_form(owner Kind) MemberForm {
+	next := p.peek()
+	if next == .dot { return .embedded }
+	method := owner == .interface_declaration
+	if next == .left_paren && method { return .method }
+	if next != .left_bracket { return .field }
+	end := p.bracket_end(p.next)
+	after := p.next_on_line(end) or { lexer.Kind.eof }
+	if after == .left_paren && method { return .method }
+	if after == .eof || !p.bracket_type_at(p.next) { return .embedded }
+	return .field
 }
 
 fn (mut p Parser) member_section() bool {

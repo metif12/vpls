@@ -1,6 +1,6 @@
 module server
 
-import modules.project { Membership, Module }
+import modules.project { Membership, Module, ModuleScope }
 import modules.analysis { Project, Source }
 import modules.hir { Registry }
 import modules.rpc { Fault }
@@ -11,13 +11,13 @@ mut:
 	modules    Membership = project.empty_membership
 	registries map[FileId]Registry
 	cached     ?&Project
-	workspace  Membership = project.empty_membership
-	selected   int        = -1
+	workspace  Membership  = project.empty_membership
+	selected   ModuleScope = project.empty_scope
 }
 
 pub fn (mut s Session) set_modules(membership Membership) {
 	mut p := &s.documents.semantics
-	if p.modules.groups == membership.groups { return }
+	if p.modules == membership { return }
 	for id, _ in p.registries {
 		if id in membership.owners { continue }
 		ProjectInputs.release(id, mut p.registries)
@@ -28,23 +28,23 @@ pub fn (mut s Session) set_modules(membership Membership) {
 	p.cached = none
 }
 
-fn (p &ProjectInputs) current(view View, selected int) ?&Project {
+fn (p &ProjectInputs) current(view View, selected ModuleScope) ?&Project {
 	cached := p.cached?
 	if cached.revision != view.revision || p.selected != selected {
 		return none
 	}
-	contains := selected >= 0 || cached.source(view.id) != none
+	contains := selected != project.empty_scope || cached.source(view.id) != none
 	return if contains { cached } else { none }
 }
 
 fn (mut d Documents) project(requested View) !&Project {
-	selected := d.semantics.modules.owners[requested.id] or { -1 }
+	selected := d.semantics.modules.owners[requested.id] or { project.empty_scope }
 	if cached := d.semantics.current(requested, selected) {
 		d.check_project(cached)!
 		return cached
 	}
-	modules := if selected >= 0 {
-		d.semantics.modules.groups[selected].modules
+	modules := if selected != project.empty_scope {
+		d.semantics.modules.modules[selected.start..selected.end]
 	} else {
 		[Module[FileId]{requested.uri, [requested.id]}]
 	}

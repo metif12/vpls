@@ -4,32 +4,29 @@ import modules.analysis { File, Project, Source }
 import modules.hir { Registry }
 import modules.project {
 	BuildConfig,
-	Directory,
 	Disk,
 	Module,
 	Search,
-	Workspace,
 	WorkspaceSet,
 }
 import modules.testkit.semantic { ProjectModel }
 import modules.vfs { FileId, Store }
 
 fn Campaign.discovery_corpus(args []string) ! {
-	if args.len < 2 {
-		return error('expected module name, directory and optional roots')
+	if args.len < 1 {
+		return error('expected entry directory and optional search roots')
 	}
-	name, path := args[0], args[1]
-	roots := args[2..]
+	path := args[0]
+	roots := args[1..]
 	config := BuildConfig.new(.linux, .amd64)
 	search := Search.read(Disk{}, path, roots)!
-	entry := Directory{name, path}
-	workspace := Workspace.discover(Disk{}, config, entry, search)!
+	workspace := search.discover(Disk{}, config, path)!
 	mut store := Store.new()
 	workspace_set := WorkspaceSet.new(workspace)!
 	membership := workspace_set.install(mut store, project.empty_membership)!
-	mut inputs := []Module[Source]{cap: membership.groups[0].modules.len}
+	mut inputs := []Module[Source]{cap: membership.modules.len}
 	mut revision := u64(0)
-	for input in membership.groups[0].modules {
+	for input in membership.modules {
 		sources := Campaign.sources(store, input.files)!
 		inputs << Module[Source]{input.path, sources}
 		first := sources[0] or { continue }
@@ -44,13 +41,14 @@ fn Campaign.discovery_corpus(args []string) ! {
 		assert store.view(id)! == source.view
 		links += model.verify(source)
 	}
-	for edge in workspace.dependencies {
+	dependencies := workspace.dependencies()
+	for edge in dependencies {
 		println('${edge.importer}\t${edge.path}\t${edge.location}')
 	}
 	count := membership.owners.len
-	missing := workspace.dependencies.filter(it.location is project.Missing)
+	missing := dependencies.filter(it.location is project.Missing)
 	println('modules=${inputs.len}; files=${count}; links=${links}')
-	println('edges=${workspace.dependencies.len}; missing=${missing.len}')
+	println('edges=${dependencies.len}; missing=${missing.len}')
 }
 
 fn Campaign.sources(store &Store, files []FileId) ![]Source {

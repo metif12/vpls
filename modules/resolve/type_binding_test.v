@@ -334,7 +334,7 @@ fn test_invalid_parameter_lists_cannot_fall_back_to_module_types() {
 		'fn f[T, @T](x T) {}',
 		'fn f[int](x int) {}',
 		'fn f[_](x int) {}',
-		'fn f[T U](x T) {}',
+		'fn f[T,, U](x T) {}',
 		'fn f[T(x T) {}',
 		'fn f[](x int) {}',
 		'interface Box[T, T] { get[T]() T }',

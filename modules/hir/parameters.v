@@ -31,7 +31,7 @@ fn TypeParameters.lower(node Element) (TypeParameters, []Span) {
 	}
 	mut children := list.walk()
 	for child in children {
-		if !TypeParameters.valid(child) {
+		if child.kind in [.missing, .error] {
 			return ParameterError.incomplete, origins
 		}
 	}
@@ -47,14 +47,4 @@ fn TypeParameters.lower(node Element) (TypeParameters, []Span) {
 		return empty_parameters, origins
 	}
 	return ParameterList{names}, origins
-}
-
-fn TypeParameters.valid(node Element) bool {
-	return match true {
-		node.kind in [.missing, .error] { false }
-		node.kind != .token { true }
-		node.token in [.identifier, .comma, .caret] { true }
-		node.token in [.left_bracket, .right_bracket] { true }
-		else { node.token.is_trivia() }
-	}
 }

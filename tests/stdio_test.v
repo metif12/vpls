@@ -656,3 +656,43 @@ fn test_stdio_root_uri_initialization_retries_after_load_failure() {
 	client.send('{"jsonrpc":"2.0","method":"exit"}')
 	assert client.wait()! == 0
 }
+
+fn test_stdio_imports_are_resolved_in_their_own_module() {
+	root := @VMODROOT + '/build/stdio_imports_${os.getpid()}'
+	files := {
+		'v.mod':           'Module {}'
+		'one/main.v':      'import dep as api\nfn f(value api.One) {}'
+		'one/dep/types.v': 'pub struct One {}'
+		'two/main.v':      'import dep as api\nfn f(value api.Two) {}'
+		'two/dep/types.v': 'pub struct Two {}'
+		'lost/main.v':     'import dep as api\nfn f(value api.One) {}'
+	}
+	for name, content in files {
+		path := os.join_path_single(root, name)
+		os.mkdir_all(os.dir(path))!
+		os.write_file(path, content)!
+	}
+	defer { os.rmdir_all(root) or {} }
+	mut client := Client.start()
+	defer { client.close() }
+	url := urllib.URL{ scheme: 'file', path: root }
+	folder := lsp.WorkspaceFolder{url.str(), 'imports'}
+	client.initialize_workspace([folder], 'utf-16')!
+	position := json2.encode(Position{1, 16})
+	for name in ['one', 'two', 'lost'] {
+		uri := url.str() + '/${name}/main.v'
+		params := '{"textDocument":{"uri":"${uri}"},"position":${position}}'
+		reply := client.call('textDocument/definition', params)!
+		missing := reply.json_str() == 'null'
+		assert missing == (name == 'lost')
+		if missing { continue }
+		locations := json2.decode[[]lsp.Location](reply.json_str())!
+		assert locations.len == 1
+		assert locations[0].uri == url.str() + '/${name}/dep/types.v'
+		assert locations[0].range.start == Position{0, 11}
+	}
+	client.call('shutdown', '')!
+	client.send('{"jsonrpc":"2.0","method":"exit"}')
+	assert client.wait()! == 0
+	assert client.process.stderr_slurp() == ''
+}

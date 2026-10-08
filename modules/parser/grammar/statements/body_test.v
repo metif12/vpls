@@ -13,6 +13,8 @@ fn test_local_modifiers_and_goto_preserve_source_form() {
 		'mut volatile value := load()',
 		'volatile value := load()',
 		'shared := 1',
+		'mut shared := false',
+		'mut atomic count := 0',
 	]
 	for statement in statements {
 		source := 'fn work() { ${statement} }'

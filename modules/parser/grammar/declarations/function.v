@@ -45,37 +45,11 @@ fn (mut p Parser) function_name(function Function) Dispatch {
 	return p.function_generics(next)
 }
 
-fn (mut p Parser) function_expression(marker Marker) Dispatch {
-	node := Node{marker, .function_expression}
-	if p.current() == .left_bracket {
-		p.name_list(.closure_bindings)
-	}
-	return p.function_generics(node)
-}
-
 fn (mut p Parser) function_generics(node Node) Dispatch {
 	if p.current() == .left_bracket {
-		p.name_list(.generic_parameters)
+		return p.then(Parser.generic_parameters, node, Parser.function_parameters)
 	}
 	return p.function_parameters(node)
-}
-
-fn (mut p Parser) function_parameters(node Node) Dispatch {
-	marker := p.events.start()
-	p.expect(.left_paren)
-	kind := if node.kind in [.foreign_function, .interface_method] {
-		Kind.parameter_list
-	} else {
-		Kind.declaration_parameters
-	}
-	parameters := match node.kind {
-		.foreign_function, .interface_method, .function_expression {
-			ParameterNames.optional_names
-		}
-		else { ParameterNames.named }
-	}
-	list := TypeList{ node: Node{marker, kind}, parameters: parameters }
-	return p.call(list, Parser.type_list, node, Parser.function_return)
 }
 
 fn (mut p Parser) function_return(node Node) Dispatch {

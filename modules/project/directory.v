@@ -102,26 +102,26 @@ fn Directory.uri(path string) !string {
 	return url.str()
 }
 
-fn (d Directory) read(fs FileSystem, config &BuildConfig, root string,
+fn Directory.read(fs FileSystem, config &BuildConfig, root string,
 	mut contents map[string]string) ![]string {
 	entries := fs.entries(root)!
 	selected := config.select(entries)
 	mut files := []string{len: selected.len}
 	for index, name in selected {
-		files[index] = d.read_source(fs, root, name, mut contents)!
+		files[index] = Directory.read_source(fs, root, name, mut contents)!
 	}
 	return files
 }
 
-fn (d Directory) read_source(fs FileSystem, root string, name string,
+fn Directory.read_source(fs FileSystem, root string, name string,
 	mut contents map[string]string) !string {
 	if name.contains_any('/\\') || name.contains_u8(0) {
-		return error('invalid entry in ${d.module_path}: ${name}')
+		return error('invalid entry in ${root}: ${name}')
 	}
 	path := fs.canonical(os.join_path_single(root, name))!
 	uri := Directory.uri(path)!
 	if uri in contents {
-		return error('duplicate source in ${d.module_path}: ${uri}')
+		return error('duplicate source in ${root}: ${uri}')
 	}
 	contents[uri] = fs.read(path)!
 	return uri

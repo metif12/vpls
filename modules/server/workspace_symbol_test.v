@@ -38,7 +38,8 @@ fn test_workspace_symbols_use_membership_ordered_uris_and_no_body_binding() {
 	assert session.documents.symbols.entries.len == 2
 	session.set_modules(Membership.new([]Module[FileId]{})!)
 	assert session.documents.symbols.entries.len == 0
-	assert session.workspace_matches(SymbolQuery.new(''))!.len == 0
+	remaining := session.workspace_matches(SymbolQuery.new(''))!
+	assert remaining.map(it.name) == ['Outside']
 }
 
 fn test_workspace_symbols_negotiate_kinds_and_convert_positions() {

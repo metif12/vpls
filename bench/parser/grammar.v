@@ -12,4 +12,12 @@ fn (b Benchmark) run_grammar() ! {
 		' asm amd64 { mov rax, value ; =r (result) ; r (items[0]) }\n' +
 		'}\n'
 	b.parse_sample(source.repeat(1000), .file, true)!
+	repository := 'interface Samples { data [4]f32 }\n' +
+		'struct Pair {\n Duo[int, string]\n label string\n}\n' +
+		'fn work[T Numeric](value T) {\n' +
+		' data := []u8{cap: 8} @[freed]\n' +
+		' first() second()\n' +
+		' count := (bytes + size - 1)\n / size\n' +
+		' decode[map[string]Item{}](text)\n}\n'
+	b.parse_sample(repository.repeat(1000), .file, true)!
 }

@@ -1,7 +1,7 @@
 module resolve
 
 import modules.syntax { Kind }
-import modules.hir { Index, ItemId, TypeShape, ValueUse }
+import modules.hir { Index, ItemId, TypeHint, TypeShape, ValueUse }
 
 enum NominalKind as u8 {
 	aggregate
@@ -96,4 +96,53 @@ fn (t ValueTypes) find(owner ItemId) ?int {
 		return none
 	}
 	return start
+}
+
+fn (w &World) value_types(index &Index) ValueTypes {
+	mut facts := []ValueFact{}
+	for slot, hint in index.surface.types {
+		fact := w.type_fact(index, slot, hint) or { continue }
+		facts << ValueFact{ ...fact }
+	}
+	facts.sort(a.owner < b.owner)
+	return ValueTypes{facts}
+}
+
+fn (w &World) type_fact(index &Index, slot int, hint TypeHint) ?ValueFact {
+	if hint.qualifier.len == 0 && hint.name in builtin_types {
+		return none
+	}
+	owner := index.ids[slot]
+	context := TypeContext.from(index, owner) or { return none }
+	item := index.surface.items[slot]
+	if item.kind == .type_declaration && context.slots.len > 0 {
+		return none
+	}
+	nominal := w.nominal_type(context, hint)?
+	typ := ValueType{nominal, hint.shape}
+	return ValueFact{owner, typ}
+}
+
+fn (w &World) nominal_type(context TypeContext, hint TypeHint) ?Nominal {
+	if hint.name in context.slots && hint.qualifier.len == 0 {
+		return none
+	}
+	if hint.qualifier in context.slots || hint.qualifier in ['C', 'JS'] {
+		return none
+	}
+	if hint.qualifier.len > 0 {
+		shadowed := w.lookup(context.file, hint.qualifier)
+		if !shadowed.complete || shadowed.definitions.len > 0 {
+			return none
+		}
+	}
+	found := if hint.qualifier.len == 0 {
+		w.unqualified(context.file, hint.name)
+	} else {
+		w.qualified(context.file, hint.qualifier, hint.name)
+	}
+	if !found.complete || found.definitions.len != 1 {
+		return none
+	}
+	return Nominal.from(found.definitions[0])
 }

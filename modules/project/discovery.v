@@ -6,42 +6,22 @@ import modules.lexer { Lexed }
 import modules.parser { Parse }
 import modules.syntax { Element, Walk }
 
-pub enum Missing {
-	directory
-}
-
-pub type Location = Directory | Missing
-
-const missing_directory = Location(Missing.directory)
-
-@[noinit]
-pub struct Dependency {
-pub:
-	importer string   @[required]
-	path     string   @[required]
-	location Location @[required]
-}
-
 struct Discovery {
 	fs     FileSystem  @[required]
 	config BuildConfig @[required]
 	search Search      @[required]
 mut:
-	pending      []Directory
-	scheduled    map[string]Location
-	paths        map[string]bool
-	roots        map[string]bool
-	modules      []Module[string]
-	contents     map[string]string
-	dependencies []Dependency
-	listings     map[string]map[string]bool
+	pending   []string
+	scheduled map[string]bool
+	modules   []Module[string]
+	contents  map[string]string
+	listings  map[string]map[string]EntryKind
 }
 
-pub fn Workspace.discover(fs FileSystem, config &BuildConfig,
-	entry Directory, search &Search) !Workspace {
+pub fn (search &Search) discover(fs FileSystem, config &BuildConfig,
+	root string) !Workspace {
 	mut discovery := Discovery{ fs: fs, config: *config, search: *search }
-	canonical := Directory{entry.module_path, fs.canonical(entry.path)!}
-	discovery.schedule(entry.module_path, canonical)!
+	discovery.schedule(fs.canonical(root)!)
 	return discovery.finish()
 }
 
@@ -53,28 +33,19 @@ fn (mut discovery Discovery) finish() !Workspace {
 		cursor++
 	}
 	return Workspace{
-		modules:      discovery.modules
-		contents:     discovery.contents
-		dependencies: discovery.dependencies
+		modules:  discovery.modules
+		contents: discovery.contents
 	}
 }
 
-fn (mut d Discovery) schedule(path string, location Location) ! {
-	if previous := d.scheduled[path] {
-		if previous == location { return }
-		return error('conflicting import: ${path}')
-	}
-	d.scheduled[path] = location
-	if location is Directory {
-		d.pending << Directory{location.module_path, location.path}
-	}
+fn (mut d Discovery) schedule(path string) {
+	if path in d.scheduled { return }
+	d.scheduled[path] = true
+	d.pending << path
 }
 
-fn (mut d Discovery) collect(directory Directory) ! {
-	root := directory.resolve(d.fs, mut d.paths, mut d.roots)!
-	files := directory.read(d.fs, d.config, root, mut d.contents)!
-	owner := directory.module_path
-	d.modules << Module[string]{owner, files}
+fn (mut d Discovery) collect(root string) ! {
+	files := Directory.read(d.fs, d.config, root, mut d.contents)!
 	mut imports := map[string]bool{}
 	for uri in files {
 		parsed := Parse.file(Lexed.new(d.contents[uri]))!
@@ -82,11 +53,16 @@ fn (mut d Discovery) collect(directory Directory) ! {
 	}
 	mut paths := imports.keys()
 	paths.sort()
+	mut dependencies := []Dependency{cap: paths.len}
 	for path in paths {
 		location := d.resolve(root, path)!
-		d.dependencies << Dependency{owner, path, location}
-		d.schedule(path, location)!
+		dependencies << Dependency{root, path, location}
+		if location is Missing { continue }
+		directory := location as Directory
+		d.schedule(directory.path)
 	}
+	identity := ResolvedModule{root, dependencies}
+	d.modules << Module[string]{identity, files}
 }
 
 fn Discovery.imports(root Element, mut imports map[string]bool) {
@@ -128,6 +104,20 @@ fn (mut d Discovery) resolve(importer string, path string) !Location {
 		available := found is Directory
 		if available { return found }
 	}
+	mut current := importer
+	for {
+		if current == d.search.root || current in d.search.roots { break }
+		d.read_entries(current)!
+		if '.v.mod.stop' in d.listings[current] { return missing_directory }
+		parent := os.dir(current)
+		if parent == current { break }
+		current = parent
+		found := d.find(current, path, parts)!
+		if found is Directory { return found }
+	}
+	if parts[0] == os.file_name(d.search.root) {
+		return d.find(d.search.root, path, parts[1..])
+	}
 	return missing_directory
 }
 
@@ -135,7 +125,8 @@ fn (mut d Discovery) find(root string, path string, parts []string) !Location {
 	mut current := root
 	for part in parts {
 		d.read_entries(current)!
-		_ := d.listings[current][part] or { return missing_directory }
+		kind := d.listings[current][part] or { return missing_directory }
+		if kind !in [.directory, .link] { return missing_directory }
 		current = d.fs.canonical(os.join_path_single(current, part))!
 	}
 	return if d.fs.is_directory(current)! {
@@ -149,10 +140,10 @@ fn (mut d Discovery) read_entries(path string) ! {
 	if path in d.listings {
 		return
 	}
-	mut entries := map[string]bool{}
+	mut entries := map[string]EntryKind{}
 	listing := d.fs.entries(path)!
-	for entry in listing.filter(it.kind in [.directory, .link]) {
-		entries[entry.name] = true
+	for entry in listing {
+		entries[entry.name] = entry.kind
 	}
 	d.listings[path] = entries
 }

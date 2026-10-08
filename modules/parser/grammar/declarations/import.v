@@ -27,12 +27,14 @@ fn (mut p Parser) import_spec() {
 		p.events.complete(alias, .import_alias)
 	}
 	if p.current() == .left_brace {
-		p.name_list(.import_symbols)
+		p.import_symbols()
 	}
 	p.events.complete(marker, .import_spec)
 }
 
-fn (mut p Parser) import_symbols(marker Marker) {
+fn (mut p Parser) import_symbols() {
+	marker := p.events.start()
+	p.bump()
 	for {
 		closing := p.current() in [.right_brace, .eof]
 		boundary := p.line_break && p.declaration_start()

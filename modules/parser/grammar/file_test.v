@@ -99,6 +99,7 @@ fn test_statement_line_boundaries_and_nested_continuations() {
 		'fn f() { g()\n (h()) }',
 		'fn f() { return\n g() }',
 		'fn f() { g(); h(); return }',
+		'fn f() { g() h() }',
 		'fn f() { x := y is fn()\n g() }',
 		'fn f() !\n{ return }\nfn g() {}',
 		'type Job = thread\nfn next() {}',
@@ -111,7 +112,6 @@ fn test_statement_line_boundaries_and_nested_continuations() {
 	}
 	invalid := [
 		'fn f() { a\n = 1 }',
-		'fn f() { g() h() }',
 		'fn f() { return a\n , b }',
 	]
 	for source in invalid {

@@ -39,11 +39,12 @@ fn (mut p Parser) array_separator(list Node, checkpoint Checkpoint) Dispatch {
 
 fn (mut p Parser) array_item() Dispatch {
 	current := p.current()
+	expr := Expression{ rules: line_expression }
 	if current == .ellipsis {
 		marker := p.events.start()
 		p.bump()
 		node := Node{marker, .update_expression}
-		return p.call(Expression{}, Parser.expression, node, Parser.finish)
+		return p.call(expr, Parser.expression, node, Parser.finish)
 	}
 	if current == .range {
 		p.bump()
@@ -54,7 +55,7 @@ fn (mut p Parser) array_item() Dispatch {
 		p.bump()
 		return p.advance()
 	}
-	return p.queue(Expression{}, Parser.expression)
+	return p.queue(expr, Parser.expression)
 }
 
 fn (mut p Parser) array_suffix(node Node) Dispatch {

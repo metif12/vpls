@@ -21,7 +21,7 @@ fn (mut s Session) workspace_symbols(request Request) Response {
 }
 
 fn (mut s Session) workspace_matches(query SymbolQuery) ![]SymbolInformation {
-	ids := if s.documents.semantics.modules.groups.len > 0 {
+	ids := if s.documents.semantics.modules.modules.len > 0 {
 		s.documents.semantics.modules.owners.keys()
 	} else {
 		s.documents.store.open_files()
@@ -30,7 +30,7 @@ fn (mut s Session) workspace_matches(query SymbolQuery) ![]SymbolInformation {
 	for id in ids {
 		views << s.documents.project_view(id)!
 	}
-	views.sort(a.uri < b.uri)
+	if views.len > 1 { views.sort(a.uri < b.uri) }
 	mut items := []SymbolInformation{}
 	for view in views {
 		rows := s.documents.symbol_rows(view)!

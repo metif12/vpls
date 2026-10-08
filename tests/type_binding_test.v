@@ -103,7 +103,7 @@ fn test_generic_edits_update_environments_and_keep_old_parameter_targets() {
 fn test_repairing_generic_syntax_enables_item_context_construction() {
 	mut store := Store.new()
 	uri := 'untitled:generic-repair'
-	source := 'fn f[T U](value U) T {}'
+	source := 'fn f[T,, U](value U) T {}'
 	file := store.open(uri, 1, source)!
 	mut registry := Registry.new(file)
 	before := binding_index(store, file, mut registry)!
@@ -113,7 +113,7 @@ fn test_repairing_generic_syntax_enables_item_context_construction() {
 		rejected = true
 	}
 	assert rejected
-	repaired := source.replace('T U', 'T, U')
+	repaired := source.replace('T,, U', 'T, U')
 	store.change(uri, 2, [Edit{ text: repaired }], .utf16)!
 	after := binding_index(store, file, mut registry)!
 	assert before.ids == after.ids

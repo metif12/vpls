@@ -92,9 +92,15 @@ fn (mut p Parser) index_start(marker Marker) Dispatch {
 	}
 	if p.definite_type() {
 		mode := TypeMode.normal
-		return p.call(mode, Parser.parse_type, marker, Parser.index_end)
+		return p.call(mode, Parser.parse_type, marker, Parser.index_type)
 	}
 	return p.call(Expression{}, Parser.expression, marker, Parser.index_end)
+}
+
+fn (mut p Parser) index_type(marker Marker) Dispatch {
+	if p.current() != .left_brace { return p.index_end(marker) }
+	body := Node{p.events.start(), .type_expression}
+	return p.call(body, Parser.construction, marker, Parser.index_end)
 }
 
 fn (mut p Parser) index_end(marker Marker) Dispatch {

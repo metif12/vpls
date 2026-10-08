@@ -139,3 +139,13 @@ fn (target OperatingSystem) platform_rules() []Suffix {
 	rules.sort(a.marker.len > b.marker.len)
 	return rules
 }
+
+pub fn BuildConfig.from_platform(system string, machine string) !BuildConfig {
+	target := platforms[system] or {
+		return error('unsupported platform: ${system}')
+	}
+	arch := architectures[machine] or {
+		return error('unsupported architecture: ${machine}')
+	}
+	return BuildConfig.new(target, arch)
+}

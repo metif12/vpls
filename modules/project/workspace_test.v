@@ -19,8 +19,9 @@ fn test_workspace_capture_selection_install_and_refresh() {
 	config := BuildConfig.new(.linux, .amd64)
 	loaded := Workspace.read(fs, config, directories)!
 	mut store := Store.new()
-	membership := loaded.install(mut store, none)!
-	modules := membership.modules
+	loaded_set := WorkspaceSet.new(loaded)!
+	membership := loaded_set.install(mut store, empty_membership)!
+	modules := membership.groups[0].modules
 	assert modules.map(it.path) == ['app', 'lib']
 	assert modules[1].files.len == 2
 	assert store.id('file:///lib/item_windows.v') == none
@@ -29,12 +30,13 @@ fn test_workspace_capture_selection_install_and_refresh() {
 	before := store.view(app)!
 	assert before.revision == 1
 	assert store.view(lib)!.revision == 1
-	loaded.install(mut store, membership)!
+	loaded_set.install(mut store, membership)!
 	assert store.view(app)! == before
 	fs.contents['/lib/item_linux.v'] = 'pub struct Updated {}'
 	fs.directories['/lib'] = ['item_linux.v']
 	updated := Workspace.read(fs, config, directories)!
-	updated.install(mut store, membership)!
+	updated_set := WorkspaceSet.new(updated)!
+	updated_set.install(mut store, membership)!
 	assert store.view(app)!.text == before.text
 	assert store.view(app)!.revision == 2
 	assert store.view(lib)!.text.content == 'pub struct Updated {}'
@@ -99,14 +101,16 @@ fn test_workspace_uris_escape_paths_and_invalid_text_is_atomic() {
 	directories := [Directory{'app', '/src #中'}]
 	loaded := Workspace.read(fs, config, directories)!
 	mut store := Store.new()
-	membership := loaded.install(mut store, none)!
+	loaded_set := WorkspaceSet.new(loaded)!
+	membership := loaded_set.install(mut store, empty_membership)!
 	uri := 'file:///src%20%23%E4%B8%AD/a%20%25.v'
 	id := store.id(uri)?
 	before := store.view(id)!
 	fs.contents['/src #中/a %.v'] = 'struct Changed {}'
 	fs.contents['/src #中/b.v'] = [u8(0xff)].bytestr()
 	invalid := Workspace.read(fs, config, directories)!
-	if _ := invalid.install(mut store, membership) {
+	invalid_set := WorkspaceSet.new(invalid)!
+	if _ := invalid_set.install(mut store, membership) {
 		assert false
 	}
 	assert store.view(id)! == before

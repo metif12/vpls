@@ -1,6 +1,6 @@
 module main
 
-import modules.project { BuildConfig, Directory, Workspace }
+import modules.project { BuildConfig, Directory, Workspace, WorkspaceSet }
 import modules.testkit.io { Memory }
 import modules.vfs { Store }
 
@@ -33,11 +33,13 @@ fn (b Benchmark) workspace(size int) ! {
 	mut capture := Sampling{ iterations: b.iterations }
 	mut store := Store.new()
 	loaded := Workspace.read(fs, config, directories)!
-	previous := loaded.install(mut store, none)!
+	loaded_set := WorkspaceSet.new(loaded)!
+	previous := loaded_set.install(mut store, project.empty_membership)!
 	for capture.next() {
 		current := Workspace.read(fs, config, directories)!
-		membership := current.install(mut store, previous)!
-		checksum += u64(membership.modules[0].files.len)
+		current_set := WorkspaceSet.new(current)!
+		membership := current_set.install(mut store, previous)!
+		checksum += u64(membership.groups[0].modules[0].files.len)
 	}
 	b.report('workspace/${size}/refresh', capture.elapsed[1..])
 	println('workspace/${size} checksum=${checksum}')

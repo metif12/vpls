@@ -95,13 +95,15 @@ fn (f &File) completion_site(offset int) ?CompletionSite {
 		prefix := text[token.start + int(escaped)..offset]
 		return CompletionSite{range, prefix}
 	}
-	allowed := match token.token {
-		.whitespace, .comma { true }
-		.left_paren, .left_brace, .assign, .declare { at_end }
-		.right_paren, .right_brace, .semicolon { !at_end }
-		else { false }
+	blocked := match token.token {
+		.whitespace { false }
+		.line_comment, .block_comment, .shebang, .directive { true }
+		.string_start, .string_text, .string_end { true }
+		.raw_string, .character, .number { true }
+		else { token.start < offset && offset < token.end }
 	}
-	return if allowed { CompletionSite{Span{offset, offset}, ''} } else { none }
+	if blocked { return none }
+	return CompletionSite{ range: Span{offset, offset} }
 }
 
 fn (f &File) completion_token(offset int) ?Element {

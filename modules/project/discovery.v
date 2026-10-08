@@ -23,6 +23,9 @@ pub:
 }
 
 struct Discovery {
+	fs     FileSystem  @[required]
+	config BuildConfig @[required]
+	search Search      @[required]
 mut:
 	pending      []Directory
 	scheduled    map[string]Location
@@ -36,13 +39,17 @@ mut:
 
 pub fn Workspace.discover(fs FileSystem, config &BuildConfig,
 	entry Directory, search &Search) !Workspace {
-	mut discovery := Discovery{}
+	mut discovery := Discovery{ fs: fs, config: *config, search: *search }
 	canonical := Directory{entry.module_path, fs.canonical(entry.path)!}
 	discovery.schedule(entry.module_path, canonical)!
+	return discovery.finish()
+}
+
+fn (mut discovery Discovery) finish() !Workspace {
 	mut cursor := 0
 	for cursor < discovery.pending.len {
 		directory := discovery.pending[cursor]
-		discovery.collect(fs, config, search, directory)!
+		discovery.collect(directory)!
 		cursor++
 	}
 	return Workspace{
@@ -54,10 +61,8 @@ pub fn Workspace.discover(fs FileSystem, config &BuildConfig,
 
 fn (mut d Discovery) schedule(path string, location Location) ! {
 	if previous := d.scheduled[path] {
-		if previous != location {
-			return error('conflicting import: ${path}')
-		}
-		return
+		if previous == location { return }
+		return error('conflicting import: ${path}')
 	}
 	d.scheduled[path] = location
 	if location is Directory {
@@ -65,10 +70,9 @@ fn (mut d Discovery) schedule(path string, location Location) ! {
 	}
 }
 
-fn (mut d Discovery) collect(fs FileSystem, config &BuildConfig,
-	search &Search, directory Directory) ! {
-	root := directory.resolve(fs, mut d.paths, mut d.roots)!
-	files := directory.read(fs, config, root, mut d.contents)!
+fn (mut d Discovery) collect(directory Directory) ! {
+	root := directory.resolve(d.fs, mut d.paths, mut d.roots)!
+	files := directory.read(d.fs, d.config, root, mut d.contents)!
 	owner := directory.module_path
 	d.modules << Module[string]{owner, files}
 	mut imports := map[string]bool{}
@@ -79,7 +83,7 @@ fn (mut d Discovery) collect(fs FileSystem, config &BuildConfig,
 	mut paths := imports.keys()
 	paths.sort()
 	for path in paths {
-		location := d.resolve(fs, search, root, path)!
+		location := d.resolve(root, path)!
 		d.dependencies << Dependency{owner, path, location}
 		d.schedule(path, location)!
 	}
@@ -108,51 +112,45 @@ fn Discovery.visit(node Element, mut imports map[string]bool) ?Walk {
 	return none
 }
 
-fn (mut d Discovery) resolve(fs FileSystem, search &Search,
-	importer string, path string) !Location {
+fn (mut d Discovery) resolve(importer string, path string) !Location {
 	parts := path.split('.')
 	if !parts.all(it.is_identifier()) {
 		return error('invalid import path: ${path}')
 	}
-	local := d.directory(fs, importer, path, parts)!
+	local := d.find(importer, path, parts)!
 	resolved := local is Directory
 	if resolved {
 		return local
 	}
-	for root in search.roots {
-		if root == importer {
-			continue
-		}
-		found := d.directory(fs, root, path, parts)!
+	for root in d.search.roots {
+		if root == importer { continue }
+		found := d.find(root, path, parts)!
 		available := found is Directory
-		if available {
-			return found
-		}
+		if available { return found }
 	}
 	return missing_directory
 }
 
-fn (mut d Discovery) directory(fs FileSystem, root string, path string,
-	parts []string) !Location {
+fn (mut d Discovery) find(root string, path string, parts []string) !Location {
 	mut current := root
 	for part in parts {
-		d.read_entries(fs, current)!
+		d.read_entries(current)!
 		_ := d.listings[current][part] or { return missing_directory }
-		current = fs.canonical(os.join_path_single(current, part))!
+		current = d.fs.canonical(os.join_path_single(current, part))!
 	}
-	return if fs.is_directory(current)! {
+	return if d.fs.is_directory(current)! {
 		Directory{path, current}
 	} else {
 		missing_directory
 	}
 }
 
-fn (mut d Discovery) read_entries(fs FileSystem, path string) ! {
+fn (mut d Discovery) read_entries(path string) ! {
 	if path in d.listings {
 		return
 	}
 	mut entries := map[string]bool{}
-	listing := fs.entries(path)!
+	listing := d.fs.entries(path)!
 	for entry in listing.filter(it.kind in [.directory, .link]) {
 		entries[entry.name] = true
 	}

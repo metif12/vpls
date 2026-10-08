@@ -119,7 +119,8 @@ fn test_definition_refuses_unsynchronized_dependencies_even_in_cached_world() {
 	assert (failed.outcome as RemoteError).code == -32801
 	mut other := Session.new(store)
 	other.state = .running
-	other.set_modules(Membership.new([Module[FileId]{'app', [app]}])!)
+	independent := Module[FileId]{'app', [app]}
+	other.set_modules(Membership.new([independent])!)
 	assert definition_at(mut other, view.uri, point).outcome is Payload
 	repair := '{"jsonrpc":"2.0","method":"textDocument/didChange",' +
 		'"params":{"textDocument":{"uri":"untitled:lib","version":3},' +
@@ -135,9 +136,11 @@ fn test_definition_configuration_is_owned_and_transactional() {
 	mut session := Session.new(store)
 	session.state = .running
 	mut files := [id]
-	session.set_modules(Membership.new([Module[FileId]{'app', files}])!)
+	input := Module[FileId]{'app', files}
+	session.set_modules(Membership.new([input])!)
 	files.clear()
-	assert session.documents.semantics.modules?.modules[0].files == [id]
+	configured := session.documents.semantics.modules.groups[0]
+	assert configured.modules[0].files == [id]
 	view := store.view(id)!
 	before := session.documents.project(view)!
 	invalid := [Module[FileId]{'a', [id]}, Module[FileId]{'b', [id]}]
@@ -151,7 +154,7 @@ fn test_definition_configuration_is_owned_and_transactional() {
 	assert voidptr(session.documents.project(view)!) == voidptr(before)
 	session.set_modules(Membership.new([]Module[FileId]{})!)
 	empty := session.documents.project(view)!
-	assert empty.definition(id, content.last_index('Item')?) == none
+	assert empty.definition(id, content.last_index('Item')?) != none
 	assert before.definition(id, content.last_index('Item')?) != none
 }
 
@@ -258,7 +261,8 @@ fn test_standalone_documents_do_not_share_implicit_module_membership() {
 	point := view.text.position(content.index('Item')?, .utf16)!
 	response := definition_at(mut session, view.uri, point)
 	assert (response.outcome as Payload).to_json() == 'null'
-	session.set_modules(Membership.new([Module[FileId]{'empty', []}])!)
+	empty_module := Module[FileId]{'empty', []}
+	session.set_modules(Membership.new([empty_module])!)
 	empty := definition_at(mut session, view.uri, point)
 	assert (empty.outcome as Payload).to_json() == 'null'
 }
@@ -671,5 +675,23 @@ fn (mut s Session) check_embedding_links(view View) ! {
 		start := view.text.position(target, s.documents.encoding)!
 		assert links[0].origin_selection_range.start == point
 		assert links[0].target_selection_range.start == start
+	}
+}
+
+fn test_project_groups_own_their_order_and_keep_namespaces_separate() {
+	mut store := Store.new()
+	content := 'struct Item {}\nfn f() Item {}'
+	first := store.open('untitled:first', 1, content)!
+	second := store.open('untitled:second', 1, content)!
+	left := [Module[FileId]{'main', [first]}]
+	right := [Module[FileId]{'main', [second]}]
+	mut groups := [left, right]
+	mut session := Session.new(store)
+	session.set_modules(Membership.new(...groups)!)
+	groups[0] = right
+	for id in [first, second, first] {
+		snapshot := session.documents.project(store.view(id)!)!
+		definition := snapshot.definition(id, content.last_index('Item')?)?
+		assert definition.target.symbol.owner.file == id
 	}
 }

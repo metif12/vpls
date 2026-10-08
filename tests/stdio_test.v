@@ -1,6 +1,7 @@
 module main
 
 import json2
+import net.urllib
 import os
 import strconv
 import time
@@ -522,6 +523,136 @@ fn test_stdio_completion_projects_local_edits() {
 	assert report.items[0].text_edit.range.end.character == 24
 	client.send('{"jsonrpc":"2.0","id":3,"method":"shutdown"}')
 	client.response()!
+	client.send('{"jsonrpc":"2.0","method":"exit"}')
+	assert client.wait()! == 0
+}
+
+fn (mut c Client) call(method string, params string) !json2.Any {
+	arguments := if params == '' { '' } else { ',"params":${params}' }
+	packet := '{"jsonrpc":"2.0","id":42,"method":"${method}"' +
+		'${arguments}}'
+	c.send(packet)
+	response := c.response()!
+	assert 'error' !in response, response.str()
+	return response['result']!
+}
+
+fn test_stdio_initialization_loads_disk_modules_and_isolates_roots() {
+	for encoding in ['utf-8', 'utf-16', 'utf-32'] {
+		check_stdio_workspace(encoding)!
+	}
+}
+
+fn check_stdio_workspace(encoding string) ! {
+	root := @VMODROOT + '/build/stdio_workspace_${os.getpid()}_中 space'
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	declarations := {
+		'one': 'First'
+		'two': 'Second'
+	}
+	mut fixtures := []WorkspaceFixture{cap: declarations.len}
+	for name, type_name in declarations {
+		directory := os.join_path_single(root, name)
+		fixtures << WorkspaceFixture.create(directory, type_name)!
+	}
+	mut client := Client.start()
+	defer { client.close() }
+	folders := fixtures.map(it.folder)
+	client.initialize_workspace(folders, encoding)!
+	for fixture in fixtures {
+		fixture.verify(mut client)!
+	}
+	client.call('shutdown', '')!
+	client.send('{"jsonrpc":"2.0","method":"exit"}')
+	assert client.wait()! == 0
+	assert client.process.stderr_slurp() == ''
+}
+
+struct WorkspaceFixture {
+	folder    lsp.WorkspaceFolder
+	type_name string
+}
+
+fn WorkspaceFixture.create(path string, type_name string) !WorkspaceFixture {
+	os.mkdir_all(path)!
+	os.write_file(path + '/v.mod', 'Module {}')!
+	source := 'module main\nstruct ${type_name} {}\n' +
+		'fn target(value ${type_name}) {}'
+	os.write_file(path + '/types.v', source)!
+	content := 'module main\nfn f(index int, data []int) {\n' +
+		' target(data[])\n}'
+	os.write_file(path + '/main.v', content)!
+	url := urllib.URL{ scheme: 'file', path: path }
+	folder := lsp.WorkspaceFolder{url.str(), os.file_name(path)}
+	return WorkspaceFixture{folder, type_name}
+}
+
+fn (mut client Client) initialize_workspace(folders []lsp.WorkspaceFolder,
+	encoding string) ! {
+	capabilities := '{"general":{"positionEncodings":["${encoding}"]}}'
+	params := '{"capabilities":${capabilities},"rootUri":"file:///absent",' +
+		'"workspaceFolders":${json2.encode(folders)}}'
+	reply := client.call('initialize', params)!
+	result := json2.decode[lsp.InitializeResult](reply.json_str())!
+	workspace := result.capabilities.workspace or {
+		return error('missing workspace folders capability')
+	}
+	support := workspace.workspace_folders
+	assert support.supported
+	assert !support.change_notifications
+	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+}
+
+fn (f WorkspaceFixture) verify(mut client Client) ! {
+	root := f.folder.uri
+	uri := root + '/main.v'
+	type_name := f.type_name
+	params := '{"textDocument":{"uri":"${uri}"},' +
+		'"position":{"line":2,"character":8}}'
+	signature := client.call('textDocument/signatureHelp', params)!
+	help := json2.decode[SignatureHelp[string]](signature.json_str())!
+	assert help.signatures[0].label == 'fn target(value ${type_name})'
+	completion := params.replace('"character":8', '"character":13')
+	result := client.call('textDocument/completion', completion)!
+	items := json2.decode[lsp.CompletionList](result.json_str())!.items
+	assert items.map(it.label) == ['data', 'index']
+	assert items[1].text_edit.range == Range{Position{2, 13}, Position{2, 13}}
+	content := 'module main\nstruct Overlay {}'
+	opened := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
+		'"params":{"textDocument":{"uri":"${root}/types.v",' +
+		'"languageId":"v","version":1,"text":${json2.encode(content)}}}}'
+	client.send(opened)
+	symbols := client.call('workspace/symbol', '{"query":"Overlay"}')!
+	assert (symbols as []json2.Any).len == 1
+	closed := '{"jsonrpc":"2.0","method":"textDocument/didClose",' +
+		'"params":{"textDocument":{"uri":"${root}/types.v"}}}'
+	client.send(closed)
+	restored := client.call('textDocument/signatureHelp', params)!
+	assert restored.json_str() == signature.json_str()
+	found := client.call('workspace/symbol', '{"query":"${type_name}"}')!
+	assert (found as []json2.Any).len == 1
+}
+
+fn test_stdio_root_uri_initialization_retries_after_load_failure() {
+	root := @VMODROOT + '/build/stdio_retry_${os.getpid()}'
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(root + '/types.v', 'module main\nstruct Disk {}')!
+	mut client := Client.start()
+	defer { client.close() }
+	invalid := '{"jsonrpc":"2.0","id":1,"method":"initialize",' +
+		'"params":{"capabilities":{},"rootUri":"file:///absent-vpls"}}'
+	client.send(invalid)
+	response := client.response()!
+	fault := response['error']! as map[string]json2.Any
+	assert fault['code']!.int() == -32602
+	params := '{"capabilities":{},"rootUri":"file://${root}"}'
+	client.call('initialize', params)!
+	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	result := client.call('workspace/symbol', '{"query":"Disk"}')!
+	assert (result as []json2.Any).len == 1
+	client.call('shutdown', '')!
 	client.send('{"jsonrpc":"2.0","method":"exit"}')
 	assert client.wait()! == 0
 }

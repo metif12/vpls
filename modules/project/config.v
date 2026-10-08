@@ -40,8 +40,21 @@ pub fn BuildConfig.new(target OperatingSystem, arch Architecture,
 	}
 }
 
-pub fn (c &BuildConfig) select(names []string) []string {
-	mut selected := names.filter(c.accepts(it))
+pub fn (c &BuildConfig) select[T](entries []T) []string {
+	$if T !is string && T !is Entry {
+		$compile_error('expected file names or directory entries')
+	}
+	mut selected := []string{len: entries.len}
+	mut count := 0
+	for entry in entries {
+		file := $if T is string { Entry{entry, .file} } $else { entry }
+		if file.kind !in [.file, .link] { continue }
+		if !c.accepts(file.name) { continue }
+		selected[count] = file.name
+		count++
+	}
+	selected.trim(count)
+	if selected.len < 2 { return selected }
 	if selected.any(it.contains('_default.')) {
 		c.select_defaults(mut selected)
 	}

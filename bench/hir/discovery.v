@@ -1,6 +1,13 @@
 module main
 
-import modules.project { BuildConfig, Directory, Manifest, Search, Workspace }
+import modules.project {
+	BuildConfig,
+	Directory,
+	Manifest,
+	Search,
+	Workspace,
+	WorkspaceSet,
+}
 import modules.testkit.io { Memory }
 import modules.vfs { Store }
 
@@ -35,13 +42,25 @@ fn (b Benchmark) discovery(size int) ! {
 	search := Search.read(fs, '/app', [])!
 	initial := Workspace.discover(fs, config, entry, search)!
 	mut store := Store.new()
-	membership := initial.install(mut store, none)!
+	initial_set := WorkspaceSet.new(initial)!
+	membership := initial_set.install(mut store, project.empty_membership)!
 	mut capture := Sampling{ iterations: b.iterations }
 	for capture.next() {
 		workspace := Workspace.discover(fs, config, entry, search)!
-		installed := workspace.install(mut store, membership)!
-		checksum += u64(installed.modules.len)
+		workspace_set := WorkspaceSet.new(workspace)!
+		installed := workspace_set.install(mut store, membership)!
+		checksum += u64(installed.groups[0].modules.len)
 	}
 	b.report('discovery/${size}/refresh', capture.elapsed[1..])
+	mut initialize := Sampling{ iterations: b.iterations }
+	for initialize.next() {
+		discovered := Search.read(fs, entry.path, [])!
+		workspace := discovered.capture(fs, config, entry.path)!
+		workspace_set := WorkspaceSet.new(workspace)!
+		installed := workspace_set.install(mut store, membership)!
+		assert installed.groups[0].modules.len == size
+		checksum += u64(installed.groups[0].modules.len)
+	}
+	b.report('discovery/${size}/initialize', initialize.elapsed[1..])
 	println('discovery/${size} checksum=${checksum}')
 }

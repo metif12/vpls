@@ -136,7 +136,9 @@ fn test_rename_rejects_unsynchronized_dependencies_and_closed_disk_sources() {
 	client.notify('textDocument/didChange', broken)!
 	lost := rename_at(mut client, 'textDocument/rename', point, 'item')!
 	assert (lost.outcome as RemoteError).code == -32801
-	client.session.set_modules(Membership.new([Module[FileId]{'app', [app]}])!)
+	application := Module[FileId]{'app', [app]}
+	application_members := Membership.new([application])!
+	client.session.set_modules(application_members)
 	client.store.set_disk('untitled:rename', content)!
 	client.notify('textDocument/didClose',
 		'{"textDocument":{"uri":"untitled:rename"}}')!

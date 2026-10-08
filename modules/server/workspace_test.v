@@ -107,12 +107,13 @@ fn test_workspace_configuration_switch_deletion_and_empty_membership() {
 	fs.directories['/lib'] = []string{}
 	deleted := Workspace.read(fs, config, directories)!
 	session.install_workspace(deleted)!
-	assert session.documents.semantics.modules?.modules[1].files.len == 0
+	installed := session.documents.semantics.modules
+	assert installed.groups[0].modules[1].files.len == 0
 	content := 'struct Item {}\nfn f() Item {}'
 	store.open('file:///app/main.v', 1, content)!
 	cleared := Workspace.read(fs, config, [])!
 	session.install_workspace(cleared)!
 	empty := session.documents.project(store.view(app)!)!
-	assert empty.definition(app, content.last_index('Item')?) == none
+	assert empty.definition(app, content.last_index('Item')?) != none
 	assert store.view(app)!.text.content == content
 }

@@ -12,7 +12,7 @@ pub:
 }
 
 fn DiagnosticOptions.negotiate(client &ClientCapabilities) ?DiagnosticOptions {
-	_ := client.text_document?.diagnostic?
+	_ := client.text_document.diagnostic?
 	return DiagnosticOptions{}
 }
 

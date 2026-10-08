@@ -21,8 +21,8 @@ fn (mut s Session) workspace_symbols(request Request) Response {
 }
 
 fn (mut s Session) workspace_matches(query SymbolQuery) ![]SymbolInformation {
-	ids := if membership := s.documents.semantics.modules {
-		membership.owners.keys()
+	ids := if s.documents.semantics.modules.groups.len > 0 {
+		s.documents.semantics.modules.owners.keys()
 	} else {
 		s.documents.store.open_files()
 	}

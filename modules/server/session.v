@@ -1,9 +1,14 @@
 module server
 
 import json2
-import modules.lsp
+import modules.lsp { ClientCapabilities, ServerCapabilities }
 import modules.rpc { Fault, Message, Notification, Request, Response }
 import modules.vfs
+import modules.project { Workspace }
+
+pub interface WorkspaceSource {
+	load(roots []string) ![]Workspace
+}
 
 enum State {
 	uninitialized
@@ -14,6 +19,7 @@ enum State {
 
 @[heap; noinit]
 pub struct Session {
+	workspace_source ?WorkspaceSource
 mut:
 	state                 State
 	documents             Documents
@@ -29,9 +35,12 @@ mut:
 	completion_kind       ?int = 6
 }
 
-pub fn Session.new(documents &vfs.Store) &Session {
-	synchronization := Documents{ store: documents }
-	return &Session{ documents: synchronization }
+pub fn Session.new(store &vfs.Store, source ?WorkspaceSource) &Session {
+	synchronization := Documents{ store: store }
+	return &Session{
+		workspace_source: source
+		documents:        synchronization
+	}
 }
 
 pub struct Silent {}
@@ -92,7 +101,9 @@ fn (mut s Session) request(request Request) Response {
 		'textDocument/references' { return s.references(request) }
 		'textDocument/prepareRename' { return s.prepare_rename(request) }
 		'textDocument/rename' { return s.rename(request) }
-		'textDocument/documentHighlight' { return s.document_highlights(request) }
+		'textDocument/documentHighlight' {
+			return s.document_highlights(request)
+		}
 		else {}
 	}
 	fault := Fault{.method_not_found, 'unknown method: ${request.method}'}
@@ -111,42 +122,50 @@ fn (mut s Session) initialize(request Request) Response {
 	initialized := params.decode[lsp.InitializeParams]() or {
 		return Response.failure(request.id, fault)
 	}
-	if document := initialized.capabilities.text_document {
-		completion := document.completion or { lsp.CompletionCapabilities{} }
-		s.completion_kind = completion.kind()
-		folds := document.folding_range or { lsp.FoldingCapabilities{} }
-		s.fold_options = folds.options() or {
+	capabilities := s.configure(initialized.capabilities) or {
+		invalid := Fault{.invalid_params, err.msg()}
+		return Response.failure(request.id, invalid)
+	}
+	if source := s.workspace_source {
+		loaded := source.load(initialized.roots()) or {
 			invalid := Fault{.invalid_params, err.msg()}
 			return Response.failure(request.id, invalid)
 		}
-		options := document.document_symbol or { lsp.SymbolCapabilities{} }
-		s.symbols.document = options.options()
-		definition := document.definition or { lsp.DefinitionCapabilities{} }
-		s.definition_links = definition.link_support
-		types := document.type_definition or { lsp.DefinitionCapabilities{} }
-		s.type_definition_links = types.link_support
-		hover := document.hover or { lsp.HoverCapabilities{} }
-		s.hover_format = lsp.MarkupKind.preferred(hover.content_format)
-		signature := document.signature_help or { lsp.SignatureCapabilities{} }
-		s.signature_options = signature.options()
-	}
-	if workspace := initialized.capabilities.workspace {
-		options := workspace.symbol or { lsp.SymbolCapabilities{} }
-		s.symbols.workspace = options.options()
-	}
-	s.documents.encoding = initialized.capabilities.encoding()
-	s.token_options = initialized.capabilities.tokens() or {
-		return Response.failure(request.id, fault)
-	}
-	capabilities := lsp.ServerCapabilities{
-		...initialized.capabilities.negotiate()
-		semantic_tokens: s.token_options.provider
+		s.install_workspace(...loaded) or {
+			return Response.failure(request.id, err)
+		}
 	}
 	s.versioned_edits = capabilities.rename != none
 	info := lsp.ServerInfo{'vpls', '0.1.0'}
 	result := lsp.InitializeResult{capabilities, info}
 	s.state = .initializing
 	return Response.success(request.id, result)
+}
+
+fn (mut s Session) configure(client ClientCapabilities) !ServerCapabilities {
+	document := client.text_document
+	folding := document.folding_range.options()!
+	tokens := client.tokens()!
+	s.completion_kind = document.completion.kind()
+	s.fold_options = folding
+	s.symbols.document = document.document_symbol.options()
+	s.symbols.workspace = client.workspace.symbol.options()
+	s.definition_links = document.definition.link_support
+	s.type_definition_links = document.type_definition.link_support
+	s.hover_format = lsp.MarkupKind.preferred(document.hover.content_format)
+	s.signature_options = document.signature_help.options()
+	s.documents.encoding = client.encoding()
+	s.token_options = tokens
+	workspace := if s.workspace_source != none {
+		lsp.WorkspaceServerCapabilities{}
+	} else {
+		none
+	}
+	return ServerCapabilities{
+		...client.negotiate()
+		semantic_tokens: tokens.provider
+		workspace:       workspace
+	}
 }
 
 fn (mut s Session) notification(note Notification) Action {

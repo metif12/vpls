@@ -4,33 +4,51 @@ import modules.text { Encoding }
 
 pub struct InitializeParams {
 pub:
-	capabilities ClientCapabilities @[required]
+	capabilities      ClientCapabilities @[required]
+	root_uri          ?string            @[json: 'rootUri']
+	workspace_folders ?[]WorkspaceFolder @[json: 'workspaceFolders']
+}
+
+pub struct WorkspaceFolder {
+pub:
+	uri  string @[required]
+	name string @[required]
+}
+
+pub fn (p InitializeParams) roots() []string {
+	if folders := p.workspace_folders {
+		return folders.map(it.uri)
+	}
+	if uri := p.root_uri {
+		return [uri]
+	}
+	return []string{}
 }
 
 pub struct ClientCapabilities {
 pub:
-	workspace     ?WorkspaceCapabilities
+	workspace     WorkspaceCapabilities
 	general       ?GeneralCapabilities
-	text_document ?TextDocumentCapabilities @[json: 'textDocument']
+	text_document TextDocumentCapabilities @[json: 'textDocument']
 }
 
 pub struct WorkspaceCapabilities {
 pub:
-	symbol         ?SymbolCapabilities
+	symbol         SymbolCapabilities
 	workspace_edit ?WorkspaceEditCapabilities @[json: 'workspaceEdit']
 }
 
 pub struct TextDocumentCapabilities {
 pub:
 	diagnostic      ?DiagnosticClientCapabilities
-	completion      ?CompletionCapabilities
-	definition      ?DefinitionCapabilities
-	type_definition ?DefinitionCapabilities @[json: 'typeDefinition']
-	hover           ?HoverCapabilities
-	signature_help  ?SignatureCapabilities @[json: 'signatureHelp']
-	semantic_tokens ?SemanticCapabilities  @[json: 'semanticTokens']
-	document_symbol ?SymbolCapabilities    @[json: 'documentSymbol']
-	folding_range   ?FoldingCapabilities   @[json: 'foldingRange']
+	completion      CompletionCapabilities
+	definition      DefinitionCapabilities
+	type_definition DefinitionCapabilities @[json: 'typeDefinition']
+	hover           HoverCapabilities
+	signature_help  SignatureCapabilities @[json: 'signatureHelp']
+	semantic_tokens ?SemanticCapabilities @[json: 'semanticTokens']
+	document_symbol SymbolCapabilities    @[json: 'documentSymbol']
+	folding_range   FoldingCapabilities   @[json: 'foldingRange']
 }
 
 pub struct DiagnosticClientCapabilities {
@@ -71,6 +89,7 @@ pub:
 
 pub struct ServerCapabilities {
 pub:
+	workspace           ?WorkspaceServerCapabilities
 	position_encoding   string             @[json: 'positionEncoding']
 	text_document_sync  SyncOptions        @[json: 'textDocumentSync']
 	semantic_tokens     ?SemanticProvider  @[json: 'semanticTokensProvider']
@@ -88,6 +107,17 @@ pub:
 	document_symbols    bool = true @[json: 'documentSymbolProvider']
 	selection_ranges    bool = true @[json: 'selectionRangeProvider']
 	folding_ranges      bool = true @[json: 'foldingRangeProvider']
+}
+
+pub struct WorkspaceServerCapabilities {
+pub:
+	workspace_folders WorkspaceFolderSupport @[json: 'workspaceFolders']
+}
+
+pub struct WorkspaceFolderSupport {
+pub:
+	supported            bool = true
+	change_notifications bool @[json: 'changeNotifications']
 }
 
 pub fn (c ClientCapabilities) negotiate() ServerCapabilities {
@@ -110,7 +140,6 @@ pub:
 }
 
 pub fn (c ClientCapabilities) tokens() !TokenOptions {
-	document := c.text_document or { return TokenOptions{} }
-	capabilities := document.semantic_tokens or { return TokenOptions{} }
+	capabilities := c.text_document.semantic_tokens or { return TokenOptions{} }
 	return capabilities.options()
 }

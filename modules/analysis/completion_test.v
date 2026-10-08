@@ -51,6 +51,14 @@ fn test_completion_recovers_empty_and_incomplete_expressions() {
 		'fn f(value int) {\n|',
 		'fn f(value int) { return | }',
 		'fn f(value int) { use(va|',
+		'fn f(value int) { use(items[|]) }',
+		"fn f(value int) { use('text'[|]) }",
+		'fn f(value int) { use(table[items[|]]) }',
+		'fn f(value int) { use(items[|',
+		'fn f(value int) { use(items[|..]) }',
+		'fn f(value int) { use(items[..|]) }',
+		'fn f(value int) { use([|]) }',
+		'fn f(value int) { use(1+|) }',
 	]
 	for source in sources {
 		completion_case(source, ['value'])!

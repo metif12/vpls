@@ -58,7 +58,8 @@ fn Campaign.project_definitions() ! {
 		'"position":${json2.encode(position)}}'
 	before := client.request('textDocument/definition', params)!
 	sample.verify(before, view, client.store.view(lib)!, encodings[label])
-	client.session.set_modules(Membership.new([]Module[FileId]{})!)
+	empty := Membership.new([]Module[FileId]{})!
+	client.session.set_modules(empty)
 	client.session.set_modules(Membership.new(inputs)!)
 	cold := client.request('textDocument/definition', params)!
 	assert cold.encode() == before.encode()

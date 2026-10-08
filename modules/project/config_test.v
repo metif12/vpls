@@ -154,3 +154,32 @@ fn test_backend_fallbacks_and_architecture_aliases_do_not_overlap() {
 	files := ['api_plan9.v', 'cpu.armv7l.v', 'cpu.powerpc.v', 'cpu.rv32.v']
 	assert config.select(files) == ['api_plan9.v', 'cpu.armv7l.v']
 }
+
+fn test_platform_configuration_validates_both_aliases() {
+	names := ['item_linux.v', 'item_windows.v', 'item_amd64.v', 'item_arm64.v']
+	expected := BuildConfig.new(.linux, .amd64).select(names)
+	for machine in ['amd64', 'x86_64', 'x64'] {
+		config := BuildConfig.from_platform('linux', machine)!
+		assert config.select(names) == expected
+	}
+	if _ := BuildConfig.from_platform('unknown', 'amd64') {
+		assert false
+	}
+	if _ := BuildConfig.from_platform('linux', 'unknown') {
+		assert false
+	}
+}
+
+fn test_entry_selection_filters_kinds_before_default_overrides() {
+	config := BuildConfig.new(.linux, .amd64)
+	entries := [
+		Entry{'item_linux.v', .directory},
+		Entry{'item_default.v', .file},
+		Entry{'linked_linux.v', .link},
+		Entry{'linked_default.v', .file},
+		Entry{'other_linux.v', .other},
+		Entry{'unused_windows.v', .file},
+	]
+	expected := ['item_default.v', 'linked_linux.v']
+	assert config.select(entries) == expected
+}

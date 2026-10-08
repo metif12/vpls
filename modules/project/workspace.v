@@ -1,7 +1,5 @@
 module project
 
-import modules.vfs { FileId, Store }
-
 @[noinit]
 pub struct Workspace {
 	modules  []Module[string]  @[required]
@@ -24,42 +22,10 @@ pub fn Workspace.read(fs FileSystem, config &BuildConfig,
 	return Workspace{ modules: modules, contents: contents }
 }
 
-pub fn (w &Workspace) install(mut store Store,
-	previous ?Membership) !Membership {
-	removed := if old := previous {
-		old.removed_by(w, store)
-	} else {
-		[]string{}
+fn (w &Workspace) merge(mut contents map[string]string) ! {
+	for uri, content in w.contents {
+		previous := contents[uri] or { content }
+		if previous != content { return error('conflicting source: ${uri}') }
+		contents[uri] = content
 	}
-	store.update_disk(w.contents, removed)!
-	mut modules := []Module[FileId]{cap: w.modules.len}
-	mut owners := map[FileId]bool{}
-	for input in w.modules {
-		files := input.file_ids(store, mut owners)!
-		modules << Module[FileId]{input.path, files}
-	}
-	return Membership{owners, modules}
-}
-
-fn (m Module[T]) file_ids(store &Store,
-	mut owners map[FileId]bool) ![]FileId {
-	mut files := []FileId{cap: m.files.len}
-	for uri in m.files {
-		id := store.id(uri) or { return error('workspace not installed') }
-		files << id
-		owners[id] = true
-	}
-	return files
-}
-
-fn (m &Membership) removed_by(current &Workspace, store &Store) []string {
-	mut removed := []string{}
-	for id, _ in m.owners {
-		view := store.view(id) or { continue }
-		if view.uri in current.contents {
-			continue
-		}
-		removed << view.uri
-	}
-	return removed
 }

@@ -73,7 +73,8 @@ fn test_workspace_symbols_invalidate_disk_overlay_and_reject_lost_sources() {
 	id := store.set_disk(uri, 'struct Disk {}')!
 	mut session := Session.new(store)
 	session.state = .running
-	session.set_modules(Membership.new([Module[FileId]{'app', [id]}])!)
+	input := Module[FileId]{'app', [id]}
+	session.set_modules(Membership.new([input])!)
 	query := SymbolQuery.new('')
 	old := session.workspace_matches(query)!
 	assert old[0].name == 'Disk'

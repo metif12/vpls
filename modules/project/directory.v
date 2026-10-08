@@ -105,14 +105,7 @@ fn Directory.uri(path string) !string {
 fn (d Directory) read(fs FileSystem, config &BuildConfig, root string,
 	mut contents map[string]string) ![]string {
 	entries := fs.entries(root)!
-	mut names := []string{len: entries.len}
-	mut count := 0
-	for entry in entries {
-		names[count] = entry.name
-		count += int(entry.kind in [.file, .link])
-	}
-	names.trim(count)
-	selected := config.select(names)
+	selected := config.select(entries)
 	mut files := []string{len: selected.len}
 	for index, name in selected {
 		files[index] = d.read_source(fs, root, name, mut contents)!

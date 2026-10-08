@@ -2,7 +2,15 @@ module main
 
 import modules.analysis { File, Project, Source }
 import modules.hir { Registry }
-import modules.project { BuildConfig, Directory, Module, Search, Workspace }
+import modules.project {
+	BuildConfig,
+	Directory,
+	Disk,
+	Module,
+	Search,
+	Workspace,
+	WorkspaceSet,
+}
 import modules.testkit.semantic { ProjectModel }
 import modules.vfs { FileId, Store }
 
@@ -13,14 +21,15 @@ fn Campaign.discovery_corpus(args []string) ! {
 	name, path := args[0], args[1]
 	roots := args[2..]
 	config := BuildConfig.new(.linux, .amd64)
-	search := Search.read(project.Disk{}, path, roots)!
+	search := Search.read(Disk{}, path, roots)!
 	entry := Directory{name, path}
-	workspace := Workspace.discover(project.Disk{}, config, entry, search)!
+	workspace := Workspace.discover(Disk{}, config, entry, search)!
 	mut store := Store.new()
-	membership := workspace.install(mut store, none)!
-	mut inputs := []Module[Source]{cap: membership.modules.len}
+	workspace_set := WorkspaceSet.new(workspace)!
+	membership := workspace_set.install(mut store, project.empty_membership)!
+	mut inputs := []Module[Source]{cap: membership.groups[0].modules.len}
 	mut revision := u64(0)
-	for input in membership.modules {
+	for input in membership.groups[0].modules {
 		sources := Campaign.sources(store, input.files)!
 		inputs << Module[Source]{input.path, sources}
 		first := sources[0] or { continue }
@@ -28,7 +37,7 @@ fn Campaign.discovery_corpus(args []string) ! {
 	}
 	snapshot := Project.new(revision, inputs)!
 	model := ProjectModel{snapshot}
-	workspace.install(mut store, membership)!
+	workspace_set.install(mut store, membership)!
 	mut links := 0
 	for id, _ in membership.owners {
 		source := snapshot.source(id) or { return error('missing source') }

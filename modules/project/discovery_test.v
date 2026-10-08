@@ -34,12 +34,13 @@ fn test_discovery_follows_imports_cycles_precedence_and_missing_edges() {
 	assert workspace.dependencies.len == 6
 	assert workspace.dependencies[1].location is Missing
 	mut store := Store.new()
-	installed := workspace.install(mut store, none)!
-	assert installed.modules.map(it.path) == expected
+	workspace_set := WorkspaceSet.new(workspace)!
+	installed := workspace_set.install(mut store, empty_membership)!
+	assert installed.groups[0].modules.map(it.path) == expected
 	assert installed.owners.len == 4
 	assert store.id('file:///stdlib/dep/unused.v') == none
-	before := store.view(installed.modules[0].files[0])!
-	workspace.install(mut store, installed)!
+	before := store.view(installed.groups[0].modules[0].files[0])!
+	workspace_set.install(mut store, installed)!
 	assert store.view(before.id)! == before
 }
 
@@ -89,14 +90,16 @@ fn test_discovery_refresh_rechecks_missing_imports_and_removes_old_inputs() {
 	search := Search.read(fs, '/app', ['/stdlib'])!
 	first := Workspace.discover(fs, config, entry, search)!
 	mut store := Store.new()
-	membership := first.install(mut store, none)!
+	first_set := WorkspaceSet.new(first)!
+	membership := first_set.install(mut store, empty_membership)!
 	fs.contents['/app/main.v'] = 'import missing'
 	fs.directories['/app'] << 'missing'
 	fs.directories['/app/missing'] = ['new.v']
 	fs.contents['/app/missing/new.v'] = 'pub struct New {}'
 	second := Workspace.discover(fs, config, entry, search)!
-	installed := second.install(mut store, membership)!
-	assert installed.modules.map(it.path) == ['main', 'missing']
+	second_set := WorkspaceSet.new(second)!
+	installed := second_set.install(mut store, membership)!
+	assert installed.groups[0].modules.map(it.path) == ['main', 'missing']
 	assert second.dependencies[0].location is Directory
 	old := store.id('file:///app/local/a.v')?
 	if _ := store.view(old) {
@@ -179,6 +182,71 @@ fn test_discovery_preserves_explicit_root_order_and_rejects_failed_lookup() {
 	assert 'file:///second/remote/item.v' !in workspace.contents
 	fs.failures['/first'] = true
 	if _ := Workspace.discover(fs, config, entry, search) {
+		assert false
+	}
+}
+
+fn test_workspace_capture_connects_root_module_and_import_graph() {
+	fs := discovery_files()
+	config := BuildConfig.new(.linux, .amd64)
+	search := Search.read(fs, '/app', ['/stdlib'])!
+	loaded := search.capture(fs, config, '/app')!
+	assert loaded.modules.map(it.path) == ['main', 'local', 'dep', 'net.http']
+	assert loaded.contents.len == 4
+	assert loaded.dependencies.len == 6
+}
+
+fn test_workspace_capture_container_directories_and_canonical_cycles() {
+	listing := {
+		'/root':         ['v.mod', 'library', 'loop', '.hidden']
+		'/root/library': ['item.v']
+	}
+	contents := {
+		'/root/v.mod':          'Module {}'
+		'/root/library/item.v': 'module library\npub struct Item {}'
+	}
+	aliases := {
+		'/root/loop': '/root'
+	}
+	fs := Memory{ directories: listing, contents: contents, aliases: aliases }
+	config := BuildConfig.new(.linux, .amd64)
+	search := Search.read(fs, '/root', [])!
+	loaded := search.capture(fs, config, '/root')!
+	assert loaded.modules.map(it.path) == ['library']
+	assert loaded.contents.len == 1
+}
+
+fn test_workspace_group_install_is_atomic_and_keeps_shared_dependencies() {
+	mut fs := discovery_files()
+	config := BuildConfig.new(.linux, .amd64)
+	search := Search.read(fs, '/app', ['/stdlib'])!
+	first := search.capture(fs, config, '/app')!
+	fs.contents['/stdlib/dep/unused.v'] = 'pub struct Dependency {}'
+	fs.directories['/other'] = ['v.mod', 'item.v']
+	fs.contents['/other/v.mod'] = 'Module {}'
+	fs.contents['/other/item.v'] = 'import net.http\npub struct Other {}'
+	other := Search.read(fs, '/other', ['/stdlib'])!
+	second := other.capture(fs, config, '/other')!
+	mut store := Store.new()
+	first_second_set := WorkspaceSet.new(first, second)!
+	memberships := first_second_set.install(mut store, empty_membership)!
+	shared := store.id('file:///stdlib/net/http/http.v')?
+	assert memberships.groups[0].modules.any(shared in it.files)
+	assert memberships.groups[1].modules.any(shared in it.files)
+	before := store.view(shared)!
+	assert before.revision == 1
+	fs.contents['/other/item.v'] = u8(255).ascii_str()
+	broken := other.capture(fs, config, '/other')!
+	first_broken_set := WorkspaceSet.new(first, broken)!
+	if _ := first_broken_set.install(mut store, memberships) {
+		assert false
+	}
+	assert store.view(shared)! == before
+	second_set := WorkspaceSet.new(second)!
+	second_set.install(mut store, memberships)!
+	assert store.view(shared)!.text == before.text
+	removed := store.id('file:///app/main.v')?
+	if _ := store.view(removed) {
 		assert false
 	}
 }

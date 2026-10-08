@@ -9,7 +9,7 @@ fn test_definition_capabilities_and_link_field_names() {
 	packet := '{"capabilities":{"textDocument":' +
 		'{"definition":{"linkSupport":true}}}}'
 	client := json2.decode[InitializeParams](packet)!
-	assert client.capabilities.text_document?.definition?.link_support
+	assert client.capabilities.text_document.definition.link_support
 	range := Range{Position{0, 1}, Position{0, 2}}
 	link := LocationLink{range, 'file:///中%20x.v', range, range}
 	encoded := json2.encode(link)

@@ -29,13 +29,16 @@ fn Campaign.local_completion() ! {
 		expected['parameter'] = content.len
 		content += 'parameter := 2\n'
 	}
-	content += 'use('
+	openings := ['use(', 'items[', 'items[..', 'items[0+']
+	closing := [')', ']', ']', ']']
+	site := rand.intn(openings.len)!
+	content += openings[site]
 	start := content.len
 	prefixes := ['', 'l', 'local_', 'pa', 'missing']
 	prefix := prefixes[rand.intn(prefixes.len)!]
 	offset := start + prefix.len
 	content += if prefix.len == 0 { '' } else { prefix + 'suffix' }
-	content += ')\nfuture := 1\n}'
+	content += closing[site] + '\nfuture := 1\n}'
 	content += if closure == 0 { '\n}' } else { '\n})\n}' }
 	for name, _ in expected {
 		if !name.starts_with(prefix) { expected.delete(name) }

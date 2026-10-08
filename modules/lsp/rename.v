@@ -15,7 +15,7 @@ pub:
 }
 
 fn RenameOptions.negotiate(client &ClientCapabilities) ?RenameOptions {
-	edit := client.workspace?.workspace_edit?
+	edit := client.workspace.workspace_edit?
 	return if edit.document_changes { RenameOptions{} } else { none }
 }
 

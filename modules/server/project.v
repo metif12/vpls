@@ -8,26 +8,18 @@ import modules.vfs { FileId, View }
 
 struct ProjectInputs {
 mut:
-	modules    ?Membership
+	modules    Membership = project.empty_membership
 	registries map[FileId]Registry
 	cached     ?&Project
-	workspace  ?Membership
+	workspace  Membership = project.empty_membership
+	selected   int        = -1
 }
 
 pub fn (mut s Session) set_modules(membership Membership) {
 	mut p := &s.documents.semantics
-	unchanged := if current := p.modules {
-		current.modules == membership.modules
-	} else {
-		false
-	}
-	if unchanged {
-		return
-	}
+	if p.modules.groups == membership.groups { return }
 	for id, _ in p.registries {
-		if id in membership.owners {
-			continue
-		}
+		if id in membership.owners { continue }
 		ProjectInputs.release(id, mut p.registries)
 	}
 	s.documents.tokens.clear()
@@ -36,22 +28,23 @@ pub fn (mut s Session) set_modules(membership Membership) {
 	p.cached = none
 }
 
-fn (p &ProjectInputs) current(view View) ?&Project {
+fn (p &ProjectInputs) current(view View, selected int) ?&Project {
 	cached := p.cached?
-	if cached.revision != view.revision {
+	if cached.revision != view.revision || p.selected != selected {
 		return none
 	}
-	contains := p.modules != none || cached.source(view.id) != none
+	contains := selected >= 0 || cached.source(view.id) != none
 	return if contains { cached } else { none }
 }
 
 fn (mut d Documents) project(requested View) !&Project {
-	if cached := d.semantics.current(requested) {
+	selected := d.semantics.modules.owners[requested.id] or { -1 }
+	if cached := d.semantics.current(requested, selected) {
 		d.check_project(cached)!
 		return cached
 	}
-	modules := if membership := d.semantics.modules {
-		membership.modules
+	modules := if selected >= 0 {
+		d.semantics.modules.groups[selected].modules
 	} else {
 		[Module[FileId]{requested.uri, [requested.id]}]
 	}
@@ -65,6 +58,7 @@ fn (mut d Documents) project(requested View) !&Project {
 	}
 	d.semantics.registries = registries
 	d.semantics.cached = snapshot
+	d.semantics.selected = selected
 	return snapshot
 }
 

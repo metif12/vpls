@@ -1,6 +1,6 @@
 module resolve
 
-import modules.hir { DefId, Span, SymbolId, TypeId }
+import modules.hir { DefId, FileSource, Span, SymbolId, TypeId }
 
 @[noinit]
 pub struct DefinitionLink {
@@ -30,7 +30,7 @@ pub fn (b &TypeBindings) definition_at(offset int) ?DefinitionLink {
 pub fn (b &TypeBindings) target(reference TypeId) ?DefinitionTarget {
 	if parameter := TypeBinding.find(b.parameters.values, reference) {
 		origin := b.context.parameter(parameter).origin?
-		return b.world.target(origin.symbol, origin.range)
+		return b.world.target(origin.symbol)
 	}
 	resolution := TypeBinding.find(b.names.values, reference)?
 	id := resolution.definition()?
@@ -40,14 +40,24 @@ pub fn (b &TypeBindings) target(reference TypeId) ?DefinitionTarget {
 pub fn (w &World) declaration(id DefId) ?DefinitionTarget {
 	file := w.files[id.item.file] or { return none }
 	site := file.index.declaration(id)?
-	return w.target(site.id, site.selection)
+	return w.target(site.id)
 }
 
-fn (w &World) target(symbol SymbolId, selection Span) ?DefinitionTarget {
-	owner := symbol.owner
-	if file := w.files[owner.file] {
-		origin := file.index.origin(owner)?
-		return DefinitionTarget{origin.range, symbol, selection}
+fn (w &World) target(symbol SymbolId) ?DefinitionTarget {
+	file := w.files[symbol.owner.file] or { return none }
+	origin := file.index.origin(symbol.owner)?
+	selection := match symbol.kind {
+		.declaration { origin.names[symbol.slot] or { return none } }
+		.parameter { origin.parameters[symbol.slot] or { return none } }
+		.local { return none }
 	}
-	return none
+	return DefinitionTarget{origin.range, symbol, selection}
+}
+
+fn (w &World) source_target(source &FileSource,
+	symbol SymbolId) ?DefinitionTarget {
+	if symbol.kind != .local { return w.target(symbol) }
+	local := source.local(symbol)?
+	selection := local.source.selection(local.id)?
+	return DefinitionTarget{selection, symbol, selection}
 }

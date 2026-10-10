@@ -46,9 +46,12 @@ pub fn (f &File) symbols() []Symbol {
 	root := SymbolScope{-1, f.syntax.tree.root().children()}
 	mut scopes := [root]
 	for scopes.len > 0 {
-		mut scope := scopes.pop()
-		node := scope.walk.next() or { continue }
-		scopes << scope
+		last := scopes.len - 1
+		node := scopes[last].walk.next() or {
+			scopes.delete_last()
+			continue
+		}
+		scope := scopes[last]
 		next := SymbolScope.from(node, scope.parent, mut items) or { continue }
 		scopes << next
 	}

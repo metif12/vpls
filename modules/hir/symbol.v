@@ -8,9 +8,9 @@ pub enum SymbolKind as u8 {
 
 @[noinit]
 pub struct SymbolId {
-	kind SymbolKind
-	slot int
 pub:
+	kind  SymbolKind
+	slot  int
 	owner ItemId @[required]
 }
 

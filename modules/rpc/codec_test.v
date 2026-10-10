@@ -149,11 +149,52 @@ fn test_depth_limit_and_invalid_utf8() {
 }
 
 fn test_unknown_fields_and_scalar_results() {
-	for result in ['null', 'false', '0', '""', '[]', '{}'] {
+	results := [
+		'null',
+		'false',
+		'0',
+		'""',
+		'[]',
+		'{}',
+		'9007199254740993',
+		'-0',
+		'1e+300',
+		'{"result":null,"error":"value"}',
+	]
+	for result in results {
 		text := '{"jsonrpc":"2.0","id":0,"result":${result},"extra":42}'
 		response := Codec{}.decode(text)! as Response
 		payload := response.outcome as Payload
 		assert payload.text == result
+		decoded := Codec{}.decode(response.encode())! as Response
+		assert decoded == response
+	}
+}
+
+fn test_response_preserves_escaped_ids_and_large_payloads() {
+	id := Id('中😀\n"\\}')
+	values := ['value\n"\\😀'.repeat(10000), '', 'null']
+	response := Response.success(id, values)
+	decoded := Codec{}.decode(response.encode())! as Response
+	assert decoded.id? == id
+	payload := decoded.outcome as Payload
+	assert payload.decode[[]string]()! == values
+}
+
+fn test_encoded_responses_remain_independent_after_buffer_growth() {
+	sizes := [0, 1, 2047, 2048, 4096, 65536]
+	mut encoded := []string{cap: sizes.len}
+	for size in sizes {
+		id := Id('"\n😀'.repeat(size))
+		response := Response.success(id, 'value'.repeat(size))
+		encoded << response.encode()
+	}
+	gc_collect()
+	for slot, size in sizes {
+		response := Codec{}.decode(encoded[slot])! as Response
+		assert response.id? == Id('"\n😀'.repeat(size))
+		payload := response.outcome as Payload
+		assert payload.decode[string]()! == 'value'.repeat(size)
 	}
 }
 

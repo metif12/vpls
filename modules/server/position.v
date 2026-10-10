@@ -15,7 +15,7 @@ fn (mut s Session) project_position(params PositionParams) !ProjectPosition {
 	position := params.position.position() or {
 		return Fault{.invalid_params, err.msg()}
 	}
-	view := s.document(params.text_document.uri)!
+	view := s.documents.view(params.text_document.uri)!
 	offset := view.text.offset(position, s.documents.encoding) or {
 		return Fault{.invalid_params, err.msg()}
 	}

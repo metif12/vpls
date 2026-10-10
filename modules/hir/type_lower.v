@@ -28,11 +28,8 @@ pub fn TypeRefs.lower[T](view T) TypeRefs {
 	node := view.syntax
 	mut lowering := TypeLowering{}
 	if method := StaticMethod.cast(node) {
-		frame := TypeFrame{
-			node: method.owner
-			role: .owner_type
-			walk: Walk.empty(node.tree)
-		}
+		walk := Walk.empty(node.tree)
+		frame := TypeFrame{method.owner, .owner_type, 0, walk}
 		lowering.append(frame, .named, method.owner.text())
 	}
 	mut stack := [TypeFrame{node, .operand, 0, node.children()}]
@@ -48,16 +45,18 @@ pub fn TypeRefs.lower[T](view T) TypeRefs {
 }
 
 fn (mut l TypeLowering) advance(mut stack []TypeFrame) {
-	mut frame := stack.pop()
+	last := stack.len - 1
+	frame := stack[last]
 	if frame.node.kind in [.struct_type, .union_type, .typeof_type] {
+		stack.delete_last()
 		l.finish(frame)
 		return
 	}
-	child := frame.walk.next() or {
+	child := stack[last].walk.next() or {
+		stack.delete_last()
 		l.finish(frame)
 		return
 	}
-	stack << frame
 	descend := match child.kind {
 		.token { false }
 		.lifetime, .parameter_name { return }
@@ -131,9 +130,8 @@ fn (mut l TypeLowering) parameter(frame TypeFrame, text string) {
 	end := l.pending.len
 	for index in frame.base .. end {
 		previous := l.pending[index]
-		if previous.role == .recovery && end - frame.base > 1 {
-			continue
-		}
+		recovery := previous.role == .recovery && end - frame.base > 1
+		if recovery { continue }
 		operand := TypeOperand{previous.typ, frame.role}
 		l.pending[index] = operand
 		for _ in 1 .. arity {
@@ -186,17 +184,14 @@ fn TypeLowering.text(node Element) string {
 	} else {
 		node
 	}
+	parameter := node.kind == .parameter
 	mut start := source.end
 	mut end := source.start
 	mut width := 0
 	mut children := source.children()
-	for child in children {
-		if child.kind != .token || child.token.is_trivia() {
-			continue
-		}
-		if node.kind == .parameter && child.token == .comma {
-			continue
-		}
+	for {
+		child := children.token() or { break }
+		if parameter && child.token == .comma { continue }
 		start = int_min(start, child.start)
 		end = child.end
 		width += child.end - child.start
@@ -209,16 +204,10 @@ fn TypeLowering.text(node Element) string {
 	}
 	mut text := strings.new_builder(width)
 	children = source.children()
-	for child in children {
-		if child.kind != .token || child.token.is_trivia() {
-			continue
-		}
-		if node.kind == .parameter && child.token == .comma {
-			continue
-		}
-		for offset in child.start .. child.end {
-			text.write_u8(node.tree.source[offset])
-		}
+	for {
+		child := children.token() or { break }
+		if parameter && child.token == .comma { continue }
+		child.write_to(mut text)
 	}
 	return text.str()
 }

@@ -57,7 +57,7 @@ pub fn Tree.build(source string, events []Event) !&Tree {
 	if sink.offset != source.len || !sink.eof {
 		return error('tree does not cover source')
 	}
-	return &Tree{sink.entries, source}
+	return Tree.from(sink.entries, source)
 }
 
 fn (mut s Sink) starts(events []Event, index int) ! {
@@ -105,7 +105,7 @@ fn (mut s Sink) close() ! {
 		return error('missing node has children')
 	}
 	entry.width = s.offset - open.offset
-	entry.next = s.entries.len
+	entry.next = s.entries.len - open.index
 }
 
 fn (mut s Sink) token(event Event) ! {
@@ -119,6 +119,6 @@ fn (mut s Sink) token(event Event) ! {
 		return error('invalid token width')
 	}
 	s.eof = event.token == .eof
-	s.entries << Entry{.token, event.token, event.width, s.entries.len + 1}
+	s.entries << Entry{.token, event.token, event.width, 1}
 	s.offset += event.width
 }

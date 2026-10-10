@@ -29,6 +29,21 @@ fn (b Benchmark) run_protocol() ! {
 	b.report('encode', encode_samples[1..])
 	b.report('framing', frame_samples[1..])
 	println('checksum=${checksum}; iterations/sample=${b.iterations}')
+	for size in [1024, 1024 * 1024, 24 * 1024 * 1024] {
+		b.response_size(size)
+	}
+}
+
+fn (b Benchmark) response_size(size int) {
+	response := Response.success(Id('response'), 'x'.repeat(size))
+	batch := Benchmark{int_max(16, b.iterations / size)}
+	mut sampling := Sampling{ iterations: batch.iterations }
+	mut checksum := 0
+	for sampling.next() {
+		checksum += response.encode().len
+	}
+	batch.report('response/${size}/encode', sampling.elapsed[1..])
+	println('response checksum=${checksum}')
 }
 
 fn (b Benchmark) decode_batch(codec Codec, body string) !int {

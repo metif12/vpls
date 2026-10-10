@@ -29,7 +29,8 @@ fn (b Benchmark) value_flow_size(count int) ! {
 	}
 }
 
-fn (b Benchmark) value_flow_case(content string, library string, label string) ! {
+fn (b Benchmark) value_flow_case(content string, library string,
+	label string) ! {
 	mut store := Store.new()
 	lib := store.set_disk('file:///value-flow-lib.v', library)!
 	app := store.open('untitled:value-flows', 1, content)!
@@ -49,4 +50,5 @@ fn (b Benchmark) value_flow_case(content string, library string, label string) !
 	b.measure_body_name(snapshot, app, point, 'flow/${label}')
 	construction := Benchmark{int_max(1, b.iterations / 1000)}
 	construction.build_body_names(file, view, imported, 'flow/${label}')!
+	construction.measure_body_build(file.syntax.tree, 'flow/${label}')!
 }

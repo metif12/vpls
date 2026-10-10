@@ -1,7 +1,7 @@
 module hir
 
-import modules.ast { Children, MemberAccess, NamePath }
-import modules.syntax { Element }
+import modules.ast { MemberAccess, NamePath }
+import modules.syntax { Element, Walk }
 
 struct ValueStep {
 	syntax     Element
@@ -42,21 +42,12 @@ fn (mut l BodyLowering) value_operand(node Element,
 	mut use := ValueUse.from(node)?
 	operand := children.node()?
 	if use in [.index, .application] {
-		mut indices := children
-		argument := indices.node()?
-		single := indices.node() == none
-		indexable := single && ast.TypeRef.cast(argument) == none
-		if use == .index && !indexable {
-			return none
-		}
-		if use == .application && !indexable {
-			use = .specialize
-		}
+		use = use.indexed(children)?
 	}
-	mut visit_arguments := use in [.application, .specialize, .index]
-	if use == .call {
-		implicit := BodyFrame.implicit_receiver(node) != none
-		visit_arguments = !implicit || BodyFrame.explicit_argument(node)
+	visit_arguments := match use {
+		.application, .specialize, .index { true }
+		.call { ValueUse.call_arguments(node) }
+		else { false }
 	}
 	if visit_arguments {
 		frame := BodyFrame{ scope: scope, walk: children }
@@ -68,26 +59,23 @@ fn (mut l BodyLowering) value_operand(node Element,
 
 fn ValueUse.from(node Element) ?ValueUse {
 	mut children := node.children()
-	if node.kind == .prefix_expression {
-		return match children.token()?.token {
-			.ampersand { ValueUse.address }
-			.star { ValueUse.dereference }
-			else { none }
-		}
+	operator := match node.kind {
+		.call_expression { return ValueUse.call }
+		.bracket_application { return ValueUse.application }
+		.index_expression { return ValueUse.index }
+		.prefix_expression, .postfix_expression { children.token()?.token }
+		else { return none }
 	}
-	if node.kind == .postfix_expression {
-		return match children.token()?.token {
-			.question { ValueUse.option }
-			.bang { ValueUse.result }
-			else { none }
-		}
+	use := match operator {
+		.ampersand { ValueUse.address }
+		.star { ValueUse.dereference }
+		.question { ValueUse.option }
+		.bang { ValueUse.result }
+		else { return none }
 	}
-	return match node.kind {
-		.call_expression { ValueUse.call }
-		.bracket_application { ValueUse.application }
-		.index_expression { ValueUse.index }
-		else { none }
-	}
+	prefix := use in [.address, .dereference]
+	if prefix != (node.kind == .prefix_expression) { return none }
+	return use
 }
 
 fn (mut l BodyLowering) value_root(node Element, scope ScopeId,
@@ -122,30 +110,6 @@ fn (mut l BodyLowering) value_step(index int, origin ValueOrigin,
 	return ValueOrigin{ reference: reference }
 }
 
-fn (mut l BodyLowering) container(node Element,
-	scope ScopeId) ?ValueOrigin {
-	mut outer := TypeLayer.nominal
-	if node.kind == .array_initializer {
-		l.array(node, scope)
-		mut children := node.children()
-		children.token()?
-		fixed := children.next()?.token != .right_bracket
-		outer = if fixed { .fixed_array } else { .array }
-	} else {
-		l.children(node, scope, .value)
-	}
-	mut types := Children.new[ast.TypeRef](node)
-	typ := ShapedType.lower(types.next()?, outer)?
-	return l.type_value(typ, scope)
-}
-
-fn (mut l BodyLowering) type_value(typ ShapedType,
-	scope ScopeId) ValueOrigin {
-	reference := l.path(typ.head.path, scope, .signature_type)
-	l.annotations << TypeAnnotation{reference, typ.shape}
-	return l.project(ValueOrigin{ reference: reference }, .typed)
-}
-
 fn (l &BodyLowering) member_role(index int, role ReferenceKind) ReferenceKind {
 	if role != .value {
 		return role
@@ -163,5 +127,43 @@ fn (s ValueStep) member_role() ?ReferenceKind {
 		.call { ReferenceKind.callee }
 		.application, .specialize { none }
 		else { ReferenceKind.value }
+	}
+}
+
+fn (use ValueUse) indexed(arguments Walk) ?ValueUse {
+	mut children := arguments
+	argument := children.node()?
+	single := children.node() == none
+	indexable := single && ast.TypeRef.cast(argument) == none
+	if indexable { return use }
+	return if use == .application { ValueUse.specialize } else { none }
+}
+
+fn ValueUse.call_arguments(node Element) bool {
+	callee := node.lookup(.member_expression) or { return true }
+	mut tokens := callee.children()
+	mut name := tokens.token() or { return true }
+	for {
+		token := tokens.token() or { break }
+		name = token
+	}
+	implicit := match true {
+		name.matches('map'), name.matches('@map') { true }
+		name.matches('filter'), name.matches('@filter') { true }
+		name.matches('any'), name.matches('@any') { true }
+		name.matches('all'), name.matches('@all') { true }
+		else { false }
+	}
+	if !implicit { return true }
+	mut children := node.children()
+	children.node() or { return false }
+	mut argument := children.node() or { return false }
+	for argument.kind in [.group_expression, .argument] {
+		mut inner := argument.children()
+		argument = inner.node() or { return false }
+	}
+	return match argument.kind {
+		.function_expression, .lambda_expression { true }
+		else { false }
 	}
 }

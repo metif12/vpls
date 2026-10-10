@@ -26,6 +26,15 @@ pub:
 	end   int
 }
 
+pub fn (s Span) contains(other Span) bool {
+	if other.start < s.start || other.start >= s.end { return false }
+	return other.end <= s.end
+}
+
+fn (s Span) shifted(delta int) Span {
+	return Span{s.start + delta, s.end + delta}
+}
+
 pub struct Origin {
 pub:
 	range         Span
@@ -43,6 +52,12 @@ pub:
 	imports map[int]Import
 	types   map[int]TypeHint
 	methods map[int]MethodHint
+}
+
+fn (s &Surface) same_semantics(other &Surface) bool {
+	if s.items != other.items { return false }
+	if s.imports != other.imports { return false }
+	return s.types == other.types && s.methods == other.methods
 }
 
 const item_kinds = [

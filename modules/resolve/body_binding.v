@@ -105,7 +105,7 @@ fn (b &BodyBinder) local_target(id hir.LocalId) ?DefinitionTarget {
 	if origin.range != target.selection {
 		return target
 	}
-	return b.world.target(origin.symbol, origin.range)
+	return b.world.target(origin.symbol)
 }
 
 fn (b &BodyBinder) project(receiver MemberReceiver,
@@ -151,7 +151,7 @@ fn (mut b BodyBinder) module_target(id ReferenceId,
 	name := reference.name
 	if parameter := context.slots[name] {
 		origin := context.parameter(parameter).origin?
-		return b.world.target(origin.symbol, origin.range)
+		return b.world.target(origin.symbol)
 	}
 	if name == '_' {
 		return none

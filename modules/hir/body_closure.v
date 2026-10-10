@@ -1,6 +1,7 @@
 module hir
 
-import modules.ast { Binding, Children, Function, Parameter }
+import modules.lexer { Identifier }
+import modules.ast { Binding, Children, Function }
 import modules.syntax { Element }
 
 fn (mut l BodyLowering) closure(node Element, parent ScopeId) {
@@ -32,7 +33,7 @@ fn (mut l BodyLowering) capture_list(node Element,
 fn (mut l BodyLowering) capture(binding Binding,
 	parent ScopeId, scope ScopeId) {
 	token := binding.token
-	name := token.text().trim_string_left('@')
+	name := Identifier.unescape(token.text())
 	if name == '_' {
 		return
 	}
@@ -53,30 +54,4 @@ fn (mut l BodyLowering) lambda(node Element, parent ScopeId) {
 	body := children.node() or { return }
 	frame := BodyFrame.region(body, scope)
 	l.enqueue(frame)
-}
-
-fn (mut l BodyLowering) arguments(function Function,
-	signature ScopeId, scope ScopeId) {
-	mut types := []?ValueOrigin{}
-	if receiver := function.receiver() {
-		types << l.parameter_type(receiver, signature)
-	}
-	for parameter in function.parameters() {
-		types << l.parameter_type(parameter, signature)
-	}
-	mut index := 0
-	if receiver := function.receiver() {
-		l.declarations(receiver.syntax, .receiver, scope, types[index])
-		index++
-	}
-	for parameter in function.parameters() {
-		l.declarations(parameter.syntax, .parameter, scope, types[index])
-		index++
-	}
-}
-
-fn (mut l BodyLowering) parameter_type(parameter Parameter,
-	scope ScopeId) ?ValueOrigin {
-	typ := ShapedType.lower(parameter.typ()?, .nominal)?
-	return l.type_value(typ, scope)
 }

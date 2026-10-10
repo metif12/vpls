@@ -1,5 +1,6 @@
 module hir
 
+import modules.lexer { Identifier }
 import modules.ast { Children }
 import modules.syntax { Element }
 
@@ -33,10 +34,10 @@ fn TypeHint.lower(node Element) ?TypeHint {
 
 fn TypeHint.from(typ ShapedType) ?TypeHint {
 	head := typ.head
-	root := head.path.root.text().trim_string_left('@')
+	root := Identifier.unescape(head.path.root.text())
 	mut tail := head.path.tail
 	tail.token() or { return TypeHint{ name: root, shape: typ.shape } }
-	name := tail.token()?.text().trim_string_left('@')
+	name := Identifier.unescape(tail.token()?.text())
 	if tail.token() != none {
 		return none
 	}

@@ -8,8 +8,8 @@ pub:
 }
 
 pub fn Identifier.new(text string) !Identifier {
-	escaped := text.starts_with('@')
-	name := if escaped { text[1..] } else { text }
+	name := Identifier.unescape(text)
+	escaped := name.len != text.len
 	if name.len == 0 || name == '_' || name.starts_with('__') {
 		return error('expected a nonreserved identifier')
 	}
@@ -26,4 +26,8 @@ pub fn Identifier.new(text string) !Identifier {
 		return error('only keywords require an identifier escape')
 	}
 	return Identifier{text, name}
+}
+
+pub fn Identifier.unescape(text string) string {
+	return if text.starts_with('@') { text[1..] } else { text }
 }

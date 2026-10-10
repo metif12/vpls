@@ -345,10 +345,7 @@ fn test_expression_origins_preserve_projections_and_trivia_independence() {
 	mut uses := map[string][]ValueUse{}
 	for id in body.declarations() {
 		origin := body.types.get(id) or { continue }
-		mut projections := []ValueUse{}
-		for use in body.projections(origin) {
-			projections << use
-		}
+		projections := body.projections[origin.start..origin.end]
 		uses[body.local(id).name] = projections
 		assert !body.local(id).precedes(origin.reference)
 	}
@@ -363,4 +360,41 @@ fn test_expression_origins_preserve_projections_and_trivia_independence() {
 		'called':      call
 	}
 	assert uses == expected
+}
+
+fn test_value_classification_preserves_operator_and_bracket_meaning() {
+	plain := []ValueUse{}
+	address := [ValueUse.address]
+	dereference := [ValueUse.dereference]
+	option := [ValueUse.option]
+	result := [ValueUse.result]
+	index := [ValueUse.index]
+	checked := [ValueUse.checked_index]
+	call := [ValueUse.application, .call]
+	generic_call := [ValueUse.specialize, .call]
+	expected := {
+		'input':          plain
+		'&input':         address
+		'*input':         dereference
+		'input?':         option
+		'input!':         result
+		'input[index]':   index
+		'input[index]!':  checked
+		'input[index]()': call
+		'input[[]int]()': generic_call
+	}
+	for expression, projections in expected {
+		content := 'fn f(input Row) { value := ${expression} }'
+		body := body_source(content).bodies[0].body
+		local := LocalId{body.locals.len - 1}
+		origin := body.types.get(local)?
+		actual := body.projections[origin.start..origin.end]
+		assert actual == projections, expression
+	}
+	for expression in ['!input', '-input', '~input', 'input++'] {
+		content := 'fn f(input Row) { value := ${expression} }'
+		body := body_source(content).bodies[0].body
+		local := LocalId{body.locals.len - 1}
+		assert body.types.get(local) == none, expression
+	}
 }

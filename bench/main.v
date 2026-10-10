@@ -23,6 +23,7 @@ fn Benchmark.run(args []string) ! {
 	benchmark.run_text()!
 	benchmark.run_lexer()
 	benchmark.run_parser()!
+	benchmark.run_reparses()!
 	benchmark.run_diagnostics()!
 	benchmark.run_symbols()!
 	benchmark.run_ast()!
@@ -35,6 +36,8 @@ fn Benchmark.run(args []string) ! {
 	benchmark.run_type_navigation()!
 	benchmark.run_type_sources()!
 	benchmark.run_projects()!
+	benchmark.run_project_revisions()!
+	benchmark.run_local_revisions()!
 	benchmark.run_workspaces()!
 	benchmark.run_discovery()!
 	benchmark.run_bodies()!

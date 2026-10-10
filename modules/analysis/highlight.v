@@ -2,7 +2,6 @@ module analysis
 
 import modules.hir { Span, SymbolClass }
 import modules.lexer
-import modules.resolve
 import modules.syntax { Element }
 import modules.vfs { FileId }
 
@@ -38,9 +37,9 @@ pub:
 	modifiers HighlightModifiers
 }
 
-pub fn (p &Project) highlights(file FileId, parsed &File,
+pub fn (mut p Project) highlights(file FileId, parsed &File,
 	range Span) ![]Highlight {
-	source := p.files[file] or { return error('missing source') }
+	source := p.query(file, range)!
 	snapshot := source.source.view.text
 	if voidptr(snapshot) != voidptr(parsed.text) {
 		return error('highlight snapshot mismatch')
@@ -58,15 +57,16 @@ pub fn (p &Project) highlights(file FileId, parsed &File,
 	mut walk := parsed.syntax.tree.walk()
 	for node in walk {
 		if node.start >= range.end { break }
-		if node.kind != .token || node.end <= range.start { continue }
-		highlight := p.highlight(file, source.bindings, node)
+		if node.kind != .token { continue }
+		if node.end <= range.start { continue }
+		highlight := p.highlight(source, node)
 		if highlight.kind == .none { continue }
 		output << highlight
 	}
 	return output
 }
 
-fn (p &Project) highlight(file FileId, bindings resolve.SourceBindings,
+fn (p &Project) highlight(source &BoundSource,
 	token Element) Highlight {
 	range := Span{token.start, token.end}
 	kind := HighlightKind.lexical(token.token)
@@ -75,17 +75,21 @@ fn (p &Project) highlight(file FileId, bindings resolve.SourceBindings,
 	if token.token.is_trivia() || lexical {
 		return fallback
 	}
-	link := bindings.definition_at(token.start) or { return fallback }
+	link := source.definition_at(token.start) or { return fallback }
 	if link.source.end < token.end {
 		return fallback
 	}
 	target := p.files[link.target.symbol.owner.file] or { return fallback }
-	category := target.source.semantics.classify(link.target.symbol)
+	local := link.target.symbol.owner.file == source.source.view.id
+	category := if local {
+		source.semantics.classify(link.target.symbol)
+	} else {
+		target.index.classify(link.target.symbol)
+	}
 	mut modifiers := HighlightModifiers.zero()
 	if category == .constant {
 		modifiers.set(.readonly)
 	}
-	local := link.target.symbol.owner.file == file
 	if local && link.source == link.target.selection {
 		modifiers.set(.declaration)
 	}
@@ -110,13 +114,12 @@ fn HighlightKind.symbol(kind SymbolClass) HighlightKind {
 }
 
 fn HighlightKind.lexical(kind lexer.Kind) HighlightKind {
+	if kind.is_keyword() { return .keyword }
 	return match kind {
 		.line_comment, .block_comment, .shebang { .comment }
 		.string_start, .string_text, .string_end { .string_literal }
 		.raw_string, .character { .string_literal }
 		.number { .number }
-		else {
-			if kind.is_keyword() { .keyword } else { .none }
-		}
+		else { .none }
 	}
 }

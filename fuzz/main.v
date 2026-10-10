@@ -39,6 +39,7 @@ fn Campaign.run(args []string) ! {
 		Campaign.expression()!
 		Campaign.type_expression()!
 		Campaign.source_file()!
+		Campaign.incremental_parse()!
 		Campaign.control_flow()!
 		Campaign.match_expression()!
 		Campaign.effect_statements()!
@@ -66,11 +67,13 @@ fn Campaign.run(args []string) ! {
 		Campaign.type_hits()!
 		Campaign.type_sources()!
 		Campaign.project_definitions()!
+		Campaign.project_revisions()!
 		Campaign.reference_sets()!
 		Campaign.hovers()!
 		Campaign.semantic_tokens()!
 		Campaign.signature_help()!
 		Campaign.type_definitions()!
+		Campaign.external_type_definitions()!
 		Campaign.workspace_symbols()!
 		Campaign.local_rename()!
 		Campaign.local_completion()!
@@ -102,6 +105,7 @@ fn Campaign.run(args []string) ! {
 	println('${iterations} member attributes and their mutations passed')
 	println('${iterations} runtime expressions and their mutations passed')
 	println('${iterations} extended declarations and their mutations passed')
+	println('${iterations} external type navigation revisions passed')
 	println('${iterations} composed grammar expressions and mutations passed')
 	println('${iterations} recovery token sequences passed')
 	println('${iterations * diagnostic_edit_steps} diagnostic edits passed')
@@ -124,6 +128,7 @@ fn Campaign.run(args []string) ! {
 	println('${iterations} signature help models and mutations passed')
 	println('${iterations} type definition models and mutations passed')
 	println('${iterations} workspace symbol models and mutations passed')
+	println('${iterations * 8} incremental parse comparisons passed')
 	println('${iterations} local rename models and mutations passed')
 	println('${iterations} local completion models and mutations passed')
 	println('${iterations} workspace configurations and refreshes passed')

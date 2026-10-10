@@ -173,38 +173,42 @@ mut:
 
 @[heap; noinit]
 pub struct Tree {
-	entries []Entry
+	primary Segment
+	tail    []Segment
 pub:
 	source string
 }
 
-pub fn (t &Tree) root() Element {
-	return t.element(0, 0)
+pub fn (a Tree) == (b Tree) bool {
+	if a.source != b.source || a.len() != b.len() { return false }
+	for index in 0 .. a.len() {
+		if a.entry(index) != b.entry(index) { return false }
+	}
+	return true
 }
 
 pub fn (t &Tree) walk() Walk {
 	return Walk{
 		tree: t
-		end:  t.entries.len
+		end:  t.len()
 		deep: true
 	}
 }
 
-fn (t &Tree) element(index int, offset int) Element {
-	entry := t.entries[index]
+pub fn (t &Tree) root() Element {
+	entry := t.entry(0)
 	return Element{
 		tree:  t
-		index: index
-		kind:  entry.kind
-		token: entry.token
-		start: offset
-		end:   offset + entry.width
+		limit: entry.next
+		kind:  .root
+		end:   entry.width
 	}
 }
 
 @[noinit]
 pub struct Element {
 	index int
+	limit int
 pub:
 	tree  &Tree
 	kind  Kind
@@ -234,10 +238,28 @@ pub fn (e Element) matches(text string) bool {
 	return matched
 }
 
+pub fn (e Element) same_syntax(other Element) bool {
+	count := e.limit - e.index
+	if count != other.limit - other.index { return false }
+	width := e.end - e.start
+	if width != other.end - other.start { return false }
+	for offset in 0 .. count {
+		left := e.tree.entry(e.index + offset)
+		right := other.tree.entry(other.index + offset)
+		if left != right { return false }
+	}
+	for offset in 0 .. width {
+		left := e.tree.source[e.start + offset]
+		right := other.tree.source[other.start + offset]
+		if left != right { return false }
+	}
+	return true
+}
+
 pub fn (e Element) children() Walk {
 	return Walk{
 		tree:   e.tree
-		end:    e.tree.entries[e.index].next
+		end:    e.limit
 		index:  e.index + 1
 		offset: e.start
 	}
@@ -247,7 +269,7 @@ pub fn (e Element) trivia() Walk {
 	children := e.children()
 	mut index, mut offset := children.end, e.end
 	for index > children.index {
-		entry := e.tree.entries[index - 1]
+		entry := e.tree.entry(index - 1)
 		if entry.kind != .token || !entry.token.is_trivia() {
 			break
 		}
@@ -260,7 +282,7 @@ pub fn (e Element) trivia() Walk {
 pub fn (e Element) walk() Walk {
 	return Walk{
 		tree:   e.tree
-		end:    e.tree.entries[e.index].next
+		end:    e.limit
 		deep:   true
 		index:  e.index
 		offset: e.start
@@ -296,7 +318,7 @@ pub fn Walk.empty(tree &Tree) Walk {
 pub fn Walk.single(node Element) Walk {
 	return Walk{
 		tree:   node.tree
-		end:    node.tree.entries[node.index].next
+		end:    node.limit
 		index:  node.index
 		offset: node.start
 	}
@@ -330,9 +352,18 @@ pub fn (mut w Walk) next() ?Element {
 	if w.index >= w.end {
 		return none
 	}
-	element := w.tree.element(w.index, w.offset)
+	entry := w.tree.entry(w.index)
+	element := Element{
+		tree:  w.tree
+		index: w.index
+		limit: w.index + entry.next
+		kind:  entry.kind
+		token: entry.token
+		start: w.offset
+		end:   w.offset + entry.width
+	}
 	if !w.deep {
-		w.index = w.tree.entries[w.index].next
+		w.index += entry.next
 		w.offset = element.end
 		return element
 	}

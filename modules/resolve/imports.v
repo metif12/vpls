@@ -1,5 +1,6 @@
 module resolve
 
+import modules.lexer { Identifier }
 import modules.hir { Import }
 import modules.vfs { FileId }
 
@@ -7,6 +8,11 @@ import modules.vfs { FileId }
 struct ImportEdge {
 	spec        Import @[required]
 	conditional bool
+}
+
+@[heap; noinit]
+struct ImportScope {
+	targets map[string]int
 }
 
 fn (mut f FileScope) import_item(slot int, context Context) {
@@ -27,11 +33,25 @@ pub fn (w &World) qualified(file FileId, alias string, name string) Resolution {
 		return Resolution{ complete: false }
 	}
 	mut result := Resolution{ complete: scope.complete }
-	qualifier := alias.trim_string_left('@')
+	qualifier := Identifier.unescape(alias)
 	if qualifier.len == 0 || qualifier == '_' {
 		return result
 	}
-	w.imported(scope, qualifier, name.trim_string_left('@'), mut result)
+	w.imported(scope, qualifier, Identifier.unescape(name), mut result)
+	return result
+}
+
+fn (w &World) unqualified(file FileId, name string) Resolution {
+	mut result := w.lookup(file, name)
+	if !result.complete || result.definitions.len > 0 {
+		return result
+	}
+	scope := w.files[file] or { return result }
+	builtin := w.modules[scope.module].imports.targets['builtin'] or {
+		result.complete = false
+		return result
+	}
+	w.modules[builtin].symbols.collect(name, true, false, mut result)
 	return result
 }
 
@@ -48,9 +68,9 @@ fn (w &World) imported(file FileScope, alias string, name string,
 fn (w &World) exported(edge ImportEdge, module_id int, name string,
 	mut result Resolution) {
 	result.complete = result.complete && !edge.conditional
-	target := w.imports[module_id][edge.spec.path] or {
+	target := w.modules[module_id].imports.targets[edge.spec.path] or {
 		result.complete = false
 		return
 	}
-	w.scopes[target].collect(name, true, edge.conditional, mut result)
+	w.modules[target].symbols.collect(name, true, edge.conditional, mut result)
 }

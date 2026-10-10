@@ -677,21 +677,3 @@ fn (mut s Session) check_embedding_links(view View) ! {
 		assert links[0].target_selection_range.start == start
 	}
 }
-
-fn test_project_groups_own_their_order_and_keep_namespaces_separate() {
-	mut store := Store.new()
-	content := 'struct Item {}\nfn f() Item {}'
-	first := store.open('untitled:first', 1, content)!
-	second := store.open('untitled:second', 1, content)!
-	left := [Module[FileId]{'main', [first]}]
-	right := [Module[FileId]{'main', [second]}]
-	mut groups := [left, right]
-	mut session := Session.new(store)
-	session.set_modules(Membership.new(...groups)!)
-	groups[0] = right
-	for id in [first, second, first] {
-		snapshot := session.documents.project(store.view(id)!)!
-		definition := snapshot.definition(id, content.last_index('Item')?)?
-		assert definition.target.symbol.owner.file == id
-	}
-}

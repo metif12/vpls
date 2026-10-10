@@ -1,7 +1,7 @@
 module resolve
 
+import modules.lexer { Identifier }
 import modules.hir { TypeId, TypeRefs }
-import modules.vfs { FileId }
 
 pub fn (w &World) bind_types(context TypeContext, refs TypeRefs) TypeBindings {
 	mut binder := TypeBinder{ world: w, context: context, references: refs }
@@ -32,7 +32,7 @@ fn (mut b TypeBinder) bind(id TypeId) {
 		b.deferred << id
 		return
 	}
-	name := typ.text.trim_string_left('@')
+	name := Identifier.unescape(typ.text)
 	if parameter := b.context.slots[name] {
 		b.parameters << TypeBinding[ParameterId]{id, parameter}
 		return
@@ -55,7 +55,7 @@ fn (w &World) type_name(context &TypeContext, name string) TypeResolution {
 		return TypeResolution.from(w.unqualified(context.file, name))
 	}
 	alias := name[..dot]
-	member := name[dot + 1..].trim_string_left('@')
+	member := Identifier.unescape(name[dot + 1..])
 	return match true {
 		alias.len == 0, member.len == 0 {
 			TypeResolution{ state: .invalid }
@@ -70,18 +70,4 @@ fn (w &World) type_name(context &TypeContext, name string) TypeResolution {
 			TypeResolution.from(w.qualified(context.file, alias, member))
 		}
 	}
-}
-
-fn (w &World) unqualified(file FileId, name string) Resolution {
-	mut result := w.lookup(file, name)
-	if !result.complete || result.definitions.len > 0 {
-		return result
-	}
-	scope := w.files[file] or { return result }
-	builtin := w.imports[scope.module]['builtin'] or {
-		result.complete = false
-		return result
-	}
-	w.scopes[builtin].collect(name, true, false, mut result)
-	return result
 }

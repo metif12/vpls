@@ -194,3 +194,17 @@ fn test_nested_type_defaults_preserve_pending_outer_initializer_coverage() {
 		assert point !in second
 	}
 }
+
+fn test_source_regions_cannot_relocate_between_file_identities() {
+	parsed := Parse.file(Lexed.new('struct Item {}'))!
+	mut first := Registry.new(FileId(1))
+	mut second := Registry.new(FileId(2))
+	left := first.source(parsed.tree)!
+	right := second.source(parsed.tree)!
+	assert left.relocated(right.index, 0) == none
+	assert right.displacement(left) == none
+	node := parsed.tree.root().lookup(.struct_declaration)?
+	region := left.index.source(node)!
+	assert region.relocated(right.index, 0) == none
+	assert region.region()? == Span{node.start, node.end}
+}

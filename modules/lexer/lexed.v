@@ -61,3 +61,12 @@ pub fn (l &Lexed) token(index int) Token {
 		return Token{l.kinds[index], l.offsets[index], l.offsets[index + 1]}
 	}
 }
+
+pub fn Lexed.leading(source string) int {
+	mut scanner := Scanner{ source: source }
+	for scanner.offset < source.len {
+		start := scanner.offset
+		if !scanner.next().is_trivia() { return start }
+	}
+	return source.len
+}

@@ -20,7 +20,7 @@ pub fn (mut s Session) set_modules(membership Membership) {
 	if p.modules == membership { return }
 	for id, _ in p.registries {
 		if id in membership.owners { continue }
-		ProjectInputs.release(id, mut p.registries)
+		p.release(id)
 	}
 	s.documents.tokens.clear()
 	s.documents.symbols.clear()
@@ -33,12 +33,15 @@ fn (p &ProjectInputs) current(view View, selected ModuleScope) ?&Project {
 	if cached.revision != view.revision || p.selected != selected {
 		return none
 	}
-	contains := selected != project.empty_scope || cached.source(view.id) != none
-	return if contains { cached } else { none }
+	in_selected := selected != project.empty_scope
+	has_source := cached.source(view.id) != none
+	return if in_selected || has_source { cached } else { none }
 }
 
 fn (mut d Documents) project(requested View) !&Project {
-	selected := d.semantics.modules.owners[requested.id] or { project.empty_scope }
+	selected := d.semantics.modules.owners[requested.id] or {
+		project.empty_scope
+	}
 	if cached := d.semantics.current(requested, selected) {
 		d.check_project(cached)!
 		return cached
@@ -48,15 +51,23 @@ fn (mut d Documents) project(requested View) !&Project {
 	} else {
 		[Module[FileId]{requested.uri, [requested.id]}]
 	}
-	mut registries := d.semantics.registries.clone()
+	mut updates := []Registry{}
 	mut inputs := []Module[Source]{cap: modules.len}
 	for input in modules {
-		inputs << d.module_sources(input, mut registries)!
+		inputs << d.module_sources(input, mut updates)!
 	}
-	snapshot := Project.new(requested.revision, inputs) or {
-		return Fault{.content_modified, err.msg()}
+	snapshot := if previous := d.semantics.cached {
+		previous.revise(requested.revision, inputs) or {
+			return Fault{.content_modified, err.msg()}
+		}
+	} else {
+		Project.new(requested.revision, inputs) or {
+			return Fault{.content_modified, err.msg()}
+		}
 	}
-	d.semantics.registries = registries
+	for registry in updates {
+		d.semantics.registries[registry.file] = registry
+	}
 	d.semantics.cached = snapshot
 	d.semantics.selected = selected
 	return snapshot
@@ -73,11 +84,11 @@ fn (d &Documents) check_project(snapshot &Project) ! {
 }
 
 fn (mut d Documents) module_sources(input Module[FileId],
-	mut registries map[FileId]Registry) !Module[Source] {
+	mut updates []Registry) !Module[Source] {
 	mut sources := []Source{cap: input.files.len}
 	for id in input.files {
 		view := d.project_view(id)!
-		sources << d.type_source(view, mut registries)!
+		sources << d.type_source(view, mut updates)!
 	}
 	return Module[Source]{input.path, sources}
 }
@@ -91,39 +102,40 @@ fn (d &Documents) project_view(id FileId) !View {
 }
 
 fn (mut d Documents) type_source(view View,
-	mut registries map[FileId]Registry) !Source {
+	mut updates []Registry) !Source {
 	cached := if snapshot := d.semantics.cached {
 		snapshot.source(view.id)
 	} else {
 		none
 	}
-	reused := if previous := cached { previous.reuse(view) } else { none }
-	if source := reused {
-		return source
+	if previous := cached {
+		if source := previous.reuse(view) { return source }
 	}
 	analyzed := d.analyze(view)!
-	mut registry := if previous := registries[view.id] {
+	mut registry := if previous := d.semantics.registries[view.id] {
 		previous
 	} else {
 		Registry.new(view.id)
 	}
 	source := analyzed.file.source(view, mut registry)!
-	registries[view.id] = registry
+	updates << registry
 	return source
 }
 
 fn (mut d Documents) close_analysis(id FileId) {
 	d.forget(id)
-	d.semantics.cached = none
-	d.store.view(id) or {
-		ProjectInputs.release(id, mut d.semantics.registries)
+	view := d.store.view(id) or {
+		d.semantics.cached = none
+		d.semantics.release(id)
+		return
 	}
+	cached := d.semantics.cached or { return }
+	if cached.source(id) == none { return }
+	d.project(view) or { d.semantics.cached = none }
 }
 
-fn ProjectInputs.release(id FileId, mut registries map[FileId]Registry) {
-	if previous := registries[id] {
-		mut registry := previous
-		registry.clear()
-		registries[id] = registry
-	}
+fn (mut p ProjectInputs) release(id FileId) {
+	mut registry := p.registries[id] or { return }
+	registry.clear()
+	p.registries[id] = registry
 }

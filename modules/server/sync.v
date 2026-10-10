@@ -15,13 +15,15 @@ mut:
 	analyses  map[FileId]?Analyzed
 	semantics ProjectInputs
 	tokens    TokenCache
-	symbols   SymbolCache
+	symbols   SymbolIndex
 }
 
 fn (d &Documents) view(uri string) !View {
 	d.synchronized(uri)!
-	id := d.store.id(uri) or { return error('unknown document') }
-	return d.store.view(id)
+	id := d.store.id(uri) or {
+		return Fault{.invalid_params, 'unknown document'}
+	}
+	return d.store.view(id) or { return Fault{.invalid_params, err.msg()} }
 }
 
 fn (d &Documents) synchronized(uri string) ! {
@@ -96,6 +98,6 @@ fn (mut d Documents) change(payload Payload) ! {
 	d.lost.delete(uri)
 	updated := d.store.view(id)!
 	if voidptr(updated.text) != voidptr(view.text) {
-		d.forget(id)
+		d.symbols.remove(id)
 	}
 }

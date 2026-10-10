@@ -1,21 +1,8 @@
 module hir
 
-import modules.ast { ArrayEntry, Children, NamePath, NominalHead }
+import modules.lexer { Identifier }
+import modules.ast { Function, NamePath, NominalHead, Parameter }
 import modules.syntax { Element, Walk }
-
-fn (mut l BodyLowering) parameters(node Element, scope ScopeId) {
-	list := node.lookup(.generic_parameters) or { return }
-	mut tokens := list.children()
-	for {
-		token := tokens.token() or { break }
-		if token.token != .identifier {
-			continue
-		}
-		span := Span{token.start, token.end}
-		origin := LocalOrigin{span, span}
-		l.declare(token.text(), origin, .type_parameter, scope)
-	}
-}
 
 fn (mut l BodyLowering) reference(node Element, scope ScopeId,
 	kind ReferenceKind) {
@@ -39,39 +26,13 @@ fn (mut l BodyLowering) path(path NamePath, scope ScopeId,
 fn (mut l BodyLowering) path_part(token Element, scope ScopeId,
 	kind ReferenceKind, receiver ?ValueOrigin) ReferenceId {
 	id := ReferenceId{l.references.len}
-	name := token.text().trim_string_left('@')
+	name := Identifier.unescape(token.text())
 	span := Span{token.start, token.end}
 	l.references << Reference{name, scope, kind, receiver}
 	if kind != .signature_type {
 		l.reference_sites << NameSite[ReferenceId]{id, span}
 	}
 	return id
-}
-
-fn (mut l BodyLowering) array(node Element, scope ScopeId) {
-	start := l.frames.len
-	frame := BodyFrame{
-		scope: scope
-		walk:  node.prefix(.construction_body)
-	}
-	l.enqueue(frame)
-	fields := node.lookup(.construction_body) or { return }
-	for entry in Children.new[ArrayEntry](fields) {
-		l.array_entry(entry, scope)
-	}
-	l.reverse_pending(start)
-}
-
-fn (mut l BodyLowering) array_entry(entry ArrayEntry, parent ScopeId) {
-	scope := match entry.kind {
-		.dimension { parent }
-		.element { l.scope(parent, .inherit) }
-	}
-	if entry.kind == .element {
-		l.locals << Local{'index', scope, l.references.len, .implicit}
-	}
-	frame := BodyFrame{ scope: scope, walk: entry.values }
-	l.enqueue(frame)
 }
 
 fn (mut l BodyLowering) builtin(node Element, scope ScopeId) {
@@ -124,4 +85,49 @@ fn (mut l BodyLowering) type_declaration(node Element, parent ScopeId) {
 fn (mut l BodyLowering) aggregate(node Element, parent ScopeId) {
 	scope := l.scope(parent, .isolated)
 	l.children(node, scope, .value)
+}
+
+fn (mut l BodyLowering) type_value(typ ShapedType,
+	scope ScopeId) ValueOrigin {
+	reference := l.path(typ.head.path, scope, .signature_type)
+	l.annotations << TypeAnnotation{reference, typ.shape}
+	return l.project(ValueOrigin{ reference: reference }, .typed)
+}
+
+fn (mut l BodyLowering) parameters(node Element, scope ScopeId) {
+	list := node.lookup(.generic_parameters) or { return }
+	mut tokens := list.children()
+	for {
+		token := tokens.token() or { break }
+		if token.token != .identifier { continue }
+		span := Span{token.start, token.end}
+		origin := LocalOrigin{span, span}
+		l.declare(token.text(), origin, .type_parameter, scope)
+	}
+}
+
+fn (mut l BodyLowering) arguments(function Function,
+	signature ScopeId, scope ScopeId) {
+	mut types := []?ValueOrigin{}
+	if receiver := function.receiver() {
+		types << l.parameter_type(receiver, signature)
+	}
+	for parameter in function.parameters() {
+		types << l.parameter_type(parameter, signature)
+	}
+	mut index := 0
+	if receiver := function.receiver() {
+		l.declarations(receiver.syntax, .receiver, scope, types[index])
+		index++
+	}
+	for parameter in function.parameters() {
+		l.declarations(parameter.syntax, .parameter, scope, types[index])
+		index++
+	}
+}
+
+fn (mut l BodyLowering) parameter_type(parameter Parameter,
+	scope ScopeId) ?ValueOrigin {
+	typ := ShapedType.lower(parameter.typ()?, .nominal)?
+	return l.type_value(typ, scope)
 }

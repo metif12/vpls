@@ -10,6 +10,25 @@ fn lower(source string) Surface {
 	return Surface.lower(parsed.tree)
 }
 
+fn test_registry_reuses_facts_and_preserves_each_source_map() {
+	mut registry := Registry.new(FileId(1))
+	content := 'struct Item { value int }\nfn work() int { return 1 }'
+	before := registry.update(lower(content))!
+	updated := '// 😀\n' + content.replace('return 1', 'return 2')
+	after := registry.update(lower(updated))!
+	assert before.same_declarations(after)
+	assert before.surface.items.data == after.surface.items.data
+	assert before.ids.data == after.ids.data
+	assert before.surface.origins != after.surface.origins
+	assert before.surface.origins[0].range.start == 0
+	assert after.surface.origins[0].range.start == '// 😀\n'.len
+	changed_text := updated.replace('value int', 'value string')
+	changed := registry.update(lower(changed_text))!
+	assert !after.same_declarations(changed)
+	assert changed.ids == before.ids
+	assert before.surface.items == lower(content).items
+}
+
 fn test_surface_separates_positions_bodies_and_declaration_facts() {
 	before := lower('fn f(x int) int { return x }\nconst size = 2')
 	after := lower('// 😀\nfn f( x /*中*/ int ) int { return x + 1 }\n' +
@@ -352,4 +371,15 @@ fn test_generic_constraints_do_not_become_parameter_names() {
 	assert parameters.get(1) == 'U'
 	spans := surface.origins[0].parameters
 	assert spans.map(source[it.start..it.end]) == ['T', 'U']
+}
+
+fn test_signature_preserves_long_token_boundaries() {
+	for length in [1, 127, 128, 16383, 16384] {
+		value := 'x'.repeat(length)
+		before := lower('const a = "${value}"')
+		trivia := lower('const /* 😀 */ a = "${value}"')
+		different := lower('const a = "${value}x"')
+		assert before.same_semantics(trivia)
+		assert !before.same_semantics(different)
+	}
 }

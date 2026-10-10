@@ -1,5 +1,6 @@
 module hir
 
+import modules.lexer { Identifier }
 import modules.syntax { Element }
 import modules.ast { ImportPath }
 
@@ -60,7 +61,7 @@ fn Import.name(token Element, keywords bool) ?string {
 	if !word {
 		return none
 	}
-	return token.text().trim_string_left('@')
+	return Identifier.unescape(token.text())
 }
 
 fn Import.complete(node Element) bool {

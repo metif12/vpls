@@ -13,6 +13,7 @@ fn (b Benchmark) run_type_refs() ! {
 	signature := 'fn(mut State, map[string][]Item, fn(int) !bool) ?Item'
 	cases := {
 		'signature':       signature
+		'spaced-name':     'pkg /*a*/ . /*b*/ @Item'
 		'2000-arrays':     '[]'.repeat(2000) + 'Item'
 		'1000-parameters': 'fn(' + parameters.join(', ') + ') !Item'
 	}

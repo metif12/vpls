@@ -1,5 +1,6 @@
 module resolve
 
+import modules.lexer { Identifier }
 import modules.ast { DeclarationKind }
 import modules.hir { DefId, Index, Item, Modifiers }
 import modules.syntax { Kind }
@@ -78,7 +79,7 @@ fn (mut s Scope) declare(index &Index, slot int, context Context) {
 fn (mut s Scope) index() {
 	s.links = []int{len: s.definitions.len}
 	for slot := s.definitions.len - 1; slot >= 0; slot-- {
-		name := s.definitions[slot].id.name.trim_string_left('@')
+		name := Identifier.unescape(s.definitions[slot].id.name)
 		s.links[slot] = s.heads[name]
 		s.heads[name] = slot + 1
 	}

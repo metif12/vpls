@@ -79,3 +79,61 @@ fn Campaign.type_definition_mutation(content string) ! {
 		assert link.target.range().end <= content.len
 	}
 }
+
+fn Campaign.external_type_definitions() ! {
+	count := rand.intn(8)! + 1
+	mut library := ''
+	mut fields := ''
+	mut content := 'import lib as api\nfn f(box api.Box) {\n'
+	mut expected := map[int]int{}
+	for slot in 0 .. count {
+		alias := rand.intn(2)! == 0
+		prefix := if alias { 'pub type ' } else { 'pub struct ' }
+		suffix := if alias { ' = Row' } else { ' {}' }
+		target := library.len + prefix.len
+		library += '${prefix}Item${slot}${suffix}\n'
+		fields += 'field${slot} Item${slot}\n'
+		expected[content.len + 4] = target
+		content += 'box.field${slot}\n'
+	}
+	library += 'pub struct Row {}\npub struct Box {\npub:\n${fields}}'
+	content += '}'
+	mut store := Store.new()
+	app := store.open('untitled:external-model', 1, content)!
+	lib := store.set_disk('file:///library.v', library)!
+	mut app_registry := Registry.new(app)
+	mut lib_registry := Registry.new(lib)
+	view := store.view(app)!
+	source := File.new(view.text)!.source(view, mut app_registry)!
+	dependency := store.view(lib)!
+	parsed := File.new(dependency.text)!
+	external := parsed.source(dependency, mut lib_registry)!
+	inputs := [
+		Module[Source]{'app', [source]},
+		Module[Source]{'lib', [external]},
+	]
+	before := Project.new(view.revision, inputs)!
+	shift := '// 中😀\n'.repeat(rand.intn(4)! + 1)
+	store.set_disk(dependency.uri, shift + library)!
+	current := store.view(lib)!
+	updated := File.new(current.text)!.source(current, mut lib_registry)!
+	unchanged := source.reuse(store.view(app)!) or { panic('unchanged app') }
+	after_inputs := [
+		Module[Source]{'app', [unchanged]},
+		Module[Source]{'lib', [updated]},
+	]
+	after := before.revise(current.revision, after_inputs)!
+	cold := Project.new(current.revision, after_inputs)!
+	for point, target in expected {
+		old := before.type_definition(app, point) or { panic(content) }
+		assert old.target.symbol.owner.file == lib
+		assert old.target.selection.start == target
+		link := after.type_definition(app, point) or { panic(content) }
+		assert link.target.symbol.owner.file == lib
+		assert link.target.selection.start == target + shift.len
+		expected_link := cold.type_definition(app, point) or { panic(content) }
+		assert link == expected_link
+		old_link := before.type_definition(app, point) or { panic(content) }
+		assert old_link == old
+	}
+}

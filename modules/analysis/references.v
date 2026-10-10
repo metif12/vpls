@@ -1,7 +1,7 @@
 module analysis
 
+import modules.lexer { Identifier }
 import modules.hir { Span, SymbolId }
-import modules.resolve { SourceBindings }
 import modules.vfs { FileId }
 
 pub enum ReferenceKind as u8 {
@@ -16,32 +16,15 @@ pub:
 	kind  ReferenceKind
 }
 
-@[noinit]
-pub struct References {
-	declarations []IndexedReference
-	uses         []IndexedReference
+struct ReferenceMemo {
+	symbol SymbolId
+	found  References
 }
 
-fn ReferenceIndex.new(files map[FileId]ProjectSource) ReferenceIndex {
-	mut count := 0
-	for _, source in files {
-		count += source.bindings.names.len()
-	}
-	mut entries := []IndexedReference{cap: count}
-	for file, source in files {
-		IndexedReference.collect(file, source.bindings, mut entries)
-	}
-	entries.sort_with_compare(IndexedReference.compare)
-	mut end := 0
-	for entry in entries {
-		if end > 0 && entry == entries[end - 1] {
-			continue
-		}
-		entries[end] = entry
-		end++
-	}
-	entries.trim(end)
-	return ReferenceIndex{entries}
+@[noinit]
+pub struct References {
+	declarations []Reference
+	uses         []Reference
 }
 
 pub fn (r References) len() int {
@@ -50,34 +33,65 @@ pub fn (r References) len() int {
 
 pub fn (r References) get(index int) Reference {
 	if index < r.declarations.len {
-		return r.declarations[index].reference
+		return r.declarations[index]
 	}
-	return r.uses[index - r.declarations.len].reference
+	return r.uses[index - r.declarations.len]
 }
 
 pub fn (r References) in_file(file FileId) References {
-	declarations := IndexedReference.in_file(r.declarations, file)
-	uses := IndexedReference.in_file(r.uses, file)
+	declarations := Reference.in_file(r.declarations, file)
+	uses := Reference.in_file(r.uses, file)
 	return References{declarations, uses}
 }
 
-pub fn (p &Project) references(file FileId, offset int,
+pub fn (mut p Project) references(file FileId, offset int,
 	include_declaration bool) References {
-	link := p.definition(file, offset) or { return References{} }
-	return p.occurrences.find(link.target.symbol, include_declaration)
+	bound := p.query(file, offset) or { return References{} }
+	link := bound.definition_at(offset) or { return References{} }
+	found := p.references_to(link.target.symbol, bound)
+	if include_declaration { return found }
+	declarations := found.declarations[..0]
+	return References{declarations, found.uses}
 }
 
-struct IndexedReference {
-	symbol    SymbolId
-	reference Reference
+fn (mut p Project) references_to(symbol SymbolId,
+	bound &BoundSource) References {
+	if memo := p.occurrences {
+		if memo.symbol == symbol { return memo.found }
+	}
+	mut entries := []Reference{}
+	if symbol.kind == .declaration {
+		p.collect_references(symbol, mut entries)
+	} else {
+		Reference.collect(symbol, bound, mut entries)
+	}
+	found := References.new(mut entries)
+	p.occurrences = ReferenceMemo{symbol, found}
+	return found
 }
 
-fn IndexedReference.in_file(entries []IndexedReference,
-	file FileId) []IndexedReference {
+fn (p &Project) collect_references(symbol SymbolId,
+	mut entries []Reference) {
+	owner := p.files[symbol.owner.file] or { return }
+	item := owner.index.item(symbol.owner) or { return }
+	spelling := item.names[symbol.slot] or { '' }
+	name := if word := Identifier.new(spelling) { word.name } else { '' }
+	for _, source in p.files {
+		if !source.view.text.content.contains(name) { continue }
+		region := Span{0, source.view.text.content.len}
+		prepared, semantics := source.lower(region) or { continue }
+		bindings := p.world.bind_source(semantics) or { continue }
+		bound := BoundSource{bindings, prepared}
+		Reference.collect(symbol, bound, mut entries)
+	}
+}
+
+fn Reference.in_file(entries []Reference,
+	file FileId) []Reference {
 	mut start, mut end := 0, entries.len
 	for start < end {
 		middle := start + (end - start) / 2
-		past := entries[middle].reference.file < file
+		past := entries[middle].file < file
 		start = if past { middle + 1 } else { start }
 		end = if past { end } else { middle }
 	}
@@ -85,34 +99,32 @@ fn IndexedReference.in_file(entries []IndexedReference,
 	end = entries.len
 	for start < end {
 		middle := start + (end - start) / 2
-		past := entries[middle].reference.file <= file
+		past := entries[middle].file <= file
 		start = if past { middle + 1 } else { start }
 		end = if past { end } else { middle }
 	}
 	return entries[first..end]
 }
 
-fn IndexedReference.collect(file FileId, bindings SourceBindings,
-	mut entries []IndexedReference) {
-	names := bindings.names
+fn Reference.collect(symbol SymbolId, source &BoundSource,
+	mut entries []Reference) {
+	names := source.names
+	file := source.source.view.id
 	for slot in 0 .. names.len() {
 		site := names[slot]
-		local := site.id.symbol.owner.file == file
-		kind := if local && site.selection == site.id.selection {
+		if site.id.symbol != symbol { continue }
+		local := symbol.owner.file == file
+		declaration := local && site.selection == site.id.selection
+		kind := if declaration {
 			ReferenceKind.declaration
 		} else {
-			ReferenceKind.reference
+			.reference
 		}
-		reference := Reference{file, site.selection, kind}
-		entries << IndexedReference{site.id.symbol, reference}
+		entries << Reference{file, site.selection, kind}
 	}
 }
 
-fn IndexedReference.compare(a &IndexedReference, b &IndexedReference) int {
-	if a.symbol != b.symbol {
-		return if a.symbol < b.symbol { -1 } else { 1 }
-	}
-	left, right := a.reference, b.reference
+fn Reference.compare(left &Reference, right &Reference) int {
 	if left.kind != right.kind {
 		return int(left.kind) - int(right.kind)
 	}
@@ -125,37 +137,19 @@ fn IndexedReference.compare(a &IndexedReference, b &IndexedReference) int {
 	return left.range.end - right.range.end
 }
 
-struct ReferenceIndex {
-	entries []IndexedReference
-}
-
-fn (i &ReferenceIndex) find(symbol SymbolId, include bool) References {
-	mut start, mut end := 0, i.entries.len
-	for start < end {
-		middle := start + (end - start) / 2
-		past := i.entries[middle].symbol < symbol
-		start = if past { middle + 1 } else { start }
-		end = if past { end } else { middle }
+fn References.new(mut entries []Reference) References {
+	entries.sort_with_compare(Reference.compare)
+	mut end := 0
+	mut split := 0
+	for entry in entries {
+		if end > 0 && entry == entries[end - 1] { continue }
+		entries[end] = entry
+		end++
+		split += int(entry.kind == .declaration)
 	}
-	first := start
-	end = i.entries.len
-	for start < end {
-		middle := start + (end - start) / 2
-		past := !(symbol < i.entries[middle].symbol)
-		start = if past { middle + 1 } else { start }
-		end = if past { end } else { middle }
-	}
-	mut split := first
-	for split < end {
-		if i.entries[split].reference.kind != .declaration {
-			break
-		}
-		split++
-	}
-	declarations := if include {
-		i.entries[first..split]
-	} else {
-		i.entries[first..first]
-	}
-	return References{declarations, i.entries[split..end]}
+	entries.trim(end)
+	found := entries
+	declarations := found[..split]
+	uses := found[split..]
+	return References{declarations, uses}
 }

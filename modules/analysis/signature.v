@@ -20,21 +20,20 @@ pub:
 	active     int
 }
 
-pub fn (p &Project) call(file FileId, parsed &File, offset int) ?CallTarget {
+pub fn (mut p Project) call(file FileId, parsed &File, offset int) ?CallTarget {
 	input := p.files[file] or { return none }
-	if voidptr(input.source.view.text) != voidptr(parsed.text) {
+	if voidptr(input.view.text) != voidptr(parsed.text) {
 		return none
 	}
 	call := Call.at(parsed.syntax.tree, offset)?
 	name := call.name()?
 	link := p.definition(file, name.start)?
 	symbol := link.target.symbol
-	target := p.files[symbol.owner.file] or { return none }
-	source := target.source
-	if source.semantics.classify(symbol) !in [.function, .method] {
+	source := p.files[symbol.owner.file] or { return none }
+	if source.index.classify(symbol) !in [.function, .method] {
 		return none
 	}
-	item := source.semantics.index.item(symbol.owner)?
+	item := source.index.item(symbol.owner)?
 	if item.kind !in [.function_declaration, .interface_method] {
 		return none
 	}
@@ -45,7 +44,7 @@ pub fn (c CallTarget) signature(parsed &File) !Signature {
 	if voidptr(c.source.view.text) != voidptr(parsed.text) {
 		return error('signature snapshot mismatch')
 	}
-	origin := c.source.semantics.index.origin(c.symbol.owner) or {
+	origin := c.source.index.origin(c.symbol.owner) or {
 		return error('missing callable origin')
 	}
 	range := origin.range
@@ -64,7 +63,7 @@ pub fn (c CallTarget) signature(parsed &File) !Signature {
 }
 
 fn (c CallTarget) project(function Function) !Signature {
-	presentation := c.source.semantics.presentation(c.symbol) or {
+	presentation := c.source.index.presentation(c.symbol) or {
 		return error('missing callable presentation')
 	}
 	description := Description{c.source.view.text, presentation}

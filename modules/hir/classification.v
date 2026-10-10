@@ -17,16 +17,21 @@ pub enum SymbolClass as u8 {
 }
 
 pub fn (s &FileSource) classify(symbol SymbolId) SymbolClass {
-	if symbol.kind == .parameter {
-		return .type_parameter
-	}
-	if symbol.kind == .declaration {
-		item := s.index.item(symbol.owner) or { return .unknown }
-		return item.classify()
-	}
+	if symbol.kind != .local { return s.index.classify(symbol) }
 	site := s.local(symbol) or { return .unknown }
 	local := site.source.body.local(site.id)
 	return local.kind.classify()
+}
+
+pub fn (i &Index) classify(symbol SymbolId) SymbolClass {
+	return match symbol.kind {
+		.parameter { .type_parameter }
+		.declaration {
+			item := i.item(symbol.owner) or { return .unknown }
+			item.classify()
+		}
+		.local { .unknown }
+	}
 }
 
 fn (kind LocalKind) classify() SymbolClass {
@@ -40,8 +45,8 @@ fn (kind LocalKind) classify() SymbolClass {
 }
 
 fn (item Item) classify() SymbolClass {
-	return match item.kind {
-		.struct_declaration, .foreign_struct { .structure }
+	class := match item.kind {
+		.struct_declaration, .foreign_struct { SymbolClass.structure }
 		.enum_declaration { .enumeration }
 		.interface_declaration { .interface_type }
 		.type_declaration, .union_declaration, .foreign_union { .type_name }
@@ -50,9 +55,11 @@ fn (item Item) classify() SymbolClass {
 		.const_declaration { .constant }
 		.global_binding { .variable }
 		.interface_method { .method }
-		.function_declaration, .foreign_function {
-			if item.modifiers.has(.method) { .method } else { .function }
-		}
+		.function_declaration, .foreign_function { SymbolClass.function }
 		else { .unknown }
 	}
+	if class == .function && item.modifiers.has(.method) {
+		return .method
+	}
+	return class
 }

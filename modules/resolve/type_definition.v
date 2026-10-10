@@ -1,13 +1,10 @@
 module resolve
 
-import modules.hir { DefId, FileSource, ItemId, LocalSource }
+import modules.hir { DefId, FileSource, Index, ItemId, LocalSource }
 
 pub fn (w &World) type_definition(source &FileSource,
 	link DefinitionLink) ?DefinitionLink {
 	w.source_scope(source)?
-	if link.target.symbol.owner.file != source.index.file {
-		return none
-	}
 	target := w.type_target(source, link.target)?
 	return DefinitionLink{link.source, target}
 }
@@ -15,12 +12,17 @@ pub fn (w &World) type_definition(source &FileSource,
 fn (w &World) type_target(source &FileSource,
 	target DefinitionTarget) ?DefinitionTarget {
 	symbol := target.symbol
-	class := source.classify(symbol)
+	file := w.files[symbol.owner.file] or { return none }
+	class := if symbol.kind == .local {
+		source.classify(symbol)
+	} else {
+		file.index.classify(symbol)
+	}
 	match class {
 		.type_name, .structure, .enumeration { return target }
 		.interface_type, .type_parameter { return target }
 		.function, .method, .unknown { return none }
-		.enum_member { return w.enum_type(source, symbol.owner) }
+		.enum_member { return w.enum_type(file.index, symbol.owner) }
 		else {}
 	}
 	if local := source.local(symbol) {
@@ -28,7 +30,6 @@ fn (w &World) type_target(source &FileSource,
 		typ := binder.local_type(local)?
 		return w.nominal_target(typ.nominal.owner)
 	}
-	file := w.files[symbol.owner.file] or { return none }
 	typ := file.types.get(symbol.owner)?
 	return w.nominal_target(typ.nominal.owner)
 }
@@ -56,8 +57,7 @@ fn (w &World) nominal_target(owner ItemId) ?DefinitionTarget {
 	return w.declaration(DefId{owner, name})
 }
 
-fn (w &World) enum_type(source &FileSource, owner ItemId) ?DefinitionTarget {
-	index := source.index
+fn (w &World) enum_type(index &Index, owner ItemId) ?DefinitionTarget {
 	mut current := owner
 	mut item := index.item(current)?
 	for item.kind != .enum_declaration {

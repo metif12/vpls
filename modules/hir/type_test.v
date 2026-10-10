@@ -102,16 +102,19 @@ fn test_function_parameters_and_return_edges_do_not_mix() {
 
 fn test_type_text_and_deferred_syntax_own_their_source() {
 	cases := {
-		'pkg. /* 中 */ @type': 'pkg.@type'
-		'&^a Item':            '&'
-		'&&Item':              '&&'
-		'^a Item':             '^a'
-		'^':                   '^'
-		'shared []int':        'shared'
-		'atomic int':          'atomic'
-		'\$T':                 '\$T'
-		'typeof(call())':      'typeof(call())'
-		'struct { x int }':    'struct { x int }'
+		'pkg. /* 中 */ @type':     'pkg.@type'
+		'pkg /*a*/ . /*b*/ @type': 'pkg.@type'
+		'& /*a*/ Item':            '&'
+		'^ /*a*/ region Item':     '^region'
+		'&^a Item':                '&'
+		'&&Item':                  '&&'
+		'^a Item':                 '^a'
+		'^':                       '^'
+		'shared []int':            'shared'
+		'atomic int':              'atomic'
+		'\$T':                     '\$T'
+		'typeof(call())':          'typeof(call())'
+		'struct { x int }':        'struct { x int }'
 	}
 	for source, expected in cases {
 		refs := type_refs(source)

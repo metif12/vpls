@@ -2,7 +2,7 @@ module main
 
 import io { Reader, Writer }
 import json2
-import modules.rpc { Id, Request, Response }
+import modules.rpc { Id, Payload, Request, Response }
 import modules.testkit.io as iokit { Buffer }
 import modules.transport
 import os
@@ -40,6 +40,12 @@ fn (c Campaign) generate() ! {
 	assert request.id == Id(packet.id)
 	payload := request.params or { return error('missing generated params') }
 	assert payload.decode[Parameters]()! == params
+	reply := Response.success(Id(params.text), params)
+	decoded := c.codec.decode(reply.encode())! as Response
+	id := decoded.id or { panic('missing response id') }
+	assert id == Id(params.text)
+	result := decoded.outcome as Payload
+	assert result.decode[Parameters]()! == params
 	buffer := &Buffer{ write_size: 1 + rand.intn(64)! }
 	input := Reader(buffer)
 	output := Writer(buffer)

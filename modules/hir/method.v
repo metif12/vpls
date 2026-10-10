@@ -1,5 +1,6 @@
 module hir
 
+import modules.lexer { Identifier }
 import modules.ast { Function, StaticMethod }
 import modules.syntax { Element }
 
@@ -18,7 +19,7 @@ pub:
 
 fn MethodHint.lower(node Element) ?MethodHint {
 	if method := StaticMethod.cast(node) {
-		name := method.owner.text().trim_string_left('@')
+		name := Identifier.unescape(method.owner.text())
 		receiver := TypeHint{ name: name }
 		return MethodHint{receiver, .static_function}
 	}

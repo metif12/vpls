@@ -38,12 +38,13 @@ fn Signature.encode(node Element, surface bool) string {
 }
 
 fn (mut s Signature) advance(mut stack []SignatureWalk, body bool) {
-	mut frame := stack.pop()
-	child := frame.walk.next() or {
+	last := stack.len - 1
+	child := stack[last].walk.next() or {
+		stack.delete_last()
 		s.bytes.write_u8(2)
 		return
 	}
-	stack << frame
+	frame := stack[last]
 	if child.kind == .token {
 		s.token(child)
 		return
@@ -73,7 +74,10 @@ fn (mut s Signature) token(token Element) {
 }
 
 fn (mut s Signature) number(value u64) {
-	for shift := 0; shift < 64; shift += 8 {
-		s.bytes.write_u8(u8(value >> shift))
+	mut remaining := value
+	for remaining >= 0x80 {
+		s.bytes.write_u8(u8(remaining) | 0x80)
+		remaining >>= 7
 	}
+	s.bytes.write_u8(u8(remaining))
 }

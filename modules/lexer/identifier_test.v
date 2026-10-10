@@ -34,3 +34,15 @@ fn test_identifier_validation_rejects_injection_and_reserved_expansions() {
 		}
 	}
 }
+
+fn test_unescaped_identifier_storage_is_shared() {
+	text := 'borrowed_name'.repeat(32)
+	name := Identifier.unescape(text)
+	identifier := Identifier.new(text)!
+	assert name == text
+	assert name.str == text.str
+	assert identifier.name.str == text.str
+	assert Identifier.unescape('@match') == 'match'
+	assert Identifier.unescape('@U') == 'U'
+	assert Identifier.unescape('@@value') == '@value'
+}

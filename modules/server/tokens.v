@@ -44,7 +44,7 @@ fn TokenQuery.decode(method string, payload Payload) !TokenQuery {
 
 fn (mut s Session) token_report(query TokenQuery) !Payload {
 	s.token_support(query)!
-	view := s.document(query.uri)!
+	view := s.documents.view(query.uri)!
 	project := s.documents.project(view)!
 	span := query.span(view, s.documents.encoding)!
 	if query.range != none {

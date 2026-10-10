@@ -17,7 +17,9 @@ fn (mut m MemberIndex) inherit(world &World, drafts []EmbeddedDraft) {
 	if drafts.len == 0 {
 		return
 	}
-	m.embeddings = []Embedding{len: m.scopes.len}
+	if m.embeddings.len == 0 {
+		m.embeddings = []Embedding{len: m.scopes.len}
+	}
 	for draft in drafts {
 		m.embed(world, draft)
 	}

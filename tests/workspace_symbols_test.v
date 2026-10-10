@@ -24,8 +24,9 @@ fn test_workspace_symbols_follow_sync_recovery_close_and_reopen() {
 	updated := client.request('workspace/symbol', query)!
 	warm := updated.outcome as Payload
 	assert warm.decode[[]SymbolInformation]()![0].name == 'After'
-	client.session.set_symbol_budget(0)!
-	cold := client.request('workspace/symbol', query)!
+	mut fresh := Client.start('utf-16')!
+	fresh.store.open('untitled:workspace', 3, 'struct After {}')!
+	cold := fresh.request('workspace/symbol', query)!
 	assert (cold.outcome as Payload).to_json() == warm.to_json()
 	closed := '{"textDocument":{"uri":"untitled:workspace"}}'
 	client.notify('textDocument/didClose', closed)!

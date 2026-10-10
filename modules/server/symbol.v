@@ -19,7 +19,7 @@ fn (mut s Session) document_symbols(request Request) Response {
 	params := payload.decode[lsp.DocumentSymbolParams]() or {
 		return Response.failure(request.id, fault)
 	}
-	view := s.document(params.text_document.uri) or {
+	view := s.documents.view(params.text_document.uri) or {
 		return Response.failure(request.id, err)
 	}
 	rows := s.documents.symbol_rows(view) or {
@@ -90,7 +90,13 @@ fn (r SymbolReport) symbol[T](index int) !T {
 		selected := r.text.position(symbol.selection_start, encoding)!
 		finish := r.text.position(symbol.selection_end, encoding)!
 		selection := Range{selected, finish}
-		return DocumentSymbol{symbol.name, kind, range, selection, symbol.parent}
+		return DocumentSymbol{
+			name:            symbol.name
+			kind:            kind
+			range:           range
+			selection_range: selection
+			parent:          symbol.parent
+		}
 	} $else $if T is lsp.SymbolInformation {
 		owner := symbol.parent
 		name := if owner < 0 { ?string(none) } else { r.rows[owner].name }

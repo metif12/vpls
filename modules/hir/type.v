@@ -150,3 +150,9 @@ pub fn (t &TypeRefs) operands(id TypeId) TypeOperands {
 pub fn (t &TypeRefs) origin(id TypeId) Span {
 	return t.origins[id.index]
 }
+
+fn (t &TypeRefs) same_facts(other &TypeRefs) bool {
+	same_nodes := t.nodes.data == other.nodes.data
+	same_edges := t.edges.data == other.edges.data
+	return same_nodes && same_edges
+}

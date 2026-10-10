@@ -58,20 +58,6 @@ pub:
 	params ?Payload
 }
 
-struct NotificationPacket {
-	jsonrpc string = '2.0'
-	method  string
-	params  ?Payload
-}
-
-pub fn (n Notification) encode() string {
-	packet := NotificationPacket{
-		method: n.method
-		params: n.params
-	}
-	return json2.encode(packet)
-}
-
 pub struct Response {
 pub:
 	id      ?Id
@@ -106,31 +92,4 @@ pub fn Response.failure(id ?Id, fault IError) Response {
 		message: fault.msg()
 	}
 	return Response{id, remote}
-}
-
-struct SuccessPacket {
-	jsonrpc string = '2.0'
-	id      ?Id @[json_null]
-	result  Payload
-}
-
-struct FailurePacket {
-	jsonrpc string = '2.0'
-	id      ?Id @[json_null]
-	error   RemoteError
-}
-
-pub fn (r Response) encode() string {
-	if r.outcome is Payload {
-		packet := SuccessPacket{
-			id:     r.id
-			result: r.outcome
-		}
-		return json2.encode(packet)
-	}
-	packet := FailurePacket{
-		id:    r.id
-		error: r.outcome as RemoteError
-	}
-	return json2.encode(packet)
 }

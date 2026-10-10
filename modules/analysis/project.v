@@ -1,106 +1,82 @@
 module analysis
 
-import modules.hir { Index, Registry, Span, FileSource }
+import modules.hir { Index }
 import modules.project { Module }
-import modules.resolve { DefinitionLink, SourceBindings, World }
-import modules.text { Encoding, Range }
-import modules.vfs { FileId, View }
-
-@[noinit]
-pub struct Source {
-	semantics FileSource @[required]
-pub:
-	view View @[required]
-}
-
-pub fn (f &File) source(view View, mut registry Registry) !Source {
-	same_text := voidptr(f.text) == voidptr(view.text)
-	if registry.file != view.id || !same_text {
-		return error('source inputs belong to different snapshots')
-	}
-	semantics := registry.source(f.syntax.tree)!
-	return Source{semantics, view}
-}
-
-pub fn (s &Source) reuse(view View) ?Source {
-	same_text := voidptr(view.text) == voidptr(s.view.text)
-	if view.id != s.view.id || !same_text {
-		return none
-	}
-	return Source{s.semantics, view}
-}
-
-struct ProjectSource {
-	source   Source
-	bindings SourceBindings
-}
+import modules.resolve { ModuleInput, World }
+import modules.vfs { FileId }
 
 @[heap; noinit]
 pub struct Project {
-	world       &World
-	files       map[FileId]ProjectSource
-	occurrences ReferenceIndex
+	world &World
+	files map[FileId]Source
+mut:
+	bound       ?&BoundSource
+	occurrences ?ReferenceMemo
 pub:
 	revision u64
+}
+
+pub fn (p &Project) source(file FileId) ?Source {
+	if source := p.files[file] {
+		return source
+	}
+	return none
 }
 
 pub fn Project.new[T](revision u64, modules []Module[T]) !&Project {
 	$if T !is Source {
 		$compile_error('expected analyzed project sources')
 	}
+	files, inputs := Project.inputs(revision, modules)!
+	world := World.new(inputs)!
+	return &Project{ world: world, files: files, revision: revision }
+}
+
+pub fn (p &Project) revise[T](revision u64, modules []Module[T]) !&Project {
+	$if T !is Source {
+		$compile_error('expected analyzed project sources')
+	}
+	files, inputs := Project.inputs(revision, modules)!
+	world := p.world.revise(inputs)!
+	mut next := &Project{
+		...p
+		world:       world
+		files:       files
+		revision:    revision
+		occurrences: none
+	}
+	next.release_closed()
+	return next
+}
+
+fn Project.inputs(revision u64,
+	modules []Module[Source]) !(map[FileId]Source, []ModuleInput) {
+	mut count := 0
+	for input in modules {
+		count += input.files.len
+	}
 	mut files := map[FileId]Source{}
-	mut inputs := []resolve.ModuleInput{cap: modules.len}
+	files.reserve(u32(count))
+	mut inputs := []ModuleInput{cap: modules.len}
 	for module_input in modules {
 		inputs << Project.input(module_input, revision, mut files)!
 	}
-	world := World.new(inputs)!
-	mut bound := map[FileId]ProjectSource{}
-	for id, source in files {
-		bindings := world.bind_source(source.semantics)!
-		bound[id] = ProjectSource{source, bindings}
-	}
-	occurrences := ReferenceIndex.new(bound)
-	return &Project{world, bound, occurrences, revision}
+	return files, inputs
 }
 
-fn Project.input[T](m Module[T], revision u64,
-	mut files map[FileId]Source) !resolve.ModuleInput {
+fn Project.input(m Module[Source], revision u64,
+	mut files map[FileId]Source) !ModuleInput {
 	mut indexes := []&Index{cap: m.files.len}
 	for source in m.files {
-		indexes << source.register(revision, mut files)!
+		if revision != source.view.revision {
+			return error('mixed revisions')
+		}
+		id := source.view.id
+		if id in files {
+			return error('duplicate project source')
+		}
+		files[id] = source
+		indexes << source.index
 	}
-	return resolve.ModuleInput{m.path, indexes}
-}
-
-fn (s Source) register(revision u64, mut files map[FileId]Source) !&Index {
-	if revision != s.view.revision {
-		return error('project inputs belong to different revisions')
-	}
-	id := s.view.id
-	if id in files {
-		return error('a source may belong to only one module')
-	}
-	files[id] = s
-	return s.semantics.index
-}
-
-pub fn (p &Project) source(file FileId) ?Source {
-	if source := p.files[file] {
-		return source.source
-	}
-	return none
-}
-
-pub fn (p &Project) definition(file FileId, offset int) ?DefinitionLink {
-	source := p.files[file] or { return none }
-	return source.bindings.definition_at(offset)
-}
-
-pub fn (s &Source) range(span Span, encoding Encoding) !Range {
-	if span.start > span.end {
-		return error('reversed source range')
-	}
-	start := s.view.text.position(span.start, encoding)!
-	end := s.view.text.position(span.end, encoding)!
-	return Range{start, end}
+	return ModuleInput{m.path, indexes}
 }

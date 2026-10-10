@@ -56,7 +56,7 @@ fn test_report_converts_unicode_ranges_in_all_encodings() {
 	}
 }
 
-fn test_sync_evicts_changed_lost_and_closed_analysis() {
+fn test_sync_retains_reparse_input_and_evicts_lost_or_closed_analysis() {
 	mut store := Store.new()
 	id := store.open('untitled:a', 1, 'fn f() {}')!
 	mut documents := Documents{ store: store }
@@ -72,15 +72,16 @@ fn test_sync_evicts_changed_lost_and_closed_analysis() {
 			'"params":${raw}}'
 		note := Codec{}.decode(packet)! as rpc.Notification
 		documents.synchronize(note) or { assert version == 4 }
-		if version == 2 {
-			cached := documents.analyses[id]!
-			assert voidptr(cached.file) == voidptr(first.file)
+		if version == 4 {
+			assert documents.analyses.len == 0
 			continue
 		}
-		assert documents.analyses.len == 0
-		if version == 3 {
-			documents.analyze(store.view(id)!)!
-		}
+		cached := documents.analyses[id]!
+		assert voidptr(cached.file) == voidptr(first.file)
+		if version == 2 { continue }
+		updated := documents.analyze(store.view(id)!)!
+		assert updated.file != first.file
+		assert updated.file.diagnostics().len > 0
 	}
 	assert first.file.diagnostics().len == 0
 	assert documents.lost['untitled:a'] == 4
@@ -103,8 +104,9 @@ fn test_round_trip_edit_replaces_snapshot_even_when_text_is_equal() {
 		'"params":${raw}}'
 	note := Codec{}.decode(packet)! as rpc.Notification
 	documents.synchronize(note)!
-	assert documents.analyses.len == 0
+	assert documents.analyses[id]!.file == before.file
 	after := documents.analyze(store.view(id)!)!
+	assert after.file.syntax == before.file.syntax
 	assert voidptr(before.file.text) != voidptr(after.file.text)
 	assert before.file.text.content == after.file.text.content
 	assert before.result_id != after.result_id
@@ -122,6 +124,9 @@ fn test_close_releases_cached_analysis_without_invalidating_readers() {
 	assert documents.analyses.len == 0
 	if _ := documents.view('untitled:a') {
 		assert false
+	} else {
+		assert err is rpc.Fault
+		assert err.code() == int(rpc.Code.invalid_params)
 	}
 	assert before.file.diagnostics().len == 1
 	assert before.file.syntax.tree.root().text() == 'fn f() {'

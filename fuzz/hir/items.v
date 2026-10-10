@@ -30,12 +30,15 @@ fn Campaign.declaration_items() ! {
 	before := model.identities(surface)!
 	Campaign.item_identity_edit(source, before)!
 	mut registry := Registry.new(FileId(0))
-	registry.update(surface)!
+	retained := registry.update(surface)!
 	changed := '// 中😀\n' + source.replace('call(value)', 'other(value, 1)')
 	updated := Parse.file(Lexed.new(changed))!
 	after := registry.update(Surface.lower(updated.tree))!
 	assert before.surface.items == after.surface.items
 	assert before.ids == after.ids
+	assert retained.surface.items.data == after.surface.items.data
+	assert retained.ids.data == after.ids.data
+	assert retained.surface.origins == surface.origins
 	mutated := Campaign.mutate(source.bytes())!.bytestr()
 	recovered := Parse.file(Lexed.new(mutated))!
 	recovery := ItemModel{recovered.tree}

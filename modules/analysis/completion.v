@@ -19,25 +19,29 @@ struct CompletionSite {
 	prefix string
 }
 
-pub fn (p &Project) completions(file FileId, parsed &File, offset int,
+pub fn (mut p Project) completions(file FileId, parsed &File, offset int,
 	limit int) !Completions {
 	source := p.source(file) or { return error('missing completion source') }
 	if voidptr(source.view.text) != voidptr(parsed.text) {
 		return error('completion snapshot mismatch')
 	}
 	parsed.text.position(offset, .utf8)!
-	if limit <= 0 { return error('completion limit must be positive') }
+	if limit <= 0 {
+		return error('completion limit must be positive')
+	}
 	empty := Completions{ range: Span{offset, offset} }
 	site := parsed.completion_site(offset) or { return empty }
-	if found := site.collect(source.semantics, limit) {
+	bound := p.query(file, offset)!
+	if found := site.collect(bound.semantics, limit) {
 		return Completions{found, site.range}
 	}
-	found := site.recover(source, limit)!
+	found := site.recover(bound, limit)!
 	return Completions{found, site.range}
 }
 
-fn (s CompletionSite) recover(source &Source, limit int) !LocalCompletions {
-	semantics := source.semantics
+fn (s CompletionSite) recover(bound &BoundSource, limit int) !LocalCompletions {
+	source := bound.source
+	semantics := bound.semantics
 	body := s.enclosing(semantics) or { return LocalCompletions{} }
 	origin := semantics.index.origin(body.owner) or {
 		return error('missing completion function origin')

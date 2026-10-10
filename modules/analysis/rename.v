@@ -16,19 +16,20 @@ pub:
 	range  Span
 }
 
-pub fn (p &Project) prepare_rename(file FileId, offset int,
+pub fn (mut p Project) prepare_rename(file FileId, offset int,
 	parsed &File) !RenameTarget {
 	source := p.source(file) or { return error('missing rename source') }
 	if voidptr(source.view.text) != voidptr(parsed.text) {
 		return error('rename snapshot mismatch')
 	}
-	link := p.definition(file, offset) or {
+	bound := p.query(file, offset)!
+	link := bound.definition_at(offset) or {
 		return error('no resolved name at rename position')
 	}
-	site := source.semantics.local(link.target.symbol) or {
+	site := bound.semantics.local(link.target.symbol) or {
 		return error('only local value bindings can be renamed')
 	}
-	origin := source.semantics.index.origin(site.source.owner) or {
+	origin := source.index.origin(site.source.owner) or {
 		return error('missing enclosing declaration')
 	}
 	region := parsed.rename_region(origin.range)!
@@ -84,9 +85,11 @@ fn (f &File) rename_region(span Span) !Element {
 	mut walk := parsed.tree.root().children()
 	for {
 		node := walk.next() or { break }
-		if node.start > span.start || node.end < span.end { continue }
+		if node.start > span.start { continue }
+		if node.end < span.end { continue }
 		exact := node.start == span.start && node.end == span.end
-		if exact && node.kind == .function_declaration { return node }
+		function := exact && node.kind == .function_declaration
+		if function { return node }
 		walk = node.children()
 	}
 	return error('rename requires an ordinary function body')

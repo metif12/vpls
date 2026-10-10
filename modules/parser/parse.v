@@ -33,6 +33,7 @@ pub:
 
 @[heap; noinit]
 pub struct Parse {
+	entry EntryPoint
 pub:
 	tree        &Tree
 	lexical     []lexer.Diagnostic
@@ -85,7 +86,7 @@ pub fn (entry EntryPoint) parse(input &Lexed) !&Parse {
 	p.bump()
 	p.events.complete(root, .root)
 	tree := p.events.build(input.source)!
-	return &Parse{tree, input.diagnostics, p.diagnostics}
+	return &Parse{entry, tree, input.diagnostics, p.diagnostics}
 }
 
 fn (p &Parser) current() lexer.Kind {

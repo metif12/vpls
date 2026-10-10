@@ -100,36 +100,25 @@ fn test_workspace_symbols_invalidate_disk_overlay_and_reject_lost_sources() {
 	assert (missing.outcome as RemoteError).code == -32801
 }
 
-fn test_workspace_symbol_budget_does_not_limit_results_or_retain_history() {
+fn test_workspace_symbol_index_replaces_only_changed_rows() {
 	mut store := Store.new()
-	id := store.open('untitled:budget', 1, 'struct Before {}')!
+	id := store.open('untitled:changes', 1, 'struct Before {}')!
+	stable := store.set_disk('file:///stable.v', 'struct Stable {}')!
 	mut session := Session.new(store)
 	session.state = .running
+	modules := [Module[FileId]{'app', [id, stable]}]
+	session.set_modules(Membership.new(modules)!)
 	query := SymbolQuery.new('')
-	warm := session.workspace_matches(query)!
-	view := store.view(id)!
-	rows := session.documents.symbol_rows(view)!
-	reused := session.documents.symbol_rows(view)!
-	assert rows.data == reused.data
-	cost := session.documents.symbols.bytes
-	assert cost > 0
-	for budget in [0, cost - 1, cost, cost * 2] {
-		session.set_symbol_budget(budget)!
-		assert session.workspace_matches(query)! == warm
-		assert session.documents.symbols.bytes <= budget
-	}
-	store.open('untitled:second', 1, 'struct Second {}')!
-	session.set_symbol_budget(cost)!
 	assert session.workspace_matches(query)!.len == 2
-	assert session.documents.symbols.bytes <= cost
-	for version in 2 .. 30 {
+	rows := session.documents.symbol_rows(store.view(stable)!)!
+	for version in 2 .. 100 {
 		edit := Edit{ text: 'struct Version${version} {}' }
-		store.change(view.uri, version, [edit], .utf16)!
-		assert session.workspace_matches(query)!.len == 2
-		assert session.documents.symbols.bytes <= cost
-	}
-	if _ := session.set_symbol_budget(-1) {
-		assert false
+		store.change('untitled:changes', version, [edit], .utf16)!
+		items := session.workspace_matches(query)!
+		assert items.map(it.name) == ['Stable', 'Version${version}']
+		assert session.documents.symbols.entries.len == 2
+		reused := session.documents.symbol_rows(store.view(stable)!)!
+		assert rows.data == reused.data
 	}
 }
 
@@ -150,20 +139,15 @@ fn test_workspace_symbols_validate_query_and_lifecycle() {
 	assert (late.outcome as RemoteError).code == -32600
 }
 
-fn test_symbol_cache_retires_payloads_and_charges_churn_until_reset() {
+fn test_symbol_index_retires_removed_payloads() {
 	mut store := Store.new()
 	id := store.open('untitled:churn', 1, 'struct Item {}')!
 	mut session := Session.new(store)
-	session.state = .running
 	view := store.view(id)!
-	session.documents.symbol_rows(view)!
-	cost := session.documents.symbols.bytes
-	session.set_symbol_budget(cost * 2)!
 	for _ in 0 .. 100 {
 		session.documents.symbol_rows(view)!
-		assert session.documents.symbols.bytes <= cost * 2
+		assert session.documents.symbols.entries.len == 1
 		session.documents.forget(id)
 		assert session.documents.symbols.entries.len == 0
-		assert session.documents.symbols.bytes >= cost
 	}
 }

@@ -1,13 +1,15 @@
 module resolve
 
 import modules.ast { DeclarationKind }
-import modules.hir { DefId, FileSource, NameSite }
+import modules.hir { DefId, FileSource, NameSite, Span }
 
 @[noinit]
 pub struct SourceBindings {
 	declarations int
 pub:
-	names Entries[NameSite[DefinitionTarget]]
+	world     &World     @[required]
+	semantics FileSource @[required]
+	names     Entries[NameSite[DefinitionTarget]]
 }
 
 pub fn (w &World) bind_source(source &FileSource) !SourceBindings {
@@ -18,7 +20,8 @@ pub fn (w &World) bind_source(source &FileSource) !SourceBindings {
 	}
 	sites.sort(a.selection.start < b.selection.start)
 	mut declarations := []NameSite[DefinitionTarget]{}
-	for slot, _ in source.index.ids {
+	start, end := source.slots()
+	for slot in start .. end {
 		w.declaration_sites(source, slot, mut declarations)
 		w.parameter_sites(source, slot, mut declarations)
 	}
@@ -26,8 +29,46 @@ pub fn (w &World) bind_source(source &FileSource) !SourceBindings {
 	boundary := sites.len
 	sites << declarations
 	return SourceBindings{
+		world:        w
+		semantics:    *source
 		declarations: boundary
 		names:        Entries.from(sites)
+	}
+}
+
+pub fn (b &SourceBindings) definition_at(offset int) ?DefinitionLink {
+	sites := b.names.values
+	primary := sites[..b.declarations]
+	site := NameSite.at(primary, offset) or {
+		NameSite.at(sites[b.declarations..], offset)?
+	}
+	return DefinitionLink{site.selection, site.id}
+}
+
+pub fn (a SourceBindings) == (b SourceBindings) bool {
+	return a.declarations == b.declarations && a.names == b.names
+}
+
+pub fn (b &SourceBindings) revise(world &World,
+	semantics &FileSource) ?SourceBindings {
+	if !world.same_facts(b.world) { return none }
+	world.source_scope(semantics)?
+	delta := semantics.displacement(b.semantics)?
+	mut names := []NameSite[DefinitionTarget]{cap: b.names.len()}
+	for slot, site in b.names.values {
+		target := world.source_target(semantics, site.id.symbol)?
+		selection := if slot >= b.declarations {
+			target.selection
+		} else {
+			Span{site.selection.start + delta, site.selection.end + delta}
+		}
+		names << NameSite[DefinitionTarget]{target, selection}
+	}
+	return SourceBindings{
+		world:        world
+		semantics:    *semantics
+		declarations: b.declarations
+		names:        Entries.from(names)
 	}
 }
 
@@ -66,7 +107,7 @@ fn (w &World) parameter_sites(source &FileSource, slot int,
 		if origin.symbol.owner != owner {
 			continue
 		}
-		target := w.target(origin.symbol, origin.range) or { continue }
+		target := w.target(origin.symbol) or { continue }
 		sites << NameSite[DefinitionTarget]{target, origin.range}
 	}
 }
@@ -79,13 +120,4 @@ fn (w &World) type_sites(source &FileSource, fragment hir.TypeFragment,
 		target := bindings.target(name.reference) or { continue }
 		sites << NameSite[DefinitionTarget]{target, name.selection}
 	}
-}
-
-pub fn (b &SourceBindings) definition_at(offset int) ?DefinitionLink {
-	sites := b.names.values
-	primary := sites[..b.declarations]
-	site := NameSite.at(primary, offset) or {
-		NameSite.at(sites[b.declarations..], offset)?
-	}
-	return DefinitionLink{site.selection, site.id}
 }

@@ -67,9 +67,15 @@ pub fn (mut r Registry) clear() {
 }
 
 pub fn (mut r Registry) update(surface Surface) !&Index {
+	previous := r.previous
+	if previous.surface.same_semantics(surface) {
+		mapped := Surface{ ...previous.surface, origins: surface.origins }
+		index := &Index{ ...previous, surface: mapped }
+		r.previous = index
+		return index
+	}
 	mut next := r.next
 	mut candidates := map[string]int{}
-	previous := r.previous
 	mut links := []int{len: previous.ids.len}
 	for slot := previous.surface.items.len - 1; slot >= 0; slot-- {
 		item := previous.surface.items[slot]
@@ -79,6 +85,7 @@ pub fn (mut r Registry) update(surface Surface) !&Index {
 	}
 	mut ids := []ItemId{cap: surface.items.len}
 	mut slots := map[u64]int{}
+	slots.reserve(u32(surface.items.len))
 	for slot, item in surface.items {
 		id := r.match_id(item.key(ids), next, mut candidates, links)!
 		next += u64(id.serial == next)
@@ -130,4 +137,10 @@ fn (item Item) key(ids []ItemId) string {
 	}
 	key.bytes.write_string(anchor)
 	return key.bytes.str()
+}
+
+pub fn (i &Index) same_declarations(other &Index) bool {
+	if voidptr(i) == voidptr(other) { return true }
+	if i.file != other.file || i.ids != other.ids { return false }
+	return i.surface.same_semantics(other.surface)
 }

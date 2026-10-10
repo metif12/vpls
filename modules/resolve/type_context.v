@@ -1,5 +1,6 @@
 module resolve
 
+import modules.lexer { Identifier }
 import modules.vfs { FileId }
 import modules.hir { Index, Item, ItemId, Origin, Span, SymbolId }
 
@@ -33,7 +34,7 @@ pub:
 pub fn TypeContext.new(file FileId, parameters []string) !TypeContext {
 	mut context := TypeContext{ file: file }
 	for spelling in parameters {
-		parameter := TypeParameter{ name: spelling.trim_string_left('@') }
+		parameter := TypeParameter{ name: Identifier.unescape(spelling) }
 		context.declare(parameter)!
 	}
 	return context
@@ -77,7 +78,7 @@ fn (mut c TypeContext) inherit(index &Index, owner ItemId,
 	mut declared := map[string]bool{}
 	for slot in 0 .. parameters.len() {
 		spelling := parameters.get(slot)
-		name := spelling.trim_string_left('@')
+		name := Identifier.unescape(spelling)
 		if name in declared {
 			return error('duplicate generic parameter: ${name}')
 		}

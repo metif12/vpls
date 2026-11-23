@@ -1,6 +1,5 @@
 module parser
 
-import modules.lexer { Lexed }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { Shape }
 
@@ -10,7 +9,7 @@ fn test_defer_modes_preserve_blocks_and_statement_order() {
 		' defer(fn) { finish() }\n' +
 		' consume()\n' +
 		'}'
-	parsed := Parse.file(Lexed.new(source))!
+	parsed := EntryPoint.file.source(source)!
 	assert parsed.diagnostics.len == 0
 	shape := Shape.new(parsed.tree, [.defer_statement, .defer_mode])
 	expected := ['defer { release() }', 'defer(fn) { finish() }']
@@ -21,7 +20,7 @@ fn test_defer_modes_preserve_blocks_and_statement_order() {
 
 fn test_assert_condition_and_message_are_distinct_children() {
 	source := 'fn work() { assert ready, explain(value) }'
-	parsed := Parse.file(Lexed.new(source))!
+	parsed := EntryPoint.file.source(source)!
 	assert parsed.diagnostics.len == 0
 	expected := [
 		Kind.function_declaration,
@@ -51,7 +50,7 @@ fn test_assert_forms_and_line_boundaries() {
 	]
 	for statement in valid {
 		source := 'fn work() { ${statement} }'
-		assert Parse.file(Lexed.new(source))!.diagnostics.len == 0, statement
+		assert EntryPoint.file.source(source)!.diagnostics.len == 0, statement
 	}
 	invalid := [
 		'assert',
@@ -63,7 +62,7 @@ fn test_assert_forms_and_line_boundaries() {
 	]
 	for statement in invalid {
 		source := 'fn work() { ${statement} }'
-		parsed := Parse.file(Lexed.new(source))!
+		parsed := EntryPoint.file.source(source)!
 		assert parsed.diagnostics.len > 0, statement
 		assert parsed.tree.root().text() == source
 	}
@@ -71,7 +70,7 @@ fn test_assert_forms_and_line_boundaries() {
 
 fn test_unsafe_block_is_an_expression_with_a_distinct_node() {
 	source := 'unsafe { value }'
-	parsed := Parse.expression(Lexed.new(source))!
+	parsed := EntryPoint.expression.source(source)!
 	assert parsed.diagnostics.len == 0
 	expected := [
 		Kind.unsafe_expression,
@@ -93,7 +92,7 @@ fn test_unsafe_block_is_an_expression_with_a_distinct_node() {
 		"'value: \${unsafe { value }}'",
 	]
 	for input in sources {
-		assert Parse.expression(Lexed.new(input))!.diagnostics.len == 0, input
+		assert EntryPoint.expression.source(input)!.diagnostics.len == 0, input
 	}
 }
 
@@ -106,12 +105,12 @@ fn test_defer_mode_diagnostics_preserve_the_body() {
 	}
 	for statement, count in cases {
 		source := 'fn work() { ${statement} }'
-		parsed := Parse.file(Lexed.new(source))!
+		parsed := EntryPoint.file.source(source)!
 		assert parsed.diagnostics.len == count, statement
 		assert parsed.tree.root().text() == source
 	}
 	source := 'fn work() { defer(fn);\n { release() } }'
-	assert Parse.file(Lexed.new(source))!.diagnostics.len == 0
+	assert EntryPoint.file.source(source)!.diagnostics.len == 0
 }
 
 fn test_effect_recovery_preserves_following_function() {
@@ -127,7 +126,7 @@ fn test_effect_recovery_preserves_following_function() {
 	]
 	for prefix in prefixes {
 		source := 'fn broken() { ' + prefix + '\nfn next() {}'
-		parsed := Parse.file(Lexed.new(source))!
+		parsed := EntryPoint.file.source(source)!
 		assert parsed.diagnostics.len > 0, prefix
 		mut items := parsed.tree.root().children()
 		assert items.next()?.kind == .function_declaration
@@ -145,7 +144,7 @@ fn test_unfinished_effects_preserve_else_branch() {
 	]
 	for prefix in prefixes {
 		source := 'if ready { ' + prefix + '\nelse { fallback() }'
-		parsed := Parse.expression(Lexed.new(source))!
+		parsed := EntryPoint.expression.source(source)!
 		assert parsed.diagnostics.len > 0, prefix
 		shape := Shape.new(parsed.tree, [.block])
 		blocks := shape.texts[.block]
@@ -157,10 +156,10 @@ fn test_deep_effect_blocks_use_task_storage() {
 	depth := 10000
 	unsafe_prefix := 'unsafe { '.repeat(depth) + 'value'
 	closed := unsafe_prefix + '}'.repeat(depth)
-	assert Parse.expression(Lexed.new(closed))!.diagnostics.len == 0
-	assert Parse.expression(Lexed.new(unsafe_prefix))!.diagnostics.len == depth
+	assert EntryPoint.expression.source(closed)!.diagnostics.len == 0
+	assert EntryPoint.expression.source(unsafe_prefix)!.diagnostics.len == depth
 	deferred := 'fn work() { ' + 'defer { '.repeat(depth) + 'release()'
 	complete := deferred + '}'.repeat(depth + 1)
-	assert Parse.file(Lexed.new(complete))!.diagnostics.len == 0
-	assert Parse.file(Lexed.new(deferred))!.diagnostics.len == depth + 1
+	assert EntryPoint.file.source(complete)!.diagnostics.len == 0
+	assert EntryPoint.file.source(deferred)!.diagnostics.len == depth + 1
 }

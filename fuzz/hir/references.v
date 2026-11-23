@@ -1,7 +1,6 @@
 module main
 
-import modules.analysis { File, Project, Source }
-import modules.hir { Registry }
+import modules.analysis { Project, Source }
 import modules.project { Module }
 import modules.vfs { FileId, Store }
 import rand
@@ -26,6 +25,41 @@ fn (mut s ReferenceSample) use(target int, prefix string, name string,
 	point := s.text.len + prefix.len
 	s.text += prefix + name + suffix
 	s.uses[target] << point
+}
+
+fn (mut s ReferenceSample) capture(outer int) {
+	s.use(outer, '{ cb := fn [', 'value', '] () { use(')
+	s.use(outer, '', 'value', ') }\n')
+	shadow := s.declare('', 'value', ' := 2\nuse(')
+	s.use(shadow, '', 'value', ') }\n')
+}
+
+fn (s ReferenceSample) verify() ! {
+	mut store := &Store{}
+	id := store.open('untitled:references', 1, s.text)!
+	view := store.view(id)!
+	mut registry := analysis.Files.new(store)
+	source := registry.source(view)!
+	modules := [Module[analysis.Source]{'app', [source]}]
+	snapshot := Project.new(view.revision, modules, none)!
+	for declaration, _ in s.uses {
+		s.check(snapshot, id, declaration)
+	}
+}
+
+fn (s ReferenceSample) check(snapshot &Project, id FileId, declaration int) {
+	uses := s.uses[declaration]
+	mut all := [declaration]
+	all << uses
+	for query in all {
+		references := snapshot.references(id, query)
+		assert references.items.len == all.len, s.text
+		for slot, item in references.items {
+			assert item.range.start == all[slot], s.text
+		}
+		found := references.items.filter(it.kind == .reference)
+		assert found.len == uses.len
+	}
 }
 
 fn Campaign.reference_sets() ! {
@@ -56,43 +90,8 @@ fn Campaign.reference_sets() ! {
 	}
 	sample.use(generic, 'scalar as ', 'T', '\nreturn scalar }')
 	sample.verify()!
-	mutated := Campaign.mutate(sample.text.bytes())!.bytestr()
+	mutated := Campaign.mutate(sample.text)!
 	if utf8.validate_str(mutated) {
 		Campaign.project_text(mutated)!
-	}
-}
-
-fn (mut s ReferenceSample) capture(outer int) {
-	s.use(outer, '{ cb := fn [', 'value', '] () { use(')
-	s.use(outer, '', 'value', ') }\n')
-	shadow := s.declare('', 'value', ' := 2\nuse(')
-	s.use(shadow, '', 'value', ') }\n')
-}
-
-fn (s ReferenceSample) verify() ! {
-	mut store := Store.new()
-	id := store.open('untitled:references', 1, s.text)!
-	view := store.view(id)!
-	mut registry := Registry.new(id)
-	file := File.new(view.text)!
-	source := file.source(view, mut registry)!
-	modules := [Module[Source]{'app', [source]}]
-	snapshot := Project.new(view.revision, modules)!
-	for declaration, _ in s.uses {
-		s.check(snapshot, id, declaration)
-	}
-}
-
-fn (s ReferenceSample) check(snapshot &Project, id FileId, declaration int) {
-	uses := s.uses[declaration]
-	mut all := [declaration]
-	all << uses
-	for query in all {
-		references := snapshot.references(id, query, true)
-		assert references.len() == all.len, s.text
-		for slot in 0 .. all.len {
-			assert references.get(slot).range.start == all[slot], s.text
-		}
-		assert snapshot.references(id, query, false).len() == uses.len
 	}
 }

@@ -1,5 +1,6 @@
 module server
 
+import modules.testkit.protocol
 import modules.rpc {
 	Codec,
 	Id,
@@ -14,8 +15,9 @@ import modules.vfs { Store }
 
 fn test_lifecycle_and_id_preservation() {
 	codec := Codec{}
-	store := Store.new()
-	mut session := Session.new(store)
+	store := &Store{}
+	mut session_workspace := &protocol.Workspace{ store: store }
+	mut session := Session.new(store, session_workspace)
 	init := '{"jsonrpc":"2.0","id":"","method":"initialize",' +
 		'"params":{"capabilities":{},"future":true}}'
 	response := session.handle(codec.decode(init)!) as Response
@@ -37,8 +39,9 @@ fn test_lifecycle_and_id_preservation() {
 }
 
 fn test_failed_initialize_can_be_retried() {
-	store := Store.new()
-	mut session := Session.new(store)
+	store := &Store{}
+	mut session_workspace := &protocol.Workspace{ store: store }
+	mut session := Session.new(store, session_workspace)
 	for params in ['{}', '{"capabilities":null}', '{"capabilities":[]}'] {
 		text := '{"jsonrpc":"2.0","id":7,"method":"initialize",' +
 			'"params":${params}}'
@@ -56,8 +59,9 @@ fn test_failed_initialize_can_be_retried() {
 }
 
 fn test_requests_follow_state_and_notifications_are_silent() {
-	store := Store.new()
-	mut session := Session.new(store)
+	store := &Store{}
+	mut session_workspace := &protocol.Workspace{ store: store }
+	mut session := Session.new(store, session_workspace)
 	request := Request{Id('x'), 'unknown', none}
 	for state in [State.uninitialized, .initializing, .running, .shutdown] {
 		session.state = state
@@ -76,8 +80,9 @@ fn test_requests_follow_state_and_notifications_are_silent() {
 }
 
 fn test_duplicate_initialize_and_early_exit() {
-	store := Store.new()
-	mut session := Session.new(store)
+	store := &Store{}
+	mut session_workspace := &protocol.Workspace{ store: store }
+	mut session := Session.new(store, session_workspace)
 	session.state = .running
 	request := Request{Id('x'), 'initialize', none}
 	response := session.handle(request) as Response
@@ -88,8 +93,9 @@ fn test_duplicate_initialize_and_early_exit() {
 }
 
 fn test_invalid_shutdown_does_not_change_state() {
-	store := Store.new()
-	mut session := Session.new(store)
+	store := &Store{}
+	mut session_workspace := &protocol.Workspace{ store: store }
+	mut session := Session.new(store, session_workspace)
 	session.state = .running
 	params := Payload.from([]int{})
 	request := Request{Id(i32(1)), 'shutdown', params}

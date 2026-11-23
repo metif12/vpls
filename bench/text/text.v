@@ -1,6 +1,6 @@
 module main
 
-import modules.text { Edit, Position, Range, Snapshot }
+import modules.text { EditBuffer, Edit, Position, Range, Snapshot }
 import time
 
 fn (b Benchmark) run_text() ! {
@@ -9,40 +9,35 @@ fn (b Benchmark) run_text() ! {
 	snapshot := Snapshot.new(source)!
 	range := Range{Position{5000, 3}, Position{5000, 9}}
 	edit := Edit{range, 'changed'}
-	typing := Benchmark{int_max(1, b.iterations / 100)}
-	mut creation := []i64{}
-	mut editing := []i64{}
-	mut positions := []i64{}
+	typing := b.scaled(100)
+	mut creation := []i64{len: samples_per_run}
+	mut editing := []i64{len: samples_per_run}
+	mut positions := []i64{len: samples_per_run}
 	mut checksum := i64(0)
-	for sample in 0 .. 8 {
+	for sample in 0 .. samples_per_run {
 		mut watch := time.new_stopwatch()
 		for _ in 0 .. typing.iterations {
 			created := Snapshot.new(source)!
 			checksum += created.content.len
 		}
-		create_time := watch.elapsed().nanoseconds()
+		creation[sample] = watch.elapsed().nanoseconds()
 		watch.restart()
 		for _ in 0 .. typing.iterations {
-			updated := snapshot.edit(edit, .utf16)!
+			mut buffer := EditBuffer(snapshot).apply([edit], .utf16)!
+			updated := buffer.snapshot()
 			checksum += updated.content.len
 		}
-		edit_time := watch.elapsed().nanoseconds()
+		editing[sample] = watch.elapsed().nanoseconds()
 		watch.restart()
 		for _ in 0 .. b.iterations {
 			position := snapshot.position(line.len * 5000 + 3, .utf16)!
 			checksum += position.line
 		}
-		position_time := watch.elapsed().nanoseconds()
-		if sample == 0 {
-			continue
-		}
-		creation << create_time
-		editing << edit_time
-		positions << position_time
+		positions[sample] = watch.elapsed().nanoseconds()
 	}
-	typing.report('text/create', creation)
-	typing.report('text/edit', editing)
-	b.report('text/position', positions)
-	println('text bytes=${source.len}; edit iterations/sample=${typing.iterations}')
+	typing.report('text/create', creation[1..])
+	typing.report('text/edit', editing[1..])
+	b.report('text/position', positions[1..])
+	println('text bytes=${source.len}; edits/sample=${typing.iterations}')
 	println('text checksum=${checksum}')
 }

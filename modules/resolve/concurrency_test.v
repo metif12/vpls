@@ -1,17 +1,17 @@
 module resolve
 
-import modules.hir { FileSource, Registry }
-import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.project { Module }
+import modules.hir { Region, Registry }
+import modules.parser { EntryPoint }
 import modules.vfs { FileId }
 
-fn concurrent_bindings(content string) (SourceBindings, FileSource) {
-	parsed := Parse.file(Lexed.new(content)) or { panic(err) }
+fn concurrent_bindings(content string) (SourceBindings, Region) {
+	parsed := EntryPoint.file.source(content) or { panic(err) }
 	assert parsed.diagnostics.len == 0, content
-	mut registry := Registry.new(FileId(1))
+	mut registry := Registry{ file: FileId(1) }
 	source := registry.source(parsed.tree) or { panic(err) }
-	inputs := [ModuleInput{'app', [source.index]}]
-	world := World.new(inputs) or { panic(err) }
+	inputs := [Module[&hir.Index]{'app', [source.index]}]
+	world := World.new(inputs, none) or { panic(err) }
 	return world.bind_source(source) or { panic(err) }, source
 }
 
@@ -49,7 +49,7 @@ fn test_select_bindings_belong_only_to_their_branch_body() {
 	bindings.check_scopes(content, expected)
 	last := bindings.definition_at(content.last_index('input)')?)?
 	assert last.target.selection.start == outer
-	assert source.bodies[0].body.locals.filter(it.kind == .receive).len == 1
+	assert source.bodies[0].locals.filter(it.kind == .receive).len == 1
 }
 
 fn test_select_body_redeclaration_is_ambiguous_but_nested_shadowing_is_valid() {
@@ -97,7 +97,7 @@ fn test_invalid_select_receives_never_invent_locals_or_leak_bindings() {
 		'@_) }':            -1
 	}
 	bindings.check_scopes(content, expected)
-	assert source.bodies[0].body.locals.filter(it.kind == .receive).len == 0
+	assert source.bodies[0].locals.filter(it.kind == .receive).len == 0
 }
 
 fn test_lock_headers_and_blocks_preserve_normal_shadowing() {
@@ -157,7 +157,7 @@ fn test_assembly_host_inputs_and_outputs_do_not_bind_metadata() {
 		'input) }':      content.index('input int')?
 	}
 	bindings.check_scopes(content, expected)
-	assert source.bodies[0].body.locals.len == 4
+	assert source.bodies[0].locals.len == 4
 }
 
 fn test_assembly_operand_expressions_keep_types_and_closure_scopes() {

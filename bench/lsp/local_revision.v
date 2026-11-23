@@ -1,6 +1,6 @@
 module main
 
-import modules.project { Membership, Module }
+import modules.project { Module }
 import modules.rpc { Payload }
 import modules.testkit.protocol { Client }
 import modules.text { Edit }
@@ -25,9 +25,8 @@ fn (b Benchmark) local_revisions(size int) ! {
 	uri := 'untitled:local-revision'
 	id := client.store.open(uri, 1, original)!
 	modules := [Module[FileId]{'app', [id]}]
-	client.session.set_modules(Membership.new(modules)!)
-	batch := Benchmark{int_max(1, b.iterations / 100)}
-	mut sampling := Sampling{ iterations: batch.iterations }
+	client.modules(modules)
+	mut sampling := Sampling{ batch: b.scaled(100) }
 	mut version := i32(1)
 	mut checksum := u64(0)
 	for sampling.next() {
@@ -41,10 +40,12 @@ fn (b Benchmark) local_revisions(size int) ! {
 		response := client.request('textDocument/hover', params)!
 		payload := response.outcome as Payload
 		encoded := payload.to_json()
-		assert encoded.contains('parameter value int')
+		if !encoded.contains('parameter value int') {
+			panic('local_revision: benchmark expectation failed')
+		}
 		checksum += u64(encoded.len)
 	}
 	label := 'local-revision/${size}/edit-hover'
-	batch.report(label, sampling.elapsed[1..])
+	sampling.report(label)
 	println('${label} checksum=${checksum}')
 }

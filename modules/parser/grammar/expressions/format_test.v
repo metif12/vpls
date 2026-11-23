@@ -1,6 +1,5 @@
 module parser
 
-import modules.lexer { Lexed }
 import modules.testkit.syntax { Shape }
 
 fn test_interpolation_format_components_and_dynamic_expressions() {
@@ -16,11 +15,11 @@ fn test_interpolation_format_components_and_dynamic_expressions() {
 	]
 	for format in formats {
 		source := "'\${value:" + format + "}'"
-		parsed := Parse.expression(Lexed.new(source))!
+		parsed := EntryPoint.expression.source(source)!
 		assert parsed.diagnostics.len == 0, source
 	}
 	source := "'\${value:(width + 1).(precision)f}'"
-	parsed := Parse.expression(Lexed.new(source))!
+	parsed := EntryPoint.expression.source(source)!
 	shape := Shape.new(parsed.tree, [.group_expression])
 	assert shape.texts[.group_expression] == ['(width + 1)', '(precision)']
 }
@@ -28,7 +27,7 @@ fn test_interpolation_format_components_and_dynamic_expressions() {
 fn test_malformed_interpolation_formats_produce_diagnostics() {
 	for format in ['', '--8d', '4.2.1f', 'word', '()', '(width +)', '8.'] {
 		source := "'\${value:" + format + "}'"
-		parsed := Parse.expression(Lexed.new(source))!
+		parsed := EntryPoint.expression.source(source)!
 		assert parsed.diagnostics.len > 0, source
 		assert parsed.tree.root().text() == source
 	}

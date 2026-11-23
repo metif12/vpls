@@ -1,12 +1,11 @@
 module parser
 
-import modules.lexer { Lexed }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { Shape }
 
 fn test_function_expression_retains_signature_bindings_and_body() {
 	source := 'fn [base, mut total] (value int) int { return value + base }'
-	parsed := Parse.expression(Lexed.new(source))!
+	parsed := EntryPoint.expression.source(source)!
 	assert parsed.diagnostics.len == 0
 	expected := [
 		Kind.function_expression,
@@ -47,7 +46,7 @@ fn test_function_expression_reuses_parameters_and_return_types() {
 		'fn [base] [T] (value T) T { return value }',
 	]
 	for source in sources {
-		parsed := Parse.expression(Lexed.new(source))!
+		parsed := EntryPoint.expression.source(source)!
 		assert parsed.diagnostics.len == 0, source
 		assert parsed.tree.root().text() == source
 	}
@@ -56,7 +55,7 @@ fn test_function_expression_reuses_parameters_and_return_types() {
 fn test_closure_binding_modifiers_and_generic_list_keep_source_structure() {
 	source := 'fn [mut a, shared b, atomic c, mut shared d, shared]' +
 		' [T, U] (value T) U { return convert(value) }'
-	parsed := Parse.expression(Lexed.new(source))!
+	parsed := EntryPoint.expression.source(source)!
 	assert parsed.diagnostics.len == 0
 	shape := Shape.new(parsed.tree, [.closure_binding, .generic_parameters])
 	expected := ['mut a', 'shared b', 'atomic c', 'mut shared d', 'shared']
@@ -64,7 +63,7 @@ fn test_closure_binding_modifiers_and_generic_list_keep_source_structure() {
 	assert shape.texts[.generic_parameters] == ['[T, U]']
 	for name in ['value', 'T'] {
 		text := 'fn [${name}] () {}'
-		result := Parse.expression(Lexed.new(text))!
+		result := EntryPoint.expression.source(text)!
 		assert result.diagnostics.len == 0
 		assert Shape.new(result.tree, []).kinds.contains(.closure_binding)
 	}
@@ -82,12 +81,12 @@ fn test_function_expressions_compose_with_operators_and_control_flow() {
 		"'value: \${fn () int { return 1 }()}'",
 	]
 	for source in sources {
-		parsed := Parse.expression(Lexed.new(source))!
+		parsed := EntryPoint.expression.source(source)!
 		assert parsed.diagnostics.len == 0, source
 		assert parsed.tree.root().text() == source
 	}
 	source := 'fn () int { return 1 }() + 2'
-	parsed := Parse.expression(Lexed.new(source))!
+	parsed := EntryPoint.expression.source(source)!
 	shape := Shape.new(parsed.tree, [.call_expression, .function_expression])
 	assert shape.kinds[0] == .binary_expression
 	assert shape.texts[.call_expression] == ['fn () int { return 1 }()']
@@ -99,7 +98,7 @@ fn test_closure_lists_and_bodies_accept_all_line_endings() {
 		source := 'fn work() {\n callback := fn [\n value,\n mut total,\n' +
 			'] (item int) int\n { return item }\n callback(value)\n}'
 		text := source.replace('\n', ending)
-		parsed := Parse.file(Lexed.new(text))!
+		parsed := EntryPoint.file.source(text)!
 		assert parsed.diagnostics.len == 0
 		shape := Shape.new(parsed.tree, [.closure_binding])
 		assert shape.texts[.closure_binding] == ['value', 'mut total']
@@ -117,14 +116,14 @@ fn test_closure_recovery_preserves_signature_and_outer_delimiters() {
 		'fn [value] (item int {}',
 	]
 	for source in sources {
-		parsed := Parse.expression(Lexed.new(source))!
+		parsed := EntryPoint.expression.source(source)!
 		assert parsed.diagnostics.len > 0, source
 		shape := Shape.new(parsed.tree, [])
 		assert shape.kinds.contains(.declaration_parameters), source
 		assert shape.kinds.contains(.block), source
 	}
 	source := 'consume(fn [value] (), other)'
-	parsed := Parse.expression(Lexed.new(source))!
+	parsed := EntryPoint.expression.source(source)!
 	assert parsed.diagnostics.len == 1
 	assert parsed.diagnostics[0].expected == .left_brace
 	shape := Shape.new(parsed.tree, [.name])
@@ -145,7 +144,7 @@ fn test_unfinished_closures_preserve_following_declarations() {
 	]
 	for prefix in prefixes {
 		source := 'fn broken() { callback := ' + prefix + '\nfn next() {}'
-		parsed := Parse.file(Lexed.new(source))!
+		parsed := EntryPoint.file.source(source)!
 		assert parsed.diagnostics.len > 0, prefix
 		mut items := parsed.tree.root().children()
 		assert items.next()?.kind == .function_declaration
@@ -157,17 +156,17 @@ fn test_deep_function_expressions_use_task_storage() {
 	depth := 10000
 	prefix := 'fn [value] () { return '.repeat(depth) + 'value'
 	closed := prefix + '}'.repeat(depth)
-	parsed := Parse.expression(Lexed.new(closed))!
+	parsed := EntryPoint.expression.source(closed)!
 	assert parsed.diagnostics.len == 0
 	shape := Shape.new(parsed.tree, [])
 	assert shape.kinds.filter(it == .function_expression).len == depth
-	assert Parse.expression(Lexed.new(prefix))!.diagnostics.len == depth
+	assert EntryPoint.expression.source(prefix)!.diagnostics.len == depth
 }
 
 fn test_long_capture_list_keeps_individual_bindings() {
 	count := 10000
 	source := 'fn [' + 'value,'.repeat(count) + '] () {}'
-	parsed := Parse.expression(Lexed.new(source))!
+	parsed := EntryPoint.expression.source(source)!
 	assert parsed.diagnostics.len == 0
 	shape := Shape.new(parsed.tree, [])
 	assert shape.kinds.filter(it == .closure_binding).len == count
@@ -195,14 +194,14 @@ fn test_operator_method_names_preserve_tokens() {
 	for operator in operators {
 		signature := 'fn (value Item) ${operator} (other Item) Item'
 		source := signature + ' { return value }'
-		parsed := Parse.file(Lexed.new(source))!
+		parsed := EntryPoint.file.source(source)!
 		assert parsed.diagnostics.len == 0, operator
 		shape := Shape.new(parsed.tree, [.operator_name])
 		assert shape.texts[.operator_name] == [operator]
 		assert shape.kinds.contains(.receiver)
 	}
 	for source in ['fn +(value int) {}', 'fn (a Item) +=(b Item) {}'] {
-		assert Parse.file(Lexed.new(source))!.diagnostics.len > 0
+		assert EntryPoint.file.source(source)!.diagnostics.len > 0
 	}
 }
 
@@ -212,7 +211,7 @@ fn test_anonymous_parameters_accept_nested_types() {
 		'fn (shared values []int, value T) {}',
 	]
 	for source in sources {
-		parsed := Parse.expression(Lexed.new(source))!
+		parsed := EntryPoint.expression.source(source)!
 		assert parsed.diagnostics.len == 0, '${source}: ${parsed.diagnostics}'
 	}
 }

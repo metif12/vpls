@@ -1,9 +1,11 @@
 module main
 
-import modules.analysis { File, Symbol, SymbolQuery }
+import modules.testkit.semantic
+import modules.analysis { Outline, Symbol }
 import modules.lsp { WorkspaceSymbolParams }
 import modules.rpc { Id, Payload, Request, Response }
 import modules.testkit.protocol { Client }
+import modules.lexer { Pattern }
 import modules.text { Snapshot }
 import strings
 
@@ -22,17 +24,17 @@ fn (b Benchmark) workspace_symbol_size(size int) ! {
 	builder.write_string('local := 1\n'.repeat(size))
 	builder.write_string('}\n')
 	content := builder.str()
-	file := File.new(Snapshot.new(content)!)!
-	rows := file.symbols()
+	file := semantic.file(.file, Snapshot.new(content)!)!
+	rows := Outline.read(file.syntax.tree)!.items
 	queries := ['item9', 'value', 'missing']
 	for text in queries {
-		query := SymbolQuery.new(text)
+		query := Pattern.folded(text)
 		label := 'workspace-symbol/${size}/match-${text}'
 		b.symbol_query_sample(rows, query, label)
 	}
 	mut client := Client.initialize('{}')!
 	client.store.open('untitled:workspace-bench', 1, content)!
-	batch := Benchmark{int_max(1, b.iterations / 100)}
+	batch := b.scaled(100)
 	for query in ['item9', ''] {
 		params := Payload.from(WorkspaceSymbolParams{query})
 		request := Request{Id(i32(1)), 'workspace/symbol', params}
@@ -42,22 +44,22 @@ fn (b Benchmark) workspace_symbol_size(size int) ! {
 	}
 }
 
-fn (b Benchmark) symbol_query_sample(rows []Symbol, query SymbolQuery,
+fn (b Benchmark) symbol_query_sample(rows []Symbol, query Pattern,
 	label string) {
-	mut sampling := Sampling{ iterations: b.iterations }
+	mut sampling := Sampling{ batch: b }
 	mut checksum := u64(0)
 	for sampling.next() {
 		for row in rows {
-			checksum += u64(query.matches(row.name))
+			checksum += u64(query.contains(row.name))
 		}
 	}
-	b.report(label, sampling.elapsed[1..])
+	sampling.report(label)
 	println('${label} checksum=${checksum}')
 }
 
 fn (b Benchmark) cold_workspace_symbols(content string, request Request,
 	label string) ! {
-	mut sampling := Sampling{ iterations: b.iterations }
+	mut sampling := Sampling{ batch: b }
 	mut checksum := u64(0)
 	for sampling.next() {
 		mut client := Client.initialize('{}')!
@@ -65,6 +67,6 @@ fn (b Benchmark) cold_workspace_symbols(content string, request Request,
 		response := client.session.handle(request) as Response
 		checksum += u64(response.encode().len)
 	}
-	b.report(label, sampling.elapsed[1..])
+	sampling.report(label)
 	println('${label} checksum=${checksum}')
 }

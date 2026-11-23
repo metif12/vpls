@@ -1,5 +1,7 @@
 module main
 
+import modules.testkit.io { Memory }
+import modules.project { BuildConfig, Discovery }
 import modules.server { Silent }
 import json2
 import modules.lsp { FullDiagnosticReport, UnchangedDiagnosticReport }
@@ -13,7 +15,8 @@ fn test_diagnostic_edit_cycle_and_unchanged_wire_shape() {
 		'"version":1,"text":"fn f() {"}}'
 	assert client.notify('textDocument/didOpen', open)! is Silent
 	params := '{"textDocument":{"uri":"untitled:x"}}'
-	first := client.request('textDocument/diagnostic', params)!.outcome as Payload
+	initial := client.request('textDocument/diagnostic', params)!
+	first := initial.outcome as Payload
 	report := first.decode[FullDiagnosticReport]()!
 	assert report.kind == 'full'
 	assert report.items.len == 1
@@ -47,7 +50,8 @@ fn test_diagnostics_reject_lost_synchronization_and_recover() {
 		'"version":1,"text":"fn f() {"}}'
 	client.notify('textDocument/didOpen', open)!
 	params := '{"textDocument":{"uri":"untitled:x"}}'
-	first := client.request('textDocument/diagnostic', params)!.outcome as Payload
+	initial := client.request('textDocument/diagnostic', params)!
+	first := initial.outcome as Payload
 	report := first.decode[FullDiagnosticReport]()!
 	previous := '{"textDocument":{"uri":"untitled:x"},' +
 		'"previousResultId":${json2.encode(report.result_id)}}'
@@ -67,12 +71,25 @@ fn test_diagnostics_reject_lost_synchronization_and_recover() {
 
 fn test_close_restores_disk_diagnostics_and_reopen_has_a_new_result() {
 	mut client := Client.start('utf-8')!
+	mut memory := &Memory{
+		directories: {
+			'/': []string{}
+		}
+		contents:    {
+			'/x.v': 'fn disk() {'
+		}
+	}
+	config := BuildConfig.from_platform('linux', 'amd64')!
+	search := []string{}
+	mut workspace := client.workspace?
+	workspace.loader = Discovery{ fs: memory, config: config, roots: search }
 	client.store.set_disk('file:///x.v', 'fn disk() {')!
 	open := '{"textDocument":{"uri":"file:///x.v","languageId":"v",' +
 		'"version":1,"text":"fn overlay() {}"}}'
 	client.notify('textDocument/didOpen', open)!
 	params := '{"textDocument":{"uri":"file:///x.v"}}'
-	first := client.request('textDocument/diagnostic', params)!.outcome as Payload
+	initial := client.request('textDocument/diagnostic', params)!
+	first := initial.outcome as Payload
 	before := first.decode[FullDiagnosticReport]()!
 	assert before.items.len == 0
 	previous := '{"textDocument":{"uri":"file:///x.v"},' +
@@ -118,7 +135,8 @@ fn test_noop_edits_and_other_files_do_not_invalidate_results() {
 		'"version":1,"text":"fn f() {}"}}'
 	client.notify('textDocument/didOpen', open)!
 	params := '{"textDocument":{"uri":"untitled:x"}}'
-	first := client.request('textDocument/diagnostic', params)!.outcome as Payload
+	initial := client.request('textDocument/diagnostic', params)!
+	first := initial.outcome as Payload
 	report := first.decode[FullDiagnosticReport]()!
 	client.store.set_disk('file:///other.v', 'fn other() {')!
 	change := '{"textDocument":{"uri":"untitled:x","version":2},' +
@@ -131,6 +149,7 @@ fn test_noop_edits_and_other_files_do_not_invalidate_results() {
 	assert unchanged.decode[UnchangedDiagnosticReport]()!.kind == 'unchanged'
 	other := '{"textDocument":{"uri":"file:///other.v"},' +
 		'"previousResultId":${json2.encode(report.result_id)}}'
-	third := client.request('textDocument/diagnostic', other)!.outcome as Payload
+	last := client.request('textDocument/diagnostic', other)!
+	third := last.outcome as Payload
 	assert third.decode[FullDiagnosticReport]()!.kind == 'full'
 }

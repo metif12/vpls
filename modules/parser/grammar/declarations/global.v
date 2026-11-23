@@ -6,45 +6,16 @@ fn (mut p Parser) global_declaration(marker Marker) Dispatch {
 	p.bump()
 	node := Node{marker, .global_declaration}
 	if p.current() != .left_paren {
-		return p.then(Parser.global_binding, node, Parser.finish)
+		return p.wrap(node, Entry{Parser.global_binding})
 	}
-	list := p.events.start()
-	p.bump()
-	return p.call(list, Parser.global_items, node, Parser.statement_end)
-}
-
-fn (mut p Parser) global_items(marker Marker) Dispatch {
-	if p.global_boundary() {
-		p.expect(.right_paren)
-		return p.complete(marker, .global_list)
-	}
-	current := p.current()
-	if current == .semicolon {
-		p.bump()
-		return p.queue(marker, Parser.global_items)
-	}
-	named := current == .identifier || current.is_keyword()
-	if current == .attribute_start || named {
-		p.repeat(Node{marker, .global_list}, Parser.global_next)
-		return Dispatch{Parser.global_binding}
-	}
-	invalid := p.events.start()
-	p.report(.unexpected_token, .identifier)
-	p.bump()
-	p.events.complete(invalid, .error)
-	return p.queue(marker, Parser.global_items)
-}
-
-fn (mut p Parser) global_next(list Node, checkpoint Checkpoint) Dispatch {
-	if !p.global_boundary() {
-		p.progress(checkpoint)
-	}
-	return p.queue(list.marker, Parser.global_items)
+	marker_list := p.open()
+	list := Sequence{ marker: marker_list, kind: .global_list }
+	return p.then(list, node, Parser.statement_end)
 }
 
 fn (mut p Parser) global_binding() Dispatch {
-	marker := p.events.start()
-	return p.call(false, Parser.attributes, marker, Parser.global_binding_at)
+	marker := p.builder.start()
+	return p.then(AttributePlacement.leading, marker, Parser.global_binding_at)
 }
 
 fn (mut p Parser) global_binding_at(marker Marker) Dispatch {
@@ -54,7 +25,7 @@ fn (mut p Parser) global_binding_at(marker Marker) Dispatch {
 		}
 		p.bump()
 	}
-	name := p.events.start()
+	name := p.builder.start()
 	for {
 		word := p.current() == .identifier
 		keyword := p.current().is_keyword() && !p.declaration_start()
@@ -63,31 +34,19 @@ fn (mut p Parser) global_binding_at(marker Marker) Dispatch {
 		} else {
 			p.expect(.identifier)
 		}
-		if p.current() != .dot {
-			break
-		}
-		p.bump()
+		if !p.take(.dot) { break }
 	}
-	p.events.complete(name, .declaration_name)
+	p.builder.complete(name, .declaration_name)
 	node := Node{marker, .global_binding}
-	if !p.line_break && p.current() == .assign {
-		return p.global_initializer(node)
-	}
+	p.wait(node, Parser.statement_end)
+	p.pending << AttributePlacement.trailing
+	if !p.line_break && p.current() == .assign { return p.initializer() }
 	if p.line_break {
-		p.report(.expected_type, .eof)
-		p.events.complete(p.events.start(), .missing)
-		return p.global_initializer(node)
+		p.missing(.expected_type, .eof)
+		return p.initializer()
 	}
-	mode := TypeMode.normal
-	return p.call(mode, Parser.parse_type, node, Parser.global_initializer)
-}
-
-fn (mut p Parser) global_initializer(node Node) Dispatch {
-	return p.then(Parser.initializer, node, Parser.global_attributes)
-}
-
-fn (mut p Parser) global_attributes(node Node) Dispatch {
-	return p.call(true, Parser.attributes, node, Parser.statement_end)
+	p.pending << Entry{Parser.initializer}
+	return TypeMode.normal
 }
 
 fn (mut p Parser) global_boundary() bool {

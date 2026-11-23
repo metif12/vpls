@@ -5,50 +5,17 @@ import modules.testkit.io { Memory }
 fn test_manifest_values_comments_and_layout() {
 	source := "Module /* layout */ { name: 'app' base_url: 'source' " +
 		"dependencies: ['one', 'two'] description: '中' tools: [] }"
-	manifest := Manifest.parse(source)!
-	assert manifest.name == 'app'
-	assert manifest.base_url == 'source'
-	assert manifest.dependencies == ['one', 'two']
-	assert Manifest.parse('Module {}')!.base_url == ''
-	assert Manifest.parse("Module { name: '' }")!.name == ''
-	assert Manifest.parse('Module { name: "中文" }')!.name == '中文'
 	listing := {
 		'/app':               ['v.mod', 'source']
 		'/app/source':        ['nested']
 		'/app/source/nested': []string{}
 		'/standard':          []string{}
 	}
-	contents := {
-		'/app/v.mod': source
-	}
+	contents := { '/app/v.mod': source }
 	fs := Memory{ directories: listing, contents: contents }
-	search := Search.read(fs, '/app/source/nested', ['/standard'])!
+	search := capture_search(fs, '/app/source/nested', ['/standard'])!
 	assert search.root == '/app'
-	assert search.sources == '/app/source'
 	assert search.roots == ['/app/source', '/standard']
-}
-
-fn test_manifest_rejects_nonliteral_and_mistyped_fields() {
-	invalid := [
-		'',
-		'Other {}',
-		'Module {',
-		"Module { name: ['app'] }",
-		"Module { name: 'a' name: 'b' }",
-		"Module { base_url: ['src'] }",
-		"Module { dependencies: 'a' }",
-		'Module { dependencies: [1] }',
-		'Module { name: get_name() }',
-		"Module { name: '\${name}' }",
-		"Module { name: 'prefix \${name} suffix' }",
-		'Module { ...other }',
-		"Module { name: 'app' } trailing",
-	]
-	for source in invalid {
-		if _ := Manifest.parse(source) {
-			assert false, source
-		}
-	}
 }
 
 fn test_manifest_boundaries_missing_sources_and_canonical_roots() {
@@ -68,17 +35,17 @@ fn test_manifest_boundaries_missing_sources_and_canonical_roots() {
 			'/alias': '/standard'
 		}
 	}
-	search := Search.read(fs, '/parent/app/entry', ['/standard', '/alias'])!
+	search := capture_search(fs, '/parent/app/entry', ['/standard', '/alias'])!
 	assert search.root == '/parent/app/entry'
 	assert search.roots == ['/parent/app/entry', '/standard']
 	fs.directories['/parent/app'] = ['v.mod', 'entry']
 	fs.contents['/parent/app/v.mod'] = "Module { base_url: 'missing' }"
-	if _ := Search.read(fs, '/parent/app/entry', []) {
+	if _ := capture_search(fs, '/parent/app/entry', []) {
 		assert false
 	}
 	fs.contents['/parent/app/v.mod'] = "Module { base_url: 'entry' }"
 	fs.failures['/parent/app/v.mod'] = true
-	if _ := Search.read(fs, '/parent/app/entry', []) {
+	if _ := capture_search(fs, '/parent/app/entry', []) {
 		assert false
 	}
 }
@@ -95,17 +62,57 @@ fn test_search_recaptures_manifest_changes_and_checks_root_kinds() {
 			'/app/v.mod': "Module { base_url: 'first' }"
 		}
 	}
-	first := Search.read(fs, '/app', [])!
+	first := capture_search(fs, '/app', [])!
 	fs.contents['/app/v.mod'] = "Module { base_url: 'second' }"
-	second := Search.read(fs, '/app', [])!
-	assert first.sources == '/app/first'
-	assert second.sources == '/app/second'
+	second := capture_search(fs, '/app', [])!
+	assert first.roots == ['/app/first']
+	assert second.roots == ['/app/second']
 	fs.contents['/app/v.mod'] = "Module { base_url: 'v.mod' }"
-	if _ := Search.read(fs, '/app', []) {
+	if _ := capture_search(fs, '/app', []) {
 		assert false
 	}
 	fs.contents['/app/v.mod'] = 'Module {}'
-	if _ := Search.read(fs, '/app', ['/app/v.mod']) {
+	if _ := capture_search(fs, '/app', ['/app/v.mod']) {
+		assert false
+	}
+}
+
+fn test_empty_and_trivia_only_manifests_stop_parent_lookup() {
+	listing := {
+		'/':                  ['app']
+		'/app':               ['v.mod', 'nested']
+		'/app/nested':        ['v.mod', 'source']
+		'/app/nested/source': []string{}
+	}
+	for content in ['', '\n\t ', '// project boundary\n', '/* boundary */'] {
+		contents := {
+			'/app/v.mod':        'invalid parent'
+			'/app/nested/v.mod': content
+		}
+		fs := Memory{ directories: listing, contents: contents }
+		search := capture_search(fs, '/app/nested/source', [])!
+		assert search.root == '/app/nested'
+		assert search.roots == ['/app/nested']
+	}
+}
+
+fn capture_search(fs FileSystem, directory string, roots []string) !Search {
+	config := BuildConfig.from_platform('linux', 'amd64')!
+	input := Discovery{ fs: fs, config: config, roots: roots }
+	mut capture := Capture{ Discovery: input }
+	return capture.search(directory)
+}
+
+fn test_manifest_normalization_preserves_words_and_field_separators() {
+	forms := [
+		"Module { base_url : 'source' }",
+		"Module /* gap */ { base_url /* gap */ : 'source' }",
+		"Module { base_url:\n'source' }",
+	]
+	for source in forms {
+		assert Search.base_url(source)! == 'source'
+	}
+	if _ := Search.base_url('Mod/* gap */ule {}') {
 		assert false
 	}
 }

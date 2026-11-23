@@ -2,6 +2,7 @@ module lsp
 
 import json2
 import modules.analysis { HighlightKind }
+import modules.text { Snapshot, Encoding }
 
 const token_types = {
 	HighlightKind.type_name: 'type'
@@ -28,9 +29,54 @@ pub struct SemanticCapabilities {
 	formats   []string         @[required]
 }
 
+pub fn (c SemanticCapabilities) options() !TokenOptions {
+	raw := c.requests.full or { 'false' }
+	full := match raw {
+		'false' { ?SemanticFull(none) }
+		'true' { SemanticFull{} }
+		else { json2.decode_standard[SemanticFull](raw, strict: true)! }
+	}
+	ranged := c.requests.ranged()!
+	if 'relative' !in c.formats || (full == none && !ranged) {
+		return TokenOptions{}
+	}
+	mut types := []string{}
+	mut mapping := []int{len: int(HighlightKind.number) + 1, init: -1}
+	for kind, name in token_types {
+		if name !in c.types {
+			continue
+		}
+		mapping[int(kind)] = types.len
+		types << name
+	}
+	mut modifiers := []string{}
+	mut masks := []u32{len: 2}
+	for index, name in ['declaration', 'readonly'] {
+		if name !in c.modifiers {
+			continue
+		}
+		masks[index] = u32(1) << modifiers.len
+		modifiers << name
+	}
+	legend := SemanticLegend{types, modifiers}
+	provider := SemanticProvider{legend, full, ranged}
+	return TokenOptions{mapping, masks[0], masks[1], provider}
+}
+
 struct SemanticRequests {
 	full  ?string @[raw]
 	range ?string @[raw]
+}
+
+struct EmptyOptions {}
+
+fn (r SemanticRequests) ranged() !bool {
+	raw := r.range or { return false }
+	if raw.starts_with('{') {
+		json2.decode_standard[EmptyOptions](raw, strict: true)!
+		return true
+	}
+	return json2.decode_standard[bool](raw, strict: true)
 }
 
 pub struct SemanticFull {
@@ -60,62 +106,7 @@ pub:
 	provider ?SemanticProvider
 }
 
-pub fn (c SemanticCapabilities) options() !TokenOptions {
-	mode := c.requests.mode()!
-	full := if mode == .disabled {
-		?SemanticFull(none)
-	} else {
-		?SemanticFull(SemanticFull{ delta: mode == .delta })
-	}
-	ranged := c.requests.ranged()!
-	if 'relative' !in c.formats || (full == none && !ranged) {
-		return TokenOptions{}
-	}
-	mut types := []string{}
-	mut mapping := []int{len: int(HighlightKind.number) + 1, init: -1}
-	for kind, name in token_types {
-		if name !in c.types {
-			continue
-		}
-		mapping[int(kind)] = types.len
-		types << name
-	}
-	mut modifiers := []string{}
-	mut masks := []u32{len: 2}
-	for index, name in ['declaration', 'readonly'] {
-		if name !in c.modifiers {
-			continue
-		}
-		masks[index] = u32(1) << modifiers.len
-		modifiers << name
-	}
-	legend := SemanticLegend{types, modifiers}
-	provider := SemanticProvider{legend, full, ranged}
-	return TokenOptions{mapping, masks[0], masks[1], provider}
-}
-
-enum TokenMode {
-	disabled
-	full
-	delta
-}
-
-fn (r SemanticRequests) mode() !TokenMode {
-	raw := r.full or { return .disabled }
-	if raw == 'true' { return .full }
-	if raw == 'false' { return .disabled }
-	value := json2.decode[SemanticFull](raw, strict: true)!
-	return if value.delta { .delta } else { .full }
-}
-
-fn (r SemanticRequests) ranged() !bool {
-	raw := r.range or { return false }
-	if raw == 'true' {
-		return true
-	}
-	if raw == 'false' {
-		return false
-	}
-	json2.decode[map[string]json2.Any](raw, strict: true)!
-	return true
+pub fn (o TokenOptions) encoder(snapshot &Snapshot, encoding Encoding) TokenEncoder {
+	cursor := snapshot.cursor(encoding)
+	return TokenEncoder{ options: o, text: snapshot.content, cursor: cursor }
 }

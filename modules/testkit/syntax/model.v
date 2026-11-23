@@ -40,23 +40,26 @@ pub fn (m SyntaxModel) verify(parsed &Parse) {
 			token_index++
 			continue
 		}
-		mut offset := element.start
-		mut children := element.children()
-		for child in children {
-			assert child.start == offset
-			assert child.end <= element.end
-			offset = child.end
-		}
-		assert offset == element.end
-		if element.kind == .missing {
-			assert element.start == element.end
-		}
+		verify_node_extent(element)
 	}
 	assert token_index == m.input.kinds.len
 	for diagnostic in parsed.diagnostics {
 		assert diagnostic.start >= 0
 		assert diagnostic.start <= diagnostic.end
 		assert diagnostic.end <= m.input.source.len
+	}
+}
+
+fn verify_node_extent(element Element) {
+	mut offset := element.start
+	for child in element.children() {
+		assert child.start == offset
+		assert child.end <= element.end
+		offset = child.end
+	}
+	assert offset == element.end
+	if element.kind == .missing {
+		assert element.start == element.end
 	}
 }
 

@@ -1,10 +1,9 @@
 module main
 
-import modules.ast { Children }
-import modules.hir { Surface, TypeRefs }
-import modules.lexer { Lexed }
-import modules.parser { Parse }
-import modules.resolve { ModuleInput, TypeContext, World }
+import modules.project { Module }
+import modules.hir { Registry, Surface }
+import modules.parser { EntryPoint }
+import modules.resolve { World }
 import modules.testkit.semantic { ItemModel, TypeBindingModel }
 import modules.vfs { FileId }
 import os
@@ -22,54 +21,50 @@ fn Campaign.type_contexts() ! {
 	escaped := rand.intn(names.len)!
 	spellings[escaped] = '@' + spellings[escaped].trim_string_left('@')
 	parameters := spellings.join(', ')
-	mut source := 'interface Owner[${parameters}] { '
-	source += 'convert[T0, Local](value T0) Local }'
-	index := Campaign.resolve_index(1, source)!
-	world := World.new([ModuleInput{'input', [index]}])!
-	context := TypeContext.from(index, index.ids.last())!
-	probe := '(' + names.join(',') + ', Local, int)'
-	parsed := Parse.type_expression(Lexed.new(probe))!
-	mut roots := Children.new[ast.TypeRef](parsed.tree.root())
-	typ := roots.next() or { return error('missing generated type') }
-	bindings := world.bind_types(context, TypeRefs.lower(typ))
-	assert bindings.parameters.len() == names.len + 1
-	assert bindings.builtins.len() == 1
-	assert bindings.names.len() == 0
-	first := bindings.parameters[0].target
-	origin := context.parameter(first).origin or {
-		return error('missing generated parameter origin')
+	fields := names.map('value_' + it.trim_string_left('@') + ' ' + it)
+	source := 'interface Owner[${parameters}] { ' +
+		'convert[T0, Local](' + fields.join(',') + ', number int) Local }'
+	parsed := EntryPoint.file.source(source)!
+	mut registry := Registry{ file: FileId(1) }
+	semantics := registry.source(parsed.tree)!
+	index := semantics.index
+	world := World.new([Module[&hir.Index]{'input', [index]}], none)!
+	bound := world.bind_source(semantics)!
+	owner := index.id(index.surface.items.len - 1)
+	for name in names {
+		anchor := 'value_' + name.trim_string_left('@') + ' '
+		point := source.index(anchor) or { return error('missing parameter') }
+		link := bound.definition_at(point + anchor.len) or {
+			return error('missing type')
+		}
+		assert link.target.symbol.kind == .parameter
+		assert (link.target.symbol.owner == owner) == (name == 'T0')
 	}
-	assert origin.symbol.owner == index.ids.last()
-	model := TypeBindingModel{world, {
+	sources := {
 		FileId(1): source
-	}}
-	model.verify(bindings) or { return error(@FN) }
+	}
+	model := TypeBindingModel{world, sources}
+	assert (model.verify(semantics) or { return error(@FN) }) == names.len + 2
 	accepted, rejected := model.contexts(index) or { return error(@FN) }
-	assert accepted == index.ids.len && rejected == 0
-	mutated := Campaign.mutate(source.bytes())!.bytestr()
+	assert accepted == index.surface.items.len && rejected == 0
+	mutated := Campaign.mutate(source)!
 	Campaign.inspect_type_contexts(mutated)!
 }
 
 fn Campaign.inspect_type_contexts(source string) !(int, int) {
-	parsed := Parse.file(Lexed.new(source))!
+	parsed := EntryPoint.file.source(source)!
 	model := ItemModel{parsed.tree}
 	surface := Surface.lower(parsed.tree)
 	model.verify(surface)
 	index := model.identities(surface)!
-	world := World.new([ModuleInput{'input', [index]}])!
+	world := World.new([Module[&hir.Index]{'input', [index]}], none)!
 	bindings := TypeBindingModel{world, {
 		index.file: source
 	}}
 	return bindings.contexts(index) or { return error(@FN) }
 }
 
-fn Campaign.type_context_corpus(directory string) ! {
-	mut paths := os.walk_ext(directory, '.v')
-	paths << os.walk_ext(directory, '.vsh')
-	paths.sort()
-	if paths.len == 0 {
-		return error('corpus contains no V sources')
-	}
+fn (paths Corpus) type_contexts() ! {
 	mut accepted := 0
 	mut rejected := 0
 	for path in paths {

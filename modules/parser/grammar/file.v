@@ -1,25 +1,10 @@
 module parser
 
-import modules.syntax { Completed, Marker }
+import modules.syntax { Marker }
 
-fn (mut p Parser) file_items() Dispatch {
-	if p.current() == .eof {
-		return p.advance()
-	}
-	return p.then(Parser.file_items_once, p.checkpoint(), Parser.file_next)
-}
-
-fn (mut p Parser) file_next(cursor Checkpoint) Dispatch {
-	p.progress(cursor)
-	return Dispatch{Parser.file_items}
-}
-
-fn (mut p Parser) file_items_once() Dispatch {
+fn (mut p Parser) file_item() Dispatch {
 	current := p.current()
-	if current == .semicolon {
-		p.bump()
-		return p.advance()
-	}
+	if p.take(.semicolon) { return p.advance() }
 	script := match current {
 		.identifier, .kw_mut, .kw_static { true }
 		.kw_if, .kw_for, .kw_return, .kw_assert, .kw_defer { true }
@@ -30,34 +15,24 @@ fn (mut p Parser) file_items_once() Dispatch {
 	if script && !(current == .identifier && p.peek() == .identifier) {
 		return p.statement()
 	}
-	marker := p.events.start()
+	marker := p.builder.start()
 	if current == .dollar {
 		if p.peek() in [.kw_if, .kw_for, .kw_match] {
 			scope := Scope{ site: .file }
 			return p.comptime_start(Scoped{marker, scope})
 		}
 		node := Node{marker, .expression_statement}
-		expr := Expression{ rules: line_expression }
-		return p.call(expr, Parser.expression, node, Parser.statement_end)
+		return p.then(line_expr, node, Parser.statement_end)
 	}
-	match current {
-		.directive {
-			p.bump()
-			return p.complete(marker, .directive)
-		}
-		.attribute_start {
-			declaration := Rule[Marker](Parser.file_declaration)
-			return p.call(false, Parser.attributes, marker, declaration)
-		}
-		else { return p.file_declaration(marker) }
+	if current == .attribute_start {
+		declaration := Rule[Marker](Parser.file_declaration)
+		return p.then(AttributePlacement.leading, marker, declaration)
 	}
+	return p.file_declaration(marker)
 }
 
 fn (mut p Parser) file_declaration(marker Marker) Dispatch {
-	public := p.current() == .kw_pub
-	if public {
-		p.bump()
-	}
+	public := p.take(.kw_pub)
 	current := p.current()
 	if public && current in [.kw_module, .kw_import] {
 		p.report(.expected_declaration, .eof)
@@ -89,21 +64,24 @@ fn (mut p Parser) module_declaration(marker Marker) Dispatch {
 	return p.statement_end(Node{marker, .module_declaration})
 }
 
+fn (mut p Parser) declaration_name() {
+	name := p.builder.start()
+	p.expect(.identifier)
+	p.type_qualification()
+	p.builder.complete(name, .declaration_name)
+}
+
 fn (mut p Parser) const_declaration(marker Marker) Dispatch {
 	p.bump()
 	foreign := p.foreign_name()
-	name := p.events.start()
-	p.expect(.identifier)
-	p.type_qualification()
-	p.events.complete(name, .declaration_name)
+	p.declaration_name()
 	node := Node{marker, .const_declaration}
 	finish := Rule[Node](Parser.statement_end)
 	if foreign {
-		return p.call(TypeMode.normal, Parser.parse_type, node, finish)
+		return p.then(TypeMode.normal, node, finish)
 	}
 	p.expect(.assign)
-	expr := Expression{ rules: line_expression }
-	return p.call(expr, Parser.expression, node, finish)
+	return p.then(line_expr, node, finish)
 }
 
 fn (mut p Parser) initializer() Dispatch {
@@ -111,8 +89,7 @@ fn (mut p Parser) initializer() Dispatch {
 		return p.advance()
 	}
 	p.bump()
-	expr := Expression{ rules: line_expression }
-	return p.queue(expr, Parser.expression)
+	return line_expr
 }
 
 fn (mut p Parser) recover_declaration(marker Marker) Dispatch {
@@ -125,43 +102,29 @@ fn (mut p Parser) recover_declaration(marker Marker) Dispatch {
 		p.bump()
 		ended = p.current() in [.eof, .semicolon, .directive]
 	}
-	if p.current() == .semicolon {
-		p.bump()
-	}
+	p.take(.semicolon)
 	return p.complete(marker, .error)
 }
 
 fn (mut p Parser) type_declaration(marker Marker) Dispatch {
 	p.bump()
-	name := p.events.start()
-	p.expect(.identifier)
-	p.type_qualification()
-	p.events.complete(name, .declaration_name)
+	p.declaration_name()
 	if p.current() == .left_bracket {
-		return p.then(Parser.generic_parameters, marker, Parser.type_alias)
+		entry := Entry{Parser.generic_parameters}
+		return p.then(entry, marker, Parser.type_alias)
 	}
 	return p.type_alias(marker)
 }
 
 fn (mut p Parser) type_alias(marker Marker) Dispatch {
 	p.expect(.assign)
-	return p.read(TypeMode.normal, Parser.parse_type, marker, Parser.alias_value)
+	p.wait(Node{marker, .type_declaration}, Parser.statement_end)
+	p.pending << Entry{Parser.alias_value}
+	return TypeMode.normal
 }
 
-fn (mut p Parser) alias_value(marker Marker, left Completed) Dispatch {
-	if p.current() != .pipe {
-		return p.statement_end(Node{marker, .type_declaration})
-	}
-	sum := p.events.precede(left)
-	node := Node{marker, .type_declaration}
-	return p.call(sum, Parser.alias_items, node, Parser.statement_end)
-}
-
-fn (mut p Parser) alias_items(marker Marker) Dispatch {
-	if p.current() != .pipe {
-		return p.complete(marker, .sum_type)
-	}
-	p.bump()
-	next := Rule[Marker](Parser.alias_items)
-	return p.call(TypeMode.normal, Parser.parse_type, marker, next)
+fn (mut p Parser) alias_value() Dispatch {
+	if p.current() != .pipe { return p.advance() }
+	sum := p.builder.precede(p.completed())
+	return SeriesTail(Series{ marker: sum, kind: .sum_type }).resume(mut p)
 }

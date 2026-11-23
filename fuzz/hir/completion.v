@@ -22,8 +22,12 @@ fn Campaign.local_completion() ! {
 	]
 	closure := rand.intn(closures.len)!
 	content += closures[closure]
-	if closure > 0 { expected.clear() }
-	if closure == 2 { expected['parameter'] = 5 }
+	if closure > 0 {
+		expected.clear()
+	}
+	if closure == 2 {
+		expected['parameter'] = 5
+	}
 	content += '{\n'
 	if closure == 0 && rand.intn(2)! == 0 {
 		expected['parameter'] = content.len
@@ -41,27 +45,37 @@ fn Campaign.local_completion() ! {
 	content += closing[site] + '\nfuture := 1\n}'
 	content += if closure == 0 { '\n}' } else { '\n})\n}' }
 	for name, _ in expected {
-		if !name.starts_with(prefix) { expected.delete(name) }
+		if !name.starts_with(prefix) {
+			expected.delete(name)
+		}
 	}
 	model := LocalModel.new(content)!
+	source := model.project.source(model.id) or {
+		return error('missing completion source')
+	}
 	limit := rand.intn(4)! + 1
-	found := model.project.completions(model.id, model.file, offset, limit)!
+	found := source.completions(offset, limit)!
 	assert found.range.start == start
 	model.verify_completion(found, expected)!
 	Campaign.completion_mutation(content)!
 }
 
 fn Campaign.completion_mutation(content string) ! {
-	mutated := Campaign.mutate(content.bytes())!.bytestr()
-	if !utf8.validate_str(mutated) { return }
+	mutated := Campaign.mutate(content)!
+	if !utf8.validate_str(mutated) {
+		return
+	}
 	model := LocalModel.new(mutated)!
+	source := model.project.source(model.id) or {
+		return error('missing completion source')
+	}
 	offset := rand.intn(mutated.len + 1)!
 	model.file.text.position(offset, .utf8) or { return }
-	first := model.project.completions(model.id, model.file, offset, 8)!
-	second := model.project.completions(model.id, model.file, offset, 8)!
+	first := source.completions(offset, 8)!
+	second := source.completions(offset, 8)!
 	assert first == second
 	assert first.range.start <= offset
 	assert first.range.end >= offset
 	assert first.range.end <= mutated.len
-	assert first.candidates.len() <= 8
+	assert first.candidates.len <= 8
 }

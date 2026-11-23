@@ -6,7 +6,7 @@ import modules.vfs { Store }
 import os
 
 fn test_lexing_snapshots_across_unicode_edits_and_close() {
-	mut store := Store.new()
+	mut store := &Store{}
 	uri := 'file:///main.v'
 	store.set_disk(uri, 'module disk')!
 	source := "module main\r\nfn main() { println('😀 \${x}') }"
@@ -37,7 +37,7 @@ fn test_lexing_snapshots_across_unicode_edits_and_close() {
 }
 
 fn test_incomplete_document_can_be_completed_without_changing_old_tokens() {
-	mut store := Store.new()
+	mut store := &Store{}
 	uri := 'untitled:syntax'
 	id := store.open(uri, 1, "fn f() { println('hello \${name")!
 	incomplete := Lexed.new(store.view(id)!.text.content)
@@ -49,7 +49,8 @@ fn test_incomplete_document_can_be_completed_without_changing_old_tokens() {
 	assert completed.diagnostics.len == 0
 	assert completed.kinds.filter(it == Kind.interpolation_end).len == 1
 	assert incomplete.diagnostics.len == 2
-	assert incomplete.token(incomplete.kinds.len - 1).start == incomplete.source.len
+	eof := incomplete.token(incomplete.kinds.len - 1)
+	assert eof.start == incomplete.source.len
 	assert completed.source == incomplete.source + "}') }"
 }
 

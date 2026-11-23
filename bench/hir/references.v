@@ -1,7 +1,6 @@
 module main
 
-import modules.analysis { File, Project, Source }
-import modules.hir { Registry }
+import modules.analysis { Project, Source }
 import modules.project { Module }
 import modules.vfs { FileId, Store }
 
@@ -12,58 +11,63 @@ fn (b Benchmark) run_references() ! {
 }
 
 fn (b Benchmark) reference_size(size int) ! {
-	mut store := Store.new()
+	mut store := &Store{}
 	lib := store.set_disk('file:///reference-lib.v',
 		'pub struct Item { pub:\nvalue int }')!
 	content := 'import lib as api\nfn f(x api.Item) {\n' +
 		'x.value\n'.repeat(size) + '}'
 	app := store.open('untitled:references', 1, content)!
-	mut lr := Registry.new(lib)
-	mut ar := Registry.new(app)
+	mut lr := analysis.Files.new(store)
+	mut ar := analysis.Files.new(store)
 	view := store.view(app)!
 	dependency := store.view(lib)!
-	file := File.new(view.text)!
-	library := File.new(dependency.text)!.source(dependency, mut lr)!
-	client := file.source(view, mut ar)!
+
+	library := lr.source(dependency)!
+	client := ar.source(view)!
 	inputs := [
 		Module[Source]{'app', [client]},
 		Module[Source]{'lib', [library]},
 	]
-	snapshot := Project.new(view.revision, inputs)!
+	snapshot := Project.new(view.revision, inputs, none)!
 	offset := content.last_index('value') or { panic('missing reference') }
-	references := snapshot.references(app, offset, true)
-	assert references.len() == size + 1
-	assert references.in_file(app).len() == size
+	references := snapshot.references(app, offset)
+	if references.items.len != size + 1 {
+		panic('references: benchmark expectation failed')
+	}
+	if references.in_file(app).items.len != size {
+		panic('references: benchmark expectation failed')
+	}
 	b.reference_query(snapshot, app, offset, 'references/${size}')
-	construction := Benchmark{int_max(1, b.iterations / 1000)}
-	construction.build_body_names(file, view, library, 'references/${size}')!
+	construction := b.scaled(1000)
+	construction.build_body_names(store, view, library, 'references/${size}')!
 }
 
 fn (b Benchmark) reference_query(snapshot &Project, file FileId,
 	offset int, label string) {
-	mut sampling := Sampling{ iterations: b.iterations }
+	mut sampling := Sampling{ batch: b }
 	mut checksum := u64(0)
 	for sampling.next() {
-		references := snapshot.references(file, offset, true)
-		checksum += u64(references.len())
-		checksum += u64(references.get(references.len() - 1).range.start)
+		references := snapshot.references(file, offset)
+		checksum += u64(references.items.len)
+		checksum += u64(references.items[references.items.len - 1].range.start)
 	}
-	b.report('${label}/lookup', sampling.elapsed[1..])
+	sampling.report('${label}/lookup')
 	println('${label}/lookup checksum=${checksum}')
-	sampling = Sampling{ iterations: b.iterations }
+	sampling = Sampling{ batch: b }
 	for sampling.next() {
-		local := snapshot.references(file, offset, true).in_file(file)
-		checksum += u64(local.len())
+		local := snapshot.references(file, offset).in_file(file)
+		checksum += u64(local.items.len)
 	}
-	b.report('${label}/file', sampling.elapsed[1..])
+	sampling.report('${label}/file')
 	println('${label}/file checksum=${checksum}')
-	sampling = Sampling{ iterations: b.iterations }
+	sampling = Sampling{ batch: b }
 	for sampling.next() {
-		references := snapshot.references(file, offset, false)
-		for slot in 0 .. references.len() {
-			checksum += u64(references.get(slot).range.start)
+		references := snapshot.references(file, offset)
+		for item in references.items {
+			used := u64(item.kind != .declaration)
+			checksum += used * u64(item.range.start)
 		}
 	}
-	b.report('${label}/enumerate', sampling.elapsed[1..])
+	sampling.report('${label}/enumerate')
 	println('${label}/enumerate checksum=${checksum}')
 }

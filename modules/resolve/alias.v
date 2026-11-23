@@ -1,119 +1,67 @@
 module resolve
 
-import modules.hir { ValueUse }
+import modules.hir { ItemId, ValueUse }
 
-enum AliasState as u8 {
-	unseen
-	active
+enum AliasState {
+	unchecked
+	checking
 	valid
 	invalid
 }
 
-struct AliasGraph {
-	edges ValueTypes
-mut:
-	states []AliasState
-	path   []int
-}
-
-fn AliasGraph.new(world &World) AliasGraph {
-	mut edges := []ValueFact{}
-	for _, file in world.files {
-		file.collect_aliases(mut edges)
+fn (w &World) alias_type(owner ItemId) ?ValueType {
+	mut fact := w.type_fact(owner)?
+	initial := fact.value?
+	mut trail := []&TypeFact{}
+	for fact.alias == .unchecked {
+		if w.control.checkpoint(trail.len) { break }
+		fact.alias = .checking
+		trail << fact
+		value := fact.value or { break }
+		next := value.nominal.alias_owner() or {
+			fact.alias = .valid
+			break
+		}
+		fact = w.type_fact(next) or { break }
 	}
-	edges.sort(a.owner < b.owner)
-	return AliasGraph{
-		edges:  ValueTypes{edges}
-		states: []AliasState{len: edges.len}
+	state := if w.control.checkpoint(0) {
+		AliasState.unchecked
+	} else if fact.alias == .valid {
+		AliasState.valid
+	} else {
+		AliasState.invalid
 	}
-}
-
-fn (f &FileScope) collect_aliases(mut edges []ValueFact) {
-	for fact in f.types.facts {
-		alias := fact.declared_alias(f.index) or { continue }
-		edges << alias
-	}
-}
-
-fn (mut g AliasGraph) resolved() ValueTypes {
-	mut aliases := []ValueFact{cap: g.edges.facts.len}
-	for slot in 0 .. g.edges.facts.len {
-		fact := g.resolve(slot) or { continue }
-		aliases << fact
-	}
-	return ValueTypes{aliases}
-}
-
-fn (mut g AliasGraph) resolve(slot int) ?ValueFact {
-	mut current := slot
-	g.path.clear()
-	for {
-		current = g.visit(current) or { break }
-	}
-	valid := g.states[current] == .valid
-	state := if valid { AliasState.valid } else { AliasState.invalid }
-	for item in g.path {
-		g.states[item] = state
-	}
-	return if valid { g.edges.facts[slot] } else { none }
-}
-
-fn (mut g AliasGraph) visit(slot int) ?int {
-	if g.states[slot] != .unseen {
-		return none
-	}
-	g.states[slot] = .active
-	g.path << slot
-	owner := g.edges.facts[slot].typ.nominal.alias_owner() or {
-		g.states[slot] = .valid
-		return none
-	}
-	return g.edges.find(owner)
+	for mut visited in trail { visited.alias = state }
+	return if state == .valid { initial } else { none }
 }
 
 fn (w &World) representation(value ValueType) ?ValueType {
 	mut typ := value
 	for typ.shape.head() == .nominal {
 		owner := typ.nominal.alias_owner() or { break }
-		typ = w.aliases.get(owner)?
+		typ = w.alias_type(owner)?
 	}
 	return typ
 }
 
-fn (w &World) construct(value ValueType) ?MemberReceiver {
-	base := w.representation(value)?
-	allowed := match base.shape.head() {
-		.nominal { base.nominal.kind == .aggregate }
-		else { true }
+fn (w &World) project(receiver MemberReceiver, use ValueUse) ?MemberReceiver {
+	typ := receiver.typ
+	if receiver.kind == .instance {
+		projected := w.project_type(typ, use)?
+		return MemberReceiver{projected, .instance}
 	}
-	return if allowed { MemberReceiver{value, .instance} } else { none }
-}
-
-fn (w &World) project(receiver MemberReceiver,
-	use ValueUse) ?MemberReceiver {
-	kind := match use {
-		.construct, .typed { ReceiverKind.type_name }
-		.call { ReceiverKind.callable }
-		.application, .specialize { receiver.kind }
-		else { ReceiverKind.instance }
-	}
-	if receiver.kind != kind {
+	if use in [.application, .specialize] { return receiver }
+	if receiver.kind == .callable && use != .call { return none }
+	if receiver.kind == .type_name && use !in [.typed, .construct] {
 		return none
 	}
-	if use == .specialize {
-		return if kind == .instance { none } else { receiver }
-	}
-	if use == .application && kind != .instance {
-		return receiver
-	}
 	if use == .construct {
-		return w.construct(receiver.typ)
+		base := w.representation(typ)?
+		if base.shape.head() == .nominal && base.nominal.kind != .aggregate {
+			return none
+		}
 	}
-	if use in [.typed, .call] {
-		return MemberReceiver{receiver.typ, .instance}
-	}
-	projected := w.project_type(receiver.typ, use)?
-	return MemberReceiver{projected, .instance}
+	return MemberReceiver{typ, .instance}
 }
 
 fn (w &World) project_type(value ValueType, use ValueUse) ?ValueType {

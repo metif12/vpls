@@ -1,7 +1,6 @@
 module ast
 
-import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 import modules.syntax { Kind }
 
 fn test_initializer_binding_views_distinguish_names_from_expressions() {
@@ -14,14 +13,19 @@ fn test_initializer_binding_views_distinguish_names_from_expressions() {
 	}
 	for statement, expected in forms {
 		source := 'fn f() { ${statement} }'
-		parsed := Parse.file(Lexed.new(source))!
-		mut names := []string{}
-		for node in parsed.tree.walk() {
-			initializer := Initializer.cast(node) or { continue }
-			names << binding_names(initializer.names)
-		}
+		parsed := EntryPoint.file.source(source)!
+		names := initializer_names(parsed.tree)
 		assert names.join(',') == expected, statement
 	}
+}
+
+fn initializer_names(tree &syntax.Tree) []string {
+	mut names := []string{}
+	for node in tree.walk() {
+		initializer := Initializer.cast(node) or { continue }
+		names << binding_names(initializer.names)
+	}
+	return names
 }
 
 fn binding_names(node syntax.Element) []string {
@@ -35,7 +39,7 @@ fn binding_names(node syntax.Element) []string {
 fn test_capture_and_lambda_views_keep_modifier_and_name_boundaries() {
 	content := 'fn f() { cb := fn [mut total, @type] () {}\n' +
 		'call(|mut x, y| x + y) }'
-	parsed := Parse.file(Lexed.new(content))!
+	parsed := EntryPoint.file.source(content)!
 	mut names := []string{}
 	for node in parsed.tree.walk() {
 		if node.kind !in [Kind.closure_binding, .lambda_parameter] {
@@ -49,7 +53,7 @@ fn test_capture_and_lambda_views_keep_modifier_and_name_boundaries() {
 
 fn test_initializer_views_reject_missing_operators_and_member_targets() {
 	content := 'fn f() { mut broken\nif thing.member := next() {} }'
-	parsed := Parse.file(Lexed.new(content))!
+	parsed := EntryPoint.file.source(content)!
 	mut names := []string{}
 	for node in parsed.tree.walk() {
 		initializer := Initializer.cast(node) or { continue }
@@ -70,7 +74,7 @@ fn test_initializer_values_require_one_binding_and_one_expression() {
 		'item := if true { Record{} }':  true
 	}
 	for statement, expected in forms {
-		parsed := Parse.file(Lexed.new('fn f() { ${statement} }'))!
+		parsed := EntryPoint.file.source('fn f() { ${statement} }')!
 		mut nodes := parsed.tree.walk()
 		node := nodes.seek(.local_declaration)?
 		initializer := Initializer.cast(node)?

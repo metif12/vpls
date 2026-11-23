@@ -2,136 +2,236 @@ module main
 
 import os
 
-fn test_type_binding_targets_and_reference_handles_are_not_interchangeable() {
+struct Contract {
+	source     string
+	diagnostic string
+}
+
+fn check_contracts(header string, cases []Contract, flags []string) ! {
 	directory := @VMODROOT + '/build/type_contracts_${os.getpid()}'
 	os.mkdir_all(directory)!
+	defer { os.rmdir_all(directory) or { panic(err) } }
+	probe := directory + '/contract.v'
+	mut command := [@VEXE, '-nocache']
+	command << flags
+	command << ['-o', directory + '/contract', probe]
+	ending := '}\nfn main() { println(voidptr(contract)) }'
+	for case in cases {
+		os.write_file(probe, [header, case.source, ending].join('\n'))!
+		result := os.exec(command)
+		assert (result.exit_code == 0) == (case.diagnostic == ''), result.output
+		if case.diagnostic == '' { continue }
+		lines := result.output.split_into_lines()
+		errors := lines.filter(it.contains(': error:'))
+		messages := errors.map(it.all_after(': error:').to_lower())
+		expected := case.diagnostic.to_lower()
+		assert messages.any(it.contains(expected)), result.output
+	}
+}
+
+fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
+	header := [
+		'module main',
+		'import modules.ast {',
+		'NamePath,',
+		'NominalHead,',
+		'MemberAccess,',
+		'StaticMethod,',
+		'}',
+		'import modules.hir { Body, LocalId, ReferenceId, ScopeId,',
+		'ValueOrigin, TypeShape, MethodHint,',
+		'NameSite, LocalSource }',
+		'import modules.resolve { SourceBindings }',
+		'fn contract(body &Body, local LocalId, reference ReferenceId,',
+		'scope ScopeId, source Body,',
+		'bound SourceBindings) {',
+	].join('\n')
+	valid := [
+		'_ = body.local(local)',
+		'_ = reference.index',
+		'_ = body.resolve(reference)',
+		'_ = bound.names.len()',
+		'_ = bound.names',
+		'_ = bound.names.at(0)',
+		'_ = NameSite[LocalId]{id: local, selection: hir.Span{}}',
+	].join('\n')
+	cases := [
+		Contract{valid, ''},
+		Contract{'_ = body.local(reference)', 'LocalId'},
+		Contract{'_ = body.local(0)', 'LocalId'},
+		Contract{'_ = body.reference(local)', 'ReferenceId'},
+		Contract{'_ = body.contains(local, scope)', 'ScopeId'},
+		Contract{'_ = body.definition_at(reference)', 'int'},
+		Contract{'_ = LocalId{}', 'must be initialized'},
+		Contract{'_ = ReferenceId{ index: 0 }', 'noinit'},
+		Contract{'_ = Body{}', 'must be initialized'},
+		Contract{'_ = LocalSource{}', 'must be initialized'},
+		Contract{'_ = body.names', 'not public'},
+		Contract{'_ = source.local_sites.selection(reference)', 'LocalId'},
+		Contract{'body.locals[0].name = "other"', 'immutable'},
+		Contract{'_ = body.types.get(reference)', 'LocalId'},
+		Contract{'_ = body.types.entries', 'not public'},
+		Contract{'_ = source.local_sites.selection(local).start', 'Option'},
+		Contract{'_ = NamePath{}', 'must be initialized'},
+		Contract{'_ = NominalHead{}', 'must be initialized'},
+		Contract{'_ = ValueOrigin{}', 'must be initialized'},
+		Contract{'_ = ValueOrigin{reference: local}', 'ReferenceId'},
+		Contract{'_ = NameSite[LocalId]{id: local}', 'must be initialized'},
+		Contract{'_ = MemberAccess{}', 'must be initialized'},
+		Contract{'_ = body.annotation(local)', 'ReferenceId'},
+		Contract{'_ = body.projections', 'not public'},
+		Contract{'_ = TypeShape{}', 'must be initialized'},
+		Contract{'_ = body.annotation(reference).layers', 'not public'},
+		Contract{'_ = StaticMethod{}', 'must be initialized'},
+		Contract{'_ = MethodHint{}', 'must be initialized'},
+	]
+	check_contracts(header, cases, ['-check'])!
+}
+
+fn test_project_sources_and_membership_have_distinct_types() {
+	header := [
+		'module main',
+		'import modules.analysis { Project, Source, Reference, Symbol }',
+		'import modules.project { Membership, Module }',
+		'import modules.hir { Registry }',
+		'import modules.vfs { FileId, Store, View }',
+		'fn contract(source Source, view View,',
+		'mut registry Registry, mut store Store) ! {',
+	].join('\n')
+	valid := [
+		'mut input := analysis.Files.new(&store)',
+		'_ = input.source(view)!',
+		'm := Module[Source]{"app", [source]}',
+		'p := Project.new(view.revision, [m], none)!',
+		'_ = Project.new(view.revision, [m], p)!',
+		'_ = p.definition(view.id, 0)',
+		'_ = p.type_definition(view.id, 0)',
+		'refs := p.references(view.id, 0)',
+		'mut editable := refs.items.clone()',
+		'editable << Reference{}',
+		'mut cache := analysis.Files.new(&vfs.Store{})',
+		'outline := cache.symbols(view)!',
+		'mut symbols := outline.items.clone()',
+		'symbols << Symbol{}',
+		'_ = source.view',
+		'_ = source.index()',
+		'member := Membership.load(mut store)!',
+		'_ = view.id in member.owners',
+	].join('\n')
+	change_owner := 'mut m := Membership.load(mut store)!\n' +
+		'm.owners[view.id] = m.owners[view.id]'
+	references := 'p := Project.new(0, []Module[Source]{}, none)!\n' +
+		'mut refs := p.references(view.id, 0)\n'
+	outline := 'mut cache := analysis.Files.new(&vfs.Store{})\n' +
+		'mut outline := cache.symbols(view)!\n'
+
+	raw := '_ = Project.new(0, [Module[FileId]{"app", [view.id]}], none)!'
+	ref_alias := references + 'mut items := refs.items\n' +
+		'items[0] = Reference{}'
+	outline_alias := outline + 'mut items := outline.items\n' +
+		'items[0] = Symbol{}'
+	cache := 'p := Project.new(0, []Module[Source]{}, none)!\n' +
+		'_ = p.world'
+	mutate_index := 'mut index := source.index()\n' +
+		'index.surface = source.index().surface'
+	wrong_ids := 'm := [Module[Source]{"x", [source]}]\n' +
+		'_ = Membership.load(mut store, ...m)!'
+	cases := [
+		Contract{valid, ''},
+		Contract{references + 'refs.items[0] = Reference{}', 'immutable'},
+		Contract{ref_alias, 'clone'},
+		Contract{outline + 'outline.items[0] = Symbol{}', 'immutable'},
+		Contract{outline_alias, 'clone'},
+		Contract{'_ = vfs.View{}', 'must be initialized'},
+		Contract{'registry.file = view.id', 'immutable'},
+		Contract{raw, 'Source'},
+		Contract{mutate_index, 'immutable'},
+		Contract{'mut copy := source\ncopy.view = view', 'immutable'},
+		Contract{'_ = source.queries', 'not public'},
+		Contract{'_ = Source{view: view}', '@[noinit]'},
+		Contract{cache, 'not public'},
+		Contract{'_ = project.BuildConfig{}', 'must be initialized'},
+		Contract{'_ = project.Workspace{}', 'must be initialized'},
+		Contract{'_ = project.Membership{}', 'must be initialized'},
+		Contract{'_ = project.ResolvedModule{}', '@[noinit]'},
+		Contract{'_ = project.ModuleScope{}', '@[noinit]'},
+		Contract{change_owner, 'immutable'},
+		Contract{wrong_ids, 'Workspace'},
+	]
+	check_contracts(header, cases, ['-check'])!
+}
+
+fn test_type_binding_targets_and_reference_handles_are_not_interchangeable() {
 	header := [
 		'module main',
 		'import modules.ast { Function, Parameter, TypeRef }',
-		'import modules.hir {',
-		'Item, ParameterList, TypeId, TypeRefs,',
-		'TypeName, FileSource, TypeFragment',
-		'}',
-		'import modules.resolve {',
-		'Builtin, DefinitionTarget, ParameterId, TypeBinding, TypeBindings,',
-		'TypeResolution, DefinitionLink, World',
-		'}',
-		'fn contract(mut b TypeBindings, typ TypeId, parameter ParameterId,',
-		'item Item, function Function, syntax TypeRef,',
-		'parameter_view Parameter, source FileSource, fragment TypeFragment,',
-		'world &World) {',
+		'import modules.hir { ',
+		'Item, TypeParameters, TypeRefs, Region, TypeFragment',
+		', DefinitionLink, DefinitionTarget }',
+		'import modules.resolve { ',
+		'SourceBindings, World',
+		' }',
+		'fn contract(mut b SourceBindings, item Item,',
+		'function Function,',
+		'syntax TypeRef, parameter_view Parameter, source Region,',
+		'fragment TypeFragment, world &World) ! {',
 	].join('\n')
 	valid := [
 		'_ = TypeRefs.lower(function)',
 		'_ = TypeRefs.lower(syntax)',
-		'_ = TypeBinding[Builtin]{typ, .int_}',
-		'_ = TypeBinding[ParameterId]{typ, parameter}',
-		'_ = b.target(typ)',
 		'_ = b.definition_at(0)',
-		'_ = b.references.name_at(0)',
-		'_ = source.at(0)',
 		'_ = source.fragments',
-		'_ = b.references.names',
-		'_ = world.bind_at(source, 0)',
-		'_ = b.names[0].target.status()',
-		'_ = b.names[0].target.candidates[0].id',
-		'entry := b.context.parameter(parameter)',
-		'_ = entry.name',
-		'_ = entry.origin',
-		'if item.parameters is ParameterList {',
-		'  _ = item.parameters.len()',
-		'  _ = item.parameters.get(0)',
+		'_ = world.bind_source(source)!',
+		'if parameters := item.parameters {',
+		'  _ = parameters.names.len',
+		'  _ = parameters.names[0]',
+		'  mut copied := parameters.names.clone()',
+		'  copied.clear()',
 		'}',
 	].join('\n')
 	storage := [
-		'list := item.parameters as ParameterList',
-		'_ = list.values',
+		'list := item.parameters or { return }',
+		'list.names[0] = list.names[0]',
 	].join('\n')
-	mutation := [
-		'mut entry := b.context.parameter(parameter)',
-		'entry.name = "X"',
+	type_names := [
+		'mut refs := fragment.references',
+		'refs.sites[0].id = "other"',
 	].join('\n')
-	rewrite := [
-		'r := TypeResolution{...b.names[0].target, state: .bound}',
-		'println(r.status())',
+	parameter_alias := [
+		'list := item.parameters or { return }',
+		'mut names := list.names',
+		'names.clear()',
 	].join('\n')
-	source_edit := 'mut view := source\nview.fragments[0] = view.fragments[0]'
-	sources := {
-		'valid':      valid
-		'reference':  '_ = TypeBinding[Builtin]{parameter, .int_}'
-		'bucket':     '_ = TypeBinding[Builtin]{typ, parameter}'
-		'parameter':  'b.context.parameter(typ)'
-		'mutable':    mutation
-		'storage':    storage
-		'unchecked':  '_ = item.parameters.get(0)'
-		'syntax':     '_ = TypeRefs.lower(syntax.syntax)'
-		'view':       '_ = TypeRefs.lower(parameter_view)'
-		'ordering':   'b.names.clear()'
-		'assign':     'mut entries := b.names\nentries[0] = entries[0]'
-		'element':    'b.names[0].reference = typ'
-		'status':     'r := TypeResolution{state: .bound}\nprintln(r.status())'
-		'target':     't := resolve.DefinitionTarget{}\nprintln(t.range())'
-		'target_id':  '_ = b.target(parameter)'
-		'world':      '_ = b.world'
-		'backing':    '_ = b.names.values'
-		'candidates': '_ = b.names[0].target.candidates.values'
-		'rewrite':    rewrite
-		'offset':     '_ = b.definition_at(typ)'
-		'name':       'n := hir.TypeName{}\nprintln(n)'
-		'link':       'l := resolve.DefinitionLink{}\nprintln(l)'
-		'name_index': 'mut refs := b.references\nrefs.names[0] = refs.names[0]'
-		'fragments':  source_edit
-		'fragment':   '_ = hir.TypeFragment{}'
-		'source':     '_ = hir.FileSource{}'
-		'position':   '_ = source.at(typ)'
-		'locations':  '_ = source.locations'
-		'bind_input': '_ = world.bind_at(b.references, 0)'
-		'owner':      'fragment.owner = fragment.owner'
-	}
-	expected := {
-		'valid':      ''
-		'reference':  'TypeId'
-		'bucket':     'Builtin'
-		'parameter':  'ParameterId'
-		'mutable':    'immutable'
-		'storage':    'not public'
-		'unchecked':  'get'
-		'syntax':     'expected ast.TypeRef or ast.Function'
-		'view':       'expected ast.TypeRef or ast.Function'
-		'ordering':   'clear'
-		'assign':     '[]='
-		'element':    'immutable'
-		'status':     'TypeLookup'
-		'target':     'must be initialized'
-		'target_id':  'TypeId'
-		'world':      'not public'
-		'backing':    'not public'
-		'candidates': 'not public'
-		'rewrite':    'TypeLookup'
-		'offset':     'int'
-		'name':       'must be initialized'
-		'link':       'must be initialized'
-		'name_index': 'immutable'
-		'fragments':  'immutable'
-		'fragment':   'must be initialized'
-		'source':     'must be initialized'
-		'position':   'int'
-		'locations':  'not public'
-		'bind_input': 'FileSource'
-		'owner':      'immutable'
-	}
-	probe := directory + '/contract.v'
-	output := directory + '/contract'
-	compiler := os.quoted_path(@VEXE)
-	flags := '-cc clang -gc none -nocache'
-	command := '${compiler} ${flags} -o ${os.quoted_path(output)} ' +
-		os.quoted_path(probe)
-	ending := '}\nfn main() { println(voidptr(contract)) }'
-	for name, body in sources {
-		source := [header, body, ending].join('\n')
-		os.write_file(probe, source)!
-		result := os.execute(command)
-		assert (result.exit_code == 0) == (name == 'valid'), result.output
-		assert result.output.contains(expected[name]), result.output
-	}
+	type_alias := [
+		'mut names := fragment.references.sites',
+		'names.clear()',
+	].join('\n')
+	fragment_mutation := [
+		'mut view := source',
+		'view.fragments[0] = view.fragments[0]',
+	].join('\n')
+	element_write := 'b.names.values[0] = b.names.values[0]'
+	cases := [
+		Contract{valid, ''},
+		Contract{storage, 'immutable'},
+		Contract{'_ = item.parameters.names[0]', 'Option'},
+		Contract{'_ = TypeRefs.lower(syntax.syntax)', 'hir.TypeSource'},
+		Contract{'_ = TypeRefs.lower(parameter_view)', 'hir.TypeSource'},
+		Contract{'b.names.clear()', 'unknown method'},
+		Contract{'mut entries := b.names\nentries[0] = entries[0]', 'index'},
+		Contract{element_write, 'not public'},
+		Contract{'_ = hir.DefinitionTarget{}', 'must be initialized'},
+		Contract{'_ = b.definition_at(fragment.owner)', 'int'},
+		Contract{'_ = hir.DefinitionLink{}', 'must be initialized'},
+		Contract{fragment_mutation, 'immutable'},
+		Contract{'_ = hir.TypeFragment{}', 'must be initialized'},
+		Contract{'_ = hir.Region{}', 'must be initialized'},
+		Contract{'_ = world.bind_source(fragment.references)!', 'Region'},
+		Contract{'fragment.owner = fragment.owner', 'immutable'},
+		Contract{'_ = hir.Origin{name_count: 1}', 'must be initialized'},
+		Contract{type_names, 'immutable'},
+		Contract{parameter_alias, 'clone()'},
+		Contract{type_alias, 'clone()'},
+	]
+	check_contracts(header, cases, ['-cc', 'clang', '-gc', 'none'])!
 }

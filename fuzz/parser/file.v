@@ -1,13 +1,15 @@
 module main
 
 import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { SyntaxModel }
 import rand
 
+const source_line_endings = ['\n', '\r\n', '\r']
+
 fn Campaign.source_file() ! {
-	ending := ['\n', '\r\n', '\r'][rand.intn(3)!]
+	ending := rand.element(source_line_endings)!
 	count := 1 + rand.intn(8)!
 	mut parts := [
 		'module generated',
@@ -51,7 +53,7 @@ fn Campaign.source_file() ! {
 	}
 	source := parts.join(ending)
 	input := Lexed.new(source)
-	parsed := Parse.file(input)!
+	parsed := EntryPoint.file.parse(input)!
 	assert parsed.diagnostics.len == 0, source
 	model := SyntaxModel{ input: input, entry: .file }
 	model.verify(parsed)
@@ -83,6 +85,5 @@ fn Campaign.source_file() ! {
 	assert statements[.interface_method] == count
 	assert statements[.embedded_type] == count
 	assert statements[.member_section] == count
-	bytes := Campaign.mutate(source.bytes())!
-	Campaign.parse_source(Lexed.new(bytes.bytestr()))!
+	Campaign.parse_mutation(source)!
 }

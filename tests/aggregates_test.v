@@ -1,14 +1,14 @@
 module main
 
 import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { SyntaxModel }
 import modules.text { Edit, Position, Range }
 import modules.vfs { Store }
 
 fn test_member_repair_preserves_previous_snapshot_and_later_enum() {
-	mut store := Store.new()
+	mut store := &Store{}
 	uri := 'untitled:aggregate'
 	source := "struct State {\n label string = '😀'\n" +
 		' data struct { value []\n' +
@@ -16,7 +16,7 @@ fn test_member_repair_preserves_previous_snapshot_and_later_enum() {
 	id := store.open(uri, 1, source)!
 	before := store.view(id)!
 	input := Lexed.new(before.text.content)
-	old := Parse.file(input)!
+	old := EntryPoint.file.parse(input)!
 	model := SyntaxModel{ input: input, entry: .file }
 	model.verify(old)
 	assert old.diagnostics.len == 3
@@ -25,7 +25,7 @@ fn test_member_repair_preserves_previous_snapshot_and_later_enum() {
 	store.change(uri, 2, [edit], .utf16)!
 	after := store.view(id)!
 	current_input := Lexed.new(after.text.content)
-	current := Parse.file(current_input)!
+	current := EntryPoint.file.parse(current_input)!
 	current_model := SyntaxModel{ input: current_input, entry: .file }
 	current_model.verify(current)
 	current_model.deterministic(current)!

@@ -11,10 +11,10 @@ fn (b Benchmark) run_protocol() ! {
 		'"params":{"textDocument":{"uri":"file:///main.v"},' +
 		'"position":{"line":10,"character":3}}}'
 	codec := Codec{}
-	response := Response.success(Id(i32(42)), '中文😀')
-	mut decode_samples := []i64{len: 8}
-	mut encode_samples := []i64{len: 8}
-	mut frame_samples := []i64{len: 8}
+	response := Response{Id(i32(42)), Payload.from('中文😀')}
+	mut decode_samples := []i64{len: samples_per_run}
+	mut encode_samples := []i64{len: samples_per_run}
+	mut frame_samples := []i64{len: samples_per_run}
 	mut checksum := 0
 	for sample in 0 .. decode_samples.len {
 		mut watch := time.new_stopwatch()
@@ -35,14 +35,14 @@ fn (b Benchmark) run_protocol() ! {
 }
 
 fn (b Benchmark) response_size(size int) {
-	response := Response.success(Id('response'), 'x'.repeat(size))
+	response := Response{Id('response'), Payload.from('x'.repeat(size))}
 	batch := Benchmark{int_max(16, b.iterations / size)}
-	mut sampling := Sampling{ iterations: batch.iterations }
+	mut sampling := Sampling{ batch: batch }
 	mut checksum := 0
 	for sampling.next() {
 		checksum += response.encode().len
 	}
-	batch.report('response/${size}/encode', sampling.elapsed[1..])
+	sampling.report('response/${size}/encode')
 	println('response checksum=${checksum}')
 }
 
@@ -72,7 +72,9 @@ fn (b Benchmark) framing(body string) !i64 {
 	mut stream := transport.Stream.new(config)!
 	watch := time.new_stopwatch()
 	for _ in 0 .. b.iterations {
-		assert stream.receive()! == body
+		if stream.receive()! != body {
+			panic('protocol: benchmark expectation failed')
+		}
 	}
 	return watch.elapsed().nanoseconds()
 }

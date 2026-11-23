@@ -1,5 +1,6 @@
 module main
 
+import modules.testkit.semantic
 import modules.analysis { File }
 import modules.rpc { Codec, Request }
 import modules.testkit.protocol { Client }
@@ -9,9 +10,11 @@ import json2
 fn (b Benchmark) run_selections() ! {
 	unit := 'fn f(){consume(value+1)}\n'
 	source := unit.repeat(2000)
-	file := File.new(Snapshot.new(source)!)!
-	assert file.syntax.diagnostics.len == 0
-	batch := Benchmark{int_max(1, b.iterations / 100)}
+	file := semantic.file(.file, Snapshot.new(source)!)!
+	if file.syntax.diagnostics.len != 0 {
+		panic('selection: benchmark expectation failed')
+	}
+	batch := b.scaled(100)
 	for count in [1, 128] {
 		offsets := []int{len: count, init: (1999 - index * 15) * unit.len + 15}
 		batch.selection_sample(file, offsets)!
@@ -20,14 +23,14 @@ fn (b Benchmark) run_selections() ! {
 }
 
 fn (b Benchmark) selection_sample(file &File, offsets []int) ! {
-	mut sampling := Sampling{ iterations: b.iterations }
+	mut sampling := Sampling{ batch: b }
 	mut checksum := 0
 	for sampling.next() {
 		selected := file.selections(offsets)!
 		checksum += selected.ranges.len
 	}
 	name := 'selection/${offsets.len}'
-	b.report('${name}/cached-tree', sampling.elapsed[1..])
+	sampling.report('${name}/cached-tree')
 	println('selection checksum=${checksum}; iterations=${b.iterations}')
 	mut client := Client.start('utf-16')!
 	open := '{"textDocument":{"uri":"untitled:selection","languageId":"v",' +

@@ -1,7 +1,7 @@
 module main
 
 import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
 import rand
@@ -68,14 +68,13 @@ fn Campaign.type_expression() ! {
 	}
 	source := builder.str()
 	input := Lexed.new(source)
-	parsed := Parse.type_expression(input)!
+	parsed := EntryPoint.type_expression.parse(input)!
 	assert parsed.diagnostics.len == 0, source
 	model := SyntaxModel{ input: input, entry: .type_expression }
 	model.verify(parsed)
 	model.deterministic(parsed)!
 	assert Shape.new(parsed.tree, []).kinds == expected, source
 	predicate := Lexed.new('value is ${source}')
-	assert Parse.expression(predicate)!.diagnostics.len == 0, source
-	bytes := Campaign.mutate(source.bytes())!
-	Campaign.parse_source(Lexed.new(bytes.bytestr()))!
+	assert EntryPoint.expression.parse(predicate)!.diagnostics.len == 0, source
+	Campaign.parse_mutation(source)!
 }

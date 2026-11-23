@@ -2,7 +2,7 @@ module lsp
 
 import json2
 import modules.rpc { Integer }
-import modules.text { Edit }
+import modules.text { Edit, Encoding, Snapshot }
 
 pub struct InputPosition {
 	line      string @[raw; required]
@@ -18,9 +18,22 @@ pub fn (p InputPosition) position() !text.Position {
 	return text.Position{int(line), int(character)}
 }
 
+pub fn (p InputPosition) offset(snapshot &Snapshot, encoding Encoding) !int {
+	return snapshot.offset(p.position()!, encoding)
+}
+
 pub struct InputRange {
 	start InputPosition @[required]
 	end   InputPosition @[required]
+}
+
+pub fn (r InputRange) range() !text.Range {
+	start := r.start.position()!
+	end := r.end.position()!
+	if end.compare(start) < 0 {
+		return error('reversed range')
+	}
+	return text.Range{start, end}
 }
 
 pub struct DocumentIdentifier {
@@ -29,14 +42,13 @@ pub:
 }
 
 pub struct VersionedDocument {
-	number ?string @[json: 'version'; raw]
+	number string @[json: 'version'; raw]
 pub:
 	uri string @[required]
 }
 
 pub fn (d VersionedDocument) version() !i32 {
-	source := d.number or { return error('missing document version') }
-	return i32(Integer.parse(source)!)
+	return i32(Integer.parse(d.number)!)
 }
 
 pub struct DocumentItem {
@@ -51,15 +63,24 @@ pub:
 	text_document DocumentItem @[json: 'textDocument'; required]
 }
 
-pub struct DidCloseParams {
+pub struct DocumentParams {
 pub:
 	text_document DocumentIdentifier @[json: 'textDocument'; required]
 }
 
-pub struct DidChangeParams {
-	changes ?string @[json: 'contentChanges'; raw]
+pub struct VersionedParams {
 pub:
 	text_document VersionedDocument @[json: 'textDocument'; required]
+}
+
+pub struct DidChangeParams {
+pub:
+	text_document VersionedDocument @[json: 'textDocument'; required]
+	changes       []ContentChange   @[json: 'contentChanges'; required]
+}
+
+pub fn (p DidChangeParams) edits() ![]Edit {
+	return p.changes.map(it.edit()!)
 }
 
 pub struct ContentChange {
@@ -67,19 +88,9 @@ pub struct ContentChange {
 	text  string  @[required]
 }
 
-pub fn (p DidChangeParams) edits() ![]Edit {
-	raw := p.changes or { return error('missing contentChanges') }
-	changes := json2.decode[[]lsp.ContentChange](raw, strict: true)!
-	mut edits := []Edit{cap: changes.len}
-	for change in changes {
-		edits << change.edit()!
-	}
-	return edits
-}
-
 fn (c ContentChange) edit() !Edit {
 	raw := c.range or { return Edit{ text: c.text } }
-	range := json2.decode[lsp.InputRange](raw, strict: true)!
+	range := json2.decode_standard[lsp.InputRange](raw, strict: true)!
 	return Edit{range.range()!, c.text}
 }
 
@@ -89,12 +100,59 @@ pub:
 	message string
 }
 
-pub fn (r InputRange) range() !text.Range {
-	start := r.start.position()!
-	end := r.end.position()!
-	reversed := end.line == start.line && end.character < start.character
-	if end.line < start.line || reversed {
-		return error('reversed range')
+pub enum FileChangeType {
+	created = 1
+	changed
+	deleted
+}
+
+pub struct FileEvent {
+pub:
+	uri  string         @[required]
+	kind FileChangeType @[json: 'type'; required]
+}
+
+struct InputFileEvent {
+	uri  string @[required]
+	kind string @[json: 'type'; raw; required]
+}
+
+fn (e InputFileEvent) event() !FileEvent {
+	kind := match Integer.parse(e.kind)! {
+		1 { FileChangeType.created }
+		2 { FileChangeType.changed }
+		3 { FileChangeType.deleted }
+		else { return error('invalid file change type') }
 	}
-	return text.Range{start, end}
+	return FileEvent{e.uri, kind}
+}
+
+pub struct FileSystemWatcher {
+pub:
+	glob_pattern string @[json: 'globPattern']
+}
+
+pub struct FileWatchOptions {
+pub:
+	watchers []FileSystemWatcher
+}
+
+pub struct Registration {
+pub:
+	id               string
+	method           string
+	register_options FileWatchOptions @[json: 'registerOptions']
+}
+
+pub struct RegistrationParams {
+pub:
+	registrations []Registration
+}
+
+pub struct DidChangeWatchedFilesParams {
+	changes []InputFileEvent @[required]
+}
+
+pub fn (p DidChangeWatchedFilesParams) events() ![]FileEvent {
+	return p.changes.map(it.event()!)
 }

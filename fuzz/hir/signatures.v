@@ -1,10 +1,11 @@
 module main
 
+import modules.project { Module }
 import modules.ast { Function }
-import modules.hir { TypeOperand, TypeRefs }
-import modules.lexer { Lexed }
-import modules.parser { Parse }
-import modules.resolve { ModuleInput, TypeContext, World }
+import modules.hir { Registry, TypeRefs }
+import modules.vfs { FileId }
+import modules.parser { EntryPoint }
+import modules.resolve { World }
 import modules.testkit.semantic { TypeModel }
 import os
 import rand
@@ -24,7 +25,7 @@ fn Campaign.signatures() ! {
 	group := modifier + names.join(', ') + ' ' + typ
 	source := 'struct Box[T] {}\nfn ${receiver}apply[T](' + group +
 		', flag bool) !T { hidden := fn(value BodyOnly) {} }'
-	parsed := Parse.file(Lexed.new(source))!
+	parsed := EntryPoint.file.source(source)!
 	assert parsed.diagnostics.len == 0, source
 	node := parsed.tree.root().lookup(.function_declaration) or {
 		return error('generated function is missing')
@@ -32,49 +33,44 @@ fn Campaign.signatures() ! {
 	function := Function.cast(node) or { return error('missing function view') }
 	refs := TypeRefs.lower(function)
 	TypeModel{node}.verify(refs)
-	mut operands := []TypeOperand{}
-	for operand in refs.operands(refs.root()) {
-		operands << operand
-	}
-	offset := if method { 1 } else { 0 }
-	assert operands.len == offset + count + 2
+	mut expected := ['T', 'bool', 'T']
 	if method {
-		assert operands[0].role == .receiver_type
+		expected.insert(0, ['Box', 'T'])
 	}
-	first := operands[offset]
-	assert first.role == .parameter_type
-	assert (refs.get(first.typ).kind == .modified) == mutable
-	for slot in offset .. offset + count {
-		assert operands[slot] == first
+	assert refs.sites.len == expected.len
+	for slot in 0 .. refs.sites.len {
+		assert refs.sites[slot].id == expected[slot]
 	}
-	flag := operands[offset + count]
-	assert flag.role == .parameter_type
-	assert refs.get(flag.typ).text == 'bool'
-	assert operands.last().role == .return_type
-	index := Campaign.resolve_index(1, source)!
-	world := World.new([ModuleInput{'input', [index]}])!
-	context := TypeContext.from(index, index.ids.last())!
-	bindings := world.bind_types(context, refs)
-	assert bindings.parameters.len() == if method { 3 } else { 2 }
-	assert bindings.names.len() == if method { 1 } else { 0 }
-	assert bindings.builtins.len() == 1
-	assert bindings.deferred.len() == 0
-	mutated := Campaign.mutate(source.bytes())!.bytestr()
-	recovered := Parse.file(Lexed.new(mutated))!
+	mut registry := Registry{ file: FileId(1) }
+	semantics := registry.source(parsed.tree)!
+	world := World.new([Module[&hir.Index]{'input', [semantics.index]}], none)!
+	bound := world.bind_source(semantics)!
+	for slot, site in refs.sites {
+		span := site.selection
+		name := refs.sites[slot].id
+		if name == 'bool' {
+			assert bound.definition_at(span.start) == none
+			continue
+		}
+		link := bound.definition_at(span.start) or {
+			return error('missing type link')
+		}
+		kind := match name {
+			'T' { hir.SymbolKind.parameter }
+			else { .declaration }
+		}
+		assert link.target.symbol.kind == kind
+	}
+	mutated := Campaign.mutate(source)!
+	recovered := EntryPoint.file.source(mutated)!
 	TypeModel.signatures(recovered.tree)
 }
 
-fn Campaign.signature_corpus(directory string) ! {
-	mut paths := os.walk_ext(directory, '.v')
-	paths << os.walk_ext(directory, '.vsh')
-	paths.sort()
-	if paths.len == 0 {
-		return error('corpus contains no V sources')
-	}
+fn (paths Corpus) signatures() ! {
 	mut roots := 0
 	mut nodes := 0
 	for path in paths {
-		parsed := Parse.file(Lexed.new(os.read_file(path)!))!
+		parsed := EntryPoint.file.source(os.read_file(path)!)!
 		file_roots, file_nodes := TypeModel.signatures(parsed.tree)
 		roots += file_roots
 		nodes += file_nodes

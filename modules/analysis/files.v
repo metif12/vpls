@@ -1,0 +1,301 @@
+module analysis
+
+import modules.task { Cancellation, Control }
+import modules.storage { Cache, CacheEntry }
+import modules.hir { Registry }
+import modules.vfs { FileId, Store, View }
+import modules.parser { EntryPoint, Parse, ParseBuffer }
+import modules.ast { ImportSummary }
+import modules.project { CapturedFile, SourceCache, SourceInputs, Workspace }
+import modules.text
+
+struct FileMemo {
+mut:
+	registry Registry
+	view     View
+	parsed   ?&Parse
+	queries  ?&Regions
+	imports  ?&ImportSummary
+	outline  ?Outline
+}
+
+fn (m &FileMemo) cache_cost() uint {
+	return uint(m.view.text.content.len) + 1
+}
+
+fn (mut m FileMemo) publish(file &Parse) {
+	if mut owner := m.queries {
+		owner.input(file)
+	}
+	m.parsed = file
+}
+
+fn (m &FileMemo) previous(entry EntryPoint) ?&Parse {
+	if entry == .file {
+		complete := if owner := m.queries { owner.parsed() } else { none }
+		if file := complete { return file }
+	}
+	parsed := m.parsed?
+	full := entry == .declarations && parsed.entry == .file
+	return if full || parsed.entry == entry { parsed } else { none }
+}
+
+@[heap; noinit]
+pub struct Files {
+	Control
+	store &Store
+mut:
+	recency &Cache[FileMemo]   = &Cache[FileMemo]{}
+	bodies  &Cache[RegionMemo] = &Cache[RegionMemo]{}
+	files   map[FileId]&CacheEntry[FileMemo]
+	pinned  map[FileId]bool
+	parsing &ParseBuffer = &ParseBuffer{ limit: 1024 * 1024 }
+}
+
+pub fn Files.new(store &Store) &Files {
+	return &Files{ store: store }
+}
+
+fn (mut d Files) input(view View) &CacheEntry[FileMemo] {
+	mut memo := d.files[view.id] or {
+		registry := Registry{ file: view.id }
+		input := FileMemo{ registry: registry, view: view }
+		created := d.recency.insert(input)
+		d.files[view.id] = created
+		created
+	}
+	memo.pin(view.id in d.pinned || d.store.is_open(view.id))
+	memo.touch()
+	if voidptr(memo.value.view.text) == voidptr(view.text) { return memo }
+	memo.value.view = view
+	memo.value.imports = none
+	memo.value.outline = none
+	if mut queries := memo.value.queries {
+		queries.detach()
+		memo.value.queries = none
+	}
+	memo.changed()
+	return memo
+}
+
+pub fn (mut d Files) seed(workspace Workspace) ! {
+	for input in workspace.modules {
+		for file in input.files { d.seed_source(file)! }
+	}
+}
+
+fn (mut d Files) seed_source(file &CapturedFile) ! {
+	parsed := file.syntax or { return }
+	uri := file.uri
+	if d.matching_file(uri, parsed.tree.source) != none { return }
+	id := d.store.id(uri) or { return }
+	view := d.store.view(id)!
+	if view.text.content != parsed.tree.source { return }
+	mut memo := d.input(view)
+	memo.value.publish(parsed)
+	memo.value.imports = file.imports
+}
+
+pub fn (mut d Files) parse(view View, entry EntryPoint) !File {
+	mut memo := d.input(view)
+	return d.parse_cached(mut memo, entry)
+}
+
+fn (mut d Files) parse_cached(mut memo CacheEntry[FileMemo],
+	entry EntryPoint) !File {
+	d.check()!
+	view := memo.value.view
+	parsed := if previous := memo.value.previous(entry) {
+		if previous.tree.source == view.text.content {
+			return File{view.text, previous}
+		}
+		d.parsing.revise(previous, view.text.content, d.Control)!
+	} else {
+		d.parsing.source(view.text.content, entry, d.Control)!
+	}
+	d.check()!
+	memo.value.publish(parsed)
+	return File{view.text, parsed}
+}
+
+pub fn (mut d Files) source(view View) !Source {
+	mut memo := d.input(view)
+	d.check()!
+	if owner := memo.value.queries { return Source{owner, view} }
+	file := d.parse_cached(mut memo, .declarations)!
+	mut registry := memo.value.registry
+	index := registry.revise(file.syntax.tree)
+	d.check()!
+	mut queries := &Regions{
+		syntax:  file.syntax
+		parsing: d.parsing
+		cache:   d.bodies
+		index:   index
+	}
+	queries.input(file.syntax)
+	memo.value.registry = registry
+	memo.value.queries = queries
+	return Source{queries, view}
+}
+
+pub fn (mut d Files) imports(view View) !&ImportSummary {
+	mut memo := d.input(view)
+	if previous := memo.value.imports { return previous }
+	if !view.text.content.contains('import') {
+		memo.value.imports = ast.no_imports
+		return ast.no_imports
+	}
+	file := d.parse_cached(mut memo, .declarations)!
+	summary := ImportSummary.read(file.syntax.tree.root())
+	memo.value.imports = summary
+	return summary
+}
+
+pub fn (mut d Files) symbols(view View) !Outline {
+	d.check()!
+	mut previous := ?&Parse(none)
+	mut outline := Outline{}
+	if prior := d.files[view.id] {
+		if ready := prior.value.outline {
+			outline = ready
+			previous = prior.value.parsed
+		}
+	}
+	mut memo := d.input(view)
+	if ready := memo.value.outline { return ready }
+	file := d.parse_cached(mut memo, .declarations)!
+	tree := file.syntax.tree
+	outline = if old := previous {
+		outline.revise(old.tree, tree, d.Control)!
+	} else {
+		Outline.read(tree, d.Control)!
+	}
+	memo.value.outline = outline
+	return outline
+}
+
+fn (mut d Files) imports_unchanged(previous Source, view View) !bool {
+	if voidptr(view.text) == voidptr(previous.view.text) { return true }
+	current := d.imports(view)!
+	observed := ImportSummary.read(previous.queries.syntax.tree.root())
+	return current.paths == observed.paths
+}
+
+pub fn (d &Files) inputs() SourceInputs {
+	return SourceInputs{
+		control:  d.Control
+		store:    d.store
+		overlays: d.store.overlays()
+		cache:    SourceCache(d)
+		parsing:  d.parsing
+	}
+}
+
+fn (d &Files) matching_file(uri string, content string) ?&CacheEntry[FileMemo] {
+	id := d.store.id(uri)?
+	memo := d.files[id] or { return none }
+	file := memo.value.parsed?
+	return if file.tree.source == content { memo } else { none }
+}
+
+pub fn (d &Files) cached_imports(uri string, content string) ?&ImportSummary {
+	memo := d.matching_file(uri, content)?
+	if known := memo.value.imports { return known }
+	file := memo.value.parsed?
+	return ImportSummary.read(file.tree.root())
+}
+
+pub fn (mut d Files) release(id FileId) {
+	mut memo := d.files[id] or { return }
+	memo.remove()
+	if mut owner := memo.value.queries {
+		owner.detach()
+	}
+	d.files.delete(id)
+	if d.files.len == 0 {
+		d.parsing.clear()
+	}
+}
+
+fn (mut d Files) retain(ids map[FileId]bool) {
+	for id in d.files.keys() {
+		if id !in ids { d.release(id) }
+	}
+	d.pin(ids)
+}
+
+pub fn (d &Files) cached(id FileId) ?&Parse {
+	memo := d.files[id] or { return none }
+	return memo.value.parsed
+}
+
+pub fn (d &Files) revision(id FileId) u64 {
+	memo := d.files[id] or { return 0 }
+	return memo.value.view.revision
+}
+
+pub fn (d &Files) len() int {
+	return d.files.len
+}
+
+pub fn (mut d Files) budget(bytes uint) {
+	d.parsing.budget(bytes)
+}
+
+fn (mut d Files) pin(ids map[FileId]bool) {
+	for id, _ in d.pinned {
+		if id in ids { continue }
+		mut entry := d.files[id] or { continue }
+		open := d.store.is_open(id)
+		if !open && d.store.disk(id) == none {
+			d.release(id)
+			continue
+		}
+		entry.pin(open)
+	}
+	for id, _ in ids {
+		if mut entry := d.files[id] { entry.pin(true) }
+	}
+	d.pinned = ids
+}
+
+pub fn (mut d Files) trim() []string {
+	for d.bodies.cost > d.parsing.limit {
+		entry := d.bodies.oldest or { break }
+		mut owner := entry.value.owner
+		owner.remove(entry.value.id)
+	}
+	mut removed := []string{}
+	for d.recency.cost > d.parsing.limit {
+		entry := d.recency.oldest or { break }
+		removed << entry.value.view.uri
+		d.release(entry.value.view.id)
+	}
+	return removed
+}
+
+pub fn (mut d Files) cancel_with(token ?&Cancellation) {
+	d.Control = Control{ token: token }
+}
+
+pub fn (mut d Files) clear() {
+	d.parsing.clear()
+	for id in d.files.keys() { d.release(id) }
+	d = Files{ store: d.store, Control: d.Control, parsing: d.parsing }
+}
+
+pub fn (mut d Files) disk_outline[T](uri string, source text.Source, mut output T) ! {
+	memo := d.matching_file(uri, source.content)
+	parsed := if entry := memo {
+		d.check()!
+		if ready := entry.value.outline {
+			ready.write(mut output)!
+			return d.check()
+		}
+		entry.value.parsed or { return error('missing cached syntax') }
+	} else {
+		d.parsing.source(source.content, .declarations, d.Control)!
+	}
+	root := (parsed.tree).root()
+	Symbol.visit(root.children(), 0, d.Control, mut output)!
+}

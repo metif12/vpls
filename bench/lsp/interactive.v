@@ -3,9 +3,9 @@ module main
 import json2
 import modules.host { Workspaces }
 import modules.lsp { Location, SymbolInformation }
-import modules.rpc { Codec, Payload, Response }
+import modules.rpc { Codec, Notification, Payload, Response }
 import modules.server { Session, Silent }
-import modules.text { Range, Snapshot }
+import modules.text { Position, Range, Snapshot }
 import modules.vfs { Store }
 import net.urllib
 import os
@@ -68,7 +68,9 @@ fn Probe.new(base string, uri string, revision int) !Probe {
 	content += prefix + ' ${name} := seed\n return ${name}\n}\n'
 	boundary := content.len
 	content += 'fn benchmark_revision_barrier() {}\n'
-	if extra { content += 'fn benchmark_revision_extra() {}\n' }
+	if extra {
+		content += 'fn benchmark_revision_extra() {}\n'
+	}
 	snapshot := Snapshot.new(content)!
 	binding := name + ' := seed'
 	declaration := content.last_index(binding) or { return error(name) }
@@ -114,7 +116,9 @@ fn (p Probe) verify(method string, payload Payload) ! {
 fn (p Probe) verify_symbol(payload Payload) ! {
 	rows := payload.decode[[]SymbolInformation]()!
 	matches := rows.filter(it.name == 'benchmark_revision_probe')
-	if matches.len != 1 { return error('expected exactly one probe symbol') }
+	if matches.len != 1 {
+		return error('expected exactly one probe symbol')
+	}
 	if matches[0].location != p.outline {
 		return error('incorrect symbol location: ${matches[0].location}')
 	}
@@ -129,7 +133,7 @@ mut:
 
 fn Interaction.start(input InteractionInput, workspace bool) !Interaction {
 	provider := Workspaces.system()!
-	mut session := Session.new(Store.new(), provider)
+	mut session := Session.new(&Store{}, provider)
 	file_url := urllib.URL{ scheme: 'file', path: input.path }
 	root_url := urllib.URL{ scheme: 'file', path: input.root }
 	uri := file_url.str()
@@ -149,21 +153,31 @@ fn Interaction.start(input InteractionInput, workspace bool) !Interaction {
 }
 
 fn (mut c Interaction) request(method string, params string) !Payload {
-	body := '{"jsonrpc":"2.0","id":1,"method":${json2.encode(method)},' +
-		'"params":${params}}'
+	name_json := json2.encode(method)
+	body := '{"jsonrpc":"2.0","id":1,"method":${name_json},"params":${params}}'
 	response := c.session.handle(Codec{}.decode(body)!) as Response
 	encoded := response.encode()
-	if encoded.len == 0 { return error('empty response') }
+	if encoded.len == 0 {
+		return error('empty response')
+	}
 	outcome := response.outcome
-	if outcome is Payload { return outcome }
+	if outcome is Payload {
+		return outcome
+	}
 	return error(response.encode())
 }
 
 fn (mut c Interaction) notify(method string, params string) ! {
-	body := '{"jsonrpc":"2.0","method":${json2.encode(method)},' +
-		'"params":${params}}'
+	name_json := json2.encode(method)
+	body := '{"jsonrpc":"2.0","method":${name_json},"params":${params}}'
 	action := c.session.handle(Codec{}.decode(body)!)
-	if action !is Silent { return error('notification rejected: ${method}') }
+	if action is Silent {
+		return
+	}
+	if action is Notification {
+		return error('${method}: ${action.encode()}\ninput: ${body}')
+	}
+	return error('${method}: unexpected ${action}\ninput: ${body}')
 }
 
 fn (mut c Interaction) open(probe Probe) ! {
@@ -175,7 +189,9 @@ fn (mut c Interaction) open(probe Probe) ! {
 fn (mut c Interaction) measure(method string, probe Probe, change string) !i64 {
 	params := probe.parameters(method)
 	watch := time.new_stopwatch()
-	if change != '' { c.notify('textDocument/didChange', change)! }
+	if change != '' {
+		c.notify('textDocument/didChange', change)!
+	}
 	result := c.request(method, params)!
 	elapsed := watch.elapsed().nanoseconds()
 	probe.verify(method, result)!
@@ -198,7 +214,9 @@ fn (mut c Interaction) check_extra(probe Probe) ! {
 	if own.len != int(probe.extra) {
 		return error('incorrect inserted declaration count')
 	}
-	if !probe.extra { return }
+	if !probe.extra {
+		return
+	}
 	snapshot := Snapshot.new(probe.content)!
 	name := 'fn benchmark_revision_extra()'
 	offset := probe.content.last_index(name) or { return error(name) }
@@ -238,18 +256,39 @@ fn (mut c Interaction) run(input InteractionInput, count int, method string,
 	for revision in 1 .. count + 1 {
 		change := c.edit(input, mut probe, revision, pattern)!
 		samples << c.measure(method, probe, change)!
-		if pattern != .mixed || revision % 10 != 0 { continue }
+		if pattern != .mixed || revision % 10 != 0 {
+			continue
+		}
 		c.measure('textDocument/references', probe, '')!
 		c.check_extra(probe)!
 	}
 	Latency.report('${method}/${pattern}-edit', samples)
 }
 
+fn (mut c Interaction) reference_sample(params string,
+	expected []Location) !i64 {
+	watch := time.new_stopwatch()
+	payload := c.request('textDocument/references', params)!
+	elapsed := watch.elapsed().nanoseconds()
+	locations := payload.decode[[]Location]()!
+	if locations.len != expected.len {
+		panic('interactive: benchmark expectation failed')
+	}
+	if !expected.all(it in locations) {
+		panic('interactive: benchmark expectation failed')
+	}
+	return elapsed
+}
+
 struct Latency {}
 
 fn Latency.percentile(sorted []i64, percentile int) i64 {
-	assert sorted.len > 0
-	assert percentile > 0 && percentile <= 100
+	if sorted.len <= 0 {
+		panic('interactive: benchmark expectation failed')
+	}
+	if percentile <= 0 || percentile > 100 {
+		panic('interactive: benchmark expectation failed')
+	}
 	index := (sorted.len * percentile + 99) / 100 - 1
 	return sorted[index]
 }
@@ -271,7 +310,47 @@ fn (b Benchmark) run_interactive() ! {
 		for workspace in [true, false] {
 			batch.interaction_mode(input, workspace)!
 		}
+		batch.module_switches(input)!
 	}
+}
+
+fn (b Benchmark) module_switches(input InteractionInput) ! {
+	content := 'import dep0\nfn consumer(value dep0.Item) {}\n'
+	os.write_file(input.root + '/sibling.v', content)!
+	mut primary := Interaction.start(input, true)!
+	mut sibling := Interaction{
+		uri:     primary.uri.all_before_last('/') + '/sibling.v'
+		session: primary.session
+	}
+	primary.open(Probe.new(input.base, primary.uri, 0)!)!
+	sibling.open(Probe.new(content, sibling.uri, 0)!)!
+	snapshot := Snapshot.new(input.base)!
+	offset := input.base.index('Item') or { return error('missing type use') }
+	main_point := snapshot.position(offset, .utf16)!
+	main_query := '{"textDocument":{"uri":${json2.encode(primary.uri)}},' +
+		'"position":${json2.encode(main_point)}}'
+	sibling_query := '{"textDocument":{"uri":${json2.encode(sibling.uri)}},' +
+		'"position":{"line":1,"character":23}}'
+	queries := [main_query, sibling_query]
+	uri := primary.uri.all_before_last('/') + '/dep0/item.v'
+	range := Range{Position{1, 11}, Position{1, 15}}
+	expected := [Location{uri, range}]
+	mut samples := []i64{cap: b.iterations}
+	for revision in 0 .. b.iterations + 1 {
+		change := sibling.change(content + '\n'.repeat(revision % 2), none)
+		watch := time.new_stopwatch()
+		sibling.notify('textDocument/didChange', change)!
+		params := queries[revision % 2]
+		payload := primary.request('textDocument/definition', params)!
+		elapsed := watch.elapsed().nanoseconds()
+		if payload.decode[[]Location]()! != expected {
+			panic('interactive: benchmark expectation failed')
+		}
+		if revision > 0 {
+			samples << elapsed
+		}
+	}
+	Latency.report('module-switch/${input.base.len}', samples)
 }
 
 fn (b Benchmark) interaction_mode(input InteractionInput, workspace bool) ! {
@@ -289,13 +368,163 @@ fn (b Benchmark) interaction_mode(input InteractionInput, workspace bool) ! {
 	println('interaction workspace=${workspace} mixed=true')
 	mut mixed := Interaction.start(input, workspace)!
 	mixed.run(input, b.iterations, 'textDocument/definition', .mixed)!
-	assert os.read_file(input.path)! == input.base
-	if !workspace { return }
+	if os.read_file(input.path)! != input.base {
+		panic('interactive: benchmark expectation failed')
+	}
+	if !workspace {
+		return
+	}
 	payload := mixed.request('workspace/symbol', '{"query":"Unopened"}')!
 	symbols := payload.decode[[]SymbolInformation]()!
-	assert symbols.len == 1
-	assert symbols[0].name == 'Unopened'
+	if symbols.len != 1 {
+		panic('interactive: benchmark expectation failed')
+	}
+	if symbols[0].name != 'Unopened' {
+		panic('interactive: benchmark expectation failed')
+	}
 	path := input.root + '/unopened/item.v'
 	url := urllib.URL{ scheme: 'file', path: path }
-	assert symbols[0].location.uri == url.str()
+	if symbols[0].location.uri != url.str() {
+		panic('interactive: benchmark expectation failed')
+	}
+}
+
+fn (b Benchmark) run_reference_candidates() ! {
+	fixture := InteractionInput.fixture(100)!
+	defer { os.rmdir_all(fixture.root) or { panic(err) } }
+	declaration := 'module dep0\npub struct RareTarget {}'
+	content := 'import dep0\nfn use(value dep0.RareTarget) {}'
+	paths := [fixture.root + '/dep0/item.v', fixture.path]
+	texts := [declaration, content]
+	mut expected := []Location{}
+	for slot, path in paths {
+		os.write_file(path, texts[slot])!
+		url := urllib.URL{ scheme: 'file', path: path }
+		snapshot := Snapshot.new(texts[slot])!
+		offset := texts[slot].index('RareTarget') or { -1 }
+		if offset < 0 {
+			panic('interactive: benchmark expectation failed')
+		}
+		start := snapshot.position(offset, .utf16)!
+		end := snapshot.position(offset + 'RareTarget'.len, .utf16)!
+		expected << Location{url.str(), Range{start, end}}
+	}
+	caller := fixture.root + '/unopened/item.v'
+	os.write_file(caller, content)!
+	url := urllib.URL{ scheme: 'file', path: caller }
+	expected << Location{url.str(), expected[1].range}
+	input := InteractionInput{ ...fixture, base: content }
+	println('reference-candidates modules=100')
+	mut client := Interaction.start(input, true)!
+	position := json2.encode(expected[1].range.start)
+	params := '{"textDocument":{"uri":${json2.encode(client.uri)}},' +
+		'"position":${position},"context":{"includeDeclaration":true}}'
+	cold := client.reference_sample(params, expected)!
+	println('reference-candidates/cold ns=${cold}')
+	mut samples := []i64{}
+	for _ in 0 .. int_max(20, b.iterations / 100) {
+		samples << client.reference_sample(params, expected)!
+	}
+	Latency.report('reference-candidates/warm', samples)
+	encoded := json2.encode(content)
+	open := '{"textDocument":{"uri":${json2.encode(client.uri)},' +
+		'"version":1,"languageId":"v","text":${encoded}}}'
+	client.notify('textDocument/didOpen', open)!
+	samples.clear()
+	for version in 1 .. int_max(20, b.iterations / 100) + 1 {
+		change := client.change(content + '\n// edit ${version}\n', none)
+		watch := time.new_stopwatch()
+		client.notify('textDocument/didChange', change)!
+		client.reference_sample(params, expected)!
+		samples << watch.elapsed().nanoseconds()
+	}
+	Latency.report('reference-candidates/edit+query', samples)
+}
+
+fn (b Benchmark) run_workspace_refresh() ! {
+	for size in [100, 1000] {
+		input := InteractionInput.fixture(size)!
+		defer { os.rmdir_all(input.root) or { panic(err) } }
+		b.workspace_refresh(input, size)!
+	}
+}
+
+fn (b Benchmark) workspace_refresh(input InteractionInput, size int) ! {
+	println('workspace-refresh modules=${size}')
+	mut client := Interaction.start(input, true)!
+	path := input.root + '/unopened/refreshed.v'
+	url := urllib.URL{ scheme: 'file', path: path }
+	uri := json2.encode(url.str())
+	mut samples := []i64{}
+	for slot in 0 .. int_max(20, b.iterations / 100) {
+		kind := slot % 3 + 1
+		if kind == 3 {
+			os.rm(path)!
+		}
+		if kind != 3 {
+			os.write_file(path, 'struct Refreshed${slot} {}')!
+		}
+		params := '{"changes":[{"uri":${uri},"type":${kind}}]}'
+		watch := time.new_stopwatch()
+		client.notify('workspace/didChangeWatchedFiles', params)!
+		response := client.request('workspace/symbol', '{"query":"Refreshed"}')!
+		samples << watch.elapsed().nanoseconds()
+		rows := response.decode[[]SymbolInformation]()!
+		if rows.len != int(kind != 3) {
+			panic('interactive: benchmark expectation failed')
+		}
+		if kind == 3 {
+			continue
+		}
+		if rows[0].name != 'Refreshed${slot}' {
+			panic('interactive: benchmark expectation failed')
+		}
+	}
+	Latency.report('workspace-refresh/update+query', samples)
+}
+
+fn (b Benchmark) run_memory() ! {
+	input := InteractionInput.fixture(1)!
+	defer { os.rmdir_all(input.root) or { panic(err) } }
+	for workspace in [false, true] {
+		b.memory_mode(input, workspace)!
+	}
+}
+
+fn (b Benchmark) memory_mode(input InteractionInput, workspace bool) ! {
+	mut client := Interaction.start(input, workspace)!
+	client.request('workspace/symbol', '{"query":"Unopened"}')!
+	snapshot := Snapshot.new(input.base)!
+	offset := input.base.index('Item') or { return error('missing type use') }
+	point := snapshot.position(offset, .utf16)!
+	target_uri := client.uri.all_before_last('/') + '/dep0/item.v'
+	range := Range{Position{1, 11}, Position{1, 15}}
+	expected := [Location{target_uri, range}]
+	mut closed := uint(0)
+	mut peak := uint(0)
+	for round in 0 .. b.iterations {
+		uri := client.uri.all_before_last('/') + '/virtual_${round}.v'
+		mut document := Interaction{ uri: uri, session: client.session }
+		document.open(Probe.new(input.base, uri, 0)!)!
+		params := '{"textDocument":{"uri":${json2.encode(uri)}},' +
+			'"position":${json2.encode(point)}}'
+		result := document.request('textDocument/definition', params)!
+		if result.decode[[]Location]()! != expected {
+			panic('interactive: benchmark expectation failed')
+		}
+		active := gc_memory_use()
+		if active > peak {
+			peak = active
+		}
+		identifier := '{"textDocument":{"uri":${json2.encode(uri)}}}'
+		document.notify('textDocument/didClose', identifier)!
+		gc_collect()
+		current := gc_memory_use()
+		if round == 0 {
+			closed = current
+		}
+		closed = current
+	}
+	println('memory workspace=${workspace} cycles=${b.iterations}')
+	println('gc_peak_bytes=${peak} last_closed_gc_bytes=${closed}')
 }

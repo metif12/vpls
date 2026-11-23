@@ -1,23 +1,23 @@
 module ast
 
 import modules.lexer { Lexed }
-import modules.parser { EntryPoint, Parse }
+import modules.parser { EntryPoint }
 
 fn test_function_signature_keeps_receiver_and_grouped_names() {
 	source := 'fn (mut r Box[T]) convert[T](x, y int, rest ...T) ![]T {' +
 		' local := fn (hidden bool) {}\nreturn []T{} }'
-	parsed := Parse.file(Lexed.new(source))!
+	parsed := EntryPoint.file.source(source)!
 	assert parsed.diagnostics.len == 0
 	mut functions := Children.new[Function](parsed.tree.root())
 	function := functions.next()?
 	assert functions.next() == none
 	receiver := function.receiver()?
-	mut receiver_names := receiver.names()
+	mut receiver_names := Children.new[Name](receiver.syntax)
 	assert receiver_names.next()?.text() == 'r'
 	assert receiver.typ()?.syntax.text().trim_space() == 'Box[T]'
 	mut parameters := function.parameters()
 	group := parameters.next()?
-	mut names := group.names()
+	mut names := Children.new[Name](group.syntax)
 	assert names.next()?.text() == 'x'
 	assert names.next()?.text() == 'y'
 	assert names.next() == none
@@ -43,13 +43,13 @@ fn test_foreign_interface_anonymous_and_function_type_signatures() {
 		mut parameters := function.parameters()
 		first := parameters.next()?
 		assert first.typ() != none
-		mut names := first.names()
+		mut names := Children.new[Name](first.syntax)
 		assert (names.next() != none) == (entry == .expression)
 		assert names.next() == none
 		assert (parameters.next() != none) == (entry != .expression)
 		assert parameters.next() == none
 	}
-	parsed := Parse.file(Lexed.new('interface Reader { read(x int) bool }'))!
+	parsed := EntryPoint.file.source('interface Reader { read(x int) bool }')!
 	mut walk := parsed.tree.walk()
 	mut count := 0
 	for node in walk {
@@ -58,7 +58,7 @@ fn test_foreign_interface_anonymous_and_function_type_signatures() {
 		mut parameters := function.parameters()
 		parameter := parameters.next()?
 		assert parameter.typ()?.syntax.text().trim_space() == 'int'
-		mut names := parameter.names()
+		mut names := Children.new[Name](parameter.syntax)
 		assert names.next()?.text() == 'x'
 		assert parameters.next() == none
 		count++
@@ -69,7 +69,7 @@ fn test_foreign_interface_anonymous_and_function_type_signatures() {
 fn test_recovery_views_do_not_invent_missing_signature_parts() {
 	sources := ['fn f(', 'fn f(x, y', 'fn f() {', 'fn f()', '@[inline]\nfn f()']
 	for source in sources {
-		parsed := Parse.file(Lexed.new(source))!
+		parsed := EntryPoint.file.source(source)!
 		mut functions := Children.new[Function](parsed.tree.root())
 		function := functions.next()?
 		assert function.receiver() == none
@@ -77,7 +77,7 @@ fn test_recovery_views_do_not_invent_missing_signature_parts() {
 		if source == 'fn f(x, y' {
 			parameter := parameters.next()?
 			assert parameter.typ() == none
-			mut names := parameter.names()
+			mut names := Children.new[Name](parameter.syntax)
 			assert names.next()?.text() == 'x'
 			assert names.next()?.text() == 'y'
 		}
@@ -97,7 +97,7 @@ fn test_static_method_view_refines_owner_and_terminal_name() {
 		'fn api.Store.make() {}':        false
 	}
 	for content, expected in forms {
-		parsed := Parse.file(Lexed.new(content))!
+		parsed := EntryPoint.file.source(content)!
 		mut nodes := parsed.tree.root().children()
 		method := StaticMethod.cast(nodes.node()?) or {
 			assert !expected, content

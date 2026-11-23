@@ -1,9 +1,13 @@
 module server
 
-import modules.analysis
-import modules.lsp { DocumentSymbol, Location, SymbolInformation }
-import modules.rpc { Fault, Payload, Request, Response }
-import modules.text { Encoding, Range, Snapshot }
+import strings
+import modules.lexer { Lexed, Pattern }
+import modules.vfs { View }
+import modules.sequence { deduplicate }
+import modules.analysis { Symbol }
+import modules.lsp { SymbolDocument, SymbolInformation }
+import modules.rpc { ArrayOutput, Payload, Request }
+import modules.text
 
 struct SymbolOptions {
 mut:
@@ -11,98 +15,109 @@ mut:
 	workspace lsp.SymbolOptions
 }
 
-fn (mut s Session) document_symbols(request Request) Response {
-	fault := Fault{.invalid_params, 'expected document symbol parameters'}
-	payload := request.params or {
-		return Response.failure(request.id, fault)
-	}
-	params := payload.decode[lsp.DocumentSymbolParams]() or {
-		return Response.failure(request.id, fault)
-	}
-	view := s.documents.view(params.text_document.uri) or {
-		return Response.failure(request.id, err)
-	}
-	rows := s.documents.symbol_rows(view) or {
-		return Response.failure(request.id, err)
-	}
-	report := SymbolReport{
-		text:     view.text
-		uri:      view.uri
-		rows:     rows
-		options:  s.symbols.document
-		encoding: s.documents.encoding
-	}
-	payload_result := report.encode() or {
-		return Response.failure(request.id, err)
-	}
-	return Response{request.id, payload_result}
+struct SymbolSearch {
+	documents &Documents
+	options   lsp.SymbolOptions
+	query     Pattern
+mut:
+	lines text.LineIndex
+	rows  []IndexedSymbol
+	data  []u8
+	names strings.Builder
 }
 
-struct SymbolReport {
-	text     &Snapshot
-	uri      string
-	rows     []analysis.Symbol
-	options  lsp.SymbolOptions
-	encoding Encoding
+fn (mut s SymbolSearch) write(row Symbol) ! {
+	range := s.lines.range(row.start, row.end, s.documents.encoding)!
+	kind := s.options.kind(row.kind)
+	s.names.write_string(row.name)
+	s.rows << IndexedSymbol{s.names.len, s.data.len}
+	start, end := range.start, range.end
+	detail := SymbolDetails{
+		kind:       kind
+		parent:     row.parent + 1
+		line:       start.line
+		column:     start.character
+		end_line:   end.line
+		end_column: end.character
+	}
+	detail.append(mut s.data)
 }
 
-fn (r SymbolReport) encode() !Payload {
-	if r.options.hierarchical {
-		items := r.symbols[DocumentSymbol]()!
-		return Payload.from(lsp.DocumentSymbols{items})
+fn (mut s SymbolSearch) summary(uri string, mut items ArrayOutput[SymbolInformation]) ! {
+	query := &s.query
+	mut catalog := &s.documents.symbols
+	if cached := catalog.cached(uri, query) {
+		cached.search(query, mut items)!
+		return
 	}
-	items := r.symbols[SymbolInformation]()!
-	return Payload.from(items)
+	source := s.documents.symbol_input(uri)!
+	control := s.documents.files.Control
+	start := Lexed.after_module(source.content)
+	body := source.content.substr_unsafe(start, source.content.len)
+	if !query.may_match_source(body, control)! {
+		absent := SymbolMemo{ key: uri, excluded: query.text }
+		catalog.publish(absent)
+		return
+	}
+	mut files := s.documents.files
+	s.lines.reset(source)
+	files.disk_outline(uri, source, mut s)!
+	labels := s.names.str()
+	value := SymbolMemo{
+		key:   uri
+		rows:  s.rows
+		data:  s.data
+		names: labels
+	}
+	s.rows = []
+	s.data = []
+	control.check()!
+	catalog.publish(value)
+	value.search(query, mut items)!
 }
 
-fn (r SymbolReport) symbols[T]() ![]T {
-	if r.options.is_empty() {
-		return []T{}
-	}
-	symbols := r.rows
-	mut items := []T{cap: symbols.len}
-	for index in 0 .. symbols.len {
-		items << r.symbol[T](index)!
-	}
-	return items
+fn (mut s Session) document_symbols(request Request) !Payload {
+	params := request.arguments[lsp.DocumentSymbolParams]()!
+	view := s.documents.view(params.text_document.uri)!
+	rows := s.documents.files.symbols(view)!.items
+	encoding := s.documents.encoding
+	report := SymbolDocument{s.symbols.document, encoding, view, rows}
+	return report.encode()
 }
 
-fn (r SymbolReport) symbol[T](index int) !T {
-	symbol := r.rows[index]
-	preferred, fallback := match symbol.kind {
-		.function { 12, 12 }
-		.method { 6, 6 }
-		.structure, .union_type { 23, 5 }
-		.enumeration { 10, 10 }
-		.interface_type { 11, 11 }
-		.type_alias { 5, 5 }
-		.field { 8, 8 }
-		.enum_member { 22, 14 }
-		.constant { 14, 14 }
-		.global { 13, 13 }
+fn (mut s Session) workspace_symbols(request Request) !Payload {
+	params := request.arguments[lsp.WorkspaceSymbolParams]()!
+	query := Pattern.folded(params.query)
+	if s.symbols.workspace.is_empty() {
+		return Payload.from([]SymbolInformation{})
 	}
-	kind := r.options.kind(preferred, fallback)
-	encoding := r.encoding
-	start := r.text.position(symbol.start, encoding)!
-	end := r.text.position(symbol.end, encoding)!
-	range := Range{start, end}
-	$if T is lsp.DocumentSymbol {
-		selected := r.text.position(symbol.selection_start, encoding)!
-		finish := r.text.position(symbol.selection_end, encoding)!
-		selection := Range{selected, finish}
-		return DocumentSymbol{
-			name:            symbol.name
-			kind:            kind
-			range:           range
-			selection_range: selection
-			parent:          symbol.parent
+	ids := s.documents.store.open_files()
+	mut search := SymbolSearch{
+		documents: &s.documents
+		options:   s.symbols.workspace
+		query:     query
+	}
+	control := s.documents.files.Control
+	mut uris := s.documents.symbols.matching(query.fragments, control)!
+	mut opened := map[string]View{}
+	for id in ids {
+		view := s.documents.project_view(id)!
+		opened[view.uri] = view
+		uris << view.uri
+	}
+	uris.sort()
+	deduplicate(mut uris)
+	encoding := s.documents.encoding
+	mut items := ArrayOutput[SymbolInformation]{}
+	for uri in uris {
+		s.documents.files.check()!
+		view := opened[uri] or {
+			search.summary(uri, mut items)!
+			continue
 		}
-	} $else $if T is lsp.SymbolInformation {
-		owner := symbol.parent
-		name := if owner < 0 { ?string(none) } else { r.rows[owner].name }
-		location := Location{r.uri, range}
-		return SymbolInformation{symbol.name, kind, location, name}
-	} $else {
-		$compile_error('unsupported document symbol format')
+		rows := s.documents.files.symbols(view)!.items
+		report := SymbolDocument{search.options, encoding, view, rows}
+		report.search(query, mut items)!
 	}
+	return items.finish()
 }

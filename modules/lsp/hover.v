@@ -2,47 +2,23 @@ module lsp
 
 import modules.text { Range }
 
-pub enum MarkupKind {
-	plaintext
-	markdown
-}
-
-pub struct HoverCapabilities {
-pub:
-	content_format ?[]string @[json: 'contentFormat']
-}
-
-pub fn MarkupKind.preferred(supported ?[]string) MarkupKind {
-	formats := supported or { return .plaintext }
-	for format in formats {
-		match format {
-			'plaintext' { return .plaintext }
-			'markdown' { return .markdown }
-			else {}
-		}
-	}
-	return .plaintext
-}
-
-pub struct MarkupContent {
-pub:
-	kind  MarkupKind
-	value string
-}
-
 pub struct Hover {
 pub:
 	contents MarkupContent
 	range    Range
 }
 
-pub fn MarkupContent.new(kind MarkupKind, signature string,
-	documentation string) MarkupContent {
-	mut value := kind.signature(signature)
-	if documentation.len > 0 {
-		value += '\n\n' + documentation
+pub enum MarkupKind {
+	plaintext
+	markdown
+}
+
+pub fn MarkupKind.preferred(supported ?[]string) MarkupKind {
+	formats := supported or { return .plaintext }
+	for format in formats {
+		return MarkupKind.from(format) or { continue }
 	}
-	return MarkupContent{kind, value}
+	return .plaintext
 }
 
 fn (kind MarkupKind) signature(value string) string {
@@ -56,4 +32,24 @@ fn (kind MarkupKind) signature(value string) string {
 	}
 	fence := '`'.repeat(width)
 	return '${fence}v\n${value}\n${fence}'
+}
+
+pub struct HoverCapabilities {
+pub:
+	content_format ?[]string @[json: 'contentFormat']
+}
+
+pub struct MarkupContent {
+pub:
+	kind  MarkupKind
+	value string
+}
+
+pub fn MarkupContent.new(kind MarkupKind, signature string,
+	documentation string) MarkupContent {
+	mut value := kind.signature(signature)
+	if documentation.len > 0 {
+		value += '\n\n' + documentation
+	}
+	return MarkupContent{kind, value}
 }

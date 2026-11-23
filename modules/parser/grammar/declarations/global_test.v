@@ -1,13 +1,12 @@
 module parser
 
-import modules.lexer { Lexed }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { Shape }
 
 fn test_global_group_retains_types_initializers_and_qualifiers() {
 	source := 'pub __global (\n count int\n total = 1 + 2\n' +
 		' volatile C.flag u32 = 0\n)'
-	parsed := Parse.file(Lexed.new(source))!
+	parsed := EntryPoint.file.source(source)!
 	assert parsed.diagnostics.len == 0
 	expected := [
 		Kind.global_declaration,
@@ -58,7 +57,7 @@ fn test_global_single_and_grouped_forms_share_binding_grammar() {
 	]
 	for binding in bindings {
 		for source in ['__global ${binding}', '__global (${binding})'] {
-			parsed := Parse.file(Lexed.new(source))!
+			parsed := EntryPoint.file.source(source)!
 			assert parsed.diagnostics.len == 0, source
 			shape := Shape.new(parsed.tree, [.global_binding])
 			assert shape.texts[.global_binding] == [binding], source
@@ -78,7 +77,7 @@ fn test_global_initializers_use_existing_expression_grammar() {
 	]
 	for value in values {
 		source := '__global (\n current = ${value}\n next int\n)\nfn run() {}'
-		parsed := Parse.file(Lexed.new(source))!
+		parsed := EntryPoint.file.source(source)!
 		assert parsed.diagnostics.len == 0, value
 		shape := Shape.new(parsed.tree, [.declaration_name])
 		assert shape.texts[.declaration_name] == ['current', 'next', 'run']
@@ -90,16 +89,16 @@ fn test_global_separators_and_required_operands_respect_line_boundaries() {
 	for ending in ['\n', '\r\n', '\r'] {
 		source := '__global (\n a =\n 1 +\n 2\n b int; c = 3;\n);\n' +
 			'__global d int\n__global e = 4;\nfn next() {}'
-		parsed := Parse.file(Lexed.new(source.replace('\n', ending)))!
+		parsed := EntryPoint.file.source(source.replace('\n', ending))!
 		assert parsed.diagnostics.len == 0
 		shape := Shape.new(parsed.tree, [.declaration_name])
 		assert shape.texts[.declaration_name] == expected
 	}
 	for source in ['__global ()', '__global (;)', '__global (\n)'] {
-		assert Parse.file(Lexed.new(source))!.diagnostics.len == 0
+		assert EntryPoint.file.source(source)!.diagnostics.len == 0
 	}
 	source := '__global (a int b int)'
-	parsed := Parse.file(Lexed.new(source))!
+	parsed := EntryPoint.file.source(source)!
 	assert parsed.diagnostics.len == 1
 	assert parsed.diagnostics[0].expected == .semicolon
 	shape := Shape.new(parsed.tree, [.declaration_name])
@@ -108,7 +107,7 @@ fn test_global_separators_and_required_operands_respect_line_boundaries() {
 
 fn test_missing_global_type_does_not_consume_next_binding() {
 	source := '__global (\n broken\n next int\n)'
-	parsed := Parse.file(Lexed.new(source))!
+	parsed := EntryPoint.file.source(source)!
 	assert parsed.diagnostics.len == 1
 	assert parsed.diagnostics[0].code == .expected_type
 	shape := Shape.new(parsed.tree, [.declaration_name, .named_type])
@@ -131,7 +130,7 @@ fn test_unfinished_globals_preserve_following_declarations() {
 	for prefix in prefixes {
 		for next in ['fn next() {}', 'pub fn next() {}', 'struct Next {}'] {
 			source := prefix + '\n' + next
-			parsed := Parse.file(Lexed.new(source))!
+			parsed := EntryPoint.file.source(source)!
 			assert parsed.diagnostics.len > 0, source
 			mut items := parsed.tree.root().children()
 			assert items.next()?.kind == .global_declaration
@@ -140,14 +139,14 @@ fn test_unfinished_globals_preserve_following_declarations() {
 	}
 	for next in ['fn next() {}', 'pub fn next() {}'] {
 		source := '__global (value = fn () {\n' + next
-		parsed := Parse.file(Lexed.new(source))!
+		parsed := EntryPoint.file.source(source)!
 		assert parsed.diagnostics.len > 0
 		mut items := parsed.tree.root().children()
 		assert items.next()?.kind == .global_declaration
 		assert items.next()?.text() == next
 	}
 	source := '__global (\npub\nfn next() {}'
-	parsed := Parse.file(Lexed.new(source))!
+	parsed := EntryPoint.file.source(source)!
 	assert parsed.diagnostics.len == 1
 	mut items := parsed.tree.root().children()
 	assert items.next()?.kind == .global_declaration
@@ -158,7 +157,7 @@ fn test_invalid_global_items_make_progress_and_keep_later_bindings() {
 	fragments := ['42;', ',;', ':;', '=;', 'broken =;', 'mut;', 'C. = 1;']
 	for fragment in fragments {
 		source := '__global (${fragment}\n next int)\nfn run() {}'
-		parsed := Parse.file(Lexed.new(source))!
+		parsed := EntryPoint.file.source(source)!
 		assert parsed.diagnostics.len > 0, fragment
 		shape := Shape.new(parsed.tree, [.declaration_name])
 		names := shape.texts[.declaration_name]
@@ -170,12 +169,12 @@ fn test_invalid_global_items_make_progress_and_keep_later_bindings() {
 fn test_global_group_and_nested_initializer_use_task_storage() {
 	count := 10000
 	source := '__global (\n' + 'value int\n'.repeat(count) + ')'
-	parsed := Parse.file(Lexed.new(source))!
+	parsed := EntryPoint.file.source(source)!
 	assert parsed.diagnostics.len == 0
 	shape := Shape.new(parsed.tree, [])
 	assert shape.kinds.filter(it == .global_binding).len == count
 	prefix := '__global callback = ' + 'fn () { return '.repeat(count) + '0'
 	closed := prefix + '}'.repeat(count)
-	assert Parse.file(Lexed.new(closed))!.diagnostics.len == 0
-	assert Parse.file(Lexed.new(prefix))!.diagnostics.len == count
+	assert EntryPoint.file.source(closed)!.diagnostics.len == 0
+	assert EntryPoint.file.source(prefix)!.diagnostics.len == count
 }

@@ -1,7 +1,7 @@
 module main
 
 import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
 import rand
@@ -37,7 +37,7 @@ const effect_structure = [
 ]
 
 fn Campaign.effect_statements() ! {
-	ending := ['\n', '\r\n', '\r'][rand.intn(3)!]
+	ending := rand.element(source_line_endings)!
 	depth := 1 + rand.intn(12)!
 	mut builder := strings.new_builder(0)
 	mut expected := []Kind{}
@@ -59,13 +59,12 @@ fn Campaign.effect_statements() ! {
 	}
 	source := builder.str()
 	input := Lexed.new(source)
-	parsed := Parse.file(input)!
+	parsed := EntryPoint.file.parse(input)!
 	assert parsed.diagnostics.len == 0, source
 	model := SyntaxModel{ input: input, entry: .file }
 	model.verify(parsed)
 	model.deterministic(parsed)!
 	shape := Shape.new(parsed.tree, [])
 	assert shape.kinds.filter(it in effect_structure) == expected, source
-	bytes := Campaign.mutate(source.bytes())!
-	Campaign.parse_source(Lexed.new(bytes.bytestr()))!
+	Campaign.parse_mutation(source)!
 }

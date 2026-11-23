@@ -16,7 +16,7 @@ fn Campaign.repository_grammar() ! {
 		constraints << constraint
 		statements << 'v${index} := []u8{cap: ${index}} @[freed]'
 	}
-	ending := ['\n', '\r\n', '\r'][rand.intn(3)!]
+	ending := rand.element(source_line_endings)!
 	head := parameters.join(', ')
 	body := statements.join(ending)
 	source := 'fn work[${head}]() {${ending}${body}${ending}}'
@@ -28,6 +28,5 @@ fn Campaign.repository_grammar() ! {
 	shape := Shape.new(parsed.tree, kinds)
 	assert shape.texts[.type_constraint] == constraints
 	assert shape.texts[.local_declaration] == statements
-	mutated := Campaign.mutate(source.bytes())!
-	Campaign.parse_source(Lexed.new(mutated.bytestr()))!
+	Campaign.parse_mutation(source)!
 }

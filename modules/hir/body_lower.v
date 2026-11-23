@@ -1,24 +1,28 @@
 module hir
 
+import intern { Pool }
+import modules.task { Control }
 import modules.lexer { Identifier }
-import modules.ast { Binding, Children, Initializer, Name }
-import modules.syntax { Element, Walk }
+import modules.ast { Binding, Initializer }
+import modules.syntax { Element, Kind, Walk }
+
+type BodyStep = BodyFrame | LocalDeclaration
+
+struct LocalOrigin {
+	selection Span
+	signature Span
+}
 
 struct LocalDeclaration {
+	scope ScopeId
 	names Element
 	kind  LocalKind
 	typ   ?ValueOrigin
 }
 
-enum BodyFinish as u8 {
-	none
-	declaration
-}
-
 struct BodyFrame {
-	scope  ScopeId
-	finish BodyFinish
-	role   ReferenceKind
+	scope ScopeId
+	role  ReferenceKind
 mut:
 	walk Walk
 }
@@ -31,68 +35,38 @@ fn BodyFrame.region(node Element, scope ScopeId) BodyFrame {
 	return BodyFrame{ scope: scope, walk: walk }
 }
 
-struct BodyLowering {
+struct BodyWork {
+	control Control
 mut:
-	scopes               []ScopeDraft
-	locals               []Local
-	references           []Reference
-	definitions          LocalMap[LocalOrigin]
-	local_sites          []NameSite[LocalId]
-	reference_sites      []NameSite[ReferenceId]
-	captures             LocalMap[ReferenceId]
-	types                LocalMap[ValueOrigin]
-	frames               []BodyFrame
-	pending_declarations []LocalDeclaration
-	value_steps          []ValueStep
-	projections          []ValueUse
-	annotations          []TypeAnnotation
+	names       Pool
+	frames      []BodyStep
+	value_steps []ValueStep
 }
 
-fn BodySource.lower[T](view T, owner ItemId) ?BodySource {
-	root := ScopeId{0}
-	mut lowering := BodyLowering{
-		scopes: [ScopeDraft{root, root}]
+fn (mut w BodyWork) reverse_frames(first int) {
+	mut left, mut right := first, w.frames.len - 1
+	for left < right {
+		w.frames[left], w.frames[right] = w.frames[right], w.frames[left]
+		left++
+		right--
 	}
-	mut region := view.syntax
-	$if T is ast.Function {
-		region = view.syntax.lookup(.block)?
-		lowering.parameters(view.syntax, root)
-		lowering.arguments(view, root, root)
-	} $else $if T !is ast.ValueInitializer && T !is ast.EnumBody {
-		$compile_error('expected a function, initializer or enumeration')
-	}
-	frame := BodyFrame.region(region, root)
-	lowering.enqueue(frame)
-	lowering.run()
-	lowering.local_sites.sort(a.selection.start < b.selection.start)
-	lowering.reference_sites.sort(a.selection.start < b.selection.start)
-	body := &Body{
-		scopes:      LexicalScope.index(lowering.scopes)
-		projections: lowering.projections
-		annotations: lowering.annotations
-		locals:      lowering.locals
-		references:  lowering.references
-		captures:    lowering.captures
-		types:       lowering.types
-	}
-	return BodySource{
-		definitions: lowering.definitions
-		owner:       owner
-		range:       Span{region.start, region.end}
-		body:        body
-		locals:      lowering.local_sites
-		references:  lowering.reference_sites
-	}
+}
+
+struct BodyLowering {
+	BodyDetails
+mut:
+	work &BodyWork
 }
 
 fn (mut l BodyLowering) declarations(node Element,
 	kind LocalKind, scope ScopeId, typ ?ValueOrigin) {
 	start := l.locals.len
 	signature := Span.signature(node)
-	for name in Children.new[Name](node) {
+	names := ast.Children.new[ast.Name](node)
+	for name in names {
 		span := Span{name.start, name.end}
 		origin := LocalOrigin{span, signature}
-		l.declare(name.text(), origin, kind, scope)
+		l.declare(name.borrowed_text(), origin, kind, scope)
 	}
 	if origin := typ {
 		l.local_types(start, l.locals.len, origin)
@@ -106,24 +80,25 @@ fn (mut l BodyLowering) declare(name string, origin LocalOrigin,
 		return
 	}
 	id := LocalId{l.locals.len}
-	l.locals << Local{key, scope, l.references.len, kind}
-	l.definitions.insert(id, origin)
-	l.local_sites << NameSite[LocalId]{id, origin.selection}
+	l.locals << Local{l.work.names.intern(key), scope, l.references.len, kind}
+	l.local_sites.append(id, origin.selection)
+	if origin.signature != origin.selection {
+		l.signatures.append(id, origin.signature)
+	}
 }
 
-fn (mut l BodyLowering) finish(frame BodyFrame) {
-	if frame.finish == .none { return }
-	binding := l.pending_declarations.pop()
+fn (mut l BodyLowering) finish(binding LocalDeclaration) {
 	start := l.locals.len
-	l.bindings(binding.names, binding.kind, frame.scope)
+	l.bindings(binding.names, binding.kind, binding.scope)
 	if typ := binding.typ {
 		l.local_types(start, l.locals.len, typ)
 	}
 }
 
 fn (mut l BodyLowering) local_types(start int, end int, typ ValueOrigin) {
+	if start < end { l.require_value(typ) }
 	for index in start .. end {
-		l.types.insert(LocalId{index}, typ)
+		l.types.append(LocalId{index}, typ)
 	}
 }
 
@@ -139,76 +114,79 @@ fn (mut l BodyLowering) binding(binding Binding,
 	token := binding.token
 	span := Span{token.start, token.end}
 	origin := LocalOrigin{span, span}
-	l.declare(token.text(), origin, kind, scope)
+	name := token.borrowed_text()
+	l.declare(name, origin, kind, scope)
 }
 
 fn (mut l BodyLowering) visit(node Element, frame BodyFrame) {
-	parent := frame.scope
-	match body_rules[int(node.kind)] {
-		.skip {}
-		.value { l.value(node, parent, frame.role) }
-		.type_reference { l.reference(node, parent, .type_name) }
-		.scope { l.scoped(node, parent) }
-		.initializer { l.initializer(node, parent) }
-		.branch { l.branch(node, parent) }
-		.select_arm { l.select_arm(node, parent) }
-		.assembly_operand { l.assembly_operand(node, parent) }
-		.reflection_loop { l.reflection_loop(node, parent) }
-		.conditional_regions { l.conditional_regions(node, parent) }
-		.sql_region { l.sql_region(node, parent) }
-		.closure { l.closure(node, parent) }
-		.lambda { l.lambda(node, parent) }
-		.type_declaration { l.type_declaration(node, parent) }
-		.array { l.array(node, parent) }
-		.aggregate { l.aggregate(node, parent) }
-		.builtin { l.builtin(node, parent) }
-		.children { l.children(node, parent, frame.role) }
+	rule := body_rules[int(node.kind)]
+	if rule is ScopedRule {
+		lower := rule as ScopedRule
+		lower(mut l, node, frame.scope)
+		return
+	}
+	action := rule as BodyTraversal
+	match action {
+		.ignore {}
+		.children { l.children(node, frame.scope, frame.role) }
+		.value { l.value(node, frame.scope, frame.role) }
+		.type_name { l.reference(node, frame.scope, .type_name) }
 	}
 }
 
 fn (mut l BodyLowering) children(node Element, scope ScopeId,
 	role ReferenceKind) {
 	frame := BodyFrame{ scope: scope, role: role, walk: node.children() }
-	l.enqueue(frame)
+	l.work.frames << frame
 }
 
 fn (mut l BodyLowering) scoped(node Element, parent ScopeId) {
-	scope := l.scope(parent, .inherit)
-	frame := BodyFrame{ scope: scope, walk: node.children() }
-	l.enqueue(frame)
+	l.children(node, l.scope(parent, .inherit), .value)
 }
 
-fn (mut l BodyLowering) enqueue(frame BodyFrame) {
-	l.frames << BodyFrame{ ...frame }
-}
-
-fn (mut l BodyLowering) schedule[T](frames T) {
-	for index := frames.len - 1; index >= 0; index-- {
-		frame := frames[index]
-		l.enqueue(frame)
+fn (mut l BodyLowering) build(region Element, owner ItemId) ?&Body {
+	frame := BodyFrame.region(region, root_scope)
+	l.work.frames << frame
+	l.run()
+	if l.work.control.checkpoint(0) {
+		return none
 	}
-}
 
-fn (mut l BodyLowering) reverse_pending(start int) {
-	mut left := start
-	mut right := l.frames.len - 1
-	for left < right {
-		front, back := l.frames[left], l.frames[right]
-		l.frames[left], l.frames[right] = back, front
-		left++
-		right--
+	mut body := &Body{
+		BodyDetails: l.BodyDetails
+		owner:       owner
+		range:       Span{region.start, region.end}
+		names:       LocalNames.from(l.locals)
 	}
+	for id in body.declarations() {
+		capture := body.local(id).capture_reference() or { continue }
+		bound := body.resolve(capture) or { continue }
+		original := body.original(bound) or { continue }
+		body.captures.append(id, original)
+	}
+	return body
 }
 
 fn (mut l BodyLowering) run() {
-	for l.frames.len > 0 {
-		last := l.frames.len - 1
-		node := l.frames[last].walk.node() or {
-			l.finish(l.frames.pop())
+	mut steps := 0
+	for l.work.frames.len > 0 {
+		if l.work.control.checkpoint(steps) {
+			return
+		}
+		steps++
+		last := l.work.frames.len - 1
+		mut step := &l.work.frames[last]
+		if mut step is LocalDeclaration {
+			l.finish(step)
+			l.work.frames.delete_last()
 			continue
 		}
-		frame := l.frames[last]
-		l.visit(node, frame)
+		mut frame := &(step as BodyFrame)
+		node := frame.walk.node() or {
+			l.work.frames.delete_last()
+			continue
+		}
+		l.visit(node, *frame)
 	}
 }
 
@@ -219,20 +197,149 @@ fn (mut l BodyLowering) initializer(node Element, scope ScopeId) {
 	} else {
 		LocalKind.variable
 	}
-	binding := LocalDeclaration{ names: initializer.names, kind: kind }
-	frame := BodyFrame{
-		scope:  scope
-		finish: .declaration
-		walk:   initializer.values
-	}
+	slot := l.work.frames.len
+	binding := LocalDeclaration{scope, initializer.names, kind, none}
+	l.work.frames << binding
 	value := if kind == .variable { initializer.value() } else { none }
-	expression := value or {
-		l.pending_declarations << binding
-		l.enqueue(frame)
-		return
+	origin := if expression := value {
+		l.value(expression, scope, .value)
+	} else {
+		l.work.frames << BodyFrame{ scope: scope, walk: initializer.values }
+		none
 	}
-	completion := BodyFrame{ ...frame, walk: Walk.empty(expression.tree) }
-	l.enqueue(completion)
-	origin := l.value(expression, scope, .value)
-	l.pending_declarations << LocalDeclaration{ ...binding, typ: origin }
+	l.work.frames[slot] = LocalDeclaration{ ...binding, typ: origin }
+}
+
+const value_expressions = [
+	Kind.name,
+	.bracket_application,
+	.or_expression,
+	.call_expression,
+	.struct_expression,
+	.prefix_expression,
+	.postfix_expression,
+	.group_expression,
+	.member_expression,
+	.index_expression,
+]!
+
+const nested_body_kinds = [
+	Kind.enum_variant,
+	.comptime_member,
+	.sql_expression,
+	.sql_body,
+	.select_expression,
+	.select_body,
+	.lock_expression,
+	.lock_clause,
+	.asm_expression,
+	.asm_outputs,
+	.asm_inputs,
+	.member_list,
+	.member_section,
+	.field_declaration,
+	.embedded_type,
+	.generic_type,
+	.reference_type,
+	.option_type,
+	.result_type,
+	.modified_type,
+	.variadic_type,
+	.lifetime_type,
+	.array_type,
+	.fixed_array_type,
+	.map_type,
+	.channel_type,
+	.thread_type,
+	.parenthesized_type,
+	.function_type,
+	.sum_type,
+	.parameter,
+	.parameter_list,
+	.declaration_parameters,
+	.type_argument,
+	.implements_clause,
+	.type_expression,
+	.channel_expression,
+	.typeof_type,
+	.assignment_statement,
+	.return_statement,
+	.defer_statement,
+	.assert_statement,
+	.unsafe_expression,
+	.labeled_statement,
+	.condition_clause,
+	.for_clause,
+	.range_expression,
+	.cast_expression,
+	.type_test_expression,
+	.match_expression,
+	.match_body,
+	.expression_statement,
+	.expression_list,
+	.binary_expression,
+	.map_expression,
+	.slice_expression,
+	.string_expression,
+	.interpolation,
+	.argument,
+	.array_literal,
+	.construction_body,
+	.field_initializer,
+	.map_entry,
+	.update_expression,
+	.launch_expression,
+	.send_expression,
+]!
+
+enum BodyTraversal as u8 {
+	ignore
+	children
+	value
+	type_name
+}
+
+type ScopedRule = fn (mut BodyLowering, Element, ScopeId)
+
+type BodyRule = BodyTraversal | ScopedRule
+
+const body_rules = BodyTraversal.rules()
+
+fn BodyTraversal.rules() [256]BodyRule {
+	ignore := BodyRule(BodyTraversal.ignore)
+	mut rules := [256]BodyRule{init: ignore}
+	for kind in value_expressions {
+		rules[int(kind)] = BodyTraversal.value
+	}
+	for kind in nested_body_kinds {
+		rules[int(kind)] = BodyTraversal.children
+	}
+	rules[int(Kind.named_type)] = BodyTraversal.type_name
+	rules[int(Kind.qualified_type)] = BodyTraversal.type_name
+	rules[int(Kind.comptime_for)] = ScopedRule(BodyLowering.reflection_loop)
+	rules[int(Kind.comptime_if)] = ScopedRule(BodyLowering.conditional_regions)
+	rules[int(Kind.comptime_block)] = ScopedRule(BodyLowering.scoped)
+	rules[int(Kind.block)] = ScopedRule(BodyLowering.scoped)
+	rules[int(Kind.for_statement)] = ScopedRule(BodyLowering.scoped)
+	rules[int(Kind.match_branch)] = ScopedRule(BodyLowering.scoped)
+	rules[int(Kind.sql_statement)] = ScopedRule(BodyLowering.sql_region)
+	rules[int(Kind.sql_clause)] = ScopedRule(BodyLowering.sql_region)
+	rules[int(Kind.select_branch)] = ScopedRule(BodyLowering.select_arm)
+	rules[int(Kind.asm_constraint)] = ScopedRule(BodyLowering.assembly_operand)
+	rules[int(Kind.struct_type)] = ScopedRule(BodyLowering.aggregate)
+	rules[int(Kind.union_type)] = ScopedRule(BodyLowering.aggregate)
+	rules[int(Kind.array_initializer)] = ScopedRule(BodyLowering.array)
+	rules[int(Kind.builtin_expression)] = ScopedRule(BodyLowering.builtin)
+	rules[int(Kind.local_declaration)] = ScopedRule(BodyLowering.initializer)
+	rules[int(Kind.iterator_clause)] = ScopedRule(BodyLowering.initializer)
+	rules[int(Kind.if_expression)] = ScopedRule(BodyLowering.branch)
+	rules[int(Kind.function_expression)] = ScopedRule(BodyLowering.closure)
+	rules[int(Kind.lambda_expression)] = ScopedRule(BodyLowering.lambda)
+	declaration := ScopedRule(BodyLowering.type_declaration)
+	rules[int(Kind.struct_declaration)] = declaration
+	rules[int(Kind.union_declaration)] = declaration
+	rules[int(Kind.enum_declaration)] = declaration
+	rules[int(Kind.type_declaration)] = declaration
+	rules[int(Kind.interface_declaration)] = declaration
+	return rules
 }

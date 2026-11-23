@@ -1,8 +1,8 @@
 module resolve
 
-import modules.hir { FileSource, Registry }
-import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.project { Module }
+import modules.hir { Region, Registry }
+import modules.parser { EntryPoint }
 import modules.vfs { FileId }
 
 struct LanguageCase {
@@ -10,13 +10,13 @@ struct LanguageCase {
 	expected map[string]int
 }
 
-fn (c LanguageCase) check() FileSource {
-	parsed := Parse.file(Lexed.new(c.content)) or { panic(err) }
+fn (c LanguageCase) check() Region {
+	parsed := EntryPoint.file.source(c.content) or { panic(err) }
 	assert parsed.diagnostics.len == 0, '${c.content}: ${parsed.diagnostics}'
-	mut registry := Registry.new(FileId(1))
+	mut registry := Registry{ file: FileId(1) }
 	source := registry.source(parsed.tree) or { panic(err) }
-	inputs := [ModuleInput{'app', [source.index]}]
-	world := World.new(inputs) or { panic(err) }
+	inputs := [Module[&hir.Index]{'app', [source.index]}]
+	world := World.new(inputs, none) or { panic(err) }
 	bindings := world.bind_source(source) or { panic(err) }
 	for query, target in c.expected {
 		c.assert_definition(bindings, query, target)
@@ -49,8 +49,8 @@ fn test_enum_initializer_names_resolve_module_values_without_member_fallback() {
 	case := LanguageCase{content, expected}
 	source := case.check()
 	assert source.bodies.len == 4
-	assert source.bodies[2].body.locals.len == 0
-	assert source.bodies[3].body.references.map(it.name) == ['first', 'second']
+	assert source.bodies[2].locals.len == 0
+	assert source.bodies[3].references.map(it.name) == ['first', 'second']
 }
 
 fn test_local_enum_initializers_keep_static_boundaries() {
@@ -155,7 +155,7 @@ fn test_reflection_loops_bind_only_the_body_and_support_dynamic_members() {
 	}
 	case := LanguageCase{content, expected}
 	source := case.check()
-	assert source.bodies[0].body.locals.filter(it.kind == .reflection).len == 2
+	assert source.bodies[0].locals.filter(it.kind == .reflection).len == 2
 }
 
 fn test_reflection_pairs_and_discards_do_not_leak() {

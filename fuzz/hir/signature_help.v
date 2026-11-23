@@ -1,8 +1,7 @@
 module main
 
 import encoding.utf8
-import modules.analysis { File, Project, Source }
-import modules.hir { Registry }
+import modules.analysis { Project, Source }
 import modules.lsp { LabelOffsets, SignatureOptions }
 import modules.project { Module }
 import modules.vfs { Store }
@@ -24,7 +23,9 @@ fn Campaign.signature_help() ! {
 	for index in 0 .. count {
 		fields := index == count - 1 && rand.intn(3)! == 0
 		separator := if fields { newline } else { ', /* , */ ' }
-		if index > 0 { content += separator }
+		if index > 0 {
+			content += separator
+		}
 		points << content.len
 		content += if fields {
 			'a: 1' + newline + 'b: 2'
@@ -33,10 +34,12 @@ fn Campaign.signature_help() ! {
 		}
 	}
 	complete := rand.intn(2)! == 0
-	if complete { content += ') }' }
+	if complete {
+		content += ') }'
+	}
 	model := SignatureModel{content}
 	model.check(header, parameters, points)!
-	mutated := Campaign.mutate(content.bytes())!.bytestr()
+	mutated := Campaign.mutate(content)!
 	if utf8.validate_str(mutated) {
 		SignatureModel{mutated}.check('', []string{}, []int{})!
 	}
@@ -47,27 +50,26 @@ struct SignatureModel {
 }
 
 fn (m SignatureModel) check(header string, labels []string, points []int) ! {
-	mut store := Store.new()
+	mut store := &Store{}
 	id := store.open('untitled:signature-model', 1, m.content)!
 	view := store.view(id)!
-	file := File.new(view.text)!
-	mut registry := Registry.new(id)
-	source := file.source(view, mut registry)!
-	inputs := [Module[Source]{'app', [source]}]
-	snapshot := Project.new(view.revision, inputs)!
+	mut registry := analysis.Files.new(store)
+	source := registry.source(view)!
+	inputs := [Module[analysis.Source]{'app', [source]}]
+	snapshot := Project.new(view.revision, inputs, none)!
 	for active, offset in points {
-		call := snapshot.call(id, file, offset) or { panic(m.content) }
-		help := call.signature(file)!
+		site := source.call(offset) or { panic(m.content) }
+		help := snapshot.signature(site) or { panic(m.content) }
 		assert help.signature() == header, m.content
 		assert help.active == active, m.content
 		assert help.documentation() == 'Docs.'
 		assert help.parameters.len == labels.len
-		report := SignatureOptions{}.report[LabelOffsets](help)
+		report := SignatureOptions{ offsets: true }.report(help)
 		m.parameters(report.signatures[0], labels)
 	}
 	for offset in [0, m.content.len / 2, m.content.len] {
-		call := snapshot.call(id, file, offset) or { continue }
-		help := call.signature(file)!
+		site := source.call(offset) or { continue }
+		help := snapshot.signature(site) or { continue }
 		label := help.signature()
 		mut previous := 0
 		for span in help.parameters {
@@ -79,7 +81,7 @@ fn (m SignatureModel) check(header string, labels []string, points []int) ! {
 	}
 }
 
-fn (m SignatureModel) parameters(info lsp.SignatureInformation[LabelOffsets],
+fn (m SignatureModel) parameters(info lsp.SignatureInformation,
 	expected []string) {
 	runes := info.label.runes()
 	mut offsets := []u32{len: runes.len + 1}
@@ -87,7 +89,7 @@ fn (m SignatureModel) parameters(info lsp.SignatureInformation[LabelOffsets],
 		offsets[index + 1] = offsets[index] + 1 + u32(scalar > 0xffff)
 	}
 	for slot, parameter in info.parameters {
-		label := parameter.label
+		label := parameter.label as LabelOffsets
 		start := offsets.index(label[0])
 		end := offsets.index(label[1])
 		assert start >= 0 && end >= start, m.content

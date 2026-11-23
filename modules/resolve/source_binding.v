@@ -1,123 +1,278 @@
 module resolve
 
 import modules.ast { DeclarationKind }
-import modules.hir { DefId, FileSource, NameSite, Span }
+import modules.hir {
+	Region,
+	Index,
+	ItemId,
+	LocalMatch,
+	NameSite,
+	SymbolId,
+	DefinitionLink,
+	DefinitionTarget,
+	SymbolReference,
+}
+import modules.sequence { deduplicate }
+
+@[noinit]
+pub struct TypeContext {
+	nearest int
+pub:
+	index &Index
+}
+
+pub fn TypeContext.from(index &Index, owner ItemId) ?TypeContext {
+	mut slot := index.slot(owner)?
+	mut nearest := -1
+	for slot >= 0 {
+		item := index.surface.items[slot]
+		parameters := item.parameters?
+		if nearest < 0 && parameters.names.len > 0 { nearest = slot }
+		slot = item.parent
+	}
+	return TypeContext{nearest, index}
+}
+
+fn (c TypeContext) parameter(name string) ?SymbolId {
+	mut slot := c.nearest
+	for slot >= 0 {
+		item := c.index.surface.items[slot]
+		parameters := item.parameters?
+		ordinal := parameters.names.index(name)
+		if ordinal < 0 {
+			slot = item.parent
+			continue
+		}
+		return c.index.parameter(c.index.id(slot), ordinal)
+	}
+	return none
+}
+
+@[noinit]
+pub struct BindingSites {
+	values []hir.NameSite[hir.SymbolReference]
+}
+
+pub fn (s BindingSites) len() int {
+	return s.values.len
+}
+
+pub fn (s BindingSites) at(index int) hir.NameSite[hir.SymbolReference] {
+	return s.values[index]
+}
+
+fn BindingSites.order(mut group []NameSite[SymbolReference]) {
+	for slot in 1 .. group.len {
+		if group[slot - 1].selection.start <= group[slot].selection.start {
+			continue
+		}
+		group.sort(a.selection.start < b.selection.start)
+		return
+	}
+}
+
+@[noinit]
+pub struct BindingFacts {
+	declarations &DeclarationKey
+pub:
+	names     BindingSites
+	semantics &Region @[required]
+}
+
+pub fn (b BindingFacts) cache_cost() uint {
+	return uint(b.names.values.cap) * sizeof(NameSite[SymbolReference])
+}
+
+pub fn (b BindingFacts) in_world(world &World) ?SourceBindings {
+	if voidptr(b.declarations) != voidptr(world.facts.declarations) {
+		return none
+	}
+	world.source_scope(b.semantics)?
+	return SourceBindings{b, world}
+}
+
+pub fn (b BindingFacts) local_at(offset int) ?LocalMatch {
+	site := NameSite.at(b.names.values, offset)?
+	local := b.semantics.local(site.id.symbol)?
+	return local.at(site.selection)
+}
 
 @[noinit]
 pub struct SourceBindings {
-	declarations int
-pub:
-	world     &World     @[required]
-	semantics FileSource @[required]
-	names     Entries[NameSite[DefinitionTarget]]
-}
-
-pub fn (w &World) bind_source(source &FileSource) !SourceBindings {
-	mut sites := []NameSite[DefinitionTarget]{}
-	w.collect_bodies(source, mut sites)!
-	for fragment in source.fragments {
-		w.type_sites(source, fragment, mut sites)
-	}
-	sites.sort(a.selection.start < b.selection.start)
-	mut declarations := []NameSite[DefinitionTarget]{}
-	start, end := source.slots()
-	for slot in start .. end {
-		w.declaration_sites(source, slot, mut declarations)
-		w.parameter_sites(source, slot, mut declarations)
-	}
-	declarations.sort(a.selection.start < b.selection.start)
-	boundary := sites.len
-	sites << declarations
-	return SourceBindings{
-		world:        w
-		semantics:    *source
-		declarations: boundary
-		names:        Entries.from(sites)
-	}
+	BindingFacts
+	world &World
 }
 
 pub fn (b &SourceBindings) definition_at(offset int) ?DefinitionLink {
-	sites := b.names.values
-	primary := sites[..b.declarations]
-	site := NameSite.at(primary, offset) or {
-		NameSite.at(sites[b.declarations..], offset)?
+	site := NameSite.at(b.names.values, offset)?
+	target := b.world.source_target(b.semantics, site.id.symbol)?
+	return DefinitionLink{site.selection, target}
+}
+
+pub fn (b &SourceBindings) local_type(target DefinitionTarget) ?DefinitionTarget {
+	symbol := target.symbol
+	source := b.semantics
+	local := source.local(symbol)?
+	kind := local.source.local(local.id).kind
+	if kind in [.type_name, .type_parameter] { return target }
+	body := local.source
+	origin := body.types.get(local.id)?
+	context := TypeContext.from(source.index, body.owner)
+	mut binder := BodyBinder{
+		world:     b.world
+		body:      body
+		context:   context
+		receivers: []?MemberReceiver{len: body.inputs, init: none}
 	}
-	return DefinitionLink{site.selection, site.id}
+	for id in body.uses() {
+		if id.index > origin.reference.index { break }
+		if b.world.control.checkpoint(id.index) { return none }
+		if body.reference(id).input == 0 { continue }
+		binder.target(id) or { continue }
+	}
+	value := binder.local_value(origin)?
+	if value.kind != .instance { return none }
+	return b.world.nominal_target(value.typ.nominal.owner)
 }
 
-pub fn (a SourceBindings) == (b SourceBindings) bool {
-	return a.declarations == b.declarations && a.names == b.names
+pub struct NameQuery {
+pub:
+	source &Region @[required]
+	name   string
 }
 
-pub fn (b &SourceBindings) revise(world &World,
-	semantics &FileSource) ?SourceBindings {
-	if !world.same_facts(b.world) { return none }
-	world.source_scope(semantics)?
-	delta := semantics.displacement(b.semantics)?
-	mut names := []NameSite[DefinitionTarget]{cap: b.names.len()}
-	for slot, site in b.names.values {
-		target := world.source_target(semantics, site.id.symbol)?
-		selection := if slot >= b.declarations {
-			target.selection
-		} else {
-			Span{site.selection.start + delta, site.selection.end + delta}
+pub fn (q NameQuery) candidates(w &World) !BindingSites {
+	source := q.source
+	control := w.control
+	w.source_scope(source) or {
+		return error('body source belongs to a different world snapshot')
+	}
+	start, end := source.slots()
+	mut count := end - start
+	mut inputs := 0
+	for body in source.bodies {
+		inputs = int_max(inputs, body.inputs)
+		if q.name != '' { continue }
+		count += body.locals.len + body.references.len
+	}
+	mut binder := SourceBinder{
+		world:     w
+		source:    source
+		name:      q.name
+		sites:     []hir.NameSite[hir.SymbolReference]{cap: count}
+		receivers: []?MemberReceiver{len: inputs, init: none}
+	}
+	mut first, mut limit := 0, 0
+	for slot in start .. end {
+		control.check()!
+		range := source.index.surface.origins[slot].range
+		if q.name == '' && range.start >= limit {
+			BindingSites.order(mut binder.sites[first..])
+			first = binder.sites.len
+			limit = range.end
 		}
-		names << NameSite[DefinitionTarget]{target, selection}
+		binder.collect(slot)
+		binder.declare(slot)
 	}
-	return SourceBindings{
-		world:        world
-		semantics:    *semantics
-		declarations: b.declarations
-		names:        Entries.from(names)
+	control.check()!
+	if q.name == '' {
+		BindingSites.order(mut binder.sites[first..])
+		deduplicate(mut binder.sites)
+	}
+	return BindingSites{binder.sites}
+}
+
+pub fn (w &World) bind_source(source &Region) !SourceBindings {
+	query := NameQuery{ source: source }
+	names := query.candidates(w)!
+	facts := BindingFacts{
+		declarations: w.facts.declarations
+		semantics:    source
+		names:        names
+	}
+	return SourceBindings{facts, w}
+}
+
+struct SourceBinder {
+	name   string
+	world  &World
+	source &Region
+mut:
+	receivers []?MemberReceiver
+	body      int
+	fragment  int
+	sites     []hir.NameSite[hir.SymbolReference]
+}
+
+fn (mut b SourceBinder) collect(slot int) {
+	owner := b.source.index.id(slot)
+	bodies := b.source.bodies
+	has_body := b.body < bodies.len && bodies[b.body].owner == owner
+	fragments := b.source.fragments
+	types := b.fragment < fragments.len && fragments[b.fragment].owner == owner
+	parameters := b.source.index.surface.items[slot].parameters
+	count := if names := parameters { names.names.len } else { 0 }
+	if !has_body && !types && count == 0 {
+		return
+	}
+	context := TypeContext.from(b.source.index, owner)
+	if has_body {
+		active := bodies[b.body]
+		for i in 0 .. active.inputs { b.receivers[i] = none }
+		mut binder := BodyBinder{b.world, active, context, b.receivers}
+		b.body++
+		binder.collect(mut b)
+		if b.name == '' { binder.locals(mut b) }
+	}
+	b.types(owner, context)
+	if context == none || b.name != '' { return }
+	for ordinal in 0 .. count {
+		symbol := b.source.index.parameter(owner, ordinal) or { continue }
+		target := b.world.definition(symbol) or { continue }
+		b.sites << target.binding(target.selection, b.source.index.file)
 	}
 }
 
-fn (w &World) declaration_sites(source &FileSource, slot int,
-	mut sites []NameSite[DefinitionTarget]) {
-	index := source.index
+fn (mut b SourceBinder) declare(slot int) {
+	index := b.source.index
 	item := index.surface.items[slot]
 	if item.kind != .embedded_type {
 		DeclarationKind.from(item.kind) or { return }
 	}
-	for name in item.names {
-		if name == '_' || name.contains('.') {
+	for ordinal, name in item.names {
+		if name == '_' || name.contains('.') || !name.ends_with(b.name) {
 			continue
 		}
-		target := w.declaration(DefId{index.ids[slot], name}) or {
-			continue
-		}
-		sites << NameSite[DefinitionTarget]{target, target.selection}
+		symbol := index.declaration(index.id(slot), ordinal) or { continue }
+		target := index.definition(symbol) or { continue }
+		b.sites << target.binding(target.selection, index.file)
 	}
 }
 
-fn (w &World) parameter_sites(source &FileSource, slot int,
-	mut sites []NameSite[DefinitionTarget]) {
-	item := source.index.surface.items[slot]
-	parameters := match item.parameters {
-		hir.ParameterList { item.parameters }
-		hir.ParameterError { return }
-	}
-	if parameters.len() == 0 {
-		return
-	}
-	owner := source.index.ids[slot]
-	context := TypeContext.from(source.index, owner) or { return }
-	for parameter in context.parameters {
-		origin := parameter.origin or { continue }
-		if origin.symbol.owner != owner {
-			continue
+fn (mut b SourceBinder) types(owner ItemId, context ?TypeContext) {
+	for b.fragment < b.source.fragments.len {
+		fragment := b.source.fragments[b.fragment]
+		if fragment.owner != owner {
+			return
 		}
-		target := w.target(origin.symbol) or { continue }
-		sites << NameSite[DefinitionTarget]{target, origin.range}
+		b.fragment++
+		valid := context or { continue }
+		b.type_sites(fragment.references, valid)
 	}
 }
 
-fn (w &World) type_sites(source &FileSource, fragment hir.TypeFragment,
-	mut sites []NameSite[DefinitionTarget]) {
-	context := TypeContext.from(source.index, fragment.owner) or { return }
-	bindings := w.bind_types(context, fragment.references)
-	for name in fragment.references.names {
-		target := bindings.target(name.reference) or { continue }
-		sites << NameSite[DefinitionTarget]{target, name.selection}
+fn (mut b SourceBinder) type_sites(references hir.TypeRefs, context TypeContext) {
+	for site in references.sites {
+		if !site.id.ends_with(b.name) { continue }
+		target := b.world.type_name(context, site.id) or { continue }
+		b.sites << target.binding(site.selection, b.source.index.file)
 	}
+}
+
+fn (w &World) source_scope(source &Region) ?FileScope {
+	file := w.scope(source.index.file) or { return none }
+	if voidptr(file.index) != voidptr(source.index) {
+		return none
+	}
+	return file
 }

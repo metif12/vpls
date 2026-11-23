@@ -21,182 +21,113 @@ const sql_clause_words = [
 
 fn (mut p Parser) sql_start(marker Marker) Dispatch {
 	p.bump()
-	expr := Expression{ rules: head_expression }
-	return p.call(expr, Parser.expression, marker, Parser.sql_body)
+	return p.then(head_expr, marker, Parser.sql_body)
 }
 
 fn (mut p Parser) sql_body(marker Marker) Dispatch {
-	body := p.events.start()
-	if p.current() != .left_brace {
-		p.expect(.left_brace)
-		p.events.complete(body, .sql_body)
-		return p.complete(marker, .sql_expression)
-	}
-	p.bump()
-	node := Node{marker, .sql_expression}
-	return p.call(body, Parser.sql_statements, node, Parser.finish)
-}
-
-fn (mut p Parser) sql_statements(marker Marker) Dispatch {
-	if p.current() in [.right_brace, .eof] || p.declaration_start() {
-		p.expect(.right_brace)
-		return p.complete(marker, .sql_body)
-	}
-	if p.current() == .semicolon {
-		p.bump()
-		return p.queue(marker, Parser.sql_statements)
-	}
-	p.repeat(Node{marker, .sql_body}, Parser.sql_next)
-	return Dispatch{Parser.sql_statement}
-}
-
-fn (mut p Parser) sql_next(list Node, checkpoint Checkpoint) Dispatch {
-	if p.current() !in [.right_brace, .eof] && !p.declaration_start() {
-		p.progress(checkpoint)
-	}
-	return p.queue(list.marker, Parser.sql_statements)
+	p.pending << Node{marker, .sql_expression}
+	return p.braced(.sql_body, Scope{})
 }
 
 fn (mut p Parser) sql_statement() Dispatch {
-	statement := p.events.start()
-	return p.then(Parser.sql_head, statement, Parser.sql_clauses)
-}
-
-fn (mut p Parser) sql_head() Dispatch {
-	dynamic := p.token_word(p.cursor, 'dynamic')
+	p.wait(p.builder.start(), Parser.sql_clauses)
+	dynamic := p.word(p.cursor) == 'dynamic'
 	if dynamic {
 		p.bump()
 	}
-	expr := Expression{ rules: sql_expression }
-	if p.token_word(p.cursor, 'insert') || p.token_word(p.cursor, 'upsert') {
-		p.bump()
-		return p.call(expr, Parser.expression, true, Parser.sql_target)
-	}
-	if p.token_word(p.cursor, 'update') {
-		p.bump()
-		mode := TypeMode.normal
-		return p.call(mode, Parser.parse_type, dynamic, Parser.sql_set)
-	}
-	if p.token_word(p.cursor, 'delete') {
-		p.bump()
-		return p.sql_target(false)
-	}
-	if p.token_word(p.cursor, 'create') || p.token_word(p.cursor, 'drop') {
-		p.bump()
-		p.sql_word('table')
-		return p.queue(TypeMode.normal, Parser.parse_type)
+	word := p.word(p.cursor)
+	match word {
+		'insert', 'upsert' {
+			p.bump()
+			return p.then(sql_expr, true, Parser.sql_target)
+		}
+		'update' {
+			p.bump()
+			return p.then(TypeMode.normal, dynamic, Parser.sql_set)
+		}
+		'delete' {
+			p.bump()
+			return p.sql_target(false)
+		}
+		'create', 'drop' {
+			p.bump()
+			p.sql_word('table')
+			return TypeMode.normal
+		}
+		else {}
 	}
 	if p.current() != .kw_select {
 		p.report(.unexpected_token, .kw_select)
 		return p.advance()
 	}
 	p.bump()
-	if p.token_word(p.cursor, 'distinct') {
+	if p.word(p.cursor) == 'distinct' {
 		p.bump()
 	}
-	if p.token_word(p.cursor, 'from') {
+	if p.word(p.cursor) == 'from' || p.take(.star) {
 		return p.sql_target(false)
 	}
-	if p.current() == .star {
-		p.bump()
-		return p.sql_target(false)
-	}
-	return p.call(expr, Parser.values, false, Parser.sql_target)
+	return p.then(p.values(sql_expr), false, Parser.sql_target)
 }
 
 fn (mut p Parser) sql_word(word string) {
-	if p.token_word(p.cursor, word) {
+	if p.word(p.cursor) == word {
 		p.bump()
 	} else {
-		p.report(.expected_token, .identifier)
-		p.events.complete(p.events.start(), .missing)
+		p.missing(.expected_token, .identifier)
 	}
 }
 
 fn (mut p Parser) sql_target(into bool) Dispatch {
 	word := if into { 'into' } else { 'from' }
-	marker := p.events.start()
+	marker := p.builder.start()
 	p.sql_word(word)
-	node := Node{marker, .sql_clause}
-	return p.call(TypeMode.normal, Parser.parse_type, node, Parser.finish)
+	return p.wrap(Node{marker, .sql_clause}, TypeMode.normal)
 }
 
 fn (mut p Parser) sql_clauses(marker Marker) Dispatch {
-	word := p.sql_clause_word()
-	if word == '' {
+	word := p.word(p.cursor)
+	if word !in sql_clause_words {
 		return p.complete(marker, .sql_statement)
 	}
-	return p.then(Parser.sql_clause, marker, Parser.sql_clauses)
-}
-
-fn (mut p Parser) sql_clause() Dispatch {
-	word := p.sql_clause_word()
-	clause := p.events.start()
-	p.bump()
+	p.wait(marker, Parser.sql_clauses)
+	clause := p.open()
 	if word in ['order', 'group'] {
 		p.sql_word('by')
 	}
 	qualified_join := word in ['left', 'right', 'inner', 'full', 'cross']
-	if qualified_join && p.token_word(p.cursor, 'outer') {
+	if qualified_join && p.word(p.cursor) == 'outer' {
 		p.bump()
 	}
 	if qualified_join {
 		p.sql_word('join')
 	}
 	if qualified_join || word == 'join' {
-		mode := TypeMode.normal
-		return p.call(mode, Parser.parse_type, clause, Parser.sql_clause_end)
+		return p.then(TypeMode.normal, clause, Parser.sql_clause_end)
 	}
 	if p.current() == .left_brace {
-		node := Node{p.events.start(), .query_expression}
-		return p.call(node, Parser.construction, clause, Parser.sql_clause_end)
+		node := Node{p.builder.start(), .query_expression}
+		construction := Invocation[Node]{node, Parser.construction}
+		return p.then(construction, clause, Parser.sql_clause_end)
 	}
-	expr := Expression{ rules: sql_expression }
-	return p.call(expr, Parser.values, clause, Parser.sql_clause_end)
-}
-
-fn (p &Parser) sql_clause_word() string {
-	for word in sql_clause_words {
-		if p.token_word(p.cursor, word) {
-			return word
-		}
-	}
-	return ''
+	return p.then(p.values(sql_expr), clause, Parser.sql_clause_end)
 }
 
 fn (mut p Parser) sql_clause_end(marker Marker) Dispatch {
-	if p.token_word(p.cursor, 'asc') || p.token_word(p.cursor, 'desc') {
+	if p.word(p.cursor) in ['asc', 'desc'] {
 		p.bump()
 	}
 	return p.complete(marker, .sql_clause)
 }
 
 fn (mut p Parser) sql_set(dynamic bool) Dispatch {
-	marker := p.events.start()
+	marker := p.builder.start()
 	p.sql_word('set')
 	node := Node{marker, .sql_clause}
 	if dynamic {
-		expr := Expression{ rules: sql_expression }
-		return p.call(expr, Parser.expression, node, Parser.finish)
+		return p.wrap(node, sql_expr)
 	}
-	return p.queue(node, Parser.sql_assignments)
-}
-
-fn (mut p Parser) sql_assignments(set Node) Dispatch {
-	marker := p.events.start()
-	p.expect(.identifier)
-	p.expect(.assign)
-	node := Node{marker, .field_initializer}
-	expr := Expression{ rules: sql_expression }
-	return p.wrap_then(expr, Parser.expression, node, set, Parser.sql_set_next)
-}
-
-fn (mut p Parser) sql_set_next(clause Node) Dispatch {
-	if p.current() != .comma {
-		return p.finish(clause)
-	}
-	p.bump()
-	return p.queue(clause, Parser.sql_assignments)
+	return Series{ marker: marker, kind: .sql_clause }.resume(mut p)
 }
 
 fn (mut p Parser) sql_operation(expr Expression) bool {
@@ -204,21 +135,26 @@ fn (mut p Parser) sql_operation(expr Expression) bool {
 	if p.current() == .bang {
 		index = p.significant_after(index)
 	}
-	pattern := p.token_word(index, 'like') || p.token_word(index, 'ilike')
+	pattern := p.word(index) in ['like', 'ilike']
 	matched := pattern || p.input.kinds[index] == .kw_is
 	return matched && u8(expr.power) <= u8(Power.comparison)
 }
 
 fn (mut p Parser) sql_operator(expr Expression, left Completed) Dispatch {
-	marker := p.events.precede(left)
-	if p.current() == .bang {
-		p.bump()
-	}
+	marker := p.builder.precede(left)
+	p.take(.bang)
 	p.bump()
-	if p.token_word(p.cursor, 'like') || p.token_word(p.cursor, 'not') {
+	if p.word(p.cursor) in ['like', 'not'] {
 		p.bump()
 	}
-	operand := Expression{Power.sum, sql_expression}
-	node := Node{marker, .sql_binary_expression}
-	return p.wrapped(operand, Parser.expression, node, expr, Parser.tail)
+	operand := Expression{Power.sum, sql_expr.rules}
+	p.pending << ExpressionTail(expr)
+	return p.wrap(Node{marker, .sql_binary_expression}, operand)
+}
+
+fn (mut p Parser) sql_assignment() Dispatch {
+	marker := p.builder.start()
+	p.expect(.identifier)
+	p.expect(.assign)
+	return p.wrap(Node{marker, .field_initializer}, sql_expr)
 }

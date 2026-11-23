@@ -20,7 +20,7 @@ fn test_sql_queries_keep_clauses_and_host_expressions() {
 	for query in queries {
 		source := 'sql connection.db { ${query} } or { panic(err) }'
 		input := Lexed.new(source)
-		parsed := Parse.expression(input)!
+		parsed := EntryPoint.expression.parse(input)!
 		assert parsed.diagnostics.len == 0, '${query}: ${parsed.diagnostics}'
 		model := SyntaxModel{ input: input }
 		model.verify(parsed)
@@ -29,7 +29,7 @@ fn test_sql_queries_keep_clauses_and_host_expressions() {
 		assert shape.kinds.contains(.sql_statement)
 	}
 	source := 'sql db { select from User where name like pattern limit size }'
-	parsed := Parse.expression(Lexed.new(source))!
+	parsed := EntryPoint.expression.source(source)!
 	shape := Shape.new(parsed.tree, [.sql_clause, .sql_binary_expression])
 	clauses := ['from User', 'where name like pattern', 'limit size']
 	assert shape.texts[.sql_clause] == clauses
@@ -43,7 +43,7 @@ fn test_asm_constraints_reuse_host_parser() {
 		'; r (values[index + 1]) as value\n' +
 		'; memory\n cc\n; done\n}'
 	input := Lexed.new(source)
-	parsed := Parse.expression(input)!
+	parsed := EntryPoint.expression.parse(input)!
 	assert parsed.diagnostics.len == 0, parsed.diagnostics.str()
 	model := SyntaxModel{ input: input }
 	model.verify(parsed)
@@ -71,7 +71,7 @@ fn test_asm_architectures_and_raw_templates() {
 		'asm wasm { local.get value\ni32.const 0 }',
 	]
 	for source in sources {
-		parsed := Parse.expression(Lexed.new(source))!
+		parsed := EntryPoint.expression.source(source)!
 		assert parsed.diagnostics.len == 0, source
 	}
 }
@@ -90,7 +90,7 @@ fn test_embedded_recovery_rejects_missing_required_parts() {
 		'asm amd64 { ; =r (value }',
 	]
 	for source in sources {
-		parsed := Parse.expression(Lexed.new(source))!
+		parsed := EntryPoint.expression.source(source)!
 		assert parsed.diagnostics.len > 0, source
 		assert parsed.tree.root().text() == source
 	}
@@ -101,7 +101,7 @@ fn test_embedded_recovery_rejects_missing_required_parts() {
 	]
 	for prefix in prefixes {
 		source := 'fn broken() { ${prefix}\nfn next() {}'
-		parsed := Parse.file(Lexed.new(source))!
+		parsed := EntryPoint.file.source(source)!
 		shape := Shape.new(parsed.tree, [.function_declaration])
 		functions := shape.texts[.function_declaration]
 		assert functions.last() == 'fn next() {}', source

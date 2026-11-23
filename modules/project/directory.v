@@ -5,11 +5,12 @@ import os
 
 pub interface FileSystem {
 	canonical(path string) !string
-	entries(directory string) ![]Entry
-	is_directory(path string) !bool
+	entries(directory string) ![]string
+	kind(path string) !EntryKind
 	read(path string) !string
 }
 
+@[flag]
 pub enum EntryKind as u8 {
 	file
 	directory
@@ -17,47 +18,36 @@ pub enum EntryKind as u8 {
 	other
 }
 
-pub struct Entry {
-pub:
-	name string
-	kind EntryKind
+fn EntryKind.from_mode(kind os.FileType) EntryKind {
+	return match kind {
+		.regular { EntryKind.file }
+		.directory { .directory }
+		else { .other }
+	}
 }
 
 pub struct Disk {}
 
 pub fn (d Disk) canonical(path string) !string {
 	if !os.exists(path) {
-		return error('missing path: ${path}')
+		if os.is_link(path) {
+			return error('broken symbolic link: ${path}')
+		}
+		return error_with_code('missing path: ${path}', os.error_code_noent)
 	}
 	return os.real_path(path)
 }
 
-pub fn (d Disk) entries(directory string) ![]Entry {
-	names := os.ls(directory)!
-	mut entries := []Entry{len: names.len}
-	for index, name in names {
-		entries[index] = Entry.read(directory, name)!
-	}
-	return entries
+pub fn (d Disk) entries(directory string) ![]string {
+	return os.ls(directory)
 }
 
-fn Entry.read(directory string, name string) !Entry {
-	path := os.join_path_single(directory, name)
-	mut metadata := os.lstat(path)!
-	if metadata.get_filetype() == .symbolic_link {
-		metadata = os.stat(path) or { return Entry{name, .link} }
-	}
-	kind := match metadata.get_filetype() {
-		.regular { EntryKind.file }
-		.directory { .directory }
-		else { .other }
-	}
-	return Entry{name, kind}
-}
-
-pub fn (d Disk) is_directory(path string) !bool {
-	metadata := os.stat(path)!
-	return metadata.get_filetype() == .directory
+pub fn (d Disk) kind(path string) !EntryKind {
+	metadata := os.lstat(path)!
+	link := metadata.get_filetype() == .symbolic_link
+	if !link { return EntryKind.from_mode(metadata.get_filetype()) }
+	target := os.stat(path) or { return EntryKind.link }
+	return EntryKind.from_mode(target.get_filetype()) | .link
 }
 
 pub fn (d Disk) read(path string) !string {
@@ -74,23 +64,6 @@ pub:
 	path        string @[required]
 }
 
-fn (d Directory) resolve(fs FileSystem,
-	mut paths map[string]bool, mut roots map[string]bool) !string {
-	if d.path.len == 0 || d.path.contains_u8(0) {
-		return error('empty or invalid directory path')
-	}
-	if !d.module_path.split('.').all(it.is_identifier()) {
-		return error('invalid module path: ${d.module_path}')
-	}
-	root := fs.canonical(d.path)!
-	if d.module_path in paths || root in roots {
-		return error('module paths and directories must be unique')
-	}
-	paths[d.module_path] = true
-	roots[root] = true
-	return root
-}
-
 fn Directory.uri(path string) !string {
 	if !os.is_abs_path(path) || path.contains_u8(0) {
 		return error('expected an absolute filesystem path')
@@ -98,31 +71,20 @@ fn Directory.uri(path string) !string {
 	$if windows {
 		return error('Windows filesystem identities are not implemented')
 	}
-	url := urllib.URL{ scheme: 'file', path: path }
-	return url.str()
+	if Directory.plain_path(path) { return 'file://' + path }
+	url := urllib.URL{ path: path }
+	return 'file://' + url.escaped_path()
 }
 
-fn Directory.read(fs FileSystem, config &BuildConfig, root string,
-	mut contents map[string]string) ![]string {
-	entries := fs.entries(root)!
-	selected := config.select(entries)
-	mut files := []string{len: selected.len}
-	for index, name in selected {
-		files[index] = Directory.read_source(fs, root, name, mut contents)!
+fn Directory.plain_path(path string) bool {
+	mut separator := false
+	for byte in path {
+		if byte == `/` && separator { return false }
+		if byte == `.` && separator { return false }
+		separator = byte == `/`
+		if !separator && !byte.is_alnum() && byte !in [`-`, `_`, `.`, `~`] {
+			return false
+		}
 	}
-	return files
-}
-
-fn Directory.read_source(fs FileSystem, root string, name string,
-	mut contents map[string]string) !string {
-	if name.contains_any('/\\') || name.contains_u8(0) {
-		return error('invalid entry in ${root}: ${name}')
-	}
-	path := fs.canonical(os.join_path_single(root, name))!
-	uri := Directory.uri(path)!
-	if uri in contents {
-		return error('duplicate source in ${root}: ${uri}')
-	}
-	contents[uri] = fs.read(path)!
-	return uri
+	return !separator || path.len == 1
 }

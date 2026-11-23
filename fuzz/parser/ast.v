@@ -1,9 +1,9 @@
 module main
 
 import modules.ast { Children, Function, Parameter }
-import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 import modules.testkit.syntax { AstModel }
+import os
 import rand
 
 fn Campaign.typed_views() ! {
@@ -22,7 +22,7 @@ fn Campaign.typed_views() ! {
 	result := ['int', '![]string', '?', ''][rand.intn(4)!]
 	header := 'fn ${name}(${parts.join(', /*中😀*/ ')}) ${result}'
 	source := if foreign { header } else { header + ' { nested := fn () {} }' }
-	parsed := Parse.file(Lexed.new(source))!
+	parsed := EntryPoint.file.source(source)!
 	assert parsed.diagnostics.len == 0
 	mut functions := Children.new[Function](parsed.tree.root())
 	function := functions.next() or { panic('missing generated function') }
@@ -35,8 +35,8 @@ fn Campaign.typed_views() ! {
 	assert functions.next() == none
 	model := AstModel{parsed.tree}
 	model.verify()
-	changed := Campaign.mutate(source.bytes())!.bytestr()
-	recovered := Parse.file(Lexed.new(changed))!
+	changed := Campaign.mutate(source)!
+	recovered := EntryPoint.file.source(changed)!
 	recovery := AstModel{recovered.tree}
 	recovery.verify()
 }
@@ -44,7 +44,7 @@ fn Campaign.typed_views() ! {
 fn Campaign.parameter(parameter Parameter, typ string, index int,
 	foreign bool) ? {
 	assert parameter.typ()?.syntax.text().trim_space() == typ
-	mut names := parameter.names()
+	mut names := ast.Children.new[ast.Name](parameter.syntax)
 	if foreign {
 		assert names.next() == none
 		return
@@ -52,4 +52,16 @@ fn Campaign.parameter(parameter Parameter, typ string, index int,
 	assert names.next()?.text() == 'x${index}'
 	assert names.next()?.text() == 'y${index}'
 	assert names.next() == none
+}
+
+fn (paths Corpus) ast() ! {
+	mut total := 0
+	for path in paths {
+		parsed := EntryPoint.file.source(os.read_file(path)!)!
+		model := AstModel{parsed.tree}
+		count := model.verify()
+		total += count
+		println('file\t${path}\t${count}')
+	}
+	println('files=${paths.len}; functions=${total}')
 }

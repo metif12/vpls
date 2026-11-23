@@ -1,7 +1,9 @@
 module main
 
+import modules.testkit.semantic
+import modules.testkit.io { Memory }
+import modules.project { BuildConfig, Discovery }
 import modules.server { Silent }
-import modules.analysis { File }
 import modules.lsp { FoldingRange }
 import modules.rpc { Payload, RemoteError }
 import modules.testkit.protocol { Client, FoldingModel }
@@ -10,7 +12,7 @@ import json2
 
 fn test_folding_converts_columns_and_negotiates_line_only_output() {
 	source := 'fn f(){/*中😀*/ call(\n  value\n)\n}\n'
-	file := File.new(Snapshot.new(source)!)!
+	file := semantic.file(.file, Snapshot.new(source)!)!
 	folds := file.folds()!
 	open := '{"textDocument":{"uri":"untitled:x","languageId":"v",' +
 		'"version":1,"text":${json2.encode(source)}}}'
@@ -38,7 +40,7 @@ fn test_folding_converts_columns_and_negotiates_line_only_output() {
 
 fn test_folding_limits_keep_outer_regions_and_omit_unsupported_kinds() {
 	source := '// one\n// two\nfn f(){\n call(\n value\n)\n}\n'
-	file := File.new(Snapshot.new(source)!)!
+	file := semantic.file(.file, Snapshot.new(source)!)!
 	folds := file.folds()!
 	open := '{"textDocument":{"uri":"untitled:x","languageId":"v",' +
 		'"version":1,"text":${json2.encode(source)}}}'
@@ -50,7 +52,11 @@ fn test_folding_limits_keep_outer_regions_and_omit_unsupported_kinds() {
 		mut client := Client.initialize(options)!
 		client.notify('textDocument/didOpen', open)!
 		response := client.request('textDocument/foldingRange', params)!
-		model := FoldingModel{ source: source, limit: limit, kinds: ['comment'] }
+		model := FoldingModel{
+			source: source
+			limit:  limit
+			kinds:  ['comment']
+		}
 		model.report(folds, response.outcome as Payload)!
 	}
 }
@@ -70,6 +76,18 @@ fn test_line_folds_keep_code_after_comments_visible() {
 
 fn test_folding_lifecycle_clears_stale_ranges_and_recovers_disk_content() {
 	mut client := Client.start('utf-16')!
+	mut memory := &Memory{
+		directories: {
+			'/': []string{}
+		}
+		contents:    {
+			'/fold.v': '// disk\n// note'
+		}
+	}
+	config := BuildConfig.from_platform('linux', 'amd64')!
+	search := []string{}
+	mut workspace := client.workspace?
+	workspace.loader = Discovery{ fs: memory, config: config, roots: search }
 	uri := 'file:///fold.v'
 	client.store.set_disk(uri, '// disk\n// note')!
 	open := '{"textDocument":{"uri":"${uri}","languageId":"v",' +
@@ -92,6 +110,7 @@ fn test_folding_lifecycle_clears_stale_ranges_and_recovers_disk_content() {
 	disk := client.request('textDocument/foldingRange', params)!
 	items := (disk.outcome as Payload).decode[[]FoldingRange]()!
 	assert items[0].kind? == 'comment'
+	memory.contents.delete('/fold.v')
 	client.store.remove_disk(uri)
 	missing := client.request('textDocument/foldingRange', params)!
 	assert (missing.outcome as RemoteError).code == -32602

@@ -1,5 +1,8 @@
 module text
 
+import modules.testkit.text { line_offsets }
+import encoding.utf8
+
 fn test_unicode_positions_in_all_encodings() {
 	snapshot := Snapshot.new('a中文😀e\u0301\r\nz')!
 	bytes := [0, 1, 4, 7, 11, 12, 14]
@@ -14,17 +17,67 @@ fn test_unicode_positions_in_all_encodings() {
 	assert snapshot.position(17, .utf16)! == Position{1, 1}
 }
 
+fn test_line_index_shares_unchanged_prefix_and_shifted_suffix() {
+	content := 'line\n'.repeat(6000) + 'last'
+	before := Snapshot.new(content)!
+	last := Range{Position{6000, 0}, Position{6000, 4}}
+	mut updated_buffer := EditBuffer(before)
+	updated_buffer = updated_buffer.apply([Edit{last, '中'}], .utf16)!
+	updated := updated_buffer.snapshot()
+	assert updated.prefix.data == before.suffix.data
+	assert line_offsets(updated)! == before.suffix
+	assert line_offsets(updated)! == Snapshot.new(updated.content)!.suffix
+	head := Range{Position{}, Position{}}
+	mut shifted_buffer := EditBuffer(updated)
+	shifted_buffer = shifted_buffer.apply([Edit{head, '// 中\n'}], .utf16)!
+	shifted := shifted_buffer.snapshot()
+	assert line_offsets(shifted)! != before.suffix
+	assert line_offsets(shifted)! == Snapshot.new(shifted.content)!.suffix
+	for row in 0 .. shifted.line_count() {
+		position := Position{row, 1}
+		offset := shifted.offset(position, .utf16)!
+		assert shifted.position(offset, .utf16)! == position
+	}
+	assert before.content == content
+	assert before.position(content.len, .utf16)! == Position{6000, 4}
+}
+
+fn test_line_index_sparse_edits_match_an_independent_row_model() {
+	mut rows := []string{len: 6000, init: 'value'}
+	original := rows.join('\n')
+	mut snapshot := Snapshot.new(original)!
+	before := snapshot
+	replacements := ['中', 'z']!
+	for step in 0 .. 64 {
+		row := step * 97 % rows.len
+		text := replacements[step % replacements.len]
+		span := Range{Position{row, 0}, Position{row, 1}}
+		mut snapshot_buffer := EditBuffer(snapshot)
+		snapshot_buffer = snapshot_buffer.apply([Edit{span, text}], .utf16)!
+		snapshot = snapshot_buffer.snapshot()
+		rows[row] = text + 'alue'
+		expected := rows.join('\n')
+		assert snapshot.content == expected
+		assert line_offsets(snapshot)! == Snapshot.new(expected)!.suffix
+		position := Position{row, 1}
+		offset := snapshot.offset(position, .utf16)!
+		assert snapshot.position(offset, .utf16)! == position
+	}
+	assert before.content == original
+	assert line_offsets(before)! == Snapshot.new(original)!.suffix
+}
+
 fn test_empty_lines_and_all_line_endings() {
 	for content in ['', '\n', '\r', '\r\n', '\n\r', 'a\rb\nc\r\n'] {
 		snapshot := Snapshot.new(content)!
-		for line in 0 .. snapshot.index.lines.len {
+		for line in 0 .. snapshot.line_count() {
 			position := Position{line, 0}
 			offset := snapshot.offset(position, .utf16)!
 			assert snapshot.position(offset, .utf16)! == position
 		}
 	}
-	assert Snapshot.new('')!.index.lines.len == 1
-	assert Snapshot.new('a\rb\nc\r\n')!.index.lines.len == 4
+	assert Snapshot.new('')!.line_count() == 1
+	assert Snapshot.new('a\rb\nc\r\n')!.line_count() == 4
 }
 
 fn test_positions_clamp_beyond_line_end_and_eof() {
@@ -58,41 +111,192 @@ fn test_sequential_edits_preserve_old_snapshots() {
 	original := Snapshot.new('abc\r\ndef')!
 	first := Edit{Range{Position{0, 1}, Position{0, 2}}, '😀\n中'}
 	second := Edit{Range{Position{1, 1}, Position{1, 2}}, 'x'}
-	updated := original.apply([first, second], .utf16)!
+	mut updated_buffer := EditBuffer(original)
+	updated_buffer = updated_buffer.apply([first, second], .utf16)!
+	updated := updated_buffer.snapshot()
 	assert original.content == 'abc\r\ndef'
 	assert updated.content == 'a😀\n中x\r\ndef'
-	assert updated.index.lines == Snapshot.new(updated.content)!.index.lines
+	assert line_offsets(updated)! == Snapshot.new(updated.content)!.suffix
 }
 
 fn test_reindex_handles_crlf_forming_and_splitting_at_edit_edges() {
 	for content in ['a\rb\nc', 'a\r\nb\nc', '\n\r\n', 'abc', ''] {
 		original := Snapshot.new(content)!
-		for row in 0 .. original.index.lines.len {
-			for inserted in ['', '\r', '\n', '\r\n', '😀\n\n'] {
-				position := Position{row, 0}
-				edit := Edit{Range{position, position}, inserted}
-				updated := original.edit(edit, .utf16)!
-				fresh := Snapshot.new(updated.content)!
-				assert updated.index.lines == fresh.index.lines
-			}
+		original.check_line_edge_edits()!
+	}
+}
+
+fn test_source_validation_preserves_utf8_at_chunk_boundaries() {
+	for value in 0 .. 65536 {
+		content := [u8(value >> 8), u8(value)].bytestr()
+		assert Source.valid_utf8(content) == utf8.validate_str(content)
+	}
+	cases := {
+		'':                 true
+		'\x00\x7f':         true
+		'\xc2\xa2':         true
+		'\xe4\xb8\xad':     true
+		'\xf0\x9f\x98\x80': true
+		'\x80':             false
+		'\xc0\x80':         false
+		'\xed\xa0\x80':     false
+		'\xf4\x90\x80\x80': false
+		'\xe4\xb8':         false
+		'\xff':             false
+	}
+	for content, expected in cases {
+		assert Source.valid_utf8('a'.repeat(4093) + content) == expected
+		assert Source.valid_utf8('a'.repeat(4094) + content) == expected
+		assert Source.valid_utf8('a'.repeat(4095) + content) == expected
+		assert Source.valid_utf8('a'.repeat(4096) + content) == expected
+		assert Source.valid_utf8(content + 'a'.repeat(8192)) == expected
+	}
+}
+
+fn (s &Snapshot) check_line_edge_edits() ! {
+	for row in 0 .. s.line_count() {
+		for inserted in ['', '\r', '\n', '\r\n', '😀\n\n'] {
+			position := Position{row, 0}
+			edit := Edit{Range{position, position}, inserted}
+			mut updated_buffer := EditBuffer(s)
+			updated_buffer = updated_buffer.apply([edit], .utf16)!
+			updated := updated_buffer.snapshot()
+			fresh := Snapshot.new(updated.content)!
+			assert line_offsets(updated)! == fresh.suffix
 		}
 	}
 }
 
 fn test_no_op_and_full_replacement() {
 	original := Snapshot.new('abc')!
-	assert voidptr(original.apply([], .utf8)!) == voidptr(original)
-	assert voidptr(original.edit(Edit{ text: 'abc' }, .utf8)!) == voidptr(original)
-	edit := Edit{Range{Position{0, 1}, Position{0, 2}}, 'b'}
-	assert voidptr(original.edit(edit, .utf16)!) == voidptr(original)
-	assert original.edit(Edit{ text: '😀' }, .utf16)!.content == '😀'
+	mut buffer := EditBuffer(original)
+	buffer = buffer.apply([], .utf8)!
+	assert voidptr(buffer.snapshot()) == voidptr(original)
+	range := Range{Position{0, 1}, Position{0, 2}}
+	for edit in [Edit{ text: 'abc' }, Edit{range, 'b'}] {
+		buffer = buffer.apply([edit], .utf16)!
+		assert voidptr(buffer.snapshot()) == voidptr(original)
+	}
+	buffer = buffer.apply([Edit{ text: '😀' }], .utf16)!
+	assert buffer.snapshot().content == '😀'
 }
 
 fn test_invalid_edit_does_not_modify_source() {
 	original := Snapshot.new('abc')!
 	range := Range{Position{0, 2}, Position{0, 1}}
-	if _ := original.edit(Edit{range, 'x'}, .utf16) {
+	if _ := EditBuffer(original).apply([Edit{range, 'x'}], .utf16) {
 		assert false
 	}
 	assert original.content == 'abc'
+}
+
+fn test_change_boundaries_cover_empty_unicode_and_shared_regions() {
+	before := ['', 'a', 'abc', 'abc', 'abc', 'αβ', 'abc']
+	after := ['', 'b', 'ab', 'abcd', 'xbc', 'αγ', 'abc']
+	expected := [
+		Change{0, 0, 0},
+		Change{0, 1, 1},
+		Change{2, 3, 2},
+		Change{3, 3, 4},
+		Change{0, 1, 1},
+		Change{3, 4, 4},
+		Change{3, 3, 3},
+	]
+	for slot, input in before {
+		assert Change.between(input, after[slot]) == expected[slot]
+	}
+	padding := 'abc中😀'.repeat(8192)
+	left := padding + 'left' + padding
+	right := padding + 'right' + padding
+	assert Change.between(left, right) ==
+		Change{padding.len, padding.len + 3, padding.len + 4}
+}
+
+fn test_full_replacements_reuse_index_regions_without_splitting_scalars() {
+	contents := [
+		'',
+		'a\rb\nc',
+		'a\r\nb\nc',
+		'\n\r\n',
+		'αβ\n中😀',
+		'αγ\n中😁',
+		'long prefix\nkeep\nunchanged\nlast\r',
+		'long prefix\nkeep\nchanged\nlast\r\n',
+	]
+	for before in contents {
+		original := Snapshot.new(before)!
+		for after in contents {
+			mut buffer := EditBuffer(original)
+			replacement := Edit{ text: after }
+			buffer = buffer.apply([replacement], .utf16)!
+			updated := buffer.snapshot()
+			fresh := Snapshot.new(after)!
+			assert updated.content == after
+			assert line_offsets(updated)! == fresh.suffix
+			assert original.content == before
+		}
+	}
+	original := Snapshot.new('prefix\n中😀\nsuffix')!
+	invalid := 'prefix\n' + [u8(0xf0), 0x9f, 0x98].bytestr() + '\nsuffix'
+	if _ := EditBuffer(original).apply([Edit{ text: invalid }], .utf8) {
+		assert false
+	}
+}
+
+fn test_replacements_validate_changed_scalars_at_shared_byte_boundaries() {
+	original := Snapshot.new('a中😀z')!
+	buffer := EditBuffer(original)
+	invalid := [
+		[u8(`a`), 0xe4, 0xb8].bytestr(),
+		[u8(`a`), 0xe4, 0xb8, 0xff].bytestr() + '😀z',
+		'a中' + [u8(0x80), 0x9f, 0x98, 0x80].bytestr() + 'z',
+		'a中' + [u8(0xf0), 0x9f].bytestr(),
+		'a中😀z' + [u8(0x80)].bytestr(),
+	]
+	for content in invalid {
+		if _ := buffer.apply([Edit{ text: content }], .utf8) {
+			assert false, content.bytes().str()
+		}
+	}
+}
+
+fn test_byte_scans_preserve_boundaries_at_every_word_alignment() {
+	for code in 0 .. 256 {
+		verify_scan_byte(u8(code))
+	}
+}
+
+fn verify_scan_byte(marker u8) {
+	for offset in 0 .. 32 {
+		mut bytes := 'a'.repeat(offset).bytes()
+		bytes << marker
+		bytes << 'z'.repeat(32).bytes()
+		content := bytes.bytestr()
+		mut rows := []int{}
+		Source{content}.lines(mut rows)
+		expected := if marker in [`\r`, `\n`] { [0, offset + 1] } else { [0] }
+		assert rows == expected
+	}
+}
+
+fn test_reusable_line_positions_agree_after_shrinking_and_growing() {
+	mut lines := LineIndex{}
+	contents := ['start\r\n中😀\rend\n'.repeat(320), '', '中\n\r\n😀', 'a\rb\r']
+	for content in contents {
+		snapshot := Snapshot.new(content)!
+		lines.reset(snapshot.Source)
+		for encoding in [Encoding.utf8, .utf16, .utf32] {
+			compare_line_ranges(snapshot, lines, encoding)!
+		}
+	}
+}
+
+fn compare_line_ranges(snapshot &Snapshot, lines &LineIndex, encoding Encoding) ! {
+	outside := Position{-1, -1}
+	invalid := Range{outside, outside}
+	for end in 0 .. snapshot.content.len + 1 {
+		expected := snapshot.range(0, end, encoding) or { invalid }
+		actual := lines.range(0, end, encoding) or { invalid }
+		assert expected == actual
+	}
 }

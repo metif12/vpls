@@ -1,7 +1,30 @@
 module tokens
 
+import modules.analysis { Highlight, Project }
+import modules.hir { Span }
+import modules.lsp { TokenData, TokenOptions, TokenWriter }
+import modules.vfs { FileId }
 import modules.text { Snapshot, Encoding, Position }
 import modules.testkit.text as textkit { Coordinates, TextModel }
+
+pub struct SemanticTokens {
+pub:
+	result_id ?string @[json: 'resultId']
+	data      []u32
+}
+
+pub struct TokenEdit {
+pub:
+	start        int
+	delete_count int @[json: 'deleteCount']
+	data         []u32
+}
+
+pub struct TokenDelta {
+pub:
+	result_id string @[json: 'resultId']
+	edits     []TokenEdit
+}
 
 pub struct TokenModel {
 pub:
@@ -31,4 +54,53 @@ pub fn (m TokenModel) verify(data []u32) map[int]u32 {
 		end = next
 	}
 	return kinds
+}
+
+pub struct HighlightList {
+mut:
+	items []Highlight
+}
+
+pub fn (mut out HighlightList) write(value Highlight) ! {
+	out.items << value
+}
+
+pub fn highlights(p &Project, file FileId, range Span) ![]Highlight {
+	mut out := HighlightList{}
+	p.highlights[tokens.HighlightList](file, range, mut out)!
+	return out.items
+}
+
+pub fn encode(options TokenOptions, highlights []Highlight, snapshot &Snapshot,
+	encoding Encoding) ![]u32 {
+	report := render(options, highlights, snapshot, encoding)!
+	return report.full(none).decode[SemanticTokens]()!.data
+}
+
+pub fn render(options TokenOptions, highlights []Highlight, snapshot &Snapshot,
+	encoding Encoding) !TokenData {
+	mut output := options.encoder(snapshot, encoding)
+	for value in highlights { output.write(value)! }
+	return output.finish()
+}
+
+pub fn data(values []u32) TokenData {
+	mut output := TokenWriter{}
+	for value in values { output.number(value) }
+	return output.finish()
+}
+
+pub fn changed_numbers(before []u32, after []u32) (int, int, int) {
+	mut start := 0
+	mut left, mut right := before.len, after.len
+	for start < left && start < right {
+		if before[start] != after[start] { break }
+		start++
+	}
+	for left > start && right > start {
+		if before[left - 1] != after[right - 1] { break }
+		left--
+		right--
+	}
+	return start, left - start, right
 }

@@ -1,102 +1,79 @@
 module parser
 
-import modules.syntax { Completed, Marker, Kind }
+import modules.syntax { Kind, Marker }
 
 fn (mut p Parser) if_expression(marker Marker) Dispatch {
 	p.bump()
-	return p.read_entry(Parser.guard_operand, marker, Parser.if_condition)
+	p.wait(marker, Parser.if_else)
+	p.pending << Entry{Parser.block}
+	p.wait(marker, Parser.if_condition)
+	return p.guard_operand()
 }
 
-fn (mut p Parser) if_condition(marker Marker, condition Completed) Dispatch {
+fn (mut p Parser) if_condition(marker Marker) Dispatch {
+	condition := p.completed()
 	if !p.line_break && p.current() == .comma {
-		bindings := p.events.precede(condition)
-		return p.read(bindings, Parser.guard_names, marker, Parser.if_condition)
+		bindings := p.builder.precede(condition)
+		series := Series{ marker: bindings, kind: .guard_bindings }
+		return p.then(SeriesTail(series), marker, Parser.if_condition)
 	}
 	if p.line_break || p.current() != .declare {
-		if p.events.kind(condition) in [.guard_bindings, .guard_binding] {
+		if p.builder.kind(condition) in [.guard_bindings, .guard_binding] {
 			p.expect(.declare)
 		}
-		return p.if_block(marker)
+		return p.advance()
 	}
-	guard := Node{p.events.precede(condition), .guard_expression}
+	guard := Node{p.builder.precede(condition), .guard_expression}
 	p.bump()
-	expr := Expression{ rules: head_expression }
-	return p.wrap_then(expr, Parser.expression, guard, marker, Parser.if_block)
-}
-
-fn (mut p Parser) if_block(marker Marker) Dispatch {
-	return p.then(Parser.block, marker, Parser.if_else)
+	return p.wrap(guard, head_expr)
 }
 
 fn (mut p Parser) guard_operand() Dispatch {
-	expr := Expression{ rules: head_expression }
 	if p.current() != .kw_mut {
-		return p.queue(expr, Parser.expression)
+		return head_expr
 	}
-	marker := p.events.start()
-	p.bump()
-	operand := Expression{Power.sum, head_expression}
-	node := Node{marker, .guard_binding}
-	return p.wrapped(operand, Parser.expression, node, expr, Parser.tail)
-}
-
-fn (mut p Parser) guard_names(marker Marker) Dispatch {
-	if p.line_break || p.current() != .comma {
-		return p.complete(marker, .guard_bindings)
-	}
-	p.bump()
-	return p.then(Parser.guard_operand, marker, Parser.guard_names)
+	marker := p.open()
+	operand := Expression{Power.sum, head_expr.rules}
+	p.pending << ExpressionTail(head_expr)
+	return p.wrap(Node{marker, .guard_binding}, operand)
 }
 
 fn (mut p Parser) if_else(marker Marker) Dispatch {
-	if p.current() != .kw_else {
+	if !p.take(.kw_else) {
 		return p.complete(marker, .if_expression)
 	}
-	p.bump()
 	node := Node{marker, .if_expression}
 	if p.current() == .kw_if {
-		return p.then(Parser.nested_if, node, Parser.finish)
+		p.pending << node
+		return p.if_expression(p.builder.start())
 	}
-	return p.then(Parser.block, node, Parser.finish)
+	return p.block_finish(node)
 }
 
-fn (mut p Parser) nested_if() Dispatch {
-	return p.if_expression(p.events.start())
-}
-
-fn (mut p Parser) for_statement(marker Marker) Dispatch {
+fn (mut p Parser) for_statement(outer Marker) Dispatch {
 	p.bump()
-	node := Node{marker, .for_statement}
-	return p.then(Parser.for_header, node, Parser.block_finish)
-}
-
-fn (mut p Parser) block_finish(node Node) Dispatch {
-	return p.then(Parser.block, node, Parser.finish)
-}
-
-fn (mut p Parser) for_header() Dispatch {
+	p.pending << Node{outer, .for_statement}
+	p.pending << Entry{Parser.block}
 	if p.current() == .left_brace {
 		return p.advance()
 	}
-	marker := p.events.start()
+	marker := p.builder.start()
 	if p.current() == .semicolon {
 		return p.for_condition(marker)
 	}
-	expr := Expression{ rules: iterator_expression }
-	return p.read(expr, Parser.values, marker, Parser.for_head)
+	return p.then(p.values(iterator_expr), marker, Parser.for_head)
 }
 
-fn (mut p Parser) for_head(marker Marker, left Completed) Dispatch {
-	if !p.line_break && p.current() == .kw_in {
-		p.bump()
-		expr := Expression{ rules: head_expression }
-		return p.read(expr, Parser.expression, marker, Parser.for_range)
+fn (mut p Parser) for_head(marker Marker) Dispatch {
+	left := p.completed()
+	if !p.line_break && p.take(.kw_in) {
+		p.pending << Node{marker, .iterator_clause}
+		return p.wrap(RangeTail{head_expr, .iterator}, head_expr)
 	}
 	if _ := p.assignment_kind() {
-		node := Node{p.events.precede(left), .expression_statement}
-		statement := Statement{ node: node }
-		condition := Rule[Marker](Parser.for_condition)
-		return p.call(statement, Parser.statement_value, marker, condition)
+		head := p.builder.precede(left)
+		statement := Statement{ marker: head, kind: .expression_statement }
+		return p.then(statement, marker, Parser.for_condition)
 	}
 	if p.current() == .semicolon {
 		return p.for_condition(marker)
@@ -109,8 +86,7 @@ fn (mut p Parser) for_condition(marker Marker) Dispatch {
 	if p.current() == .semicolon {
 		return p.for_update(marker)
 	}
-	expr := Expression{ rules: head_expression }
-	return p.call(expr, Parser.expression, marker, Parser.for_update)
+	return p.then(head_expr, marker, Parser.for_update)
 }
 
 fn (mut p Parser) for_update(marker Marker) Dispatch {
@@ -119,31 +95,22 @@ fn (mut p Parser) for_update(marker Marker) Dispatch {
 	if closing || p.declaration_start() {
 		return p.complete(marker, .for_clause)
 	}
-	node := Node{marker, .for_clause}
-	return p.then(Parser.for_assignment, node, Parser.finish)
+	return p.wrap(Node{marker, .for_clause}, Entry{Parser.for_assignment})
 }
 
 fn (mut p Parser) for_assignment() Dispatch {
-	node := Node{p.events.start(), .expression_statement}
-	statement := Statement{node, head_expression, false}
-	expr := Expression{ rules: head_expression }
-	return p.call(expr, Parser.values, statement, Parser.statement_value)
-}
-
-fn (mut p Parser) for_range(marker Marker, left Completed) Dispatch {
-	node := Node{marker, .iterator_clause}
-	return p.call_with(false, Parser.range_tail, left, node, Parser.finish)
+	marker := p.builder.start()
+	step := Statement{marker, .expression_statement, head_expr.rules, false}
+	return p.wrap(step, p.values(head_expr))
 }
 
 fn (mut p Parser) jump_statement(marker Marker, kind Kind) Dispatch {
 	p.bump()
 	if !p.line_break && p.current() == .identifier {
-		label := p.events.start()
-		p.bump()
-		p.events.complete(label, .label_reference)
+		label := p.open()
+		p.builder.complete(label, .label_reference)
 	} else if kind == .goto_statement {
-		p.report(.expected_token, .identifier)
-		p.events.complete(p.events.start(), .missing)
+		p.missing(.expected_token, .identifier)
 	}
 	p.separator()
 	return p.complete(marker, kind)
@@ -152,6 +119,34 @@ fn (mut p Parser) jump_statement(marker Marker, kind Kind) Dispatch {
 fn (mut p Parser) labeled_statement(marker Marker) Dispatch {
 	p.bump()
 	p.bump()
-	node := Node{marker, .labeled_statement}
-	return p.then(Parser.statement, node, Parser.finish)
+	return p.wrap(Node{marker, .labeled_statement}, Entry{Parser.statement})
+}
+
+fn (mut p Parser) defer_statement(marker Marker) Dispatch {
+	p.bump()
+	if p.current() == .left_paren {
+		mode := p.open()
+		if p.current() == .identifier {
+			p.report(.unexpected_token, .kw_fn)
+			p.bump()
+		} else if !p.declaration_start() {
+			p.expect(.kw_fn)
+		}
+		p.expect(.right_paren)
+		p.builder.complete(mode, .defer_mode)
+		for p.current() == .semicolon {
+			p.bump()
+		}
+	}
+	node := Node{marker, .defer_statement}
+	return p.block_finish(node)
+}
+
+fn (mut p Parser) assert_message(marker Marker) Dispatch {
+	node := Node{marker, .assert_statement}
+	if p.line_break || p.current() != .comma {
+		return p.statement_end(node)
+	}
+	p.bump()
+	return p.then(line_expr, node, Parser.statement_end)
 }

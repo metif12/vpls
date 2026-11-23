@@ -1,7 +1,6 @@
 module main
 
-import modules.analysis { File, Project, Source }
-import modules.hir { Registry }
+import modules.analysis { Project, Source }
 import modules.project { Module }
 import modules.vfs { Store }
 import rand
@@ -41,42 +40,40 @@ fn Campaign.type_definitions() ! {
 		content += 'local${slot})' + newline
 	}
 	content += '}'
-	mut store := Store.new()
+	mut store := &Store{}
 	id := store.open('untitled:type-model', 1, content)!
 	view := store.view(id)!
-	mut registry := Registry.new(id)
-	file := File.new(view.text)!
-	source := file.source(view, mut registry)!
-	inputs := [Module[Source]{'app', [source]}]
-	snapshot := Project.new(view.revision, inputs)!
+	mut registry := analysis.Files.new(store)
+	source := registry.source(view)!
+	inputs := [Module[analysis.Source]{'app', [source]}]
+	snapshot := Project.new(view.revision, inputs, none)!
 	for point, target in expected {
 		link := snapshot.type_definition(id, point) or { panic(content) }
 		assert link.source.start == point, content
 		assert link.target.selection.start == target, content
 		assert link.target.symbol.owner.file == id
 	}
-	mutated := Campaign.mutate(content.bytes())!.bytestr()
+	mutated := Campaign.mutate(content)!
 	if utf8.validate_str(mutated) {
 		Campaign.type_definition_mutation(mutated)!
 	}
 }
 
 fn Campaign.type_definition_mutation(content string) ! {
-	mut store := Store.new()
+	mut store := &Store{}
 	id := store.open('untitled:type-mutated', 1, content)!
 	view := store.view(id)!
-	mut registry := Registry.new(id)
-	file := File.new(view.text)!
-	source := file.source(view, mut registry)!
-	inputs := [Module[Source]{'app', [source]}]
-	snapshot := Project.new(view.revision, inputs)!
+	mut registry := analysis.Files.new(store)
+	source := registry.source(view)!
+	inputs := [Module[analysis.Source]{'app', [source]}]
+	snapshot := Project.new(view.revision, inputs, none)!
 	for offset in 0 .. content.len {
 		link := snapshot.type_definition(id, offset) or { continue }
 		assert link.source.start <= offset
 		assert offset < link.source.end
-		assert link.target.range().start <= link.target.selection.start
-		assert link.target.selection.end <= link.target.range().end
-		assert link.target.range().end <= content.len
+		assert link.target.range.start <= link.target.selection.start
+		assert link.target.selection.end <= link.target.range.end
+		assert link.target.range.end <= content.len
 	}
 }
 
@@ -98,32 +95,31 @@ fn Campaign.external_type_definitions() ! {
 	}
 	library += 'pub struct Row {}\npub struct Box {\npub:\n${fields}}'
 	content += '}'
-	mut store := Store.new()
+	mut store := &Store{}
 	app := store.open('untitled:external-model', 1, content)!
 	lib := store.set_disk('file:///library.v', library)!
-	mut app_registry := Registry.new(app)
-	mut lib_registry := Registry.new(lib)
+	mut app_registry := analysis.Files.new(store)
+	mut lib_registry := analysis.Files.new(store)
 	view := store.view(app)!
-	source := File.new(view.text)!.source(view, mut app_registry)!
+	source := app_registry.source(view)!
 	dependency := store.view(lib)!
-	parsed := File.new(dependency.text)!
-	external := parsed.source(dependency, mut lib_registry)!
+	external := lib_registry.source(dependency)!
 	inputs := [
-		Module[Source]{'app', [source]},
-		Module[Source]{'lib', [external]},
+		Module[analysis.Source]{'app', [source]},
+		Module[analysis.Source]{'lib', [external]},
 	]
-	before := Project.new(view.revision, inputs)!
+	before := Project.new(view.revision, inputs, none)!
 	shift := '// 中😀\n'.repeat(rand.intn(4)! + 1)
 	store.set_disk(dependency.uri, shift + library)!
 	current := store.view(lib)!
-	updated := File.new(current.text)!.source(current, mut lib_registry)!
-	unchanged := source.reuse(store.view(app)!) or { panic('unchanged app') }
+	updated := lib_registry.source(current)!
+	unchanged := app_registry.source(store.view(app)!)!
 	after_inputs := [
-		Module[Source]{'app', [unchanged]},
-		Module[Source]{'lib', [updated]},
+		Module[analysis.Source]{'app', [unchanged]},
+		Module[analysis.Source]{'lib', [updated]},
 	]
-	after := before.revise(current.revision, after_inputs)!
-	cold := Project.new(current.revision, after_inputs)!
+	after := Project.new(current.revision, after_inputs, before)!
+	cold := Project.new(current.revision, after_inputs, none)!
 	for point, target in expected {
 		old := before.type_definition(app, point) or { panic(content) }
 		assert old.target.symbol.owner.file == lib

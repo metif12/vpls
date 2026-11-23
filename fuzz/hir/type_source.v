@@ -1,9 +1,10 @@
 module main
 
-import modules.hir { Index, Registry, Span, FileSource }
+import modules.project { Module }
+import modules.hir { Index, Registry, Span, Region }
 import modules.lexer { Lexed }
-import modules.parser { Parse }
-import modules.resolve { ModuleInput, World }
+import modules.parser { EntryPoint }
+import modules.resolve { SourceBindings, World }
 import modules.testkit.semantic { TypeSourceModel }
 import modules.vfs { FileId }
 import os
@@ -23,30 +24,6 @@ struct TypeSourceSample {
 mut:
 	content string = 'import lib as api\nstruct Box[T] {}\n'
 	names   map[int]Span
-}
-
-fn Campaign.type_sources() ! {
-	mut sample := TypeSourceSample{}
-	for slot in 0 .. rand.intn(8)! + 1 {
-		sample.declaration(slot)!
-	}
-	parsed := Parse.file(Lexed.new(sample.content))!
-	assert parsed.diagnostics.len == 0, sample.content
-	mut registry := Registry.new(FileId(2))
-	source := registry.source(parsed.tree)!
-	TypeSourceModel{parsed.tree}.verify(source)
-	library := Campaign.resolve_index(1, type_source_library)!
-	inputs := [
-		ModuleInput{'app', [source.index]},
-		ModuleInput{'lib', [library]},
-	]
-	world := World.new(inputs)!
-	for offset in -1 .. sample.content.len + 1 {
-		sample.verify(source, world, library, offset)
-	}
-	mutated := Campaign.mutate(sample.content.bytes())!.bytestr()
-	recovered := Parse.file(Lexed.new(mutated))!
-	TypeSourceModel{recovered.tree}.verify(registry.source(recovered.tree)!)
 }
 
 fn (mut s TypeSourceSample) declaration(slot int) ! {
@@ -85,16 +62,9 @@ fn (mut s TypeSourceSample) name(spelling string, span Span) {
 	}
 }
 
-fn (s &TypeSourceSample) verify(source &FileSource, world &World,
+fn (s &TypeSourceSample) verify(source &Region, bound &SourceBindings,
 	library &Index, offset int) {
-	span := s.names[offset] or {
-		assert source.at(offset) == none, '${offset}: ${s.content}'
-		return
-	}
-	fragment := source.at(offset) or { panic('missing fragment') }
-	hit := fragment.references.name_at(offset) or { panic('missing name') }
-	assert hit.selection == span
-	bound := world.bind_at(source, offset) or { panic('missing binding') }
+	span := s.names[offset] or { panic('missing expected name') }
 	name := s.content[span.start..span.end].trim_string_left('@')
 	if name in ['Missing', 'FILE'] {
 		assert bound.definition_at(offset) == none
@@ -115,17 +85,51 @@ fn (s &TypeSourceSample) verify(source &FileSource, world &World,
 	}
 }
 
-fn Campaign.type_source_corpus(directory string) ! {
-	mut paths := os.walk_ext(directory, '.v')
-	paths << os.walk_ext(directory, '.vsh')
-	paths.sort()
-	if paths.len == 0 {
-		return error('corpus contains no V sources')
+fn TypeSourceSample.observe(refs hir.TypeRefs, mut observed map[int]Span) {
+	for site in refs.sites {
+		span := site.selection
+		for offset in span.start .. span.end {
+			observed[offset] = span
+		}
 	}
+}
+
+fn Campaign.type_sources() ! {
+	mut sample := TypeSourceSample{}
+	for slot in 0 .. rand.intn(8)! + 1 {
+		sample.declaration(slot)!
+	}
+	parsed := EntryPoint.file.source(sample.content)!
+	assert parsed.diagnostics.len == 0, sample.content
+	mut registry := Registry{ file: FileId(2) }
+	source := registry.source(parsed.tree)!
+	TypeSourceModel{parsed.tree}.verify(source)
+	library := Campaign.resolve_index(1, type_source_library)!
+	inputs := [
+		Module[&hir.Index]{'app', [source.index]},
+		Module[&hir.Index]{'lib', [library]},
+	]
+	world := World.new(inputs, none)!
+	bound := world.bind_source(source)!
+	mut observed := map[int]Span{}
+	for fragment in source.fragments {
+		TypeSourceSample.observe(fragment.references, mut observed)
+	}
+
+	assert observed == sample.names
+	for offset, _ in sample.names {
+		sample.verify(source, bound, library, offset)
+	}
+	mutated := Campaign.mutate(sample.content)!
+	recovered := EntryPoint.file.source(mutated)!
+	TypeSourceModel{recovered.tree}.verify(registry.source(recovered.tree)!)
+}
+
+fn (paths Corpus) type_sources() ! {
 	mut names := 0
 	for path in paths {
-		parsed := Parse.file(Lexed.new(os.read_file(path)!))!
-		mut registry := Registry.new(FileId(1))
+		parsed := EntryPoint.file.source(os.read_file(path)!)!
+		mut registry := Registry{ file: FileId(1) }
 		source := registry.source(parsed.tree)!
 		count := TypeSourceModel{parsed.tree}.verify(source)
 		names += count

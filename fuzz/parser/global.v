@@ -1,7 +1,7 @@
 module main
 
 import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
 import rand
@@ -54,7 +54,7 @@ fn (mut s GlobalSample) declaration(group int, ending string) ! {
 }
 
 fn Campaign.global_declarations() ! {
-	ending := ['\n', '\r\n', '\r'][rand.intn(3)!]
+	ending := rand.element(source_line_endings)!
 	groups := 1 + rand.intn(8)!
 	mut sample := GlobalSample{}
 	for group in 0 .. groups {
@@ -64,7 +64,7 @@ fn Campaign.global_declarations() ! {
 	sample.names << 'next'
 	source := sample.source.str()
 	input := Lexed.new(source)
-	parsed := Parse.file(input)!
+	parsed := EntryPoint.file.parse(input)!
 	assert parsed.diagnostics.len == 0, source
 	model := SyntaxModel{ input: input, entry: .file }
 	model.verify(parsed)
@@ -75,6 +75,5 @@ fn Campaign.global_declarations() ! {
 	assert shape.texts[.global_binding] == sample.bindings
 	assert shape.kinds.filter(it == .global_declaration).len == groups
 	assert shape.kinds.filter(it == .global_list).len == sample.lists
-	bytes := Campaign.mutate(source.bytes())!
-	Campaign.parse_source(Lexed.new(bytes.bytestr()))!
+	Campaign.parse_mutation(source)!
 }

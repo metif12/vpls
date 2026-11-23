@@ -1,7 +1,6 @@
 module ast
 
-import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 
 fn test_call_cursor_tracks_only_direct_argument_separators() {
 	cases := {
@@ -29,8 +28,8 @@ fn test_call_cursor_tracks_only_direct_argument_separators() {
 	for marked, expected in cases {
 		offset := marked.index('|')?
 		content := marked.replace('|', '')
-		parsed := Parse.expression(Lexed.new(content))!
-		call := Call.at(parsed.tree, offset) or {
+		parsed := EntryPoint.expression.source(content)!
+		call := Call.at(parsed.tree.root(), offset) or {
 			assert expected == '', marked
 			continue
 		}
@@ -41,15 +40,15 @@ fn test_call_cursor_tracks_only_direct_argument_separators() {
 
 fn test_call_cursor_is_iterative_and_keeps_unknown_callees_distinct() {
 	content := 'f('.repeat(10000) + '0' + ')'.repeat(10000)
-	parsed := Parse.expression(Lexed.new(content))!
-	call := Call.at(parsed.tree, 20000)?
+	parsed := EntryPoint.expression.source(content)!
+	call := Call.at(parsed.tree.root(), 20000)?
 	assert call.name()?.text() == 'f'
 	assert call.argument == 0
-	assert Call.at(parsed.tree, -1) == none
-	assert Call.at(parsed.tree, content.len + 1) == none
+	assert Call.at(parsed.tree.root(), -1) == none
+	assert Call.at(parsed.tree.root(), content.len + 1) == none
 	for source in ['make()(', 'callbacks[0](', 'fn () {}('] {
-		file := Parse.expression(Lexed.new(source))!
-		found := Call.at(file.tree, source.len)?
+		file := EntryPoint.expression.source(source)!
+		found := Call.at(file.tree.root(), source.len)?
 		assert found.name() == none || source.starts_with('callbacks')
 	}
 }

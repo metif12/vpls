@@ -1,57 +1,43 @@
 module parser
 
-import modules.syntax { Kind }
+import modules.syntax { Kind, Marker }
 
 fn (mut p Parser) parameter_declaration() Dispatch {
-	marker := p.events.start()
-	node := Node{marker, .parameter}
+	node := Node{p.builder.start(), .parameter}
 	if p.current() == .ellipsis {
-		return p.call(TypeMode.normal, Parser.parse_type, node, Parser.finish)
+		return p.wrap(node, TypeMode.normal)
 	}
 	if p.current() in [.kw_mut, .kw_shared, .kw_atomic] {
 		p.bump()
 	}
 	if p.current() == .identifier && p.peek() == .right_paren {
-		return p.call(TypeMode.normal, Parser.parse_type, node, Parser.finish)
+		return p.wrap(node, TypeMode.normal)
 	}
-	mut name := p.events.start()
-	if p.current() == .kw_type {
-		p.bump()
-	} else {
+	name := p.builder.start()
+	if !p.take(.kw_type) { p.expect(.identifier) }
+	p.builder.complete(name, .parameter_name)
+	for p.take(.comma) {
+		next := p.builder.start()
 		p.expect(.identifier)
+		p.builder.complete(next, .parameter_name)
 	}
-	for p.current() == .comma {
-		p.events.complete(name, .parameter_name)
-		p.bump()
-		name = p.events.start()
-		p.expect(.identifier)
-	}
-	p.events.complete(name, .parameter_name)
-	return p.call(TypeMode.normal, Parser.parse_type, node, Parser.finish)
+	return p.wrap(node, TypeMode.normal)
 }
 
 fn (mut p Parser) function_parameters(node Node) Dispatch {
-	marker := p.events.start()
+	marker := p.builder.start()
 	p.expect(.left_paren)
-	kind := if node.kind in [.foreign_function, .interface_method] {
-		Kind.parameter_list
-	} else {
-		Kind.declaration_parameters
-	}
-	parameters := match node.kind {
-		.function_expression { ParameterNames.optional_names }
-		.foreign_function, .interface_method { .optional_names }
-		else { ParameterNames.named }
-	}
-	list := TypeList{ node: Node{marker, kind}, parameters: parameters }
-	return p.call(list, Parser.type_list, node, Parser.function_return)
+	declared := node.kind in [.function_expression, .function_declaration]
+	kind := if declared { Kind.declaration_parameters } else { .parameter_list }
+	scope := Scope{ owner: node.kind }
+	list := Sequence{ marker: marker, kind: kind, scope: scope }
+	return p.then(list, node, Parser.function_return)
 }
 
 fn (mut p Parser) generic_parameters() Dispatch {
-	marker := p.events.start()
+	marker := p.builder.start()
 	p.expect(.left_bracket)
-	list := TypeList{ node: Node{marker, .generic_parameters} }
-	return p.queue(list, Parser.type_list)
+	return Sequence{ marker: marker, kind: .generic_parameters }
 }
 
 fn (mut p Parser) generic_parameter() Dispatch {
@@ -61,6 +47,38 @@ fn (mut p Parser) generic_parameter() Dispatch {
 	}
 	p.expect(.identifier)
 	if p.line_break || !p.type_start() { return p.advance() }
-	node := Node{p.events.start(), .type_constraint}
-	return p.call(TypeMode.normal, Parser.parse_type, node, Parser.finish)
+	return p.wrap(Node{p.builder.start(), .type_constraint}, TypeMode.normal)
+}
+
+fn (mut p Parser) type_parameter() Dispatch {
+	marker := p.builder.start()
+	modifier := match p.current() {
+		.kw_mut { true }
+		.kw_shared, .kw_atomic { p.peek() == .identifier }
+		else { false }
+	}
+	if modifier {
+		p.bump()
+	}
+	array_name := p.current() == .identifier && p.peek() == .left_bracket
+	if array_name && p.type_head() == .named_type && p.bracket_type_at(p.next) {
+		binding := p.open()
+		candidate := p.builder.complete(binding, .named_type)
+		p.result = candidate
+		return p.parameter_end(marker)
+	}
+	return p.then(TypeMode.normal, marker, Parser.parameter_end)
+}
+
+fn (mut p Parser) parameter_end(marker Marker) Dispatch {
+	candidate := p.completed()
+	previous := p.builder.kind(candidate)
+	first := p.builder.first_token(candidate)
+	named := previous == .named_type && first == .identifier
+	has_type := !p.line_break && p.type_start()
+	if !named || !has_type {
+		return p.complete(marker, .parameter)
+	}
+	p.builder.rename(candidate, .parameter_name)
+	return p.wrap(Node{marker, .parameter}, TypeMode.normal)
 }

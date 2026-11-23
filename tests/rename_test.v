@@ -2,10 +2,10 @@ module main
 
 import json2
 import modules.lsp { PrepareRenameResult, WorkspaceEdit }
-import modules.project { Membership, Module }
+import modules.project { Module }
 import modules.rpc { Id, Payload, RemoteError, Request, Response }
 import modules.testkit.protocol { Client }
-import modules.text { Edit, Encoding }
+import modules.text { EditBuffer, Edit, Encoding }
 import modules.vfs { FileId }
 
 fn rename_client(encoding string) !&Client {
@@ -55,7 +55,9 @@ fn check_rename_encoding(label string, encoding Encoding) ! {
 	mut edited := view.text
 	for slot := change.edits.len - 1; slot >= 0; slot-- {
 		edit := change.edits[slot]
-		edited = edited.edit(Edit{edit.range, edit.new_text}, encoding)!
+		replacement := Edit{edit.range, edit.new_text}
+		mut buffer := EditBuffer(edited).apply([replacement], encoding)!
+		edited = buffer.snapshot()
 	}
 	assert edited.content == content.replace('value', 'item')
 	assert client.store.view(id)!.text.content == content
@@ -87,11 +89,12 @@ fn test_rename_revalidates_edits_close_reopen_and_lost_synchronization() {
 		'{"textDocument":{"uri":"untitled:rename"}}')!
 	closed := rename_at(mut client, 'textDocument/rename', point, 'item')!
 	assert (closed.outcome as RemoteError).code == -32602
-	client.store.open('untitled:rename', 8, content)!
+	current_id := client.store.open('untitled:rename', 8, content)!
+	assert current_id != id
 	reopened := rename_at(mut client, 'textDocument/rename', point, 'item')!
 	latest := (reopened.outcome as Payload).decode[WorkspaceEdit]()!
 	assert latest.document_changes[0].text_document.version == 8
-	assert client.store.view(id)!.text.content == content
+	assert client.store.view(current_id)!.text.content == content
 	assert report.document_changes[0].text_document.version == 2
 }
 
@@ -118,7 +121,7 @@ fn test_rename_validates_capabilities_parameters_and_lifecycle() {
 	assert (late.outcome as RemoteError).code == -32600
 }
 
-fn test_rename_rejects_unsynchronized_dependencies_and_closed_disk_sources() {
+fn test_local_rename_isolates_dependencies_and_rejects_closed_disk_sources() {
 	mut client := rename_client('utf-16')!
 	library := client.store.open('untitled:lib', 1, 'pub struct Row {}')!
 	content := 'import lib\nfn f(value lib.Row) { use(value) }'
@@ -127,21 +130,41 @@ fn test_rename_rejects_unsynchronized_dependencies_and_closed_disk_sources() {
 		Module[FileId]{'lib', [library]},
 		Module[FileId]{'app', [app]},
 	]
-	client.session.set_modules(Membership.new(modules)!)
+	client.modules(modules)
 	point := '{"line":1,"character":5}'
 	first := rename_at(mut client, 'textDocument/rename', point, 'item')!
-	assert first.outcome is Payload
+	expected := (first.outcome as Payload).decode[WorkspaceEdit]()!
 	broken := '{"textDocument":{"uri":"untitled:lib","version":2},' +
 		'"contentChanges":[{"range":{},"text":"x"}]}'
 	client.notify('textDocument/didChange', broken)!
-	lost := rename_at(mut client, 'textDocument/rename', point, 'item')!
-	assert (lost.outcome as RemoteError).code == -32801
+	local := rename_at(mut client, 'textDocument/rename', point, 'item')!
+	assert (local.outcome as Payload).decode[WorkspaceEdit]()! == expected
 	application := Module[FileId]{'app', [app]}
-	application_members := Membership.new([application])!
-	client.session.set_modules(application_members)
+	client.modules([application])
 	client.store.set_disk('untitled:rename', content)!
 	client.notify('textDocument/didClose',
 		'{"textDocument":{"uri":"untitled:rename"}}')!
 	closed := rename_at(mut client, 'textDocument/rename', point, 'item')!
 	assert (closed.outcome as RemoteError).code == -32803
+}
+
+fn test_rename_uses_current_open_version_when_disk_and_overlay_share_text() {
+	mut client := rename_client('utf-16')!
+	uri := 'untitled:rename'
+	content := 'fn f(value int) { println(value) }'
+	id := client.store.set_disk(uri, content)!
+	point := '{"line":0,"character":5}'
+	closed := rename_at(mut client, 'textDocument/prepareRename', point, '')!
+	assert (closed.outcome as RemoteError).code == -32803
+	for version in [7, 11] {
+		client.store.open(uri, version, content)!
+		assert voidptr(client.store.view(id)!.text) ==
+			voidptr(client.store.disk(id)?)
+		response := rename_at(mut client, 'textDocument/rename', point, 'item')!
+		report := (response.outcome as Payload).decode[WorkspaceEdit]()!
+		assert report.document_changes[0].text_document.version == version
+		client.store.close(uri)!
+		denied := rename_at(mut client, 'textDocument/rename', point, 'item')!
+		assert (denied.outcome as RemoteError).code == -32803
+	}
 }

@@ -1,35 +1,38 @@
 module project
 
-import modules.vfs { FileId, Store }
-
 pub struct Module[T] {
 pub:
 	path  ModulePath
 	files []T
 }
 
-fn (m Module[T]) register(mut paths map[string]bool,
-	mut files map[FileId]bool) ! {
-	m.path.register(mut paths, true)!
-	before := files.len
-	for id in m.files {
-		files[id] = true
-	}
-	if files.len - before != m.files.len {
-		return error('a file may belong to only one module')
+@[noinit]
+pub struct ResolvedModule {
+	identity string
+pub:
+	targets []Directory
+}
+
+pub type ModulePath = ResolvedModule | string
+
+pub fn (p ModulePath) identity() string {
+	return match p {
+		string { p }
+		ResolvedModule { p.identity }
 	}
 }
 
-fn (m Module[T]) registered(store &Store,
-	mut files map[FileId]bool) !Module[FileId] {
-	$if T !is string {
-		$compile_error('expected module URI inputs')
+pub fn (p ModulePath) bind(modules map[string]int) !map[string]int {
+	if p is string {
+		return modules
 	}
-	mut ids := []FileId{len: m.files.len}
-	for index, uri in m.files {
-		id := store.id(uri) or { return error('workspace not installed') }
-		ids[index] = id
-		files[id] = true
+	resolved := p as ResolvedModule
+	mut bindings := map[string]int{}
+	for target in resolved.targets {
+		id := modules[target.path] or {
+			return error('unknown import target: ${target.path}')
+		}
+		bindings[target.module_path] = id
 	}
-	return Module[FileId]{m.path, ids}
+	return bindings
 }

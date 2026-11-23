@@ -2,10 +2,10 @@ module main
 
 import json2
 import modules.lsp { CompletionList }
-import modules.project { Membership, Module }
+import modules.project { Module }
 import modules.rpc { Id, Payload, RemoteError, Request }
 import modules.testkit.protocol { Client }
-import modules.text { Edit, Encoding }
+import modules.text { Edit, EditBuffer, Encoding }
 import modules.vfs { FileId }
 
 fn completion_at(mut client Client, point string) !CompletionList {
@@ -42,37 +42,34 @@ fn check_completion_encoding(label string, encoding Encoding) ! {
 	assert item.sort_text == 'value'
 	assert item.filter_text == 'value'
 	edit := Edit{item.text_edit.range, item.text_edit.new_text}
-	changed := view.text.edit(edit, encoding)!
+	mut buffer := EditBuffer(view.text).apply([edit], encoding)!
+	changed := buffer.snapshot()
 	assert changed.content == content.replace('vawrong', 'value')
 	assert client.store.view(id)!.text.content == content
 }
 
 fn test_completion_limits_refreshes_and_retains_old_results() {
 	mut client := Client.initialize('{}')!
-	content := 'fn f(alpha int, beta int) { use() }'
+	mut names := []string{}
+	for index in 0 .. 129 { names << 'item${index:03}' }
+	parameters := names.map(it + ' int').join(', ')
+	content := 'fn f(${parameters}) { use(item) }'
 	id := client.store.open('untitled:completion', 1, content)!
-	client.session.set_completion_limit(1)!
-	offset := content.index(') }')?
+	offset := content.last_index('item')? + 4
 	point := '{"line":0,"character":${offset}}'
 	first := completion_at(mut client, point)!
-	assert first.items.len == 1
-	assert first.items[0].label == 'alpha'
+	assert first.items.len == 128
+	assert first.items[0].label == 'item000'
 	assert first.is_incomplete
-	client.session.set_completion_limit(2)!
-	full := completion_at(mut client, point)!
-	assert full.items.len == 2
-	assert !full.is_incomplete
-	changed := content.replace('alpha', 'gamma')
+	changed := content.replace('item000', 'other00')
 	params := '{"textDocument":{"uri":"untitled:completion","version":2},' +
 		'"contentChanges":[{"text":${json2.encode(changed)}}]}'
 	client.notify('textDocument/didChange', params)!
 	latest := completion_at(mut client, point)!
-	assert latest.items.map(it.label) == ['beta', 'gamma']
-	assert first.items[0].label == 'alpha'
+	assert latest.items.map(it.label) == names[1..]
+	assert !latest.is_incomplete
+	assert first.items[0].label == 'item000'
 	assert client.store.view(id)!.text.content == changed
-	if _ := client.session.set_completion_limit(0) {
-		assert false
-	}
 }
 
 fn test_completion_escapes_keywords_and_omits_unsupported_kind() {
@@ -119,7 +116,7 @@ fn test_completion_validates_lifecycle_positions_and_synchronization() {
 	assert (late.outcome as RemoteError).code == -32600
 }
 
-fn test_completion_checks_dependency_sync_and_unicode_boundaries() {
+fn test_completion_isolates_dependency_sync_and_checks_unicode_boundaries() {
 	mut client := Client.initialize('{}')!
 	library := client.store.open('untitled:lib', 1, 'pub struct Row {}')!
 	content := 'import lib\nfn f(value lib.Row) { /* 😀 */ use(va) }'
@@ -128,7 +125,7 @@ fn test_completion_checks_dependency_sync_and_unicode_boundaries() {
 		Module[FileId]{'lib', [library]},
 		Module[FileId]{'app', [app]},
 	]
-	client.session.set_modules(Membership.new(modules)!)
+	client.modules(modules)
 	view := client.store.view(app)!
 	offset := content.index('va)')? + 2
 	point := view.text.position(offset, .utf16)!
@@ -145,7 +142,9 @@ fn test_completion_checks_dependency_sync_and_unicode_boundaries() {
 	client.notify('textDocument/didChange', broken)!
 	params := '{"textDocument":{"uri":"untitled:completion"},' +
 		'"position":${json2.encode(point)}}'
-	lost := client.request('textDocument/completion', params)!
+	local := client.request('textDocument/completion', params)!
+	assert (local.outcome as Payload).decode[CompletionList]()! == report
+	lost := client.request('textDocument/typeDefinition', params)!
 	assert (lost.outcome as RemoteError).code == -32801
 }
 

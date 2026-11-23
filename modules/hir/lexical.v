@@ -1,0 +1,151 @@
+module hir
+
+import modules.lexer { Identifier }
+import modules.sequence { partition_point }
+
+pub struct LocalEntry {
+pub:
+	id        LocalId
+	duplicate bool
+}
+
+struct ScopedLocal {
+	local &Local
+	id    LocalId
+}
+
+fn (k ScopedLocal) visible_before(point [2]int) bool {
+	if k.local.scope.index != point[0] { return k.local.scope.index < point[0] }
+	return k.local.visible <= point[1]
+}
+
+type LocalNames = []ScopedLocal
+
+fn (names LocalNames) lower_bound(name string) int {
+	return partition_point(names, name, fn (l ScopedLocal, key string) bool {
+		return l.local.name < key
+	})
+}
+
+fn LocalNames.from(locals []Local) LocalNames {
+	mut names := LocalNames{ cap: locals.len }
+	for slot in 0 .. locals.len {
+		names << ScopedLocal{&locals[slot], LocalId{slot}}
+	}
+	if names.len < 2 { return names }
+	names.sort_with_compare(fn (a &ScopedLocal, b &ScopedLocal) int {
+		left, right := a.local, b.local
+		order := left.name.compare(right.name)
+		if order != 0 { return order }
+		if left.scope != right.scope {
+			return left.scope.index - right.scope.index
+		}
+		return a.id.index - b.id.index
+	})
+	return names
+}
+
+fn (names LocalNames) group(name string) []ScopedLocal {
+	start := names.lower_bound(name)
+	tail := names[start..]
+	if tail.len == 0 || tail[0].local.name != name { return tail[..0] }
+	if tail.len == 1 || tail[1].local.name != name { return tail[..1] }
+	end := partition_point(tail, name, fn (l ScopedLocal, key string) bool {
+		return l.local.name == key
+	})
+	return tail[..end]
+}
+
+pub struct LocalCompletions {
+pub:
+	candidates []string
+	incomplete bool
+}
+
+@[noinit]
+pub struct LocalRename {
+	target LocalId
+pub:
+	body   &Body
+	name   string
+	ranges []Span
+}
+
+pub fn LocalRename.new(site LocalSource) !LocalRename {
+	body := site.source
+	original := body.original(site.id) or {
+		return error('unresolved capture')
+	}
+	local := body.local(original)
+	supported := match local.kind {
+		.parameter, .receiver { true }
+		.variable, .iterator, .receive, .guard { true }
+		else { false }
+	}
+	if !supported {
+		return error('expected an explicit local value binding')
+	}
+	target := LocalSource{body, original}
+	ranges, complete := target.occurrences()!
+	if !complete { return error('unresolved use of the local name') }
+	for slot in 1 .. ranges.len {
+		if ranges[slot].start < ranges[slot - 1].end {
+			return error('overlapping rename occurrences')
+		}
+	}
+	rename := LocalRename{original, body, local.name, ranges}
+	rename.unique(body)!
+	return rename
+}
+
+pub fn (r &LocalRename) check(name Identifier) ! {
+	reserved := match name.name {
+		'map', 'thread' { true }
+		else { is_builtin_type(name.name) }
+	}
+	if name.name[0] == `_` || reserved {
+		return error('reserved local name')
+	}
+	if !name.name.is_lower() {
+		return error('local names must use snake_case')
+	}
+	body := r.body
+	mut locals := body.locals.clone()
+	for id in body.declarations() {
+		if !r.selected(id) { continue }
+		locals[id.index] = Local{ ...locals[id.index], name: name.name }
+	}
+	changed := &Body{ ...body, locals: locals, names: LocalNames.from(locals) }
+	r.unique(changed)!
+	for id in body.uses() {
+		reference := body.reference(id)
+		if reference.receiver >= 0 {
+			continue
+		}
+		before := r.body.visible(id, reference.name)
+		selected := if entry := before { r.selected(entry.id) } else { false }
+		key := if selected { name.name } else { reference.name }
+		after := changed.visible(id, key)
+		if before == after {
+			continue
+		}
+		return error('rename would change name resolution')
+	}
+}
+
+fn (r &LocalRename) selected(id LocalId) bool {
+	original := r.body.original(id) or { return false }
+	return original == r.target
+}
+
+fn (r &LocalRename) unique(body &Body) ! {
+	name := body.local(r.target).name
+	group := body.names.group(name)
+	for slot in 1 .. group.len {
+		a, b := group[slot - 1], group[slot]
+		if a.local.scope != b.local.scope { continue }
+		if r.selected(a.id) || r.selected(b.id) {
+			return error('rename would duplicate a local declaration')
+		}
+	}
+}

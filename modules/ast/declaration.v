@@ -1,6 +1,6 @@
 module ast
 
-import modules.syntax { Element, Kind }
+import modules.syntax { Element, Kind, Walk }
 
 pub enum DeclarationKind as u8 {
 	function
@@ -16,38 +16,151 @@ pub enum DeclarationKind as u8 {
 	global
 }
 
-@[noinit]
-pub struct Declaration {
-pub:
-	syntax Element
-	kind   DeclarationKind
-}
-
-pub fn Declaration.cast(node Element) ?Declaration {
+pub fn DeclarationKind.of(node Element) ?DeclarationKind {
 	kind := DeclarationKind.from(node.kind)?
-	instance := node.lookup(.receiver) != none
-	qualified := StaticMethod.cast(node) != none
-	method := kind == .function && (instance || qualified)
-	return Declaration{node, if method { .method } else { kind }}
-}
-
-pub fn (d Declaration) names() Children[Name] {
-	return Children.new[Name](d.syntax)
+	if kind != .function { return kind }
+	if node.lookup(.receiver) != none { return .method }
+	return if StaticMethod.cast(node) != none { .method } else { kind }
 }
 
 pub fn DeclarationKind.from(kind Kind) ?DeclarationKind {
-	return match kind {
-		.interface_method { DeclarationKind.method }
-		.function_declaration, .foreign_function { .function }
-		.struct_declaration, .foreign_struct { .structure }
-		.union_declaration, .foreign_union { .union_type }
-		.enum_declaration { .enumeration }
-		.interface_declaration { .interface_type }
-		.type_declaration { .type_alias }
-		.field_declaration { .field }
-		.enum_variant { .enum_member }
-		.const_declaration { .constant }
-		.global_binding { .global }
+	return declaration_kinds[u8(kind)]
+}
+
+const declaration_kinds = DeclarationKind.syntax_kinds()
+
+fn DeclarationKind.syntax_kinds() [256]?DeclarationKind {
+	mut kinds := [256]?DeclarationKind{}
+	kinds[u8(Kind.interface_method)] = DeclarationKind.method
+	kinds[u8(Kind.function_declaration)] = DeclarationKind.function
+	kinds[u8(Kind.foreign_function)] = DeclarationKind.function
+	kinds[u8(Kind.struct_declaration)] = DeclarationKind.structure
+	kinds[u8(Kind.foreign_struct)] = DeclarationKind.structure
+	kinds[u8(Kind.union_declaration)] = DeclarationKind.union_type
+	kinds[u8(Kind.foreign_union)] = DeclarationKind.union_type
+	kinds[u8(Kind.enum_declaration)] = DeclarationKind.enumeration
+	kinds[u8(Kind.interface_declaration)] = DeclarationKind.interface_type
+	kinds[u8(Kind.type_declaration)] = DeclarationKind.type_alias
+	kinds[u8(Kind.field_declaration)] = DeclarationKind.field
+	kinds[u8(Kind.enum_variant)] = DeclarationKind.enum_member
+	kinds[u8(Kind.const_declaration)] = DeclarationKind.constant
+	kinds[u8(Kind.global_binding)] = DeclarationKind.global
+	return kinds
+}
+
+@[noinit]
+pub struct Function {
+pub:
+	syntax Element
+}
+
+pub fn Function.cast(node Element) ?Function {
+	match node.kind {
+		.function_declaration, .foreign_function, .interface_method {}
+		.function_expression, .function_type {}
 		else { return none }
+	}
+	return Function{node}
+}
+
+pub fn (f Function) receiver() ?Parameter {
+	node := f.syntax.lookup(.receiver)?
+	return Children.new[Parameter](node).first()
+}
+
+pub fn (f Function) parameters() Children[Parameter] {
+	named := f.syntax.kind in [.function_declaration, .function_expression]
+	kind := if named { Kind.declaration_parameters } else { .parameter_list }
+	mut children := f.syntax.children()
+	list := children.seek(kind) or { return Children[Parameter]{children} }
+	return Children.new[Parameter](list)
+}
+
+@[noinit]
+pub struct Parameter {
+pub:
+	syntax Element
+}
+
+pub fn Parameter.cast(node Element) ?Parameter {
+	if node.kind != .parameter {
+		return none
+	}
+	return Parameter{node}
+}
+
+pub fn (p Parameter) typ() ?TypeRef {
+	return Children.new[TypeRef](p.syntax).first()
+}
+
+@[noinit]
+pub struct StaticMethod {
+pub:
+	owner Element @[required]
+	name  Element @[required]
+}
+
+pub fn StaticMethod.cast(node Element) ?StaticMethod {
+	if node.kind != .function_declaration || node.lookup(.receiver) != none {
+		return none
+	}
+	name := node.lookup(.declaration_name)?
+	mut parts := name.children()
+	owner := parts.token()?
+	dot := parts.token()?
+	if owner.token != .identifier || dot.token != .dot {
+		return none
+	}
+	member := parts.token()?
+	valid := member.token.is_word()
+	if !valid || parts.token() != none {
+		return none
+	}
+	return StaticMethod{owner, member}
+}
+
+@[noinit]
+pub struct TypeRef {
+pub:
+	syntax Element
+}
+
+pub fn TypeRef.cast(node Element) ?TypeRef {
+	kind := u8(node.kind)
+	if kind < u8(Kind.union_type) || kind > u8(Kind.sum_type) {
+		return none
+	}
+	return TypeRef{node}
+}
+
+@[noinit]
+pub struct Children[T] {
+mut:
+	walk Walk
+}
+
+pub fn Children.new[T](parent Element) Children[T] {
+	return ast.Children[T]{ walk: parent.children() }
+}
+
+pub fn (children Children[T]) first() ?T {
+	for view in children { return view }
+	return none
+}
+
+pub fn (children Children[T]) only() ?T {
+	mut found := ?T(none)
+	for view in children {
+		if found != none { return none }
+		found = view
+	}
+	return found
+}
+
+pub fn (mut c Children[T]) next() ?T {
+	for {
+		node := c.walk.next() or { return none }
+		view := T.cast(node) or { continue }
+		return view
 	}
 }

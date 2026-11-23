@@ -1,8 +1,8 @@
 module main
 
-import modules.hir { Registry, Surface }
+import modules.hir { Registry }
 import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 import modules.resolve { TypeContext }
 import modules.vfs { FileId }
 
@@ -20,23 +20,22 @@ fn (b Benchmark) run_type_contexts() ! {
 		'deep':   deep
 	}
 	for name, source in cases {
-		parsed := Parse.file(Lexed.new(source))!
-		mut registry := Registry.new(FileId(1))
-		index := registry.update(Surface.lower(parsed.tree))!
-		owner := index.ids.last()
-		iterations := if name in ['wide', 'deep'] {
-			int_max(1, b.iterations / 100)
-		} else {
-			b.iterations
-		}
-		batch := Benchmark{iterations}
-		mut sampling := Sampling{ iterations: iterations }
-		mut checksum := 0
-		for sampling.next() {
-			context := TypeContext.from(index, owner)!
-			checksum += int(context.file)
-		}
-		batch.report('type-contexts/${name}', sampling.elapsed[1..])
-		println('type-contexts/${name} checksum=${checksum}')
+		b.measure_type_context(name, source)!
 	}
+}
+
+fn (b Benchmark) measure_type_context(name string, source string) ! {
+	parsed := EntryPoint.file.parse(Lexed.new(source))!
+	mut registry := Registry{ file: FileId(1) }
+	index := registry.revise(parsed.tree)
+	owner := index.id(index.surface.items.len - 1)
+	batch := if name in ['wide', 'deep'] { b.scaled(100) } else { b }
+	mut sampling := Sampling{ batch: batch }
+	mut checksum := 0
+	for sampling.next() {
+		context := TypeContext.from(index, owner) or { panic(name) }
+		checksum += int(context.index.file)
+	}
+	sampling.report('type-contexts/${name}')
+	println('type-contexts/${name} checksum=${checksum}')
 }

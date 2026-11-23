@@ -1,62 +1,66 @@
 module resolve
 
-import modules.hir { Registry, Surface }
-import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.project { Module }
+import modules.hir { Registry }
+import modules.parser { EntryPoint }
 import modules.vfs { FileId }
 
 fn test_type_definition_rejects_foreign_source_snapshot() {
 	content := 'struct Row {}\nfn f(row Row) { use(row) }'
-	parsed := Parse.file(Lexed.new(content))!
-	mut registry := Registry.new(FileId(1))
+	parsed := EntryPoint.file.source(content)!
+	mut registry := Registry{ file: FileId(1) }
 	source := registry.source(parsed.tree)!
-	world := World.new([ModuleInput{'app', [source.index]}])!
+	world := World.new([Module[&hir.Index]{'app', [source.index]}], none)!
 	bindings := world.bind_source(source)!
 	link := bindings.definition_at(content.last_index('row')?)?
-	typ := world.type_definition(source, link)?
-	assert typ.target.selection.start == content.index('Row')?
-	updated := Parse.file(Lexed.new('// shift\n' + content))!
+	typ := bindings.local_type(link.target)?
+	assert typ.selection.start == content.index('Row')?
+	updated := EntryPoint.file.source('// shift\n' + content)!
 	changed := registry.source(updated.tree)!
-	assert world.type_definition(changed, link) == none
+	if _ := world.bind_source(changed) {
+		assert false, 'foreign snapshot'
+	}
 	local := source.local(link.target.symbol)?
-	assert local.source.body.local(local.id).name == 'row'
-	assert source.local(typ.target.symbol) == none
+	assert local.source.local(local.id).name == 'row'
+	assert source.local(typ.symbol) == none
 }
 
 fn test_type_definition_follows_cross_module_return_types_and_aliases() {
 	content := 'import lib\nfn f() { value := lib.make()\nuse(value) }'
 	library := 'struct Hidden {}\npub type Alias = Hidden\n' +
 		'pub fn make() Alias { return Alias{} }'
-	mut app := Registry.new(FileId(1))
-	mut lib := Registry.new(FileId(2))
-	parsed := Parse.file(Lexed.new(content))!
-	dependency := Parse.file(Lexed.new(library))!
+	mut app := Registry{ file: FileId(1) }
+	mut lib := Registry{ file: FileId(2) }
+	parsed := EntryPoint.file.source(content)!
+	dependency := EntryPoint.file.source(library)!
 	source := app.source(parsed.tree)!
 	external := lib.source(dependency.tree)!
 	inputs := [
-		ModuleInput{'app', [source.index]},
-		ModuleInput{'lib', [external.index]},
+		Module[&hir.Index]{'app', [source.index]},
+		Module[&hir.Index]{'lib', [external.index]},
 	]
-	world := World.new(inputs)!
+	world := World.new(inputs, none)!
 	bindings := world.bind_source(source)!
 	link := bindings.definition_at(content.last_index('value')?)?
-	typ := world.type_definition(source, link)?
-	assert typ.target.symbol.owner.file == FileId(2)
-	assert typ.target.selection.start == library.index('Alias')?
+	typ := bindings.local_type(link.target)?
+	assert typ.symbol.owner.file == FileId(2)
+	assert typ.selection.start == library.index('Alias')?
 }
 
 fn test_external_type_navigation_uses_declarations_without_external_bodies() {
 	content := 'import lib\nfn f(x lib.Box) { x.item\nlib.Color.red\nx }'
 	library := 'pub struct Item {}\npub struct Box { pub: item Item }\n' +
 		'pub enum Color { red }\npub type Alias = Item\npub fn make() Item {}'
-	mut app := Registry.new(FileId(1))
-	mut lib := Registry.new(FileId(2))
-	parsed := Parse.file(Lexed.new(content))!
-	dependency := Parse.file(Lexed.new(library))!
+	mut app := Registry{ file: FileId(1) }
+	mut lib := Registry{ file: FileId(2) }
+	parsed := EntryPoint.file.source(content)!
+	dependency := EntryPoint.file.source(library)!
 	source := app.source(parsed.tree)!
-	index := lib.update(Surface.lower(dependency.tree))!
-	inputs := [ModuleInput{'app', [source.index]}, ModuleInput{'lib', [index]}]
-	world := World.new(inputs)!
+	index := lib.revise(dependency.tree)
+	app_input := Module[&hir.Index]{'app', [source.index]}
+	lib_input := Module[&hir.Index]{'lib', [index]}
+	inputs := [app_input, lib_input]
+	world := World.new(inputs, none)!
 	bindings := world.bind_source(source)!
 	expected := {
 		'Box)':   'Box {'
@@ -67,9 +71,31 @@ fn test_external_type_navigation_uses_declarations_without_external_bodies() {
 	for query, declaration in expected {
 		point := content.index(query)?
 		link := bindings.definition_at(point)?
-		typ := world.type_definition(source, link)?
-		assert typ.source == link.source
-		assert typ.target.symbol.owner.file == index.file
-		assert typ.target.selection.start == library.index(declaration)?
+		typ := if link.target.symbol.kind == .local {
+			bindings.local_type(link.target)?
+		} else {
+			world.declared_type_target(link.target)?
+		}
+		assert typ.symbol.owner.file == index.file
+		assert typ.selection.start == library.index(declaration)?
 	}
+}
+
+fn test_type_definition_evaluates_deep_local_dependency_chains() {
+	mut lines := ['struct Row {}', 'fn f(input Row) {']
+	for slot in 0 .. 1000 {
+		previous := if slot == 0 { 'input' } else { 'local${slot - 1}' }
+		lines << 'local${slot} := ${previous}'
+	}
+	lines << 'use(local999) }'
+	content := lines.join('\n')
+	parsed := EntryPoint.file.source(content)!
+	mut registry := Registry{ file: FileId(1) }
+	source := registry.source(parsed.tree)!
+	inputs := [Module[&hir.Index]{'app', [source.index]}]
+	world := World.new(inputs, none)!
+	bindings := world.bind_source(source)!
+	link := bindings.definition_at(content.last_index('local999')?)?
+	typ := bindings.local_type(link.target)?
+	assert typ.selection.start == content.index('Row')?
 }

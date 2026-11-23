@@ -6,10 +6,28 @@ pub enum Encoding {
 	utf32
 }
 
+pub fn (e Encoding) count(content string) int {
+	if e == .utf8 {
+		return content.len
+	}
+	mut units := 0
+	for byte in content {
+		units += int(byte & 0xc0 != 0x80)
+		units += int(e == .utf16 && byte >= 0xf0)
+	}
+	return units
+}
+
 pub struct Position {
 pub:
 	line      int
 	character int
+}
+
+pub fn (a Position) compare(b Position) int {
+	if a.line < b.line { return -1 }
+	if a.line > b.line { return 1 }
+	return int(a.character > b.character) - int(a.character < b.character)
 }
 
 pub struct Range {
@@ -24,19 +42,24 @@ pub:
 	text  string
 }
 
-fn (e Encoding) width(leading u8) (int, int) {
-	bytes := match true {
-		leading < 0x80 { 1 }
-		leading < 0xe0 { 2 }
-		leading < 0xf0 { 3 }
-		else { 4 }
+@[noinit]
+pub struct PositionCursor {
+	source   &Snapshot
+	encoding Encoding
+mut:
+	offset   int
+	position Position
+	line_end int
+}
+
+pub fn (mut s PositionCursor) advance(offset int) !Position {
+	if offset < s.offset { return error('position scan went backwards') }
+	if offset > s.line_end {
+		s.position = s.source.position(offset, s.encoding)!
+		s.line_end = s.source.line_end(s.position.line)
+	} else {
+		s.position = s.source.advance(s.position, s.offset, offset, s.encoding)!
 	}
-	units := match e {
-		.utf8 { bytes }
-		.utf16 {
-			if bytes == 4 { 2 } else { 1 }
-		}
-		.utf32 { 1 }
-	}
-	return bytes, units
+	s.offset = offset
+	return s.position
 }

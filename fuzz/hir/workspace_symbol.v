@@ -1,9 +1,11 @@
 module main
 
-import modules.analysis { File, SymbolQuery }
+import modules.testkit.semantic
+import modules.analysis { Outline }
 import modules.lsp { SymbolInformation }
 import modules.rpc { Payload }
 import modules.testkit.protocol { Client }
+import modules.lexer { Pattern }
 import modules.text { Snapshot }
 import encoding.utf8
 import json2
@@ -24,31 +26,31 @@ fn Campaign.workspace_symbols() ! {
 	client.store.open('untitled:model', 1, content)!
 	queries := ['', 'TYPE', '${rand.intn(10)!}', 'Hidden', 'not_found']
 	for text in queries {
-		query := SymbolQuery.new(text)
+		query := Pattern.folded(text)
 		folded := text.to_lower_ascii()
 		expected := names.filter(it.to_lower_ascii().contains(folded))
-		actual := names.filter(query.matches(it))
+		actual := names.filter(query.contains(it))
 		assert actual == expected
 		params := '{"query":${json2.encode(text)}}'
 		response := client.request('workspace/symbol', params)!
 		items := (response.outcome as Payload).decode[[]SymbolInformation]()!
 		assert items.map(it.name) == expected
 	}
-	mutated := Campaign.mutate(content.bytes())!.bytestr()
+	mutated := Campaign.mutate(content)!
 	if utf8.validate_str(mutated) {
 		Campaign.symbol_query_mutation(mutated)!
 	}
 }
 
 fn Campaign.symbol_query_mutation(content string) ! {
-	file := File.new(Snapshot.new(content)!)!
-	rows := file.symbols()
+	file := semantic.file(.file, Snapshot.new(content)!)!
+	rows := Outline.read(file.syntax.tree)!.items
 	for row in rows {
 		assert row.start <= row.selection_start
 		assert row.selection_end <= row.end
 		assert row.end <= content.len
-		query := SymbolQuery.new(row.name)
-		assert query.matches(row.name)
+		query := Pattern.folded(row.name)
+		assert query.contains(row.name)
 	}
 	alphabet := ['a', 'A', 'b', 'B', '中', '😀', 'Ä', 'ä']
 	mut name := ''
@@ -59,7 +61,7 @@ fn Campaign.symbol_query_mutation(content string) ! {
 	}
 	length := rand.intn(8)!
 	query_text := query_source.runes()[..length].string()
-	query := SymbolQuery.new(query_text)
+	query := Pattern.folded(query_text)
 	expected := name.to_lower_ascii().contains(query_text.to_lower_ascii())
-	assert query.matches(name) == expected
+	assert query.contains(name) == expected
 }

@@ -1,6 +1,6 @@
 module syntax
 
-import modules.lexer
+import modules.sequence { partition_point }
 
 pub enum Kind as u8 {
 	token
@@ -21,7 +21,6 @@ pub enum Kind as u8 {
 	global_list
 	global_binding
 	type_declaration
-	sum_type
 	function_declaration
 	foreign_function
 	function_expression
@@ -49,7 +48,6 @@ pub enum Kind as u8 {
 	update_expression
 	bracket_application
 	lifetime
-	lifetime_type
 	comptime_if
 	comptime_for
 	comptime_expression
@@ -91,14 +89,13 @@ pub enum Kind as u8 {
 	embedded_type
 	enum_variant
 	interface_method
-	struct_type
-	union_type
 	declaration_name
 	generic_parameters
 	type_constraint
 	declaration_parameters
 	receiver
 	block
+	unparsed_body
 	local_declaration
 	assignment_statement
 	return_statement
@@ -140,6 +137,12 @@ pub enum Kind as u8 {
 	format_spec
 	type_test_expression
 	cast_expression
+	parameter_list
+	parameter
+	parameter_name
+	error
+	missing
+	union_type
 	named_type
 	qualified_type
 	generic_type
@@ -148,6 +151,7 @@ pub enum Kind as u8 {
 	result_type
 	modified_type
 	variadic_type
+	lifetime_type
 	array_type
 	fixed_array_type
 	map_type
@@ -155,44 +159,22 @@ pub enum Kind as u8 {
 	thread_type
 	parenthesized_type
 	function_type
-	parameter_list
-	parameter
-	parameter_name
 	typeof_type
-	error
-	missing
-}
-
-struct Entry {
-	kind  Kind
-	token lexer.Kind
-mut:
-	width int
-	next  int
+	struct_type
+	sum_type
 }
 
 @[heap; noinit]
 pub struct Tree {
-	primary Segment
-	tail    []Segment
+	base     int
+	primary  Segment
+	segments []Segment
 pub:
 	source string
 }
 
-pub fn (a Tree) == (b Tree) bool {
-	if a.source != b.source || a.len() != b.len() { return false }
-	for index in 0 .. a.len() {
-		if a.entry(index) != b.entry(index) { return false }
-	}
-	return true
-}
-
 pub fn (t &Tree) walk() Walk {
-	return Walk{
-		tree: t
-		end:  t.len()
-		deep: true
-	}
+	return t.root().walk()
 }
 
 pub fn (t &Tree) root() Element {
@@ -201,175 +183,112 @@ pub fn (t &Tree) root() Element {
 		tree:  t
 		limit: entry.next
 		kind:  .root
-		end:   entry.width
+		start: t.base
+		end:   t.base + entry.width
 	}
 }
 
-@[noinit]
-pub struct Element {
-	index int
-	limit int
-pub:
-	tree  &Tree
-	kind  Kind
-	token lexer.Kind
-	start int
-	end   int
+pub fn (t &Tree) in_source(source string, start int) !&Tree {
+	width := t.entry(0).width
+	if start < 0 || start > source.len || width > source.len - start {
+		return error('syntax region outside source')
+	}
+	original := t.source.substr_unsafe(t.base, t.base + width)
+	mapped := source.substr_unsafe(start, start + width)
+	if original != mapped {
+		return error('syntax region does not match source')
+	}
+	return &Tree{ ...t, base: start, source: source }
 }
 
-pub fn (e Element) text() string {
-	return e.tree.source[e.start..e.end]
+pub fn (t &Tree) changed_children(previous &Tree) (Walk, int) {
+	children := t.root().children()
+	prior := previous.root().children()
+	if children.offset != prior.offset { return children, 0 }
+	limit := children.index + children.common(prior, true)
+	mut rest := children
+	for child in children {
+		if child.limit > limit { break }
+		if child.kind != .token { rest.skip_children(child) }
+	}
+	start, end := children.offset, rest.offset
+	shared := t.source.substr_unsafe(start, end)
+	prior_text := previous.source.substr_unsafe(start, end)
+	if shared != prior_text { return children, 0 }
+	return rest, end
 }
 
-pub fn (e Element) write_to[T](mut output T) {
-	for offset in e.start .. e.end {
-		output.write_u8(e.tree.source[offset])
+fn Tree.from(block Packed, source string) &Tree {
+	segment := Segment{block, 0, block.entries.len, 0}
+	return &Tree{0, segment, [], source}
+}
+
+fn (t &Tree) len() int {
+	return t.entry(0).next
+}
+
+fn (t &Tree) segment(index int) int {
+	return int_max(0, partition_point(t.segments, index,
+		fn (part Segment, point int) bool { return part.offset <= point }) - 1)
+}
+
+@[inline]
+fn (t &Tree) entry(index int) NativeEntry {
+	relative := index - t.primary.offset
+	length := t.primary.end - t.primary.begin
+	if u64(relative) < u64(length) {
+		return t.primary.block.at(t.primary.begin + relative)
+	}
+	segment := &t.segments[t.segment(index)]
+	return segment.block.at(segment.begin + index - segment.offset)
+}
+
+fn (t &Tree) chunk(index int) Segment {
+	mut segment := t.primary
+	relative := index - segment.offset
+	if u64(relative) >= u64(segment.end - segment.begin) {
+		segment = t.segments[t.segment(index)]
+	}
+	start := segment.begin + index - segment.offset
+	return Segment{ ...segment, begin: start }
+}
+
+fn (t &Tree) append_range(start int, end int, mut segments []Segment) {
+	if t.segments.len == 0 {
+		t.primary.slice(start, end, mut segments)
+		return
+	}
+	for part in t.segments[t.segment(start)..] {
+		if part.offset >= end { break }
+		part.slice(start, end, mut segments)
 	}
 }
 
-pub fn (e Element) matches(text string) bool {
-	mut matched := e.end - e.start == text.len
-	mut offset := 0
-	for matched && offset < text.len {
-		actual := e.tree.source[e.start + offset]
-		matched = actual == text[offset]
-		offset++
-	}
-	return matched
-}
-
-pub fn (e Element) same_syntax(other Element) bool {
-	count := e.limit - e.index
-	if count != other.limit - other.index { return false }
-	width := e.end - e.start
-	if width != other.end - other.start { return false }
-	for offset in 0 .. count {
-		left := e.tree.entry(e.index + offset)
-		right := other.tree.entry(other.index + offset)
-		if left != right { return false }
-	}
-	for offset in 0 .. width {
-		left := e.tree.source[e.start + offset]
-		right := other.tree.source[other.start + offset]
-		if left != right { return false }
-	}
-	return true
-}
-
-pub fn (e Element) children() Walk {
-	return Walk{
-		tree:   e.tree
-		end:    e.limit
-		index:  e.index + 1
-		offset: e.start
-	}
-}
-
-pub fn (e Element) trivia() Walk {
-	children := e.children()
-	mut index, mut offset := children.end, e.end
-	for index > children.index {
-		entry := e.tree.entry(index - 1)
-		if entry.kind != .token || !entry.token.is_trivia() {
-			break
+fn Tree.compact(mut segments []Segment, source string) &Tree {
+	mut blocks := map[voidptr]bool{}
+	mut retained, mut used, mut live, mut primary := 0, 0, 0, 0
+	for slot, segment in segments {
+		length := segment.end - segment.begin
+		live += length
+		used += length * int(sizeof(u64))
+		largest := segments[primary]
+		if length > largest.end - largest.begin {
+			primary = slot
 		}
-		index--
-		offset -= entry.width
+		address := segment.block.entries.data
+		if address in blocks {
+			continue
+		}
+		blocks[address] = true
+		retained += segment.block.entries.cap * int(sizeof(u64))
+		retained += segment.block.overflow.cap * int(sizeof(NativeEntry))
 	}
-	return Walk{ ...children, index: index, offset: offset }
-}
-
-pub fn (e Element) walk() Walk {
-	return Walk{
-		tree:   e.tree
-		end:    e.limit
-		deep:   true
-		index:  e.index
-		offset: e.start
+	metadata := segments.cap * int(sizeof(Segment))
+	if retained <= used * 2 && metadata <= used {
+		selected := segments[primary]
+		return &Tree{0, selected, segments, source}
 	}
-}
-
-pub fn (e Element) lookup(kind Kind) ?Element {
-	mut children := e.children()
-	return children.seek(kind)
-}
-
-pub fn (e Element) prefix(kind Kind) Walk {
-	children := e.children()
-	mut search := children
-	boundary := search.seek(kind) or { return children }
-	return Walk{ ...children, end: boundary.index }
-}
-
-@[noinit]
-pub struct Walk {
-	tree &Tree
-	end  int
-	deep bool
-mut:
-	index  int
-	offset int
-}
-
-pub fn Walk.empty(tree &Tree) Walk {
-	return Walk{ tree: tree }
-}
-
-pub fn Walk.single(node Element) Walk {
-	return Walk{
-		tree:   node.tree
-		end:    node.limit
-		index:  node.index
-		offset: node.start
-	}
-}
-
-pub fn (mut w Walk) seek(kind Kind) ?Element {
-	mut node := w.next()?
-	for node.kind != kind {
-		node = w.next()?
-	}
-	return node
-}
-
-pub fn (mut w Walk) node() ?Element {
-	mut node := w.next()?
-	for node.kind == .token {
-		node = w.next()?
-	}
-	return node
-}
-
-pub fn (mut w Walk) token() ?Element {
-	mut token := w.seek(.token)?
-	for token.token.is_trivia() {
-		token = w.seek(.token)?
-	}
-	return token
-}
-
-pub fn (mut w Walk) next() ?Element {
-	if w.index >= w.end {
-		return none
-	}
-	entry := w.tree.entry(w.index)
-	element := Element{
-		tree:  w.tree
-		index: w.index
-		limit: w.index + entry.next
-		kind:  entry.kind
-		token: entry.token
-		start: w.offset
-		end:   w.offset + entry.width
-	}
-	if !w.deep {
-		w.index += entry.next
-		w.offset = element.end
-		return element
-	}
-	w.index++
-	if element.kind == .token {
-		w.offset = element.end
-	}
-	return element
+	mut block := Packed{ entries: []u64{cap: live} }
+	for segment in segments { segment.append_entries(mut block) }
+	return Tree.from(block, source)
 }

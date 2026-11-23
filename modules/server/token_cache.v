@@ -1,83 +1,80 @@
 module server
 
-import modules.lsp { SemanticTokens }
+import modules.lsp { TokenData }
 import modules.vfs { FileId }
+import modules.rpc { Payload }
+import modules.storage { CacheEntry }
 
-struct TokenMemo {
-	revision u64
-	stamp    u64
-	report   SemanticTokens
+struct TokenReport {
+	key       FileId
+	revision  u64
+	result_id ?string
+	data      TokenData
 }
 
-fn (m TokenMemo) cost() int {
-	id := m.report.result_id or { '' }
-	payload := m.report.data.cap * int(sizeof(u32)) + id.len + 1
-	return payload + int(sizeof(TokenMemo))
+fn (r TokenReport) update(previous TokenReport, prior_id string) Payload {
+	id := r.result_id or { return r.data.full(none) }
+	if previous.result_id == ?string(prior_id) {
+		return r.data.delta(id, previous.data)
+	}
+	return r.data.full(id)
 }
+
+fn (r &TokenReport) cache_cost() uint {
+	id := r.result_id or { '' }
+	payload := r.data.text.len + id.len + 2
+	return uint(payload) + sizeof(CacheEntry[TokenReport])
+}
+
+struct ReportCache[K, T] {
+mut:
+	entries map[K]&storage.CacheEntry[T]
+	cache   storage.Cache[T]
+	budget  uint = 8 * 1024 * 1024
+}
+
+fn (mut c ReportCache[K, T]) remove(key K) {
+	mut entry := c.entries[key] or { return }
+	entry.remove()
+	c.entries.delete(key)
+}
+
+fn (mut c ReportCache[K, T]) publish(value T) {
+	c.remove(value.key)
+	cost := value.cache_cost()
+	if cost > c.budget { return }
+	c.evict(cost)
+	c.entries[value.key] = c.cache.insert(value)
+}
+
+fn (mut c ReportCache[K, T]) evict(cost uint) {
+	for c.cache.cost + cost > c.budget {
+		entry := c.cache.oldest or { break }
+		c.remove(entry.value.key)
+	}
+}
+
+type TokenReports = ReportCache[vfs.FileId, TokenReport]
 
 struct TokenCache {
+	TokenReports
 mut:
-	entries map[FileId]TokenMemo
-	bytes   int
-	budget  int = 8 * 1024 * 1024
-	clock   u64
-}
-
-pub fn (mut s Session) set_token_budget(bytes int) ! {
-	if bytes < 0 {
-		return error('negative semantic token cache budget')
-	}
-	s.documents.tokens.budget = bytes
-	s.documents.tokens.evict(0)
-}
-
-fn (mut c TokenCache) clear() {
-	c.entries = map[FileId]TokenMemo{}
-	c.bytes = 0
-}
-
-fn (mut c TokenCache) remove(file FileId) {
-	entry := c.entries[file] or { return }
-	c.bytes -= entry.cost()
-	c.entries[file] = TokenMemo{}
-	c.entries.delete(file)
+	clock u64
 }
 
 fn (mut c TokenCache) store(file FileId, revision u64,
-	data []u32) SemanticTokens {
+	data TokenData) TokenReport {
 	c.clock++
-	report := SemanticTokens{ result_id: c.clock.str(), data: data }
-	memo := TokenMemo{revision, c.clock, report}
-	c.remove(file)
-	cost := memo.cost()
-	if cost > c.budget {
-		return report
-	}
-	c.evict(cost)
-	c.entries[file] = memo
-	c.bytes += cost
+	report := TokenReport{file, revision, c.clock.str(), data}
+	c.publish(report)
 	return report
 }
 
-fn (mut c TokenCache) evict(incoming int) {
-	for c.bytes + incoming > c.budget && c.entries.len > 0 {
-		mut oldest := c.clock
-		mut victim := FileId(0)
-		for file, entry in c.entries {
-			older := entry.stamp <= oldest
-			oldest = if older { entry.stamp } else { oldest }
-			victim = if older { file } else { victim }
-		}
-		c.remove(victim)
-	}
-}
-
-fn (mut c TokenCache) current(file FileId, revision u64) ?SemanticTokens {
-	entry := c.entries[file] or { return none }
-	if entry.revision != revision {
+fn (mut c TokenCache) current(file FileId, revision u64) ?TokenReport {
+	mut entry := c.entries[file] or { return none }
+	if entry.value.revision != revision {
 		return none
 	}
-	c.clock++
-	c.entries[file] = TokenMemo{ ...entry, stamp: c.clock }
-	return entry.report
+	entry.touch()
+	return entry.value
 }

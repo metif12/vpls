@@ -2,108 +2,92 @@ module server
 
 import modules.analysis { Project }
 import modules.hir { Span }
-import modules.lsp { TokenParams, TokenRangeParams, TokenDeltaParams }
-import modules.rpc { Fault, Payload, Request, Response }
+import modules.lsp {
+	TokenData,
+	TokenParams,
+	TokenRangeParams,
+	TokenDeltaParams,
+}
+import modules.rpc { Fault, Payload, Request }
 import modules.text { Range }
 import modules.vfs { View }
 
-struct TokenQuery {
-	uri      string
-	range    ?Range
-	previous ?string
+type TokenRequest = lsp.TokenDeltaParams | lsp.TokenParams | lsp.TokenRangeParams
+
+fn TokenRequest.decode(request Request) !TokenRequest {
+	return match request.method {
+		token_range_method { request.arguments[TokenRangeParams]()! }
+		token_delta_method { request.arguments[TokenDeltaParams]()! }
+		else { request.arguments[TokenParams]()! }
+	}
 }
 
-fn (mut s Session) semantic_tokens(request Request) Response {
-	fault := Fault{.invalid_params, 'expected semantic token parameters'}
-	payload := request.params or {
-		return Response.failure(request.id, fault)
-	}
-	query := TokenQuery.decode(request.method, payload) or {
-		return Response.failure(request.id, fault)
-	}
-	report := s.token_report(query) or {
-		return Response.failure(request.id, err)
-	}
-	return Response{request.id, report}
-}
+const token_range_method = 'textDocument/semanticTokens/range'
 
-fn TokenQuery.decode(method string, payload Payload) !TokenQuery {
-	if method == 'textDocument/semanticTokens/range' {
-		params := payload.decode[TokenRangeParams]()!
-		range := params.range.range()!
-		return TokenQuery{ uri: params.text_document.uri, range: range }
-	}
-	if method == 'textDocument/semanticTokens/full/delta' {
-		params := payload.decode[TokenDeltaParams]()!
-		uri := params.text_document.uri
-		return TokenQuery{uri, none, params.previous_result_id}
-	}
-	params := payload.decode[TokenParams]()!
-	return TokenQuery{ uri: params.text_document.uri }
-}
+const token_delta_method = 'textDocument/semanticTokens/full/delta'
 
-fn (mut s Session) token_report(query TokenQuery) !Payload {
-	s.token_support(query)!
-	view := s.documents.view(query.uri)!
-	project := s.documents.project(view)!
-	span := query.span(view, s.documents.encoding)!
-	if query.range != none {
-		data := s.token_data(project, view, span)!
-		return Payload.from(lsp.SemanticTokens{ data: data })
+fn (mut s Session) token_report(request Request) !Payload {
+	query := TokenRequest.decode(request)!
+	fault := Fault{.invalid_params, 'invalid semantic token range'}
+	selected := if query is lsp.TokenRangeParams {
+		query.range.range() or { return fault }
+	} else {
+		Range{}
 	}
-	previous := s.documents.tokens.entries[view.id] or { TokenMemo{} }
-	report := s.full_tokens(project, view, span)!
-	wanted := query.previous or { return Payload.from(report) }
-	available := previous.report.result_id or { return Payload.from(report) }
-	if wanted != available {
-		return Payload.from(report)
-	}
-	id := report.result_id or { return Payload.from(report) }
-	delta := lsp.TokenDelta.between(id, previous.report.data, report.data)
-	return Payload.from(delta)
-}
-
-fn (s &Session) token_support(query TokenQuery) ! {
 	provider := s.token_options.provider or {
 		return Fault{.invalid_request, 'semantic tokens were not negotiated'}
 	}
-	if query.range != none && provider.range {
-		return
+	ranged := query is lsp.TokenRangeParams
+	if !ranged && provider.full == none {
+		return Fault{.invalid_request, 'semantic tokens not supported'}
 	}
-	full := provider.full or {
+	full := provider.full or { lsp.SemanticFull{} }
+	supported := match query {
+		lsp.TokenRangeParams { provider.range }
+		lsp.TokenDeltaParams { full.delta }
+		lsp.TokenParams { true }
+	}
+	if !supported {
 		return Fault{.invalid_request, 'semantic token request not supported'}
 	}
-	if query.range == none && (query.previous == none || full.delta) {
-		return
+	view := s.documents.view(query.text_document.uri)!
+	project := s.documents.project(view)!
+	if query is lsp.TokenRangeParams {
+		encoding := s.documents.encoding
+		start := view.text.offset(selected.start, encoding) or { return fault }
+		end := view.text.offset(selected.end, encoding) or { return fault }
+		if start == 0 && end == view.text.content.len {
+			return s.full_tokens(project, view)!.data.full(none)
+		}
+		data := s.token_data(project, view, Span{start, end})!
+		return data.full(none)
 	}
-	return Fault{.invalid_request, 'semantic token request not supported'}
+	if query is lsp.TokenDeltaParams {
+		prior := if entry := s.documents.tokens.entries[view.id] {
+			entry.value
+		} else {
+			TokenReport{}
+		}
+		report := s.full_tokens(project, view)!
+		return report.update(prior, query.previous_result_id)
+	}
+	report := s.full_tokens(project, view)!
+	return report.data.full(report.result_id)
 }
 
-fn (q TokenQuery) span(view View, encoding text.Encoding) !Span {
-	range := q.range or { return Span{0, view.text.content.len} }
-	start := view.text.offset(range.start, encoding) or {
-		return Fault{.invalid_params, err.msg()}
-	}
-	end := view.text.offset(range.end, encoding) or {
-		return Fault{.invalid_params, err.msg()}
-	}
-	return Span{start, end}
-}
-
-fn (mut s Session) full_tokens(project &Project, view View,
-	span Span) !lsp.SemanticTokens {
+fn (mut s Session) full_tokens(project &Project, view View) !TokenReport {
 	if cached := s.documents.tokens.current(view.id, project.revision) {
 		return cached
 	}
-	data := s.token_data(project, view, span)!
+	data := s.token_data(project, view, Span{0, view.text.content.len})!
 	if view.version == none {
-		return lsp.SemanticTokens{ data: data }
+		return TokenReport{ data: data }
 	}
 	return s.documents.tokens.store(view.id, project.revision, data)
 }
 
-fn (mut s Session) token_data(project &Project, view View, span Span) ![]u32 {
-	parsed := s.documents.analyze(view)!
-	highlights := project.highlights(view.id, parsed.file, span)!
-	return s.token_options.encode(highlights, view.text, s.documents.encoding)
+fn (mut s Session) token_data(project &Project, view View, span Span) !TokenData {
+	mut output := s.token_options.encoder(view.text, s.documents.encoding)
+	project.highlights(view.id, span, mut output)!
+	return output.finish()
 }

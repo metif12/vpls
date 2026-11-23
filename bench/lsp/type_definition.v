@@ -1,7 +1,6 @@
 module main
 
-import modules.analysis { File, Project, Source }
-import modules.hir { Registry }
+import modules.analysis { Project, Source }
 import modules.project { Module }
 import modules.vfs { Store }
 import strings
@@ -9,6 +8,7 @@ import strings
 fn (b Benchmark) run_type_definitions() ! {
 	for size in [10, 1000] {
 		b.type_definition_size(size)!
+		b.type_definition_chain(size)!
 		b.external_type_definition(size)!
 	}
 }
@@ -21,34 +21,38 @@ fn (b Benchmark) type_definition_size(size int) ! {
 	}
 	text.write_string('use(local${size - 1})\n}')
 	content := text.str()
-	mut store := Store.new()
+	mut store := &Store{}
 	id := store.open('untitled:type-bench', 1, content)!
 	view := store.view(id)!
-	file := File.new(view.text)!
-	mut registry := Registry.new(id)
-	source := file.source(view, mut registry)!
+	mut registry := analysis.Files.new(store)
+	source := registry.source(view)!
 	inputs := [Module[Source]{'app', [source]}]
-	snapshot := Project.new(view.revision, inputs)!
+	snapshot := Project.new(view.revision, inputs, none)!
 	points := {
 		'type':      content.index('Row') or { panic('Row') }
 		'parameter': content.index('input Row') or { panic('input') }
 		'local':     content.last_index('local') or { panic('local') }
 	}
 	for name, offset in points {
-		mut sampling := Sampling{ iterations: b.iterations }
-		mut checksum := u64(0)
-		for sampling.next() {
-			link := snapshot.type_definition(id, offset) or { panic(name) }
-			checksum += u64(link.target.selection.start)
-		}
 		label := 'type-definition/${size}/${name}'
-		b.report(label, sampling.elapsed[1..])
-		println('${label} checksum=${checksum}')
+		b.measure_type_definition(snapshot, id, offset, label)
 	}
 }
 
+fn (b Benchmark) measure_type_definition(snapshot &Project, id vfs.FileId,
+	offset int, label string) {
+	mut sampling := Sampling{ batch: b }
+	mut checksum := u64(0)
+	for sampling.next() {
+		link := snapshot.type_definition(id, offset) or { panic(label) }
+		checksum += u64(link.target.selection.start)
+	}
+	sampling.report(label)
+	println('${label} checksum=${checksum}')
+}
+
 fn (b Benchmark) external_type_definition(size int) ! {
-	mut store := Store.new()
+	mut store := &Store{}
 	mut text := strings.new_builder(size * 64)
 	declarations := 'pub struct Item {}\npub struct Box { pub: item Item }\n'
 	text.write_string(declarations)
@@ -60,31 +64,64 @@ fn (b Benchmark) external_type_definition(size int) ! {
 	content := 'import lib\nfn f(box lib.Box) lib.Item { return box.item }'
 	lib := store.set_disk('file:///lib.v', library)!
 	app := store.open('untitled:external-type', 1, content)!
-	mut lib_registry := Registry.new(lib)
-	mut app_registry := Registry.new(app)
+	mut lib_registry := analysis.Files.new(store)
+	mut app_registry := analysis.Files.new(store)
 	lib_view := store.view(lib)!
 	app_view := store.view(app)!
-	dependency := File.new(lib_view.text)!.source(lib_view, mut lib_registry)!
-	source := File.new(app_view.text)!.source(app_view, mut app_registry)!
+	dependency := lib_registry.source(lib_view)!
+	source := app_registry.source(app_view)!
 	inputs := [
 		Module[Source]{'lib', [dependency]},
 		Module[Source]{'app', [source]},
 	]
-	snapshot := Project.new(app_view.revision, inputs)!
+	snapshot := Project.new(app_view.revision, inputs, none)!
 	point := content.last_index('item') or { panic('missing member') }
 	expected := library.index('Item') or { panic('missing declaration') }
-	batch := Benchmark{int_max(1, b.iterations / 100)}
-	mut sampling := Sampling{ iterations: batch.iterations }
+	mut sampling := Sampling{ batch: b.scaled(100) }
 	mut checksum := u64(0)
 	for sampling.next() {
 		link := snapshot.type_definition(app, point) or {
 			panic('missing type')
 		}
-		assert link.target.symbol.owner.file == lib
-		assert link.target.selection.start == expected
+		if link.target.symbol.owner.file != lib {
+			panic('type_definition: benchmark expectation failed')
+		}
+		if link.target.selection.start != expected {
+			panic('type_definition: benchmark expectation failed')
+		}
 		checksum += u64(link.target.selection.end)
 	}
 	label := 'type-definition/${size}/external-member'
-	batch.report(label, sampling.elapsed[1..])
+	sampling.report(label)
 	println('${label} checksum=${checksum}')
+}
+
+fn (b Benchmark) type_definition_chain(size int) ! {
+	mut lines := ['struct Row {}', 'fn f(input Row) {']
+	for slot in 0 .. size {
+		previous := if slot == 0 { 'input' } else { 'local${slot - 1}' }
+		lines << 'local${slot} := ${previous}'
+	}
+	name := 'local${size - 1}'
+	lines << 'use(${name}) }'
+	content := lines.join('\n')
+	mut store := &Store{}
+	id := store.open('untitled:type-chain', 1, content)!
+	mut files := analysis.Files.new(store)
+	view := store.view(id)!
+	source := files.source(view)!
+	inputs := [Module[Source]{'app', [source]}]
+	snapshot := Project.new(view.revision, inputs, none)!
+	point := content.last_index(name) or { panic('missing local') }
+	expected := content.index('Row') or { panic('missing type') }
+	mut sampling := Sampling{ batch: b }
+	mut checksum := u64(0)
+	for sampling.next() {
+		link := snapshot.type_definition(id, point) or { panic('missing type') }
+		offset := link.target.selection.start
+		if offset != expected { panic('incorrect type') }
+		checksum += u64(offset)
+	}
+	sampling.report('type-definition/${size}/local-chain')
+	println('type-definition/${size}/local-chain checksum=${checksum}')
 }

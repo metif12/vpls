@@ -1,11 +1,23 @@
 module parser
 
-import modules.syntax { Marker, Kind }
-import modules.lexer
+import modules.syntax { Kind, Marker }
+
+fn (mut p Parser) lifetime() {
+	marker := p.open()
+	p.take(.identifier)
+	p.builder.complete(marker, .lifetime)
+}
 
 struct TypeOperand {
-	node Node
-	mode TypeMode
+	marker Marker @[required]
+	kind   Kind
+	mode   TypeMode
+}
+
+fn (operand TypeOperand) resume(mut p Parser) Dispatch {
+	p.expect(.right_bracket)
+	node := Node{operand.marker, operand.kind}
+	return p.wrap(node, operand.mode)
 }
 
 enum TypeMode as u8 {
@@ -13,13 +25,13 @@ enum TypeMode as u8 {
 	literal
 }
 
-fn (mut p Parser) parse_type(mode TypeMode) Dispatch {
-	marker := p.events.start()
+fn (mode TypeMode) resume(mut p Parser) Dispatch {
+	marker := p.builder.start()
 	if p.current() == .caret {
 		p.lifetime()
 		node := Node{marker, .lifetime_type}
 		if p.type_start() {
-			return p.call(mode, Parser.parse_type, node, Parser.finish)
+			return p.wrap(node, mode)
 		}
 		return p.complete(marker, node.kind)
 	}
@@ -35,13 +47,8 @@ fn (mut p Parser) parse_type(mode TypeMode) Dispatch {
 		p.report(.expected_type, .eof)
 		return p.complete(marker, .missing)
 	}
-	if p.current() == .dollar {
-		p.bump()
-		if p.current().is_keyword() || p.current() == .identifier {
-			p.bump()
-		} else {
-			p.expect(.identifier)
-		}
+	if p.take(.dollar) {
+		p.expect_word()
 		return p.complete(marker, .named_type)
 	}
 	if p.current() == .identifier {
@@ -58,19 +65,9 @@ fn (mut p Parser) parse_type(mode TypeMode) Dispatch {
 		.left_paren { Kind.parenthesized_type }
 		.kw_fn { Kind.function_type }
 		.kw_typeof { Kind.typeof_type }
-		.eof, .comma, .semicolon, .colon, .kw_else { Kind.missing }
-		.right_paren, .right_bracket { Kind.missing }
-		.left_brace, .right_brace { Kind.missing }
-		.interpolation_end, .string_end { Kind.missing }
-		else { Kind.error }
+		else { return p.operand_error(marker, .expected_type) }
 	}
-	if kind in [.missing, .error] {
-		p.report(.expected_type, .eof)
-	}
-	if kind == .missing {
-		return p.complete(marker, kind)
-	}
-	if kind in [.named_type, .error] {
+	if kind == .named_type {
 		p.bump()
 		return p.complete(marker, kind)
 	}
@@ -88,12 +85,11 @@ fn (mut p Parser) type_array(marker Marker, mode TypeMode) Dispatch {
 	if p.current() == .right_bracket {
 		return p.type_prefix(Node{marker, .array_type}, mode)
 	}
-	operand := TypeOperand{Node{marker, .fixed_array_type}, mode}
-	if p.current() == .range {
-		p.bump()
-		return p.type_element(operand)
+	operand := TypeOperand{marker, .fixed_array_type, mode}
+	if p.take(.range) {
+		return operand.resume(mut p)
 	}
-	return p.call(Expression{}, Parser.expression, operand, Parser.type_element)
+	return p.wrap(operand, Expression{})
 }
 
 fn (mut p Parser) type_parentheses(marker Marker, kind Kind) Dispatch {
@@ -101,23 +97,14 @@ fn (mut p Parser) type_parentheses(marker Marker, kind Kind) Dispatch {
 		p.bump()
 		p.expect(.left_paren)
 		finish := Rule[Marker](Parser.typeof_end)
-		return p.call(Expression{}, Parser.expression, marker, finish)
+		return p.then(Expression{}, marker, finish)
 	}
-	mut list_marker := marker
-	mut list_kind := kind
 	if kind == .function_type {
 		p.bump()
-		list_marker = p.events.start()
-		list_kind = .parameter_list
+		return p.function_parameters(Node{marker, kind})
 	}
 	p.expect(.left_paren)
-	list_node := Node{list_marker, list_kind}
-	list := TypeList{ node: list_node, parameters: .optional_names }
-	if kind == .function_type {
-		node := Node{marker, kind}
-		return p.call(list, Parser.type_list, node, Parser.function_return)
-	}
-	return p.queue(list, Parser.type_list)
+	return Sequence{ marker: marker, kind: kind }
 }
 
 fn (mut p Parser) typeof_end(marker Marker) Dispatch {
@@ -135,9 +122,9 @@ fn (mut p Parser) type_prefix(node Node, mode TypeMode) Dispatch {
 	}
 	ended := p.line_break || p.declaration_start()
 	if optional && (ended || !p.type_start()) {
-		return p.finish(node)
+		return node.resume(mut p)
 	}
-	return p.call(mode, Parser.parse_type, node, Parser.finish)
+	return p.wrap(node, mode)
 }
 
 fn (mut p Parser) type_name(marker Marker, mode TypeMode) Dispatch {
@@ -146,43 +133,32 @@ fn (mut p Parser) type_name(marker Marker, mode TypeMode) Dispatch {
 		return p.type_prefix(Node{marker, kind}, mode)
 	}
 	p.bump()
-	if kind == .map_type && p.current() != .left_bracket {
+	if kind == .map_type && !p.take(.left_bracket) {
 		return p.complete(marker, .named_type)
 	}
 	if kind == .map_type {
-		p.expect(.left_bracket)
-		operand := TypeOperand{Node{marker, .map_type}, .normal}
-		key_mode := TypeMode.normal
-		return p.call(key_mode, Parser.parse_type, operand, Parser.type_element)
+		operand := TypeOperand{marker, .map_type, .normal}
+		return p.wrap(operand, TypeMode.normal)
 	}
 	name := match p.current() {
 		.dot { Kind.qualified_type }
 		else { Kind.named_type }
 	}
 	p.type_qualification()
-	left := p.events.complete(marker, name)
+	left := p.builder.complete(marker, name)
 	if p.current() != .left_bracket {
 		return p.emit(left)
 	}
 	if mode == .literal && !p.generic_before_literal() {
 		return p.emit(left)
 	}
-	generic := p.events.precede(left)
+	generic := p.builder.precede(left)
 	p.bump()
-	generic_node := Node{generic, .generic_type}
-	list := TypeList{ node: generic_node, parameters: .optional_names }
-	return p.queue(list, Parser.type_list)
-}
-
-fn (mut p Parser) type_element(operand TypeOperand) Dispatch {
-	p.expect(.right_bracket)
-	return p.call(operand.mode, Parser.parse_type, operand.node, Parser.finish)
+	return Sequence{ marker: generic, kind: .generic_type }
 }
 
 fn (p &Parser) type_head() Kind {
-	token := p.input.token(p.cursor)
-	word := unsafe { p.input.source.substr_unsafe(token.start, token.end) }
-	return match word {
+	return match p.word(p.cursor) {
 		'map' { Kind.map_type }
 		'chan' { Kind.channel_type }
 		'thread' { Kind.thread_type }
@@ -191,12 +167,7 @@ fn (p &Parser) type_head() Kind {
 }
 
 fn (mut p Parser) type_qualification() {
-	for p.current() == .dot {
-		p.bump()
-		kind := p.current()
-		expected := if kind.is_keyword() { kind } else { lexer.Kind.identifier }
-		p.expect(expected)
-	}
+	for p.take(.dot) { p.expect_word() }
 }
 
 fn (p &Parser) type_start() bool {

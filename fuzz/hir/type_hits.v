@@ -1,11 +1,12 @@
 module main
 
+import modules.project { Module }
 import modules.ast { Function }
-import modules.hir { Span, TypeRefs }
-import modules.lexer { Lexed }
-import modules.parser { Parse }
-import modules.resolve { ModuleInput, TypeContext, World }
+import modules.hir { Registry, Span, TypeRefs }
+import modules.parser { EntryPoint }
+import modules.resolve { World }
 import modules.testkit.semantic { TypeModel }
+import modules.vfs { FileId }
 import rand
 
 fn Campaign.type_hits() ! {
@@ -39,7 +40,7 @@ fn Campaign.type_hits() ! {
 		}
 	}
 	source += ') { hidden := fn(value BodyType) {} }'
-	parsed := Parse.file(Lexed.new(source))!
+	parsed := EntryPoint.file.source(source)!
 	assert parsed.diagnostics.len == 0, source
 	node := parsed.tree.root().lookup(.function_declaration) or {
 		return error('missing generated function')
@@ -48,22 +49,26 @@ fn Campaign.type_hits() ! {
 	refs := TypeRefs.lower(function)
 	TypeModel{node}.verify(refs)
 	library := Campaign.resolve_index(1, 'pub struct Item {}')!
-	client := Campaign.resolve_index(2, source)!
-	inputs := [ModuleInput{'lib', [library]}, ModuleInput{'app', [client]}]
-	world := World.new(inputs)!
-	context := TypeContext.from(client, client.ids.last())!
-	bindings := world.bind_types(context, refs)
+	mut registry := Registry{ file: FileId(2) }
+	semantics := registry.source(parsed.tree)!
+	client := semantics.index
+	lib := Module[&hir.Index]{'lib', [library]}
+	app := Module[&hir.Index]{'app', [client]}
+	inputs := [lib, app]
+	world := World.new(inputs, none)!
+	bindings := world.bind_source(semantics)!
+	mut observed := map[int]Span{}
+	for site in refs.sites {
+		span := site.selection
+		for offset in span.start .. span.end { observed[offset] = span }
+	}
+	assert observed == spans
 	owners := {
-		'T':    client.ids.last()
-		'Item': library.ids[0]
+		'T':    client.id(client.surface.items.len - 1)
+		'Item': library.id(0)
 	}
 	for offset in -1 .. source.len + 1 {
-		hit := refs.name_at(offset)
-		if span := spans[offset] {
-			assert (hit or { panic('missing name') }).selection == span
-		} else {
-			assert hit == none
-		}
+		if offset !in spans { continue }
 		owner := owners[targets[offset]] or {
 			assert bindings.definition_at(offset) == none
 			continue
@@ -72,7 +77,7 @@ fn Campaign.type_hits() ! {
 		assert link.source == spans[offset]
 		assert link.target.symbol.owner == owner
 	}
-	mutated := Campaign.mutate(source.bytes())!.bytestr()
-	recovered := Parse.file(Lexed.new(mutated))!
+	mutated := Campaign.mutate(source)!
+	recovered := EntryPoint.file.source(mutated)!
 	TypeModel.signatures(recovered.tree)
 }

@@ -2,7 +2,7 @@ module main
 
 import modules.server { Server, Session }
 import os
-import io { Reader, Writer }
+import io { Writer }
 import modules.rpc { Codec }
 import modules.host { Workspaces }
 import modules.stdio
@@ -11,14 +11,18 @@ import modules.vfs { Store }
 
 fn main() {
 	unbuffer_stdout()
-	input := Reader(stdio.Input{})
+	input := &stdio.Input{}
 	output := Writer(os.stdout())
-	config := transport.Config{ input: input, output: output }
+	config := transport.Config{
+		input:        input
+		output:       output
+		interruption: transport.Interruptible(input)
+	}
 	stream := transport.Stream.new(config) or {
 		eprintln(err)
 		exit(1)
 	}
-	store := Store.new()
+	store := &Store{}
 	workspaces := Workspaces.system() or {
 		eprintln(err)
 		exit(1)

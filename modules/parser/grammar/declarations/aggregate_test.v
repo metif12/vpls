@@ -1,6 +1,5 @@
 module parser
 
-import modules.lexer { Lexed }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { Shape }
 
@@ -15,7 +14,7 @@ fn test_aggregate_declarations_have_distinct_nodes() {
 		'struct JS.Object {}':                .foreign_struct
 	}
 	for source, expected in cases {
-		parsed := Parse.file(Lexed.new(source))!
+		parsed := EntryPoint.file.source(source)!
 		assert parsed.diagnostics.len == 0, source
 		mut items := parsed.tree.root().children()
 		assert items.next()?.kind == expected
@@ -32,7 +31,7 @@ fn test_fields_sections_and_embedded_types_preserve_structure() {
 		'module:\n callback fn(int) !T\n' +
 		'__global:\n shared_value shared T\n' +
 		'}'
-	parsed := Parse.file(Lexed.new(source))!
+	parsed := EntryPoint.file.source(source)!
 	assert parsed.diagnostics.len == 0, '${parsed.diagnostics}'
 	shape := Shape.new(parsed.tree, [.declaration_name])
 	member_kinds := [Kind.member_section, .field_declaration, .embedded_type]
@@ -68,7 +67,7 @@ fn test_fields_sections_and_embedded_types_preserve_structure() {
 fn test_enum_backing_type_and_values() {
 	source := 'enum Flags as u64 {\n first = 1 << 3\n' +
 		' second\n third = first | 16\n}'
-	parsed := Parse.file(Lexed.new(source))!
+	parsed := EntryPoint.file.source(source)!
 	assert parsed.diagnostics.len == 0
 	shape := Shape.new(parsed.tree, [.enum_variant, .named_type])
 	expected := ['first = 1 << 3', 'second', 'third = first | 16']
@@ -83,7 +82,7 @@ fn test_interface_fields_methods_and_embedded_interfaces() {
 		' ready() bool\n reset()\n' +
 		'mut:\n update(value T)\n' +
 		'}'
-	parsed := Parse.file(Lexed.new(source))!
+	parsed := EntryPoint.file.source(source)!
 	assert parsed.diagnostics.len == 0, '${parsed.diagnostics}'
 	shape := Shape.new(parsed.tree, [.interface_method, .parameter_name])
 	expected := [
@@ -105,13 +104,13 @@ fn test_anonymous_aggregates_compose_with_type_grammar() {
 		'Box[struct { value map[string][]T }]',
 	]
 	for source in sources {
-		parsed := Parse.type_expression(Lexed.new(source))!
+		parsed := EntryPoint.type_expression.source(source)!
 		assert parsed.diagnostics.len == 0, source
 		assert parsed.tree.root().text() == source
 	}
 	file := 'type Item = struct { value int }\n' +
 		'fn get() struct { value int } {}'
-	assert Parse.file(Lexed.new(file))!.diagnostics.len == 0
+	assert EntryPoint.file.source(file)!.diagnostics.len == 0
 }
 
 fn test_aggregate_recovery_preserves_following_declarations() {
@@ -131,7 +130,7 @@ fn test_aggregate_recovery_preserves_following_declarations() {
 	]
 	for prefix in prefixes {
 		source := prefix + '\nfn next() {}'
-		parsed := Parse.file(Lexed.new(source))!
+		parsed := EntryPoint.file.source(source)!
 		assert parsed.diagnostics.len > 0, prefix
 		assert parsed.tree.root().text() == source
 		mut items := parsed.tree.root().children()
@@ -145,9 +144,9 @@ fn test_aggregate_recovery_preserves_following_declarations() {
 fn test_deep_anonymous_members_use_task_storage() {
 	depth := 10000
 	prefix := 'struct { value '.repeat(depth) + 'int'
-	closed := Parse.type_expression(Lexed.new(prefix + '}'.repeat(depth)))!
+	closed := EntryPoint.type_expression.source(prefix + '}'.repeat(depth))!
 	assert closed.diagnostics.len == 0
-	open := Parse.type_expression(Lexed.new(prefix))!
+	open := EntryPoint.type_expression.source(prefix)!
 	assert open.diagnostics.len == depth
 	assert open.tree.root().end == prefix.len
 }
@@ -161,7 +160,7 @@ fn test_member_newlines_defaults_and_unexpected_tokens() {
 		'enum Value { first = (1\n + 2)\n second }',
 	]
 	for source in valid {
-		assert Parse.file(Lexed.new(source))!.diagnostics.len == 0, source
+		assert EntryPoint.file.source(source)!.diagnostics.len == 0, source
 	}
 	invalid := [
 		'struct Data { a int\n = 1 }',
@@ -171,7 +170,7 @@ fn test_member_newlines_defaults_and_unexpected_tokens() {
 		'interface Job { run() {} }',
 	]
 	for source in invalid {
-		parsed := Parse.file(Lexed.new(source))!
+		parsed := EntryPoint.file.source(source)!
 		assert parsed.diagnostics.len > 0, source
 		assert parsed.tree.root().text() == source
 	}
@@ -181,7 +180,7 @@ fn test_aggregate_extensions_share_type_and_signature_parsing() {
 	source := 'struct Item[T] implements Reader[T], pkg.Writer {\n' +
 		'pub module_mut:\n volatile state int @[custom]\n}\n' +
 		'interface Reader { read[T](value T) !T @[custom] }'
-	parsed := Parse.file(Lexed.new(source))!
+	parsed := EntryPoint.file.source(source)!
 	assert parsed.diagnostics.len == 0
 	text_kinds := [Kind.implements_clause, .member_section, .interface_method]
 	shape := Shape.new(parsed.tree, text_kinds)
@@ -191,13 +190,13 @@ fn test_aggregate_extensions_share_type_and_signature_parsing() {
 	assert shape.texts[.interface_method] == ['read[T](value T) !T @[custom]']
 	assert shape.kinds.filter(it == .generic_parameters).len == 2
 	union_source := 'union Value implements Reader { volatile data int }'
-	assert Parse.file(Lexed.new(union_source))!.diagnostics.len == 0
+	assert EntryPoint.file.source(union_source)!.diagnostics.len == 0
 }
 
 fn test_volatile_name_and_modifier_have_distinct_field_names() {
 	source := 'struct Item { volatile int\n volatile state int\n' +
 		' volatile int = 1\n volatile int @[custom]\n}'
-	parsed := Parse.file(Lexed.new(source))!
+	parsed := EntryPoint.file.source(source)!
 	assert parsed.diagnostics.len == 0
 	shape := Shape.new(parsed.tree, [.declaration_name])
 	expected := ['Item', 'volatile', 'state', 'volatile', 'volatile']
@@ -206,7 +205,7 @@ fn test_volatile_name_and_modifier_have_distinct_field_names() {
 
 fn test_reference_embeddings_use_type_grammar_and_recover_at_members() {
 	content := 'struct Outer { &api.Inner\n&&Base\npub: value int }'
-	parsed := Parse.file(Lexed.new(content))!
+	parsed := EntryPoint.file.source(content)!
 	assert parsed.diagnostics.len == 0
 	shape := Shape.new(parsed.tree, [.embedded_type, .field_declaration])
 	expected := ['&api.Inner', '&&Base']
@@ -214,7 +213,7 @@ fn test_reference_embeddings_use_type_grammar_and_recover_at_members() {
 	assert shape.texts[.field_declaration] == ['value int']
 	assert parsed.tree.root().text() == content
 	broken := 'struct Outer { &\n}\nfn next() {}'
-	recovered := Parse.file(Lexed.new(broken))!
+	recovered := EntryPoint.file.source(broken)!
 	assert recovered.diagnostics.len > 0
 	assert recovered.tree.root().text() == broken
 	mut children := recovered.tree.root().children()

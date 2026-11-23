@@ -1,32 +1,51 @@
 module semantic
 
-import modules.hir { BodySource, FileSource, Span }
-import modules.resolve { Lexical }
+import modules.hir { Body, LocalId, NameSite, ReferenceId, Region, Span }
+
+pub fn local_sites(body &Body) []NameSite[LocalId] {
+	mut sites := []NameSite[LocalId]{}
+	for id in body.declarations() {
+		span := body.local_sites.selection(id) or { continue }
+		sites << NameSite[LocalId]{id, span}
+	}
+	sites.sort(a.selection.start < b.selection.start)
+	return sites
+}
+
+pub fn reference_sites(body &Body) []NameSite[ReferenceId] {
+	mut sites := []NameSite[ReferenceId]{}
+	for id in body.uses() {
+		selection := body.reference_sites.selection(id) or { continue }
+		sites << NameSite[ReferenceId]{id, selection}
+	}
+	sites.sort(a.selection.start < b.selection.start)
+	return sites
+}
 
 pub struct BodyModel {
 pub:
 	content string
 }
 
-pub fn (m BodyModel) verify(source FileSource) int {
+pub fn (m BodyModel) verify(source Region) int {
 	mut links := 0
-	for body in source.bodies {
+	for slot in 0 .. source.bodies.len {
+		body := source.bodies[slot]
 		links += m.body(body)
 	}
 	return links
 }
 
-fn (m BodyModel) body(body BodySource) int {
-	bindings := Lexical.new(body)
+fn (m BodyModel) body(body &Body) int {
 	mut links := 0
-	for site in body.references {
-		links += m.reference(bindings, site.selection)
+	for site in reference_sites(body) {
+		links += m.reference(body, site.selection)
 	}
 	return links
 }
 
-fn (m BodyModel) reference(bindings &Lexical, selection Span) int {
-	link := bindings.definition_at(selection.start) or { return 0 }
+fn (m BodyModel) reference(bindings &Body, selection Span) int {
+	link := (bindings.definition_at(selection.start) or { return 0 }).link
 	assert link.source == selection
 	assert m.name(link.source) == m.name(link.target.selection)
 	return 1

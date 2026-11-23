@@ -8,6 +8,7 @@ fn test_parser_type_contracts() {
 		os.rmdir_all(directory)!
 	}
 	os.mkdir_all(directory)!
+	defer { os.rmdir_all(directory) or {} }
 	source := @VMODROOT + '/modules/parser'
 	os.cp(source + '/v.mod', directory + '/v.mod')!
 	for path in os.walk_ext(source, '.v') {
@@ -19,52 +20,46 @@ fn test_parser_type_contracts() {
 		os.cp(path, target)!
 	}
 	mut sources := map[string]string{}
-	sources['valid'] = 'next := p.read(Expression{}, Parser.expression,' +
-		' Expression{}, contract_receiver)\np.drive(next)'
-	sources['checkpoint'] = 'p.progress(p.events.start())'
-	sources['marker'] = 'p.events.complete(p.checkpoint(), .name)'
-	sources['completed'] = 'p.events.precede(p.events.start())'
-	sources['missing'] = 'p.tail(Expression{})'
+	sources['valid'] = 'next := p.then(Expression{}, p.builder.start(),' +
+		' contract_receiver)\np.drive(next)'
+	sources['checkpoint'] = 'p.progress(p.builder.start())'
+	sources['marker'] = 'p.builder.complete(p.cursor, .name)'
+	sources['completed'] = 'p.builder.precede(p.builder.start())'
 	sources['construct'] = '_ := Completed{}'
 	sources['uninitialized'] = '_ := Marker{}'
-	sources['receiver'] = 'p.call(Expression{}, Parser.expression,' +
-		' Expression{}, contract_receiver)'
-	sources['state'] = 'p.read(Expression{}, Parser.expression,' +
-		' p.events.start(), contract_receiver)'
-	sources['pool'] = 'mut pool := p.machine.pool[Invocation[Node]]()\n' +
-		'pool.items << Invocation[bool]{true, Parser.attributes}'
-	sources['unregistered'] = '_ := p.machine.pool[int]()'
+	sources['cursor'] = '_ := TokenCursor{}'
+	sources['state'] = 'p.then(Expression{}, false,' +
+		' contract_receiver)'
 	mut expected := map[string]string{}
-	expected['checkpoint'] = 'parser.Checkpoint'
+	expected['checkpoint'] = 'int'
 	expected['marker'] = 'syntax.Marker'
 	expected['completed'] = 'syntax.Completed'
-	expected['missing'] = 'expected 2 arguments'
 	expected['construct'] = 'must be initialized'
 	expected['uninitialized'] = 'must be initialized'
-	expected['receiver'] = 'incompatible function pointer'
-	expected['state'] = 'incompatible function pointer'
-	expected['pool'] = 'cannot append'
-	expected['unregistered'] = 'unsupported parser frame'
+	expected['cursor'] = 'must be initialized'
+	expected['state'] = 'as `fn ('
 	header := 'module parser\nimport modules.lexer { Lexed }\n' +
 		'import modules.syntax { Completed, Marker }\n' +
-		'fn contract_receiver(mut p Parser, state Expression,\n' +
-		'node Completed) Dispatch { return p.emit(node) }\n' +
+		'fn contract_receiver(mut p Parser, state Marker) Dispatch {\n' +
+		'return p.complete(state, .group_expression) }\n' +
 		'fn test_contract() {\n' +
-		"mut p := Parser{input: Lexed.new('x')}\n"
+		'mut p := Parser{entry: .file}\n' +
+		"p.reset(Lexed.new('x'))\n"
 	probe := directory + '/contract_test.v'
 	output := directory + '/contract'
-	compiler := os.quoted_path(@VEXE)
-	flags := '-cc clang -gc none -nocache'
-	command := '${compiler} ${flags} -o ${os.quoted_path(output)} ' +
-		os.quoted_path(probe)
+	mut command := [@VEXE, '-cc', 'clang', '-gc', 'none', '-nocache']
+	command << ['-o', output, probe]
 	for name, body in sources {
 		os.write_file(probe, header + body + '\n}\n')!
-		result := os.execute(command)
+		result := os.exec(command)
 		if name == 'valid' {
 			assert result.exit_code == 0, result.output
 			continue
 		}
 		assert result.exit_code != 0, name
-		assert result.output.contains(expected[name]), result.output
+		lines := result.output.split_into_lines()
+		errors := lines.filter(it.contains(': error:'))
+		messages := errors.map(it.all_after(': error:')).join('\n')
+		assert messages.contains(expected[name]), result.output
 	}
 }

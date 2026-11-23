@@ -1,23 +1,24 @@
 module resolve
 
-import modules.hir { FileSource, Registry }
-import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.testkit.semantic
+import modules.project { Module }
+import modules.hir { Region, Registry }
+import modules.parser { EntryPoint }
 import modules.vfs { FileId }
 
-fn bound_regions(content string, library string) (SourceBindings, FileSource) {
-	parsed := Parse.file(Lexed.new(content)) or { panic(err) }
+fn bound_regions(content string, library string) (SourceBindings, Region) {
+	parsed := EntryPoint.file.source(content) or { panic(err) }
 	assert parsed.diagnostics.len == 0, content
-	dependency := Parse.file(Lexed.new(library)) or { panic(err) }
-	mut app := Registry.new(FileId(1))
-	mut lib := Registry.new(FileId(2))
+	dependency := EntryPoint.file.source(library) or { panic(err) }
+	mut app := Registry{ file: FileId(1) }
+	mut lib := Registry{ file: FileId(2) }
 	source := app.source(parsed.tree) or { panic(err) }
 	imported := lib.source(dependency.tree) or { panic(err) }
 	inputs := [
-		ModuleInput{'app', [source.index]},
-		ModuleInput{'lib', [imported.index]},
+		Module[&hir.Index]{'app', [source.index]},
+		Module[&hir.Index]{'lib', [imported.index]},
 	]
-	world := World.new(inputs) or { panic(err) }
+	world := World.new(inputs, none) or { panic(err) }
 	return world.bind_source(source) or { panic(err) }, source
 }
 
@@ -73,7 +74,7 @@ fn test_field_initializer_generics_keep_their_actual_declaration_owner() {
 	bindings.check_regions(content, expected)
 	link := bindings.definition_at(content.index('T]()\n')?)?
 	assert source.index.item(link.target.symbol.owner)?.names == ['Box']
-	assert link.target.range().start == 0
+	assert link.target.range.start == 0
 }
 
 fn test_initializer_roots_do_not_share_local_or_capture_bindings() {
@@ -125,7 +126,7 @@ fn test_anonymous_aggregate_initializer_is_lowered_once() {
 	bindings, source := bound_regions(content, '')
 	assert source.bodies.len == 1
 	mut points := map[int]bool{}
-	for site in source.bodies[0].references {
+	for site in semantic.reference_sites(source.bodies[0]) {
 		assert site.selection.start !in points
 		points[site.selection.start] = true
 	}
@@ -175,14 +176,13 @@ fn test_nested_arrays_and_closure_captures_preserve_implicit_index() {
 		'after(index) }'
 	bindings, source := bound_regions(content, '')
 	body := source.bodies[0]
-	lexical := Lexical.new(body)
-	implicit := body.body.locals.filter(it.kind == .implicit)
+	implicit := body.locals.filter(it.kind == .implicit)
 	assert implicit.len == 3
-	for site in body.references {
-		if body.body.reference(site.id).name != 'index' {
+	for site in semantic.reference_sites(body) {
+		if body.reference(site.id).name != 'index' {
 			continue
 		}
-		assert lexical.resolve(site.id) != none
+		assert body.resolve(site.id) != none
 	}
 	expected := {
 		'index, init: []': content.index('index int')?

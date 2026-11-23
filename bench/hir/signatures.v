@@ -3,7 +3,7 @@ module main
 import modules.ast { Children, Function }
 import modules.hir { TypeRefs }
 import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 
 fn (b Benchmark) run_signatures() ! {
 	mut names := []string{cap: 1000}
@@ -20,22 +20,17 @@ fn (b Benchmark) run_signatures() ! {
 		'body':   'fn f(value int) bool { ' + body + ' }'
 	}
 	for name, source in cases {
-		parsed := Parse.file(Lexed.new(source))!
+		parsed := EntryPoint.file.parse(Lexed.new(source))!
 		mut functions := Children.new[Function](parsed.tree.root())
 		function := functions.next() or { return error('missing signature') }
-		iterations := if name in ['group', 'deep'] {
-			int_max(1, b.iterations / 100)
-		} else {
-			b.iterations
-		}
-		batch := Benchmark{iterations}
-		mut sampling := Sampling{ iterations: iterations }
+		batch := if name in ['group', 'deep'] { b.scaled(100) } else { b }
+		mut sampling := Sampling{ batch: batch }
 		mut checksum := 0
 		for sampling.next() {
 			refs := TypeRefs.lower(function)
-			checksum += refs.origin(refs.root()).end
+			checksum += refs.sites.len
 		}
-		batch.report('signatures/${name}', sampling.elapsed[1..])
+		sampling.report('signatures/${name}')
 		println('signatures/${name} checksum=${checksum}')
 	}
 }

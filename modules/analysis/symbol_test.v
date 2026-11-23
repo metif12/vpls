@@ -1,6 +1,69 @@
 module analysis
 
-import modules.text { Snapshot }
+import modules.task { Cancellation }
+import modules.parser
+import modules.testkit.semantic
+import modules.text { Snapshot, Source }
+import modules.vfs { Store }
+
+fn read_outline(mut files Files, uri string, source text.Source) !Outline {
+	mut output := SymbolRows{}
+	files.disk_outline(uri, source, mut output)!
+	return Outline{output}
+}
+
+fn test_outline_owner_reset_preserves_outputs_and_allows_new_workspace_reads() {
+	store := &Store{}
+	mut files := Files.new(store)
+	first := Source.new('struct First { value int }')!
+	before := read_outline(mut files, 'untitled:first', first)!.items
+	files.budget(0)
+	assert files.parsing.capacity() == 0
+	gc_collect()
+	assert before.map(it.name) == ['First', 'value']
+	second := Source.new('fn second() {}')!
+	after := read_outline(mut files, 'untitled:second', second)!.items
+	files.budget(0)
+	gc_collect()
+	assert before.map(it.name) == ['First', 'value']
+	assert after.map(it.name) == ['second']
+}
+
+fn test_symbol_outputs_keep_names_and_rows_independent() {
+	snapshot := Snapshot.new('struct First { value int }')!
+	first := semantic.file(.declarations, snapshot)!
+	before := Outline.read(first.syntax.tree)!.items
+	mut content := 'struct Box {}\nfn Box. /* gap */ new() Box {}\n'
+	for index in 0 .. 256 {
+		content += 'fn item${index}() {}\n'
+	}
+	second := semantic.file(.declarations, Snapshot.new(content)!)!
+	expanded := Outline.read(second.syntax.tree)!.items
+	after := Outline.read(first.syntax.tree)!.items
+	assert expanded[1].name == 'Box.new'
+	assert expanded.last().name == 'item255'
+	assert before.map(it.name) == ['First', 'value']
+	assert before == after
+	assert before.data != after.data
+}
+
+fn test_symbols_and_semantics_share_declarations_with_exact_static_names() {
+	mut store := &Store{}
+	content := 'struct Box {}\nfn Box. /* owner */ new() Box {}'
+	id := store.open('untitled:shared', 1, content)!
+	view := store.view(id)!
+	mut files := Files.new(store)
+	rows := files.symbols(view)!.items
+	assert rows.map(it.name) == ['Box', 'Box.new']
+	selected := rows[1]
+	assert content[selected.selection_start..selected.selection_end] ==
+		'Box. /* owner */ new'
+	memo := files.files[id] or { panic('missing file cache') }
+	assert memo.value.queries == none
+	source := files.source(view)!
+	assert files.symbols(view)!.items.data == rows.data
+	assert voidptr(files.source(view)!.index()) == voidptr(source.index())
+}
 
 fn test_symbols_preserve_declaration_order_and_member_ownership() {
 	source := 'module sample\n' +
@@ -15,9 +78,9 @@ fn test_symbols_preserve_declaration_order_and_member_ownership() {
 		'fn (r Reader) read() int { return 0 }\n' +
 		'fn (x Item) + (y Item) Item { return x }\n' +
 		'fn C.puts(s &char) int\n'
-	file := File.new(Snapshot.new(source)!)!
+	file := semantic.file(.file, Snapshot.new(source)!)!
 	assert file.syntax.diagnostics.len == 0
-	symbols := file.symbols()
+	symbols := Outline.read(file.syntax.tree)!.items
 	expected := [
 		Symbol{ name: 'limit', kind: .constant },
 		Symbol{ name: 'count', kind: .global },
@@ -46,7 +109,8 @@ fn test_symbols_preserve_declaration_order_and_member_ownership() {
 	assert symbols.map(it.kind) == expected.map(it.kind)
 	assert symbols.map(it.parent) == expected.map(it.parent)
 	for symbol in symbols {
-		assert source[symbol.selection_start..symbol.selection_end] == symbol.name
+		selected := source[symbol.selection_start..symbol.selection_end]
+		assert selected == symbol.name
 		assert symbol.start <= symbol.selection_start
 		assert symbol.selection_end <= symbol.end
 	}
@@ -56,9 +120,9 @@ fn test_symbols_keep_comptime_branches_without_entering_function_bodies() {
 	source := '\$if linux { struct A { x int } } \$else { type B = int }\n' +
 		'struct Config { \$if debug { enabled bool } }\n' +
 		'fn f() { type Hidden = int\n local := fn () {} }'
-	file := File.new(Snapshot.new(source)!)!
+	file := semantic.file(.file, Snapshot.new(source)!)!
 	assert file.syntax.diagnostics.len == 0
-	symbols := file.symbols()
+	symbols := Outline.read(file.syntax.tree)!.items
 	expected := ['A', 'x', 'B', 'Config', 'enabled', 'f']
 	assert symbols.map(it.name) == expected
 	assert symbols.map(it.parent) == [-1, 0, -1, -1, 3, -1]
@@ -66,26 +130,182 @@ fn test_symbols_keep_comptime_branches_without_entering_function_bodies() {
 
 fn test_symbol_names_ignore_trivia_and_recover_missing_parts() {
 	source := '@[inline]\nfn C. /* gap */ puts()\nfn next() {\n'
-	file := File.new(Snapshot.new(source)!)!
-	symbols := file.symbols()
+	file := semantic.file(.file, Snapshot.new(source)!)!
+	symbols := Outline.read(file.syntax.tree)!.items
 	assert symbols.map(it.name) == ['C.puts', 'next']
 	assert symbols[0].start == 0
 	selected := source[symbols[0].selection_start..symbols[0].selection_end]
 	assert selected == 'C. /* gap */ puts'
-	assert file.symbols() == symbols
-	missing := File.new(Snapshot.new('struct {}\nfn ()')!)!
-	assert missing.symbols().len == 0
+	assert Outline.read(file.syntax.tree)!.items == symbols
+	missing := semantic.file(.file, Snapshot.new('struct {}\nfn ()')!)!
+	assert Outline.read(missing.syntax.tree)!.items.len == 0
 }
 
 fn test_deep_anonymous_members_use_an_explicit_stack() {
 	depth := 3000
 	source := 'struct Root { ' + 'next struct { '.repeat(depth) +
 		'value int' + ' }'.repeat(depth + 1)
-	file := File.new(Snapshot.new(source)!)!
+	file := semantic.file(.file, Snapshot.new(source)!)!
 	assert file.syntax.diagnostics.len == 0
-	symbols := file.symbols()
+	symbols := Outline.read(file.syntax.tree)!.items
 	assert symbols.len == depth + 2
 	for index, symbol in symbols {
 		assert symbol.parent == index - 1
 	}
+}
+
+fn test_declaration_parse_preserves_symbols_and_skips_body_syntax() {
+	bodies := [
+		'mut n := 0\n' + 'n += 1\n'.repeat(1000),
+		'if true { nested := fn () { return }\n nested() }',
+		"value := 'braces { } " + '\${call({1: 2})}' + "'",
+		'type Hidden = int\nstruct Local { value int }',
+		'/* } { */\n value := `}`',
+		'if item.module { use() } else { other() }',
+		'if true { nested := 1 } else { alternative := 2 }',
+		'items := []int{} @[freed]',
+	]
+	for body in bodies {
+		content := 'fn work() {\n' + body + '\n}\nstruct Tail { value int }'
+		snapshot := Snapshot.new(content)!
+		full := semantic.file(.file, snapshot)!
+		outline := semantic.file(.declarations, snapshot)!
+		assert full.syntax.diagnostics.len == 0, content
+		symbols := Outline.read(outline.syntax.tree)!.items
+		assert symbols == Outline.read(full.syntax.tree)!.items
+		function := outline.syntax.tree.root().lookup(.function_declaration)?
+		block := function.lookup(.block)?
+		assert block.lookup(.local_declaration) == none
+		assert block.lookup(.unparsed_body) != none, content
+	}
+}
+
+fn test_declaration_parse_recovers_next_function_after_unclosed_body() {
+	content := 'fn broken() { value := 1\nfn next() {}'
+	snapshot := Snapshot.new(content)!
+	full := semantic.file(.file, snapshot)!
+	outline := semantic.file(.declarations, snapshot)!
+	symbols := Outline.read(outline.syntax.tree)!.items
+	assert symbols == Outline.read(full.syntax.tree)!.items
+	assert symbols.map(it.name) == ['broken', 'next']
+}
+
+fn test_declaration_initializers_preserve_closure_signature_facts() {
+	content := 'const callback = fn () int { return 42 }'
+	snapshot := Snapshot.new(content)!
+	full := semantic.file(.file, snapshot)!
+	outline := semantic.file(.declarations, snapshot)!
+	symbols := Outline.read(outline.syntax.tree)!.items
+	assert symbols == Outline.read(full.syntax.tree)!.items
+	assert (outline.syntax.tree).root().same_syntax((full.syntax.tree).root())
+}
+
+fn test_declaration_errors_do_not_expand_unrelated_bodies() {
+	content := 'fn broken() { value := 1\nfn next() { local := 2 }'
+	snapshot := Snapshot.new(content)!
+	full := semantic.file(.file, snapshot)!
+	outline := semantic.file(.declarations, snapshot)!
+	symbols := Outline.read(outline.syntax.tree)!.items
+	assert symbols == Outline.read(full.syntax.tree)!.items
+	mut nodes := outline.syntax.tree.walk()
+	assert nodes.seek(.unparsed_body)?.text() == 'local := 2 '
+	assert outline.syntax.entry == .declarations
+	assert outline.syntax.diagnostics.len > 0
+}
+
+fn test_semantic_query_does_not_compute_outline() {
+	mut store := &Store{}
+	id := store.open('untitled:lazy', 1, 'fn example() {}')!
+	view := store.view(id)!
+	mut files := Files.new(store)
+	files.source(view)!
+	memo := files.files[id] or { panic('missing file cache') }
+	assert memo.value.outline == none
+	assert files.symbols(view)!.items.map(it.name) == ['example']
+}
+
+fn test_symbol_names_outlive_source_snapshots() {
+	content := 'fn alpha() {}\nfn beta() {}\nfn gamma() {}'
+	file := semantic.file(.declarations, Snapshot.new(content)!)!
+	outline := Outline.read(file.syntax.tree)!.items
+	before := outline
+	start := uint(file.text.content.str)
+	end := start + uint(file.text.content.len)
+	for symbol in before {
+		address := uint(symbol.name.str)
+		assert address < start || address >= end
+	}
+	snapshot := Snapshot.new(content.replace('beta', 'renamed'))!
+	mut revisions := parser.ParseBuffer{}
+	reparsed := revisions.revise(file.syntax, snapshot.content)!
+	after := Outline.read(reparsed.tree)!.items
+	assert before.map(it.name) == ['alpha', 'beta', 'gamma']
+	assert after.map(it.name) == ['alpha', 'renamed', 'gamma']
+}
+
+fn test_readonly_source_queries_do_not_publish_unaccounted_file_values() {
+	mut store := &Store{}
+	uri := 'file:///readonly.v'
+	content := 'import os\nfn main() {}'
+	id := store.set_disk(uri, content)!
+	mut files := Files.new(store)
+	view := store.view(id)!
+	files.parse(view, .declarations)!
+	files.trim()
+	before := files.recency.cost
+	memo := files.files[id] or { panic('missing file cache') }
+	assert memo.value.outline == none
+	assert memo.value.imports == none
+	outline := read_outline(mut files, uri, view.text.Source)!.items
+	imports := files.cached_imports(uri, content)?
+	assert outline.map(it.name) == ['main']
+	assert imports.paths == ['os']
+	assert memo.value.outline == none
+	assert memo.value.imports == none
+
+	assert files.recency.cost == before
+}
+
+fn test_outline_buffers_preserve_facts_across_reuse_and_cancellation() {
+	mut files := Files.new(&Store{})
+	uri := 'file:///transient.v'
+	large := 'struct Large {\n' + 'field int\n'.repeat(1000) + '}'
+	sources := ['fn first() {}', 'fn broken(', '"unterminated', large, '']
+	mut retained := [][]Symbol{}
+	for content in sources {
+		snapshot := Snapshot.new(content)!
+		retained << read_outline(mut files, uri, snapshot.Source)!.items
+	}
+	for slot, outline in retained {
+		snapshot := Snapshot.new(sources[slot])!
+		file := semantic.file(.declarations, snapshot)!
+		fresh := Outline.read(file.syntax.tree)!.items
+		assert outline == fresh
+	}
+	mut cancelled := &Cancellation{}
+	cancelled.cancel()
+	files.cancel_with(cancelled)
+	original := Snapshot.new(sources[0])!
+	if _ := read_outline(mut files, uri, original.Source) {
+		assert false
+	}
+	files.cancel_with(&Cancellation{})
+	recovered := read_outline(mut files, uri, original.Source)!.items
+	assert recovered == retained[0]
+	assert files.len() == 0
+}
+
+fn test_outline_revision_keeps_prefix_and_rebuilds_suffix_parent_ids() {
+	source := 'struct Box { first int }\nfn keep() {}\nstruct Last { left int }'
+	mut store := &Store{}
+	id := store.open('untitled:outline', 1, source)!
+	mut files := Files.new(store)
+	old := files.symbols(store.view(id)!)!
+	changed := source + '\nstruct Next { right int }'
+	store.change('untitled:outline', 2, [text.Edit{ text: changed }], .utf16)!
+	updated := files.symbols(store.view(id)!)!
+	cold := parser.EntryPoint.declarations.source(changed)!
+	assert updated.items == Outline.read(cold.tree)!.items
+	assert old.items.last().name == 'left'
+	assert updated.items[updated.items.last().parent].name == 'Next'
 }

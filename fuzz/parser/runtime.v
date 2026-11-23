@@ -1,7 +1,7 @@
 module main
 
 import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
 import rand
@@ -48,7 +48,7 @@ const runtime_kinds = [
 
 fn Campaign.runtime_expression() ! {
 	depth := 1 + rand.intn(12)!
-	ending := ['\n', '\r\n', '\r'][rand.intn(3)!]
+	ending := rand.element(source_line_endings)!
 	mut builder := strings.new_builder(0)
 	mut choices := []int{}
 	mut expected := map[Kind]int{}
@@ -70,7 +70,7 @@ fn Campaign.runtime_expression() ! {
 	}
 	source := builder.str()
 	input := Lexed.new(source)
-	parsed := Parse.expression(input)!
+	parsed := EntryPoint.expression.parse(input)!
 	assert parsed.diagnostics.len == 0, source
 	model := SyntaxModel{ input: input }
 	model.verify(parsed)
@@ -79,8 +79,7 @@ fn Campaign.runtime_expression() ! {
 	for kind, count in expected {
 		assert shape.kinds.filter(it == kind).len == count, source
 	}
-	bytes := Campaign.mutate(source.bytes())!
-	Campaign.parse_source(Lexed.new(bytes.bytestr()))!
+	Campaign.parse_mutation(source)!
 }
 
 const runtime_operators = [
@@ -98,7 +97,7 @@ const runtime_operators = [
 
 fn Campaign.extended_declarations() ! {
 	count := 1 + rand.intn(8)!
-	ending := ['\n', '\r\n', '\r'][rand.intn(3)!]
+	ending := rand.element(source_line_endings)!
 	mut builder := strings.new_builder(0)
 	mut operators := []string{}
 	mut clauses := []string{}
@@ -123,7 +122,7 @@ fn Campaign.extended_declarations() ! {
 	builder.write_string('interface Reader { read[T](value T) !T }')
 	source := builder.str()
 	input := Lexed.new(source)
-	parsed := Parse.file(input)!
+	parsed := EntryPoint.file.parse(input)!
 	assert parsed.diagnostics.len == 0, source
 	model := SyntaxModel{ input: input, entry: .file }
 	model.verify(parsed)
@@ -133,6 +132,5 @@ fn Campaign.extended_declarations() ! {
 	assert shape.texts[.implements_clause] == clauses
 	assert shape.kinds.filter(it == .member_section).len == count
 	assert shape.kinds.filter(it == .interface_method).len == 1
-	bytes := Campaign.mutate(source.bytes())!
-	Campaign.parse_source(Lexed.new(bytes.bytestr()))!
+	Campaign.parse_mutation(source)!
 }

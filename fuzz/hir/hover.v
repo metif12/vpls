@@ -1,7 +1,6 @@
 module main
 
-import modules.analysis { File, Project, Source }
-import modules.hir { Registry }
+import modules.analysis { Project, Source }
 import modules.project { Module }
 import modules.vfs { Store }
 import rand
@@ -33,21 +32,20 @@ fn Campaign.hovers() ! {
 		docs[point] = docs[declaration]
 	}
 	content += '}'
-	mut store := Store.new()
+	mut store := &Store{}
 	id := store.open('untitled:hover-model', 1, content)!
 	view := store.view(id)!
-	mut registry := Registry.new(id)
-	file := File.new(view.text)!
-	source := file.source(view, mut registry)!
-	inputs := [Module[Source]{'app', [source]}]
-	snapshot := Project.new(view.revision, inputs)!
+	mut registry := analysis.Files.new(store)
+	source := registry.source(view)!
+	inputs := [Module[analysis.Source]{'app', [source]}]
+	snapshot := Project.new(view.revision, inputs, none)!
 	for point, signature in expected {
 		hover := snapshot.hover(id, point) or { panic(content) }
 		assert hover.signature() == signature, content
 		assert hover.documentation() == docs[point], content
 		assert hover.range.start == point
 	}
-	mutated := Campaign.mutate(content.bytes())!.bytestr()
+	mutated := Campaign.mutate(content)!
 	if utf8.validate_str(mutated) {
 		Campaign.project_text(mutated)!
 	}

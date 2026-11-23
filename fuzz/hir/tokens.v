@@ -2,14 +2,14 @@ module main
 
 import encoding.utf8
 import json2
-import modules.analysis { File, Project, Source }
-import modules.hir { Registry, Span }
-import modules.lsp { SemanticCapabilities, TokenDelta }
+import modules.analysis { Project, Source }
+import modules.hir { Span }
+import modules.lsp { SemanticCapabilities }
 import modules.project { Module }
 import modules.text { Encoding }
 import modules.vfs { Store }
 import rand
-import modules.testkit.tokens { TokenModel }
+import modules.testkit.tokens { TokenModel, TokenDelta }
 
 fn Campaign.semantic_tokens() ! {
 	mut content := '/* 中😀\r\n\r\ncomment */\nconst value = 7\n'
@@ -30,24 +30,25 @@ fn Campaign.semantic_tokens() ! {
 		'"tokenTypes":["variable","parameter","function","keyword",' +
 		'"comment","number"],"tokenModifiers":["declaration","readonly"],' +
 		'"formats":["relative"]}'
-	options := json2.decode[SemanticCapabilities](capabilities)!.options()!
-	mut store := Store.new()
+	input := json2.decode_standard[SemanticCapabilities](capabilities)!
+	options := input.options()!
+	mut store := &Store{}
 	id := store.open('untitled:semantic-model', 1, content)!
 	view := store.view(id)!
-	file := File.new(view.text)!
-	mut registry := Registry.new(id)
-	source := file.source(view, mut registry)!
-	inputs := [Module[Source]{'app', [source]}]
-	snapshot := Project.new(view.revision, inputs)!
-	highlights := snapshot.highlights(id, file, Span{0, content.len})!
+
+	mut registry := analysis.Files.new(store)
+	source := registry.source(view)!
+	inputs := [Module[analysis.Source]{'app', [source]}]
+	snapshot := Project.new(view.revision, inputs, none)!
+	highlights := tokens.highlights(snapshot, id, Span{0, content.len})!
 	for point in parameters {
-		selected := snapshot.highlights(id, file, Span{point, point + 1})!
+		selected := tokens.highlights(snapshot, id, Span{point, point + 1})!
 		assert selected.len == 1
 		assert selected[0].kind == .parameter
 		assert selected[0].modifiers.has(.declaration)
 	}
 	for encoding in [Encoding.utf8, .utf16, .utf32] {
-		data := options.encode(highlights, view.text, encoding)!
+		data := tokens.encode(options, highlights, view.text, encoding)!
 		model := TokenModel{view.text, encoding}
 		kinds := model.verify(data)
 		provider := options.provider or { panic('missing provider') }
@@ -55,33 +56,44 @@ fn Campaign.semantic_tokens() ! {
 		parameter := u32(legend.index('parameter'))
 		assert parameters.all(it in kinds && kinds[it] == parameter)
 		assert uses.all(it in kinds && kinds[it] == parameter)
-		mut replacement := data.clone()
-		index := rand.intn(replacement.len)!
-		replacement[index] = u32(rand.intn(100)!)
-		delta := TokenDelta.between('new', data, replacement)
-		mut rebuilt := data.clone()
-		for edit in delta.edits {
-			rebuilt.delete_many(edit.start, edit.delete_count)
-			rebuilt.insert(edit.start, edit.data)
-		}
-		assert rebuilt == replacement
+		Campaign.token_delta(data)!
 	}
-	mutated := Campaign.mutate(content.bytes())!.bytestr()
+	mutated := Campaign.mutate(content)!
 	if utf8.validate_str(mutated) {
 		Campaign.token_text(mutated, options)!
 	}
 }
 
+fn Campaign.token_delta(data []u32) ! {
+	mut changed := data.clone()
+	index := rand.intn(changed.len)!
+	mutation := rand.intn(4)!
+	if mutation & 1 != 0 { changed.delete(index) }
+	if mutation & 2 != 0 { changed.insert(index, rand.u32()) }
+	before, after := tokens.data(data), tokens.data(changed)
+	delta := after.delta('new', before).decode[TokenDelta]()!
+	assert delta.edits.len == int(changed != data)
+	start, deleted, _ := tokens.changed_numbers(data, changed)
+	mut rebuilt := data.clone()
+	for edit in delta.edits {
+		assert edit.start == start
+		assert edit.delete_count == deleted
+		rebuilt.delete_many(edit.start, edit.delete_count)
+		rebuilt.insert(edit.start, edit.data)
+	}
+	assert rebuilt == changed
+}
+
 fn Campaign.token_text(content string, options lsp.TokenOptions) ! {
-	mut store := Store.new()
+	mut store := &Store{}
 	id := store.open('untitled:token-mutation', 1, content)!
 	view := store.view(id)!
-	file := File.new(view.text)!
-	mut registry := Registry.new(id)
-	source := file.source(view, mut registry)!
-	inputs := [Module[Source]{'app', [source]}]
-	snapshot := Project.new(view.revision, inputs)!
-	highlights := snapshot.highlights(id, file, Span{0, content.len})!
-	data := options.encode(highlights, view.text, .utf16)!
+
+	mut registry := analysis.Files.new(store)
+	source := registry.source(view)!
+	inputs := [Module[analysis.Source]{'app', [source]}]
+	snapshot := Project.new(view.revision, inputs, none)!
+	highlights := tokens.highlights(snapshot, id, Span{0, content.len})!
+	data := tokens.encode(options, highlights, view.text, .utf16)!
 	TokenModel{view.text, .utf16}.verify(data)
 }

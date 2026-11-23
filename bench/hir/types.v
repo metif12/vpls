@@ -3,7 +3,7 @@ module main
 import modules.ast { Children }
 import modules.hir { TypeRefs }
 import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 
 fn (b Benchmark) run_type_refs() ! {
 	mut parameters := []string{cap: 1000}
@@ -18,22 +18,20 @@ fn (b Benchmark) run_type_refs() ! {
 		'1000-parameters': 'fn(' + parameters.join(', ') + ') !Item'
 	}
 	for name, source in cases {
-		parsed := Parse.type_expression(Lexed.new(source))!
-		assert parsed.diagnostics.len == 0
+		parsed := EntryPoint.type_expression.parse(Lexed.new(source))!
+		if parsed.diagnostics.len != 0 {
+			panic('types: benchmark expectation failed')
+		}
 		mut roots := Children.new[ast.TypeRef](parsed.tree.root())
 		typ := roots.next() or { return error('benchmark has no type root') }
-		mut iterations := b.iterations
-		if source.len >= 100 {
-			iterations /= 100
-		}
-		batch := Benchmark{int_max(1, iterations)}
-		mut sampling := Sampling{ iterations: batch.iterations }
+		batch := if source.len >= 100 { b.scaled(100) } else { b }
+		mut sampling := Sampling{ batch: batch }
 		mut checksum := 0
 		for sampling.next() {
 			refs := TypeRefs.lower(typ)
-			checksum += refs.origin(refs.root()).end
+			checksum += refs.sites.len
 		}
-		batch.report('type-refs/${name}', sampling.elapsed[1..])
+		sampling.report('type-refs/${name}')
 		println('type-refs/${name} checksum=${checksum}')
 	}
 }

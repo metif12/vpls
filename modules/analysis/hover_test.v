@@ -1,6 +1,6 @@
 module analysis
 
-import modules.hir { Registry }
+import modules.testkit.semantic
 import modules.project { Module }
 import modules.vfs { FileId, Store }
 
@@ -98,31 +98,31 @@ fn test_hover_documentation_obeys_trivia_boundaries_and_preserves_markdown() {
 }
 
 fn test_hover_uses_frozen_dependency_documentation_and_signature() {
-	mut store := Store.new()
+	mut store := &Store{}
 	lib := store.set_disk('file:///hover-lib.v',
 		'// Old.\npub fn read() int { return 1 }')!
 	content := 'import lib as api\nfn f() { api.read() }'
 	app := store.open('untitled:hover', 1, content)!
-	mut lr := Registry.new(lib)
-	mut ar := Registry.new(app)
+	mut lr := analysis.Files.new(store)
+	mut ar := analysis.Files.new(store)
 	dependency := store.view(lib)!
-	library := File.new(dependency.text)!.source(dependency, mut lr)!
-	client := File.new(store.view(app)!.text)!.source(store.view(app)!, mut ar)!
+	library := lr.source(dependency)!
+	client := ar.source(store.view(app)!)!
 	app_module := Module[Source]{'app', [client]}
 	lib_module := Module[Source]{'lib', [library]}
 	inputs := [app_module, lib_module]
-	before := Project.new(client.view.revision, inputs)!
+	before := Project.new(client.view.revision, inputs, none)!
 	offset := content.index('read()')?
 	old := before.hover(app, offset)?
 	store.set_disk('file:///hover-lib.v',
 		'// New.\npub fn read() string { return "new" }')!
 	changed := store.view(lib)!
-	updated := File.new(changed.text)!.source(changed, mut lr)!
-	reused := client.reuse(store.view(app)!)?
+	updated := lr.source(changed)!
+	reused := ar.source(store.view(app)!)!
 	updated_app := Module[Source]{'app', [reused]}
 	updated_lib := Module[Source]{'lib', [updated]}
 	current := [updated_app, updated_lib]
-	after := Project.new(reused.view.revision, current)!
+	after := Project.new(reused.view.revision, current, none)!
 	assert after.hover(app, offset)?.signature() == 'pub fn read() string'
 	assert after.hover(app, offset)?.documentation() == 'New.'
 	assert old.signature() == 'pub fn read() int'
@@ -132,14 +132,14 @@ fn test_hover_uses_frozen_dependency_documentation_and_signature() {
 }
 
 fn hover_project(content string) (&Project, FileId) {
-	mut store := Store.new()
+	mut store := &Store{}
 	id := store.open('untitled:hover', 1, content) or { panic(err) }
 	view := store.view(id) or { panic(err) }
-	mut registry := Registry.new(id)
-	file := File.new(view.text) or { panic(err) }
-	source := file.source(view, mut registry) or { panic(err) }
+	mut registry := analysis.Files.new(store)
+	file := semantic.file(.file, view.text) or { panic(err) }
+	source := registry.source(view) or { panic(err) }
 	inputs := [Module[Source]{'app', [source]}]
-	return Project.new(view.revision, inputs) or { panic(err) }, id
+	return Project.new(view.revision, inputs, none) or { panic(err) }, id
 }
 
 fn test_hover_parameters_keep_grouping_and_ignore_discarded_names() {

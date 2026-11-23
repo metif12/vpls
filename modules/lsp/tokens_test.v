@@ -1,7 +1,8 @@
 module lsp
 
+import modules.testkit.tokens { SemanticTokens, TokenDelta }
 import json2
-import modules.analysis { Highlight, HighlightKind, HighlightModifiers }
+import modules.analysis { Highlight, HighlightKind }
 import modules.hir { Span }
 import modules.text { Encoding, Snapshot }
 
@@ -46,7 +47,7 @@ fn test_semantic_encoder_splits_multiline_and_uses_negotiated_coordinates() {
 	}
 	options := token_options()
 	for encoding in [Encoding.utf8, .utf16, .utf32] {
-		data := options.encode([comment, constant], snapshot, encoding)!
+		data := tokens.encode(options, [comment, constant], snapshot, encoding)!
 		first := match encoding {
 			.utf8 { u32(10) }
 			.utf16 { 6 }
@@ -72,7 +73,9 @@ fn test_semantic_delta_reconstructs_insert_delete_change_and_identity() {
 }
 
 fn check_token_delta(previous []u32, current []u32) {
-	delta := TokenDelta.between('b', previous, current)
+	before := tokens.data(previous)
+	after := tokens.data(current)
+	delta := after.delta('b', before).decode[TokenDelta]() or { panic(err) }
 	mut rebuilt := previous.clone()
 	for edit in delta.edits {
 		rebuilt.delete_many(edit.start, edit.delete_count)
@@ -84,7 +87,13 @@ fn check_token_delta(previous []u32, current []u32) {
 }
 
 fn test_semantic_capability_shapes_and_invalid_encoded_ranges() {
-	valid := ['true', 'false', '{}', '{ "delta": false }']
+	valid := [
+		'true',
+		'false',
+		'{}',
+		'{ "delta": false }',
+		'{"_type":"extension","delta":true}',
+	]
 	for raw in valid {
 		requests := SemanticRequests{ full: raw, range: '{ }' }
 		capabilities := SemanticCapabilities{
@@ -107,14 +116,19 @@ fn test_semantic_capability_shapes_and_invalid_encoded_ranges() {
 	snapshot := Snapshot.new('x')!
 	for span in [Span{-1, 1}, Span{0, 2}, Span{1, 0}] {
 		highlight := Highlight{ range: span, kind: .variable }
-		if _ := options.encode([highlight], snapshot, .utf16) {
+		if _ := tokens.encode(options, [highlight], snapshot, .utf16) {
 			assert false
 		}
 	}
 }
 
 fn test_semantic_range_capability_accepts_objects_and_rejects_other_values() {
-	objects := ['{}', '{ }', '{"extension":{"value":[1,true]}}']
+	objects := [
+		'{}',
+		'{ }',
+		'{"extension":{"value":[1,true]}}',
+		'{"_type":"extension"}',
+	]
 	for raw in objects {
 		requests := SemanticRequests{ range: raw }
 		assert requests.ranged()!
@@ -124,4 +138,46 @@ fn test_semantic_range_capability_accepts_objects_and_rejects_other_values() {
 		requests.ranged() or { continue }
 		assert false, raw
 	}
+}
+
+fn test_encoded_token_reports_round_trip_all_decimal_widths() {
+	values := [u32(0), 9, 10, 99, 100, 65536, max_u32]
+	for id in ['', 'quoted "id"\n', '中'] {
+		report := SemanticTokens{ result_id: id, data: values }
+		encoded := tokens.data(report.data).full(report.result_id).to_json()
+		assert json2.decode_standard[SemanticTokens](encoded)! == report
+	}
+	empty := SemanticTokens{}
+	assert tokens.data(empty.data).full(none).to_json() == '{"data":[]}'
+}
+
+fn test_wire_delta_preserves_numeric_boundaries_and_minimal_edits() {
+	cases := [
+		[]u32{},
+		[u32(1)],
+		[u32(2), 1],
+		[u32(11), 1],
+		[u32(1), 11],
+		[u32(12), 21],
+		[u32(11), 21],
+		[u32(1), 1, 11],
+		[u32(0), max_u32],
+	]
+	for before in cases {
+		for after in cases { check_minimal_edit(before, after)! }
+	}
+}
+
+fn check_minimal_edit(before []u32, after []u32) ! {
+	old := tokens.data(before)
+	current := tokens.data(after)
+	delta := current.delta('quoted "id"', old).decode[TokenDelta]()!
+	assert delta.result_id == 'quoted "id"'
+	assert delta.edits.len == int(before != after)
+	if before == after { return }
+	start, deleted, end := tokens.changed_numbers(before, after)
+	edit := delta.edits[0]
+	assert edit.start == start
+	assert edit.delete_count == deleted
+	assert edit.data == after[start..end]
 }

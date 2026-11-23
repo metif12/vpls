@@ -1,7 +1,7 @@
 module semantic
 
-import modules.lexer { Lexed }
-import modules.hir { Index, ParameterList, Registry, Span, Surface }
+import modules.lexer { Identifier, Lexed }
+import modules.hir { Index, Registry, Span, Surface }
 import modules.syntax { Tree }
 import modules.vfs { FileId }
 
@@ -10,8 +10,18 @@ pub:
 	tree &Tree
 }
 
+pub fn ItemModel.compare(a Surface, b Surface) {
+	assert a.items == b.items
+	assert a.name_count == b.name_count
+	assert a.top_names == b.top_names
+	assert a.imports_complete == b.imports_complete
+	assert a.imports.len == b.imports.len
+	for slot, edge in a.imports {
+		assert *edge == *b.imports[slot]
+	}
+}
+
 pub fn (m ItemModel) verify(surface Surface) {
-	assert surface.items.len == surface.origins.len
 	mut walk := m.tree.walk()
 	mut slot := 0
 	for node in walk {
@@ -40,25 +50,27 @@ pub fn (m ItemModel) verify(surface Surface) {
 fn (m ItemModel) names(surface Surface, slot int) {
 	item := surface.items[slot]
 	origin := surface.origins[slot]
-	assert item.names.len == origin.names.len
-	for index, span in origin.names {
+	assert item.names.len == origin.name_count
+	for index, name in item.names {
+		span := origin.selection(.declaration, index) or { panic(index) }
 		assert origin.range.start <= span.start
 		assert span.start < span.end && span.end <= origin.range.end
-		assert m.spelling(span) == item.names[index]
+		assert m.spelling(span) == name
 	}
 	assert origin.range.start <= origin.signature.start
 	assert origin.signature.start <= origin.signature.end
 	assert origin.signature.end <= origin.range.end
-	if item.parameters is hir.ParameterError {
-		assert origin.parameters.len == 0
+	parameters := item.parameters or {
+		assert origin.selection(.parameter, 0) == none
 		return
 	}
-	parameters := item.parameters as ParameterList
-	assert parameters.len() == origin.parameters.len
-	for index, span in origin.parameters {
+	assert origin.selection(.parameter, parameters.names.len) == none
+	for index, name in parameters.names {
+		span := origin.selection(.parameter, index) or { panic(index) }
 		assert origin.range.start <= span.start
 		assert span.start < span.end && span.end <= origin.range.end
-		assert m.tree.source[span.start..span.end] == parameters.get(index)
+		spelling := m.tree.source[span.start..span.end]
+		assert Identifier.unescape(spelling) == name
 	}
 }
 
@@ -76,13 +88,16 @@ fn (m ItemModel) spelling(span Span) string {
 }
 
 pub fn (m ItemModel) identities(surface Surface) !&Index {
-	mut registry := Registry.new(FileId(0))
-	first := registry.update(surface)!
-	second := registry.update(Surface.lower(m.tree))!
-	assert first.ids == second.ids
-	assert first.surface == second.surface
+	mut registry := Registry{ file: FileId(0) }
+	first := registry.revise(m.tree)
+	ItemModel.compare(first.surface, surface)
+	second := registry.revise(m.tree)
+	assert first.same_declarations(second)
+	ItemModel.compare(first.surface, second.surface)
+	assert first.surface.origins == second.surface.origins
 	mut seen := map[string]bool{}
-	for slot, id in first.ids {
+	for slot in 0 .. first.surface.items.len {
+		id := first.id(slot)
 		key := id.str()
 		assert key !in seen
 		seen[key] = true

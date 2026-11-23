@@ -1,0 +1,308 @@
+module resolve
+
+import modules.ast { DeclarationKind }
+import modules.hir { Index, Item, ItemId }
+import modules.lexer { Identifier }
+import modules.sequence { partition_point }
+import modules.task { Control }
+
+struct NamedDefinition {
+	Definition
+	name string
+}
+
+struct MemberScope {
+	Nominal
+mut:
+	names     ?&MemberNames
+	embedding ?&Embedding
+}
+
+struct MemberNames {
+mut:
+	entries  []NamedDefinition
+	complete bool = true
+}
+
+fn (mut s MemberNames) append(name string, definition Definition) {
+	s.entries << NamedDefinition{definition, Identifier.unescape(name)}
+}
+
+fn (mut names MemberNames) embedded(kind NominalKind, index &Index, slot int) {
+	item := index.surface.items[slot]
+	if kind != .aggregate || item.names.len != 1 { return }
+	id := index.declaration(index.id(slot), 0) or { return }
+	decl := Definition{id, .field, item.modifiers | .exported}
+	names.append(item.names[0], decl)
+}
+
+fn (mut names MemberNames) add_methods(w &World, candidates []MethodCandidate, receiver ItemId) ? {
+	for i, candidate in candidates {
+		if w.control.checkpoint(i) { return none }
+		names.method(w, candidate.owner, receiver)
+	}
+}
+
+fn (mut names MemberNames) method(world &World, owner ItemId, receiver ItemId) {
+	caller := world.scope(owner.file) or { return }
+	index := caller.index
+	item := index.item(owner) or { return }
+	hint := item.method or { return }
+	context := TypeContext.from(index, owner) or { return }
+	declared_type := world.resolve_type(context, hint.receiver) or { return }
+	if declared_type.id.owner != receiver { return }
+	mut flags := item.modifiers
+	if hint.kind == .parameterized {
+		flags.set(.conditional)
+	}
+	kind := if hint.kind == .static_function {
+		DeclarationKind.function
+	} else {
+		DeclarationKind.method
+	}
+	for ordinal, name in item.names {
+		id := index.declaration(owner, ordinal) or { continue }
+		names.append(name, Definition{id, kind, flags})
+	}
+}
+
+fn (s &MemberNames) select(query MemberQuery, external bool) MemberSelection {
+	if !s.complete {
+		return MemberSelection{ rank: .primary }
+	}
+	mut found := ?&Definition(none)
+	mut best := MemberRank.absent
+	before := fn (row NamedDefinition, key string) bool {
+		return row.name < key
+	}
+	start := partition_point(s.entries, query.name, before)
+	for slot in start .. s.entries.len {
+		entry := &s.entries[slot]
+		if entry.name != query.name { break }
+		rank := query.priority(entry.kind)
+		if rank == .absent || int(rank) < int(best) {
+			continue
+		}
+		visible := !external || entry.modifiers.has(.exported)
+		unconditional := !entry.modifiers.has(.conditional)
+		unique := rank != best && visible && unconditional
+		found = if unique { ?&Definition(&entry.Definition) } else { none }
+		best = rank
+	}
+	return MemberSelection{found, best}
+}
+
+@[heap]
+struct MemberIndex {
+mut:
+	scopes []MemberScope
+	slots  map[&Item]int
+	plans  [2]MemberPlan
+}
+
+fn (mut m MemberIndex) validate_embeddings(first int) {
+	count := m.scopes.len - first
+	mut order := EmbeddingOrder{
+		parents: [][]int{len: count}
+		pending: []int{len: count}
+	}
+	for slot in 0 .. count {
+		order.include(m, first, slot)
+	}
+	for order.ready.len > 0 {
+		leaf := order.ready.pop()
+		order.release(leaf)
+	}
+	for slot, pending in order.pending {
+		if pending == 0 { continue }
+		mut group := m.scopes[first + slot].embedding or { continue }
+		group.invalid = true
+	}
+}
+
+fn (mut m MemberIndex) promoted(root int, methods bool, owner &Embedding,
+	control Control) ?[]int {
+	mode := int(methods)
+	plan := m.plans[mode]
+	if plan.root == root { return plan.slots }
+	interfaces := methods || m.scopes[root].kind == .interface_type
+	mut seen := []MemberVisit{len: m.scopes.len}
+	mut pending := owner.edges.clone()
+	mut slots := []int{}
+	for step := 0; pending.len > 0; step++ {
+		if control.checkpoint(step) { return none }
+		edge := pending.pop()
+		if seen[edge.source].has(.selected) { continue }
+		seen[edge.source].set(.selected)
+		target := &m.scopes[edge.target]
+		if target.kind == .interface_type && !interfaces { continue }
+		slots << edge.source
+		source := &m.scopes[edge.source]
+		if methods && source.kind == .alias { continue }
+		if seen[edge.target].has(.expanded) { continue }
+		seen[edge.target].set(.expanded)
+		if group := target.embedding { pending << group.edges }
+	}
+	m.plans[mode] = MemberPlan{root, slots}
+	return slots
+}
+
+struct EmbeddingOrder {
+mut:
+	parents [][]int
+	pending []int
+	ready   []int
+}
+
+fn (mut order EmbeddingOrder) include(members &MemberIndex, first int, slot int) {
+	scope := members.scopes[first + slot].embedding or { return }
+	if scope.invalid { return }
+	for edge in scope.edges {
+		child := members.scopes[edge.target].embedding or { continue }
+		if edge.target < first {
+			order.pending[slot] += int(child.invalid)
+			continue
+		}
+		order.pending[slot]++
+		order.parents[edge.target - first] << slot
+	}
+	if order.pending[slot] == 0 { order.ready << slot }
+}
+
+fn (mut order EmbeddingOrder) release(leaf int) {
+	for parent in order.parents[leaf] {
+		order.pending[parent]--
+		if order.pending[parent] == 0 { order.ready << parent }
+	}
+}
+
+fn (w &World) member_scope(owner ItemId) ?int {
+	mut members := w.facts.members
+	first := members.scopes.len
+	root := w.register_scope(owner)?
+	if root < first { return root }
+	mut linked := false
+	for current := first; current < members.scopes.len; current++ {
+		if w.control.checkpoint(current) { break }
+		group := w.embedding_group(members.scopes[current]) or { continue }
+		members.scopes[current].embedding = group
+		linked = true
+	}
+	if linked { members.validate_embeddings(first) }
+	if !w.control.checkpoint(0) { return root }
+	for i in first .. members.scopes.len {
+		added := members.scopes[i].owner
+		source := w.scope(added.file)?
+		key := source.index.item(added)?
+		members.slots.delete(key)
+	}
+	members.scopes.trim(first)
+	return none
+}
+
+fn (w &World) register_scope(owner ItemId) ?int {
+	file := w.scope(owner.file)?
+	item := file.index.item(owner)?
+	mut members := w.facts.members
+	if slot := members.slots[item] { return slot }
+	kind := NominalKind.owner(item.kind)?
+	slot := members.scopes.len
+	members.scopes << MemberScope{ Nominal: Nominal{owner, kind} }
+	members.slots[item] = slot
+	return slot
+}
+
+fn (w &World) member_names(scope MemberScope, file FileSlot) ?&MemberNames {
+	index := w.inputs.index(file.input)
+	slot := index.slot(scope.owner)?
+	mut names := &MemberNames{}
+	for i in slot + 1 .. index.surface.items.len {
+		if w.control.checkpoint(i) { return none }
+		item := index.surface.items[i]
+		if item.parent < slot { break }
+		if item.parent != slot { continue }
+		if NominalKind.owner(item.kind) != none { continue }
+		if item.kind == .embedded_type {
+			names.embedded(scope.kind, index, i)
+			continue
+		}
+		Definition.collect(mut names, index, i)
+	}
+	methods := w.symbols(file.module).methods
+	for spelling in index.surface.items[slot].names {
+		name := Identifier.unescape(spelling)
+		names.add_methods(w, methods.named(name), scope.owner)?
+	}
+	if w.control.checkpoint(0) { return none }
+	names.entries.sort(a.name < b.name)
+	return names
+}
+
+@[flag]
+enum MemberVisit as u8 {
+	selected
+	expanded
+}
+
+struct MemberPlan {
+	root  int = -1
+	slots []int
+}
+
+struct EmbeddedScope {
+	source int
+	target int
+}
+
+struct Embedding {
+mut:
+	edges   []EmbeddedScope
+	invalid bool
+}
+
+fn (w &World) embedding_group(scope MemberScope) ?&Embedding {
+	file := w.scope(scope.owner.file)?
+	index := file.index
+	parent := index.slot(scope.owner)?
+	mut edges := []EmbeddedScope{}
+	for i in parent + 1 .. index.surface.items.len {
+		if w.control.checkpoint(i) { return none }
+		item := index.surface.items[i]
+		if item.parent < parent { break }
+		if item.parent != parent { continue }
+		if item.kind != .embedded_type { continue }
+		if item.names.len != 1 || item.modifiers.has(.conditional) {
+			return &Embedding{ invalid: true }
+		}
+		edge := w.embedding(index.id(i), scope.kind) or {
+			return &Embedding{ invalid: true }
+		}
+		edges << edge
+	}
+	if edges.len == 0 { return none }
+	return &Embedding{ edges: edges }
+}
+
+fn (world &World) embedding(owner ItemId, parent NominalKind) ?EmbeddedScope {
+	mut typ := world.value_type(owner)?
+	source := world.register_scope(typ.nominal.owner)?
+	direct_interface := typ.nominal.kind == .interface_type
+	if parent == .interface_type {
+		valid := direct_interface && typ.shape.head() == .nominal
+		return if valid { EmbeddedScope{source, source} } else { none }
+	}
+	if parent != .aggregate {
+		return none
+	}
+	mut shape := typ.shape.dereferenced()
+	for shape.head() == .nominal {
+		alias := typ.nominal.alias_owner() or { break }
+		typ = world.alias_type(alias)?
+		shape = typ.shape.dereferenced()
+	}
+	supported := typ.nominal.kind == .aggregate || direct_interface
+	if !supported || shape.head() != .nominal {
+		return none
+	}
+	return EmbeddedScope{source, world.register_scope(typ.nominal.owner)?}
+}

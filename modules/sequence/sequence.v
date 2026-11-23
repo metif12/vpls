@@ -1,0 +1,43 @@
+module sequence
+
+@[inline]
+pub fn partition_point[T, K](values []T, key K, before fn (T, K) bool) int {
+	mut start, mut end := 0, values.len
+	for start < end {
+		middle := start + (end - start) / 2
+		value := values[middle]
+		if before(value, key) {
+			start = middle + 1
+			continue
+		}
+		end = middle
+	}
+	return start
+}
+
+pub fn deduplicate[T](mut values []T) {
+	mut end := 0
+	for value in values {
+		if end > 0 && value == values[end - 1] {
+			continue
+		}
+		values[end] = value
+		end++
+	}
+	values.delete_many(end, values.len - end)
+}
+
+@[inline]
+pub fn coalesce[T](mut parts []T, value T, join fn (T, T) (T, bool)) T {
+	mut next := value
+	for parts.len > 0 {
+		combined, merged := join(parts[parts.len - 1], next)
+		if !merged {
+			break
+		}
+		parts[parts.len - 1] = T{}
+		parts.delete_last()
+		next = combined
+	}
+	return next
+}

@@ -1,7 +1,9 @@
 module parser
 
-import modules.lexer { Lexed }
+import modules.task { Control }
+import modules.lexer { Lexed, TokenBuffer }
 import modules.syntax { Builder, Marker, Tree }
+import modules.text
 
 struct Node {
 	marker Marker @[required]
@@ -10,8 +12,20 @@ struct Node {
 
 pub enum EntryPoint as u8 {
 	file
+	declarations
 	expression
 	type_expression
+}
+
+pub fn (entry EntryPoint) parse(input &Lexed) !&Parse {
+	input.control.check()!
+	mut p := Parser{ entry: entry }
+	return p.parse(input)
+}
+
+pub fn (entry EntryPoint) source(source string, control Control) !&Parse {
+	mut buffer := ParseBuffer{}
+	return buffer.source(source, entry, control)
 }
 
 pub enum DiagnosticCode as u8 {
@@ -31,72 +45,165 @@ pub:
 	end      int
 }
 
+pub fn (issue Diagnostic) message() string {
+	return match issue.code {
+		.expected_token { 'expected ${issue.expected.description()}' }
+		.invalid_format { 'invalid interpolation format' }
+		else { issue.code.str().replace('_', ' ') }
+	}
+}
+
 @[heap; noinit]
 pub struct Parse {
-	entry EntryPoint
 pub:
+	entry       EntryPoint
 	tree        &Tree
 	lexical     []lexer.Diagnostic
 	diagnostics []Diagnostic
 }
 
-struct Parser {
-	input &Lexed
+pub fn (p &Parse) overlaps(start int, end int) bool {
+	return p.lexical.any(it.start <= end && it.end >= start)
+		|| p.diagnostics.any(it.start <= end && it.end >= start)
+}
+
+pub struct ParseBuffer {
+pub mut:
+	limit uint = max_u32
 mut:
-	cursor      int
-	next        int
-	line_break  bool
-	events      Builder
-	machine     Machine
-	diagnostics []Diagnostic
+	tokens TokenBuffer
+	parser Parser
 }
 
-pub fn Parse.file(input &Lexed) !&Parse {
-	return EntryPoint.file.parse(input)
+pub fn (mut b ParseBuffer) budget(bytes uint) {
+	b.limit = bytes
+	if bytes < max_u32 && b.capacity() > bytes { b.clear() }
 }
 
-pub fn Parse.expression(input &Lexed) !&Parse {
-	return EntryPoint.expression.parse(input)
+pub fn (mut b ParseBuffer) clear() {
+	b = ParseBuffer{ limit: b.limit }
 }
 
-pub fn Parse.type_expression(input &Lexed) !&Parse {
-	return EntryPoint.type_expression.parse(input)
+pub fn (b &ParseBuffer) capacity() uint {
+	return b.tokens.capacity() + b.parser.capacity()
 }
 
-pub fn (entry EntryPoint) parse(input &Lexed) !&Parse {
-	mut p := Parser{
-		input:  input
-		events: Builder.new(input.kinds.len * 3)
+pub fn (mut b ParseBuffer) source(source string, entry EntryPoint,
+	control Control) !&Parse {
+	b.parser.entry = entry
+	defer {
+		b.parser.input = lexer.empty_input
+		b.budget(b.limit)
 	}
-	root := p.events.start()
+	return b.tokens.with_tokens[&Parse, Parser](source, control, mut b.parser)
+}
+
+pub fn (mut b ParseBuffer) revise(previous &Parse, source string,
+	control Control) !&Parse {
+	control.check()!
+	original := previous.tree.source
+	change := Change(text.Change.between(original, source))
+	if change.start == original.len && change.start == source.len {
+		return previous
+	}
+	if previous.entry !in [.file, .declarations] {
+		return b.source(source, previous.entry, control)
+	}
+	mut p := Reparse{previous, control, &b}
+	if aligned := p.align_prefix(source, change) {
+		return b.revise(aligned, source, control)
+	}
+	tree := p.reparse(source, change) or {
+		return b.source(source, previous.entry, control)
+	}
+	control.check()!
+	lexical := change.relocate(previous.lexical)
+	diagnostics := change.relocate(previous.diagnostics)
+	return &Parse{previous.entry, tree, lexical, diagnostics}
+}
+
+struct Parser {
+	TokenCursor = TokenCursor{ input: lexer.empty_input }
+mut:
+	entry       EntryPoint
+	builder     Builder
+	result      ?syntax.Completed
+	pending     []Dispatch
+	diagnostics []Diagnostic
+	line_break  bool
+}
+
+fn (w &Parser) capacity() uint {
+	return uint(w.diagnostics.cap) * uint(sizeof(w.diagnostics[0])) +
+		w.builder.capacity() +
+		uint(w.pending.cap) * sizeof(Dispatch)
+}
+
+fn (mut p Parser) reset(input &Lexed) {
+	p.input = input
+	p.result = none
+	p.cursor = 0
+	p.next = 0
+	p.line_break = false
+	p.builder.reset()
+	capacity := if p.entry == .declarations { 0 } else { input.kinds.len * 2 }
+	p.builder.reserve(capacity)
+	p.pending.clear()
+	p.diagnostics.clear()
+}
+
+fn (mut p Parser) parse(input &Lexed) !&Parse {
+	p.reset(input)
+	p.run()!
+	tree := p.builder.build(p.input.source)!
+	diagnostics := p.diagnostics[..p.diagnostics.len].clone()
+	return &Parse{p.entry, tree, p.input.diagnostics, diagnostics}
+}
+
+fn (mut p Parser) run() ! {
+	input := p.input
+	input.control.check()!
+	root := p.builder.start()
 	p.trivia()
-	p.drive(match entry {
-		.file { Dispatch{Parser.file_items} }
-		.expression { p.queue(Expression{}, Parser.expression) }
-		.type_expression { p.queue(TypeMode.normal, Parser.parse_type) }
-	})
+	first := match p.entry {
+		.file, .declarations { Dispatch(Sequence{ marker: root, kind: .root }) }
+		.expression { Expression{} }
+		.type_expression { TypeMode.normal }
+	}
+	p.drive(first)
+	input.control.check()!
 	if p.current() != .eof {
 		p.report(.unexpected_token, .eof)
-		remainder := p.events.start()
+		remainder := p.builder.start()
 		for p.current() != .eof {
 			p.bump()
 		}
-		p.events.complete(remainder, .error)
+		p.builder.complete(remainder, .error)
 	}
+	input.control.check()!
 	p.bump()
-	p.events.complete(root, .root)
-	tree := p.events.build(input.source)!
-	return &Parse{entry, tree, input.diagnostics, p.diagnostics}
+	p.builder.complete(root, .root)
 }
 
-fn (p &Parser) current() lexer.Kind {
-	return p.input.kinds[p.cursor]
+fn (p &Parser) completed() syntax.Completed {
+	return p.result or { panic('missing grammar result') }
+}
+
+fn (mut p Parser) open() Marker {
+	marker := p.builder.start()
+	p.bump()
+	return marker
+}
+
+fn (mut p Parser) missing(code DiagnosticCode, expected lexer.Kind) {
+	p.report(code, expected)
+	p.builder.complete(p.builder.start(), .missing)
 }
 
 fn (mut p Parser) bump() {
 	token := p.input.token(p.cursor)
 	width := token.end - token.start
-	p.events.token(token.kind, width)
+	p.builder.token(token.kind, width)
 	p.cursor++
 	p.trivia()
 }
@@ -109,11 +216,11 @@ fn (mut p Parser) trivia() {
 	source := p.input.source
 	mut token := p.input.token(p.cursor)
 	for token.kind.is_trivia() {
-		gap := unsafe { source.substr_unsafe(token.start, token.end) }
+		gap := source.substr_unsafe(token.start, token.end)
 		scan := token.kind == .whitespace && !p.line_break
 		p.line_break = p.line_break || (scan && gap.contains_any('\r\n'))
 		width := token.end - token.start
-		p.events.token(token.kind, width)
+		p.builder.token(token.kind, width)
 		p.cursor++
 		token = p.input.token(p.cursor)
 	}
@@ -125,69 +232,18 @@ fn (mut p Parser) report(code DiagnosticCode, expected lexer.Kind) {
 	p.diagnostics << Diagnostic{code, expected, token.start, end}
 }
 
-fn (mut p Parser) expect(kind lexer.Kind) {
-	if p.current() == kind {
-		p.bump()
-		return
-	}
-	p.report(.expected_token, kind)
-	marker := p.events.start()
-	p.events.complete(marker, .missing)
-}
-
-fn (mut p Parser) peek() lexer.Kind {
-	if p.next > p.cursor {
-		return p.input.kinds[p.next]
-	}
-	p.next = int_min(p.cursor + 1, p.input.kinds.len - 1)
-	mut kind := p.input.kinds[p.next]
-	for kind.is_trivia() {
-		p.next++
-		kind = p.input.kinds[p.next]
-	}
-	return kind
-}
-
-fn (mut p Parser) declaration_start() bool {
-	return match p.current() {
-		.attribute_start { true }
-		.kw_module, .kw_import, .kw_const, .kw_type, .kw_pub { true }
-		.kw_enum, .kw_interface, .kw_global { true }
-		.kw_struct, .kw_union { p.peek() != .left_brace }
-		.kw_fn { p.peek() == .identifier }
-		else { false }
-	}
-}
-
-fn (p &Parser) token_word(index int, word string) bool {
-	token := p.input.token(index)
-	if token.kind != .identifier || token.end - token.start != word.len {
-		return false
-	}
-	for offset, byte in word {
-		if p.input.source[token.start + offset] != byte {
-			return false
-		}
-	}
+fn (mut p Parser) take(kind lexer.Kind) bool {
+	if p.current() != kind { return false }
+	p.bump()
 	return true
 }
 
-fn (p &Parser) next_on_line(index int) ?lexer.Kind {
-	mut next := index + 1
-	if next >= p.input.kinds.len {
-		return none
-	}
-	mut kind := p.input.kinds[next]
-	for kind.is_trivia() {
-		next++
-		kind = p.input.kinds[next]
-	}
-	mut offset := p.input.token(index).end
-	end := p.input.token(next).start
-	mut same_line := true
-	for offset < end && same_line {
-		same_line = p.input.source[offset] !in [`\n`, `\r`]
-		offset++
-	}
-	return if same_line { kind } else { none }
+fn (mut p Parser) expect_word() {
+	if p.current().is_keyword() { p.bump() } else { p.expect(.identifier) }
+}
+
+fn (mut p Parser) expect(kind lexer.Kind) bool {
+	if p.take(kind) { return true }
+	p.missing(.expected_token, kind)
+	return false
 }

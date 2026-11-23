@@ -28,28 +28,35 @@ fn Campaign.local_rename() ! {
 	content += if conflict { 'use(${name.text})\n}' } else { '}' }
 	Campaign.rename_mutation(content, name)!
 	model := LocalModel.new(content)!
-	target := model.project.prepare_rename(model.id, declaration, model.file)!
+	source := model.project.source(model.id) or {
+		return error('missing source')
+	}
+	target := source.prepare_rename(declaration, model.file)!
 	ranges := target.edits(name) or {
 		assert conflict, '${content}\n${err}'
 		return
 	}
 	assert !conflict, content
-	assert ranges.len() == expected.len, content
-	for slot in 0 .. ranges.len() {
+	assert ranges.len == expected.len, content
+	for slot in 0 .. ranges.len {
 		assert ranges[slot].start == expected[slot], content
 	}
 	model.verify(ranges, name)!
 }
 
 fn Campaign.rename_mutation(content string, name Identifier) ! {
-	mutated := Campaign.mutate(content.bytes())!.bytestr()
+	mutated := Campaign.mutate(content)!
 	if !utf8.validate_str(mutated) { return }
 	model := LocalModel.new(mutated)!
-	if model.file.diagnostics().len > 0 {
+	syntax := model.file.syntax
+	if syntax.diagnostics.len + syntax.lexical.len > 0 {
 		return
 	}
+	source := model.project.source(model.id) or {
+		return error('missing source')
+	}
 	point := mutated.index('value') or { return }
-	target := model.project.prepare_rename(model.id, point, model.file) or {
+	target := source.prepare_rename(point, model.file) or {
 		return
 	}
 	ranges := target.edits(name) or { return }

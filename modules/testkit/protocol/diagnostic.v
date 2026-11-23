@@ -2,7 +2,7 @@ module protocol
 
 import modules.lexer { Lexed }
 import modules.lsp { FullDiagnosticReport }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 import modules.testkit.text as textkit { TextModel }
 import modules.text { Encoding, Position }
 
@@ -15,7 +15,7 @@ pub:
 pub fn (m DiagnosticModel) verify(report FullDiagnosticReport) ! {
 	assert report.kind == 'full'
 	assert report.result_id.len > 0
-	parsed := Parse.file(Lexed.new(m.source))!
+	parsed := EntryPoint.file.parse(Lexed.new(m.source))!
 	assert report.items.len == parsed.lexical.len + parsed.diagnostics.len
 	mut positions := map[int]Position{}
 	for boundary in (TextModel{m.source}).boundaries(m.encoding) {

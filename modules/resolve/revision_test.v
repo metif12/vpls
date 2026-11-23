@@ -1,44 +1,50 @@
 module resolve
 
+import modules.testkit.semantic
+import modules.project { Module, BuildConfig, Membership, Discovery }
+import modules.task { Cancellation, Control }
 import modules.hir { Index, Registry }
-import modules.project { BuildConfig, Membership, Search, WorkspaceSet }
 import modules.testkit.io { Memory }
-import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 import modules.vfs { FileId, Store }
 
 fn test_world_reuses_facts_for_body_and_position_changes() {
 	content := 'pub struct Row { value int }\n' +
 		'fn read[T](x T) T { return x }'
-	mut registry := Registry.new(FileId(1))
-	parsed := Parse.file(Lexed.new(content))!
+	mut registry := Registry{ file: FileId(1) }
+	parsed := EntryPoint.file.source(content)!
 	source := registry.source(parsed.tree)!
-	world := World.new([ModuleInput{'app', [source.index]}])!
+	world := World.new([Module[&hir.Index]{'app', [source.index]}], none)!
 	variants := [
 		'// heading\n' + content,
 		content.replace('return x', 'mut y := x\nreturn y'),
 		content.replace('value int', 'value /* field */ int'),
 	]
 	for text in variants {
-		next := Parse.file(Lexed.new(text))!
+		next := EntryPoint.file.source(text)!
 		updated := registry.source(next.tree)!
-		inputs := [ModuleInput{'app', [updated.index]}]
-		revised := world.revise(inputs)!
-		cold := World.new(inputs)!
-		assert revised.modules.data == world.modules.data
-		assert revised.members.scopes.data == world.members.scopes.data
-		assert revised.files[FileId(1)]!.index == updated.index
-		assert revised.bind_source(updated)! == cold.bind_source(updated)!
+		inputs := [Module[&hir.Index]{'app', [updated.index]}]
+		revised := World.new(inputs, world)!
+		refreshed := world.refresh([updated.index])!
+		cold := World.new(inputs, none)!
+		assert refreshed.modules.data == world.modules.data
+		previous := world.facts.members.scopes
+		assert refreshed.facts.members.scopes.data == previous.data
+		assert revised.scope(FileId(1))?.index == updated.index
+		expected := cold.bind_source(updated)!.names
+		assert revised.bind_source(updated)!.names == expected
+		assert refreshed.bind_source(updated)!.names == expected
+		assert refreshed.modules.data == world.modules.data
 		assert world.bind_source(source)!.names.len() > 0
 	}
 }
 
 fn test_world_invalidates_changed_declarations_imports_and_membership() {
 	original := 'pub struct Row { value int }\nfn read(x Row) Row { return x }'
-	mut registry := Registry.new(FileId(1))
-	parsed := Parse.file(Lexed.new(original))!
+	mut registry := Registry{ file: FileId(1) }
+	parsed := EntryPoint.file.source(original)!
 	source := registry.source(parsed.tree)!
-	world := World.new([ModuleInput{'app', [source.index]}])!
+	world := World.new([Module[&hir.Index]{'app', [source.index]}], none)!
 	variants := [
 		original.replace('pub struct', 'struct'),
 		original.replace('value int', 'value string'),
@@ -47,117 +53,168 @@ fn test_world_invalidates_changed_declarations_imports_and_membership() {
 		'import missing\n' + original,
 	]
 	for content in variants {
-		next := Parse.file(Lexed.new(content))!
+		next := EntryPoint.file.source(content)!
 		updated := registry.source(next.tree)!
-		inputs := [ModuleInput{'app', [updated.index]}]
-		revised := world.revise(inputs)!
-		cold := World.new(inputs)!
+		inputs := [Module[&hir.Index]{'app', [updated.index]}]
+		revised := World.new(inputs, world)!
+		cold := World.new(inputs, none)!
 		assert revised.modules.data != world.modules.data
-		assert revised.bind_source(updated)! == cold.bind_source(updated)!
+		expected := cold.bind_source(updated)!.names
+		assert revised.bind_source(updated)!.names == expected
 	}
-	empty := world.revise([ModuleInput{'app', []}])!
-	assert empty.files.len == 0
-	if _ := world.revise([ModuleInput{'app', [source.index, source.index]}]) {
+	empty := World.new([Module[&hir.Index]{'app', []}], world)!
+	assert empty.file_ids().len == 0
+	duplicate := Module[&hir.Index]{'app', [source.index, source.index]}
+	if _ := World.new([duplicate], world) {
 		assert false
 	}
 }
 
 fn test_shared_import_scopes_validate_namespace_changes() {
-	mut app_registry := Registry.new(FileId(1))
-	mut lib_registry := Registry.new(FileId(2))
-	app_parse := Parse.file(Lexed.new('import lib\nfn f() lib.Item {}'))!
-	lib_parse := Parse.file(Lexed.new('pub struct Item {}'))!
+	mut app_registry := Registry{ file: FileId(1) }
+	mut lib_registry := Registry{ file: FileId(2) }
+	app_parse := EntryPoint.file.source('import lib\nfn f() lib.Item {}')!
+	lib_parse := EntryPoint.file.source('pub struct Item {}')!
 	app := app_registry.source(app_parse.tree)!
 	lib := lib_registry.source(lib_parse.tree)!
-	app_module := ModuleInput{'app', [app.index]}
-	lib_module := ModuleInput{'lib', [lib.index]}
+	app_module := Module[&hir.Index]{'app', [app.index]}
+	lib_module := Module[&hir.Index]{'lib', [lib.index]}
 	inputs := [app_module, lib_module]
-	world := World.new(inputs)!
+	world := World.new(inputs, none)!
 	original := world.modules[0].imports
-	assert voidptr(original) == voidptr(world.modules[1].imports)
-	reused := world.revise(inputs)!
-	assert voidptr(reused.modules[0].imports) == voidptr(original)
-	assert reused.qualified(FileId(1), 'lib', 'Item').definitions.len == 1
-	renamed := [inputs[0], ModuleInput{'other', [lib.index]}]
-	changed := reused.revise(renamed)!
-	assert voidptr(changed.modules[0].imports) != voidptr(original)
-	assert changed.qualified(FileId(1), 'lib', 'Item').definitions.len == 0
-	assert world.qualified(FileId(1), 'lib', 'Item').definitions.len == 1
+	assert original == world.modules[1].imports
+	reused := World.new(inputs, world)!
+	assert reused.modules[0].imports == original
+	assert reused.qualified(FileId(1), 'lib', 'Item') is Definition
+	renamed := [inputs[0], Module[&hir.Index]{'other', [lib.index]}]
+	changed := World.new(renamed, reused)!
+	assert changed.modules[0].imports != original
+	assert changed.qualified(FileId(1), 'lib', 'Item') == incomplete_scope
+	assert world.qualified(FileId(1), 'lib', 'Item') is Definition
+}
+
+fn test_partial_revision_keeps_siblings_and_rejects_invalid_updates() {
+	mut first := Registry{ file: FileId(1) }
+	mut second := Registry{ file: FileId(2) }
+	mut third := Registry{ file: FileId(3) }
+	a := first.source(EntryPoint.file.source('struct A {}')!.tree)!
+	b := second.source(EntryPoint.file.source('struct B {}')!.tree)!
+	c := third.source(EntryPoint.file.source('struct C {}')!.tree)!
+	sources := [a.index, b.index, c.index]
+	world := World.new([Module[&hir.Index]{'app', sources}], none)!
+	after_a := first.source(EntryPoint.file.source('struct ChangedA {}')!.tree)!
+	parsed_b := EntryPoint.file.source('struct ChangedB {}')!
+	after_b := second.source(parsed_b.tree)!
+	updated := [after_b.index, after_a.index]
+	revised := world.refresh(updated)!
+	changed_files := [after_a.index, after_b.index, c.index]
+	inputs := [Module[&hir.Index]{'app', changed_files}]
+	cold := World.new(inputs, none)!
+	for name in ['A', 'B', 'C', 'ChangedA', 'ChangedB'] {
+		assert revised.lookup(FileId(3), name) == cold.lookup(FileId(3), name)
+	}
+	assert world.lookup(FileId(1), 'A') is Definition
+	assert world.lookup(FileId(1), 'ChangedA') == missing_name
+	if _ := world.refresh([after_a.index, after_a.index]) {
+		assert false
+	}
+	mut unknown := Registry{ file: FileId(4) }
+	missing := unknown.source(EntryPoint.file.source('struct D {}')!.tree)!
+	if _ := world.refresh([missing.index]) {
+		assert false
+	}
 }
 
 fn test_module_revision_preserves_unrelated_scopes_and_rechecks_imports() {
-	mut app_registry := Registry.new(FileId(1))
-	mut lib_registry := Registry.new(FileId(2))
-	mut other_registry := Registry.new(FileId(3))
+	mut app_registry := Registry{ file: FileId(1) }
+	mut lib_registry := Registry{ file: FileId(2) }
+	mut other_registry := Registry{ file: FileId(3) }
 	app_text := 'import lib\nfn read(value lib.Row) lib.Row { return value }'
-	app_parse := Parse.file(Lexed.new(app_text))!
-	lib_parse := Parse.file(Lexed.new('pub struct Row {}'))!
+	app_parse := EntryPoint.file.source(app_text)!
+	lib_parse := EntryPoint.file.source('pub struct Row {}')!
 	other_text := 'struct Local {}\nfn keep() Local {}'
-	other_parse := Parse.file(Lexed.new(other_text))!
+	other_parse := EntryPoint.file.source(other_text)!
 	app := app_registry.source(app_parse.tree)!
 	lib := lib_registry.source(lib_parse.tree)!
 	other := other_registry.source(other_parse.tree)!
 	inputs := [
-		ModuleInput{'app', [app.index]},
-		ModuleInput{'lib', [lib.index]},
-		ModuleInput{'other', [other.index]},
+		Module[&hir.Index]{'app', [app.index]},
+		Module[&hir.Index]{'lib', [lib.index]},
+		Module[&hir.Index]{'other', [other.index]},
 	]
-	world := World.new(inputs)!
-	updated_parse := Parse.file(Lexed.new('struct Row {}\nfn added() {}'))!
+	world := World.new(inputs, none)!
+	retained := world.bind_source(other)!
+	updated_parse := EntryPoint.file.source('struct Row {}\nfn added() {}')!
 	updated := lib_registry.source(updated_parse.tree)!
-	changed := [inputs[0], ModuleInput{'lib', [updated.index]}, inputs[2]]
-	revised := world.revise(changed)!
-	cold := World.new(changed)!
-	assert revised.bind_source(app)! == cold.bind_source(app)!
-	assert revised.files[FileId(1)]!.types.facts.len == 0
-	assert world.files[FileId(1)]!.types.facts.len > 0
-	stable := world.modules[2].symbols.definitions
-	assert revised.modules[2].symbols.definitions.data == stable.data
-	original_types := world.files[FileId(3)]!.types.facts
-	assert revised.files[FileId(3)]!.types.facts.data == original_types.data
-	removed := [ModuleInput{'app', []}, changed[1], inputs[2]]
-	after_removal := revised.revise(removed)!
-	assert FileId(1) !in after_removal.files
-	assert after_removal.modules[0].symbols.definitions.len == 0
-	assert world.lookup(FileId(1), 'read').definitions.len == 1
+	modified := Module[&hir.Index]{'lib', [updated.index]}
+	changed := [inputs[0], modified, inputs[2]]
+	revised := World.new(changed, world)!
+	refreshed := world.refresh([updated.index])!
+	cold := World.new(changed, none)!
+	assert (revised.bind_source(app)!).names == (cold.bind_source(app)!).names
+	assert (refreshed.bind_source(app)!).names == (cold.bind_source(app)!).names
+	other_names := cold.bind_source(other)!.names
+	assert refreshed.bind_source(other)!.names == other_names
+	assert retained.BindingFacts.in_world(refreshed) == none
+	assert refreshed.symbols(2).entries.data ==
+		world.symbols(2).entries.data
+	assert revised.type_snapshot(FileId(1)).len == 0
+	assert world.type_snapshot(FileId(1)).len > 0
+	stable := world.symbols(2).entries
+	assert revised.symbols(2).entries.data == stable.data
+	original_types := world.type_snapshot(FileId(3))
+	assert revised.type_snapshot(FileId(3)) == original_types
+	removed := [Module[&hir.Index]{'app', []}, changed[1], inputs[2]]
+	after_removal := World.new(removed, revised)!
+	assert !after_removal.contains(FileId(1))
+	assert after_removal.type_snapshot(FileId(1)).len == 0
+	assert after_removal.symbols(0).entries.len == 0
+	assert world.lookup(FileId(1), 'read') is Definition
 }
 
 fn test_revision_propagates_alias_changes_into_transitive_embeddings() {
-	mut app_registry := Registry.new(FileId(1))
-	mut aliases_registry := Registry.new(FileId(2))
-	mut base_registry := Registry.new(FileId(3))
+	mut app_registry := Registry{ file: FileId(1) }
+	mut aliases_registry := Registry{ file: FileId(2) }
+	mut base_registry := Registry{ file: FileId(3) }
 	app_text := 'import aliases\nstruct Box { aliases.Row }\n' +
 		'fn read(box Box) { box.value }'
 	alias_text := 'import base\npub type Row = base.First'
 	base_text := 'pub struct First { pub: value int }\n' +
 		'pub struct Second { pub: value int }'
-	app_parse := Parse.file(Lexed.new(app_text))!
-	alias_parse := Parse.file(Lexed.new(alias_text))!
-	base_parse := Parse.file(Lexed.new(base_text))!
+	app_parse := EntryPoint.file.source(app_text)!
+	alias_parse := EntryPoint.file.source(alias_text)!
+	base_parse := EntryPoint.file.source(base_text)!
 	app := app_registry.source(app_parse.tree)!
 	aliases := aliases_registry.source(alias_parse.tree)!
 	base := base_registry.source(base_parse.tree)!
 	inputs := [
-		ModuleInput{'app', [app.index]},
-		ModuleInput{'aliases', [aliases.index]},
-		ModuleInput{'base', [base.index]},
+		Module[&hir.Index]{'app', [app.index]},
+		Module[&hir.Index]{'aliases', [aliases.index]},
+		Module[&hir.Index]{'base', [base.index]},
 	]
-	world := World.new(inputs)!
+	world := World.new(inputs, none)!
 	point := app_text.index('value')?
-	before := world.bind_source(app)!.definition_at(point)?
+	bound := world.bind_source(app)!
+	before := bound.definition_at(point)?
 	updated_text := alias_text.replace('First', 'Second')
-	updated_parse := Parse.file(Lexed.new(updated_text))!
+	updated_parse := EntryPoint.file.source(updated_text)!
 	updated := aliases_registry.source(updated_parse.tree)!
-	changed := [inputs[0], ModuleInput{'aliases', [updated.index]}, inputs[2]]
-	revised := world.revise(changed)!
-	cold := World.new(changed)!
+	modified := Module[&hir.Index]{'aliases', [updated.index]}
+	changed := [inputs[0], modified, inputs[2]]
+	revised := World.new(changed, world)!
+	cold := World.new(changed, none)!
+	assert bound.BindingFacts.in_world(revised) == none
 	bindings := revised.bind_source(app)!
-	assert bindings == cold.bind_source(app)!
+	cold_bound := cold.bind_source(app)!
+	assert bindings.names == cold_bound.names
 	after := bindings.definition_at(point)?
 	assert after.target.selection.start == base_text.last_index('value')?
 	assert before.target.selection.start == base_text.index('value')?
 	assert world.bind_source(app)!.definition_at(point)? == before
-	assert revised.members.scopes.len == world.members.scopes.len
+	before_members := world.facts.members.scopes
+	after_members := revised.facts.members.scopes
+	assert after_members.any(it.owner.file == FileId(1))
+	assert before_members.any(it.owner.file == FileId(1))
 }
 
 fn test_resolved_import_retargeting_invalidates_module_inputs() {
@@ -168,54 +225,655 @@ fn test_resolved_import_retargeting_invalidates_module_inputs() {
 	}
 	contents := {
 		'/app/v.mod':        'Module {}'
-		'/app/main.v':       'import dep\nfn read(value dep.Item) {}'
+		'/app/main.v':       'import dep\npub type Alias = dep.Item'
 		'/app/left/item.v':  'pub struct Item {}'
 		'/app/right/item.v': 'pub struct Item {}'
 	}
 	mut fs := Memory{ directories: listing, contents: contents }
 	fs.aliases['/app/dep'] = '/app/left'
-	config := BuildConfig.new(.linux, .amd64)
-	search := Search.read(fs, '/app', [])!
-	first := search.capture(fs, config, '/app')!
-	mut store := Store.new()
-	initial := WorkspaceSet.new(first)!
-	membership := initial.install(mut store, project.empty_membership)!
-	inputs := ModuleInput.read(store, membership)!
-	world := World.new(inputs)!
+	config := BuildConfig.from_platform('linux', 'amd64')!
+	search := []string{}
+	first_modules := config.inventory(fs, '/app')!
+	first_input := Discovery{ fs: fs, config: config, roots: search }
+	first := semantic.capture(first_input, first_modules)!
+	mut store := &Store{}
+	membership := Membership.load(mut store, first)!
+	mut registries := map[FileId]Registry{}
+	inputs := read_module_inputs(store, membership, mut registries)!
+	world := World.new(inputs, none)!
 	app := store.id('file:///app/main.v')?
 	left := store.id('file:///app/left/item.v')?
 	right := store.id('file:///app/right/item.v')?
 	original := world.qualified(app, 'dep', 'Item')
-	assert original.definitions[0].id.item.file == left
+	assert (original as Definition).id.owner.file == left
+	types := world.type_snapshot(app)
+	assert types.len == 1
+	owner := types[0].owner
+	assert world.alias_type(owner)?.nominal.owner.file == left
 	fs.aliases['/app/dep'] = '/app/right'
-	second := search.capture(fs, config, '/app')!
-	replacement := WorkspaceSet.new(second)!
-	installed := replacement.install(mut store, membership)!
-	changed := ModuleInput.read(store, installed)!
-	revised := world.revise(changed)!
-	cold := World.new(changed)!
+	second_modules := config.inventory(fs, '/app')!
+	second_input := Discovery{ fs: fs, config: config, roots: search }
+	second := semantic.capture(second_input, second_modules)!
+	installed := Membership.load(mut store, second)!
+	changed := read_module_inputs(store, installed, mut registries)!
+	revised := World.new(changed, world)!
+	cold := World.new(changed, none)!
 	expected := cold.qualified(app, 'dep', 'Item')
 	actual := revised.qualified(app, 'dep', 'Item')
 	assert actual == expected
-	assert actual.definitions[0].id.item.file == right
+	assert (actual as Definition).id.owner.file == right
+	assert revised.type_snapshot(app) != types
+	assert revised.alias_type(owner)?.nominal.owner.file == right
 	assert world.qualified(app, 'dep', 'Item') == original
-	reused := revised.revise(changed)!
+	reused := revised.refresh([]&hir.Index{})!
 	assert reused.modules.data == revised.modules.data
 }
 
-fn ModuleInput.read(store &Store, membership &Membership) ![]ModuleInput {
+fn read_module_inputs(store &Store, membership &Membership,
+	mut registries map[FileId]Registry) ![]Module[&hir.Index] {
 	mut indexes := map[FileId]&Index{}
 	for id, _ in membership.owners {
 		view := store.view(id)!
-		parsed := Parse.file(Lexed.new(view.text.content))!
-		mut registry := Registry.new(id)
-		source := registry.source(parsed.tree)!
-		indexes[id] = source.index
+		parsed := EntryPoint.file.source(view.text.content)!
+		mut registry := registries[id] or { Registry{ file: id } }
+		indexes[id] = registry.revise(parsed.tree)
+		registries[id] = registry
 	}
-	mut inputs := []ModuleInput{cap: membership.modules.len}
+	mut inputs := []Module[&hir.Index]{cap: membership.modules.len}
 	for input in membership.modules {
 		files := input.files.map(indexes[it] or { panic('missing index') })
-		inputs << ModuleInput{input.path, files}
+		inputs << Module[&hir.Index]{input.path, files}
 	}
 	return inputs
+}
+
+fn test_binding_dependencies_include_missing_imported_names() {
+	mut app_registry := Registry{ file: FileId(1) }
+	mut lib_registry := Registry{ file: FileId(2) }
+	text := 'import lib\nfn read() { lib.missing() }'
+	app_parse := EntryPoint.file.source(text)!
+	lib_parse := EntryPoint.file.source('module lib')!
+	app := app_registry.source(app_parse.tree)!
+	lib := lib_registry.source(lib_parse.tree)!
+	app_input := Module[&hir.Index]{'app', [app.index]}
+	lib_input := Module[&hir.Index]{'lib', [lib.index]}
+	inputs := [app_input, lib_input]
+	world := World.new(inputs, none)!
+	bound := world.bind_source(app)!
+	point := text.index('missing')?
+	assert bound.definition_at(point) == none
+	next_parse := EntryPoint.file.source('pub fn missing() {}')!
+	next := lib_registry.source(next_parse.tree)!
+	updated := world.refresh([next.index])!
+	assert bound.BindingFacts.in_world(updated) == none
+	assert updated.bind_source(app)!.definition_at(point)?
+		.target.symbol.owner.file == FileId(2)
+	assert bound.definition_at(point) == none
+}
+
+fn test_body_recomputation_replaces_namespace_dependency() {
+	mut app_registry := Registry{ file: FileId(1) }
+	mut lib_registry := Registry{ file: FileId(2) }
+	app_parse := EntryPoint.file.source('import lib\nfn read() { lib.item() }')!
+	lib_parse := EntryPoint.file.source('pub fn item() {}')!
+	app := app_registry.source(app_parse.tree)!
+	lib := lib_registry.source(lib_parse.tree)!
+	app_input := Module[&hir.Index]{'app', [app.index]}
+	lib_input := Module[&hir.Index]{'lib', [lib.index]}
+	inputs := [app_input, lib_input]
+	world := World.new(inputs, none)!
+	bound := world.bind_source(app)!
+	next_parse := EntryPoint.file.source('fn read() { value := 1; value }')!
+	next := app_registry.source(next_parse.tree)!
+	updated := world.refresh([next.index])!
+	bindings := updated.bind_source(next)!
+	assert bound.BindingFacts.in_world(updated) == none
+	point := next_parse.tree.source.last_index('value')?
+	assert bindings.definition_at(point)?.target.symbol.kind == .local
+	assert bound.definition_at(app_parse.tree.source.index('item')?) != none
+}
+
+fn test_value_queries_validate_module_reads_and_stay_lazy() {
+	mut app_registry := Registry{ file: FileId(1) }
+	mut lib_registry := Registry{ file: FileId(2) }
+	app_parse := EntryPoint.file.source('import lib\nfn make() lib.Row {}')!
+	lib_parse := EntryPoint.file.source('pub struct Row {}')!
+	app := app_registry.source(app_parse.tree)!
+	lib := lib_registry.source(lib_parse.tree)!
+	app_input := Module[&hir.Index]{'app', [app.index]}
+	lib_input := Module[&hir.Index]{'lib', [lib.index]}
+	inputs := [app_input, lib_input]
+	world := World.new(inputs, none)!
+	assert world.facts.types.len == 0
+	assert world.facts.members.scopes.len == 0
+	assert world.type_snapshot(FileId(1)).len == 1
+	assert world.facts.types.len == 1
+	assert world.facts.members.scopes.len == 0
+	updated_parse := EntryPoint.file.source('struct Row {}')!
+	updated := lib_registry.source(updated_parse.tree)!
+	revised := world.refresh([updated.index])!
+	assert revised.type_snapshot(FileId(1)).len == 0
+	assert world.type_snapshot(FileId(1)).len == 1
+	assert revised.facts.types.values().all(it.alias == .unchecked)
+	assert revised.facts.members.scopes.len == 0
+}
+
+fn test_member_and_alias_queries_restart_lazily_after_declaration_changes() {
+	mut app_registry := Registry{ file: FileId(1) }
+	mut other_registry := Registry{ file: FileId(2) }
+	content := 'struct Row { value int }\ntype Alias = Row\n' +
+		'fn f(row Alias) { row.value }'
+	app := app_registry.source(EntryPoint.file.source(content)!.tree)!
+	other_parse := EntryPoint.file.source('struct Other {}')!
+	other := other_registry.source(other_parse.tree)!
+	app_input := Module[&hir.Index]{'app', [app.index]}
+	other_input := Module[&hir.Index]{'other', [other.index]}
+	inputs := [app_input, other_input]
+	world := World.new(inputs, none)!
+	point := content.last_index('value')?
+	before := world.bind_source(app)!.definition_at(point)?
+	members := world.facts.members
+	assert world.facts.types.len == 1
+	assert world.facts.types.values().any(it.alias == .valid)
+	assert members.scopes.all(it.owner.file == FileId(1))
+	changed := EntryPoint.file.source('struct Changed { field int }')!
+	updated := other_registry.source(changed.tree)!
+	revised := world.refresh([updated.index])!
+	assert revised.facts.members.scopes.len == 0
+	assert voidptr(revised.facts.members) != voidptr(members)
+	assert revised.bind_source(app)!.definition_at(point)? == before
+	assert world.bind_source(app)!.definition_at(point)? == before
+}
+
+fn test_member_queries_revalidate_transitive_inputs_for_old_and_new_worlds() {
+	mut app_registry := Registry{ file: FileId(1) }
+	mut lib_registry := Registry{ file: FileId(2) }
+	content := 'import lib\nstruct Box { lib.Row }\n' +
+		'fn f(row Box) { row.value }'
+	parsed := EntryPoint.file.source(content)!
+	app := app_registry.source(parsed.tree)!
+	library := 'pub struct Row { pub: value int }'
+	before_parse := EntryPoint.file.source(library)!
+	lib := lib_registry.source(before_parse.tree)!
+	app_input := Module[&hir.Index]{'app', [app.index]}
+	lib_input := Module[&hir.Index]{'lib', [lib.index]}
+	inputs := [app_input, lib_input]
+	before := World.new(inputs, none)!
+	point := content.last_index('value')?
+	expected := before.bind_source(app)!.definition_at(point)?
+	prior := before.facts.members
+	assert prior.scopes.any(it.owner.file == FileId(2))
+	changed := EntryPoint.file.source(library.replace('value', 'other'))!
+	next := lib_registry.source(changed.tree)!
+	after := before.refresh([next.index])!
+	assert voidptr(after.facts.members) != voidptr(prior)
+	assert after.bind_source(app)!.definition_at(point) == none
+	assert before.bind_source(app)!.definition_at(point)? == expected
+	assert after.bind_source(app)!.definition_at(point) == none
+}
+
+fn test_cancelled_alias_validation_does_not_publish_a_negative_result() {
+	mut app_registry := Registry{ file: FileId(1) }
+	mut lib_registry := Registry{ file: FileId(2) }
+	parsed := EntryPoint.file.source('import lib\npub type Alias = lib.Row')!
+	app := app_registry.source(parsed.tree)!
+	missing := EntryPoint.file.source('pub struct Other {}')!
+	lib := lib_registry.source(missing.tree)!
+	app_input := Module[&hir.Index]{'app', [app.index]}
+	lib_input := Module[&hir.Index]{'lib', [lib.index]}
+	inputs := [app_input, lib_input]
+	before := World.new(inputs, none)!
+	name := before.lookup(FileId(1), 'Alias') as Definition
+	owner := name.id.owner
+	assert before.alias_type(owner) == none
+	present := EntryPoint.file.source('pub struct Row {}')!
+	updated := lib_registry.source(present.tree)!
+	after := before.refresh([updated.index])!
+	mut token := &Cancellation{}
+	token.cancel()
+	cancelled := World{ ...after, control: Control{ token: token } }
+	assert cancelled.alias_type(owner) == none
+	assert after.alias_type(owner) != none
+	assert before.alias_type(owner) == none
+	assert after.alias_type(owner) != none
+}
+
+fn test_member_queries_track_method_only_file_membership() {
+	mut app_registry := Registry{ file: FileId(1) }
+	mut method_registry := Registry{ file: FileId(2) }
+	content := 'struct Row {}\nfn f(row Row) { row.extra() }'
+	parsed := EntryPoint.file.source(content)!
+	app := app_registry.source(parsed.tree)!
+	before := World.new([Module[&hir.Index]{'app', [app.index]}], none)!
+	point := content.index('extra')?
+	assert before.bind_source(app)!.definition_at(point) == none
+	method_text := 'fn (row Row) extra() {}'
+	method_parse := EntryPoint.file.source(method_text)!
+	method := method_registry.source(method_parse.tree)!
+	inputs := [Module[&hir.Index]{'app', [app.index, method.index]}]
+	after := World.new(inputs, before)!
+	assert before.symbols(0).methods.len == 0
+	assert after.symbols(0).methods.len == 1
+	resolved := after.bind_source(app)!.definition_at(point)
+	assert resolved != none
+	found := resolved?
+	assert found.target.symbol.owner.file == FileId(2)
+	assert found.target.selection.start == method_text.index('extra')?
+	assert before.bind_source(app)!.definition_at(point) == none
+	assert after.bind_source(app)!.definition_at(point)? == found
+}
+
+fn test_repeated_member_queries_share_semantic_generation() {
+	uses := []string{len: 128, init: 'row.value'}
+	content := 'struct Row { value int }\n' +
+		'fn f(row Row) { use(${uses.join(', ')}) }'
+	mut registry := Registry{ file: FileId(1) }
+	parsed := EntryPoint.file.source(content)!
+	source := registry.source(parsed.tree)!
+	world := World.new([Module[&hir.Index]{'app', [source.index]}], none)!
+	bound := world.bind_source(source)!
+	assert world.facts.members.scopes.len == 1
+	assert world.facts.types.len == 0
+}
+
+fn test_namespace_changes_recheck_missing_import_targets() {
+	mut app_registry := Registry{ file: FileId(1) }
+	mut lib_registry := Registry{ file: FileId(2) }
+	content := 'import lib\npub type Alias = lib.Item\nfn f() { lib.call() }'
+	library := 'pub struct Item {}\npub fn call() {}'
+	app := app_registry.source(EntryPoint.file.source(content)!.tree)!
+	lib := lib_registry.source(EntryPoint.file.source(library)!.tree)!
+	app_module := Module[&hir.Index]{'app', [app.index]}
+	lib_module := Module[&hir.Index]{'lib', [lib.index]}
+	inputs := [app_module, lib_module]
+	before := World.new(inputs, none)!
+	bindings := before.bind_source(app)!
+	types := before.type_snapshot(FileId(1))
+	assert types.len == 1
+	mut expanded := inputs.clone()
+	expanded << Module[&hir.Index]{'zz_unread', []}
+	after := World.new(expanded, before)!
+	assert bindings.BindingFacts.in_world(after) == none
+	assert after.type_snapshot(FileId(1)) == types
+	missing := World.new([app_module], after)!
+	assert bindings.BindingFacts.in_world(missing) == none
+	assert missing.type_snapshot(FileId(1)).len == 0
+	unresolved := missing.bind_source(app)!
+	restored := World.new(inputs, missing)!
+	assert unresolved.BindingFacts.in_world(restored) == none
+	assert restored.type_snapshot(FileId(1)) == types
+	assert (restored.bind_source(app)!).names == bindings.names
+}
+
+fn test_unchanged_binding_positions_keep_their_published_name_sequence() {
+	mut registry := Registry{ file: FileId(1) }
+	parsed := EntryPoint.file.source('fn work(seed int) int { return seed }')!
+	source := registry.source(parsed.tree)!
+	mut external := Registry{ file: FileId(2) }
+	library := EntryPoint.file.source('fn first() {}')!
+	before := external.source(library.tree)!
+	app := Module[&hir.Index]{'app', [source.index]}
+	other := Module[&hir.Index]{'other', [before.index]}
+	world := World.new([app, other], none)!
+	bindings := world.bind_source(source)!
+	updated := EntryPoint.file.source('fn first() { println(1) }')!
+	after := external.source(updated.tree)!
+	revision := world.refresh([after.index])!
+	reused := bindings.BindingFacts.in_world(revision)?
+	assert reused.names == (revision.bind_source(source)!).names
+	assert reused.names.values.data == bindings.names.values.data
+	assert voidptr(reused.world) == voidptr(revision)
+}
+
+fn test_binding_retains_only_the_declaration_generation() {
+	mut registry := Registry{ file: FileId(1) }
+	content := 'struct Row { value int }\nfn make() Row { return Row{} }\n' +
+		'fn use() { row := make()\nconsume(row.value) }'
+	parsed := EntryPoint.file.source(content)!
+	source := registry.source(parsed.tree)!
+	world := World.new([Module[&hir.Index]{'app', [source.index]}], none)!
+	bindings := world.bind_source(source)!
+	types := world.type_snapshot(FileId(1))
+	assert voidptr(bindings.declarations) == voidptr(world.facts.declarations)
+	assert types.len > 0
+}
+
+fn test_type_results_survive_equal_outputs_and_change_with_nominal_targets() {
+	mut registry := Registry{ file: FileId(1) }
+	content := 'struct Row {}\nstruct Other {}\n' +
+		'fn make() Row {}\nfn unrelated() int {}'
+	parsed := EntryPoint.file.source(content)!
+	source := registry.source(parsed.tree)!
+	world := World.new([Module[&hir.Index]{'app', [source.index]}], none)!
+	before := world.type_snapshot(FileId(1))
+	text := content.replace('unrelated() int', 'unrelated() string')
+	updated := registry.source(EntryPoint.file.source(text)!.tree)!
+	revised := world.refresh([updated.index])!
+	assert source.index.same_declarations(updated.index)
+	assert revised.type_snapshot(FileId(1)) == before
+	changed := text.replace('make() Row', 'make() Other')
+	last := registry.source(EntryPoint.file.source(changed)!.tree)!
+	after := revised.refresh([last.index])!
+	assert after.type_snapshot(FileId(1)) != before
+	assert world.type_snapshot(FileId(1)) == before
+}
+
+fn test_module_dependencies_follow_modeled_declaration_changes() {
+	mut registry := Registry{ file: FileId(1) }
+	before := EntryPoint.file.source('fn first() int { return 1 }')!
+	source := registry.source(before.tree)!
+	world := World.new([Module[&hir.Index]{'app', [source.index]}], none)!
+	read := world.facts.declarations
+	parsed := EntryPoint.file.source("fn first() string { return 'x' }")!
+	changed := registry.source(parsed.tree)!
+	revised := world.refresh([changed.index])!
+	assert voidptr(read) == voidptr(revised.facts.declarations)
+	assert revised.symbols(0).entries.data ==
+		world.symbols(0).entries.data
+	assert revised.scope(FileId(1))?.index == changed.index
+	renamed := EntryPoint.file.source("fn second() string { return 'x' }")!
+	new_source := registry.source(renamed.tree)!
+	removed := revised.refresh([new_source.index])!
+	assert !(voidptr(read) == voidptr(removed.facts.declarations))
+	assert world.lookup(FileId(1), 'first') is Definition
+	assert removed.lookup(FileId(1), 'first') == missing_name
+}
+
+fn test_module_dependencies_include_file_membership() {
+	mut registry := Registry{ file: FileId(1) }
+	source := registry.source(EntryPoint.file.source('fn first() {}')!.tree)!
+	world := World.new([Module[&hir.Index]{'app', [source.index]}], none)!
+	read := world.facts.declarations
+	mut empty_registry := Registry{ file: FileId(2) }
+	empty := empty_registry.source(EntryPoint.file.source('')!.tree)!
+	app := Module[&hir.Index]{'app', [empty.index, source.index]}
+	prior := Module[&hir.Index]{'aaa', []}
+	after := World.new([app, prior], world)!
+	assert voidptr(read) != voidptr(after.facts.declarations)
+	assert after.lookup(FileId(1), 'first') == world.lookup(FileId(1), 'first')
+}
+
+fn test_member_recomputation_keeps_old_definitions_valid() {
+	mut registry := Registry{ file: FileId(1) }
+	content := 'struct Row { value int }'
+	source_parse := EntryPoint.file.source(content)!
+	source := registry.source(source_parse.tree)!
+	world := World.new([Module[&hir.Index]{'app', [source.index]}], none)!
+	before := world.facts.members
+	owner := source.index.id(0)
+	changed := content.replace('value int', 'value string')
+	updated_parse := EntryPoint.file.source(changed)!
+	updated := registry.source(updated_parse.tree)!
+	revised := world.refresh([updated.index])!
+	after := revised.facts.members
+	before_slot := world.member_scope(owner)?
+	after_slot := revised.member_scope(owner)?
+	assert before.scopes[before_slot].names == none
+	query := MemberQuery{0, 'value', .field, .field, .field, .absent}
+	world.select_member(before_slot, query)?
+	revised.select_member(after_slot, query)?
+	old := before.scopes[before_slot].names?.entries
+	current := after.scopes[after_slot].names?.entries
+	assert current == old
+	assert current.data == old.data
+	renamed := changed.replace('value string', 'other string')
+	replaced_parse := EntryPoint.file.source(renamed)!
+	replaced := registry.source(replaced_parse.tree)!
+	latest := revised.refresh([replaced.index])!
+	assert latest.facts.members.scopes != before.scopes
+	assert before.scopes[before_slot].names?.entries == old
+}
+
+fn test_member_recomputation_includes_embedding_targets() {
+	mut registry := Registry{ file: FileId(1) }
+	content := 'struct Left { value int }\nstruct Right { value int }\n' +
+		'type Pick = Left\nstruct Box { Pick }'
+	source_parse := EntryPoint.file.source(content)!
+	source := registry.source(source_parse.tree)!
+	world := World.new([Module[&hir.Index]{'app', [source.index]}], none)!
+	owner := (world.lookup(FileId(1), 'Box') as Definition).id.owner
+	before := world.facts.members
+	changed := content.replace('= Left', '= Right')
+	updated_parse := EntryPoint.file.source(changed)!
+	updated := registry.source(updated_parse.tree)!
+	revised := world.refresh([updated.index])!
+	after := revised.facts.members
+	before_slot := world.member_scope(owner)?
+	current_owner := (revised.lookup(FileId(1), 'Box') as Definition).id.owner
+	after_slot := revised.member_scope(current_owner)?
+	assert before.scopes[before_slot].names == none
+	query := MemberQuery{0, 'Pick', .field, .field, .field, .absent}
+	world.select_member(before_slot, query)?
+	revised.select_member(after_slot, query)?
+	old := before.scopes[before_slot].names?.entries
+	current := after.scopes[after_slot].names?.entries
+	assert current != old
+	assert current.map(it.name) ==
+		old.map(it.name)
+	after_edge := after.scopes[after_slot].embedding?.edges[0]
+	before_edge := before.scopes[before_slot].embedding?.edges[0]
+	old_owner := before.scopes[before_edge.target].owner
+	new_owner := after.scopes[after_edge.target].owner
+	assert old_owner != new_owner
+	assert before.scopes[before_slot].names?.entries == old
+}
+
+fn test_alias_misses_track_an_absent_owner_file() {
+	mut registry := Registry{ file: FileId(1) }
+	text := 'struct Row {}\ntype Alias = Row'
+	parsed := EntryPoint.file.source(text)!
+	source := registry.source(parsed.tree)!
+	inputs := [Module[&hir.Index]{'app', [source.index]}]
+	cold := World.new(inputs, none)!
+	owner := (cold.lookup(FileId(1), 'Alias') as Definition).id.owner
+	before := World.new([]Module[&hir.Index]{}, none)!
+	assert before.alias_type(owner) == none
+	after := World.new(inputs, before)!
+	assert after.alias_type(owner)? == cold.alias_type(owner)?
+	assert before.alias_type(owner) == none
+	assert after.alias_type(owner)? == cold.alias_type(owner)?
+}
+
+fn test_old_snapshot_queries_do_not_change_declaration_validation() {
+	mut app_registry := Registry{ file: FileId(1) }
+	mut lib_registry := Registry{ file: FileId(2) }
+	content := 'fn target() {}\nfn use() { target() }'
+	app := app_registry.source(EntryPoint.file.source(content)!.tree)!
+	library := EntryPoint.file.source('fn before() {}')!
+	lib := lib_registry.source(library.tree)!
+	app_input := Module[&hir.Index]{'app', [app.index]}
+	lib_input := Module[&hir.Index]{'lib', [lib.index]}
+	inputs := [app_input, lib_input]
+	before := World.new(inputs, none)!
+	bindings := before.bind_source(app)!
+	changed := EntryPoint.file.source('fn after() {}')!
+	updated := lib_registry.source(changed.tree)!
+	after := before.refresh([updated.index])!
+	assert bindings.BindingFacts.in_world(after) == none
+	assert before.lookup(FileId(2), 'before') is Definition
+	assert bindings.BindingFacts.in_world(after) == none
+	assert (after.bind_source(app)!).names == bindings.names
+	assert (before.bind_source(app)!).names == bindings.names
+}
+
+struct TypeResult {
+	owner hir.ItemId
+	typ   ValueType
+}
+
+fn (w &World) type_snapshot(id FileId) []TypeResult {
+	file := w.scope(id) or { return [] }
+	mut results := []TypeResult{}
+	for slot in 0 .. file.index.surface.items.len {
+		owner := file.index.id(slot)
+		typ := w.value_type(owner) or { continue }
+		results << TypeResult{owner, typ}
+	}
+	results.sort(a.owner < b.owner)
+	return results
+}
+
+fn test_type_queries_evaluate_only_requested_declarations() {
+	mut lines := ['struct Row {}']
+	for slot in 0 .. 128 {
+		lines << 'fn make_${slot}() Row { return Row{} }'
+	}
+	mut registry := Registry{ file: FileId(1) }
+	parsed := EntryPoint.declarations.source(lines.join('\n'))!
+	index := registry.revise(parsed.tree)
+	world := World.new([Module[&hir.Index]{'app', [index]}], none)!
+	assert world.facts.types.len == 0
+	owner := index.id(64)
+	first := world.value_type(owner)?
+	assert world.facts.types.len == 1
+	assert world.value_type(owner)? == first
+	assert world.facts.types.len == 1
+	assert world.value_type(index.id(128))? == first
+	assert world.facts.types.len == 2
+}
+
+fn test_binding_facts_share_symbols_while_targets_use_current_positions() {
+	mut client := Registry{ file: FileId(1) }
+	mut library := Registry{ file: FileId(2) }
+	content := 'import lib\nfn use() { lib.make() }'
+	declaration := 'pub fn make() {}'
+	app := client.source(EntryPoint.file.source(content)!.tree)!
+	lib := library.source(EntryPoint.file.source(declaration)!.tree)!
+	app_input := Module[&hir.Index]{'app', [app.index]}
+	lib_input := Module[&hir.Index]{'lib', [lib.index]}
+	inputs := [app_input, lib_input]
+	before := World.new(inputs, none)!
+	bound := before.bind_source(app)!
+	point := content.index('make()')?
+	original := bound.definition_at(point)?
+	moved := '\n\n' + declaration
+	updated := library.source(EntryPoint.file.source(moved)!.tree)!
+	after := before.refresh([updated.index])!
+	reused := bound.BindingFacts.in_world(after)?
+	assert reused.names.values.data == bound.names.values.data
+	current := reused.definition_at(point)?
+	assert current.target.symbol == original.target.symbol
+	assert current.target.selection.start == original.target.selection.start + 2
+	assert bound.definition_at(point)? == original
+}
+
+fn test_retired_alias_cannot_poison_the_current_ordinal() {
+	mut registry := Registry{ file: FileId(1) }
+	original := 'pub struct Leaf {}\npub type Alias = Leaf'
+	first := registry.revise(EntryPoint.file.source(original)!.tree)
+	replaced := original.replace('Leaf', 'Node')
+	current := registry.revise(EntryPoint.file.source(replaced)!.tree)
+	world := World.new([Module[&Index]{'app', [current]}], none)!
+	assert world.alias_type(first.id(1)) == none
+	assert world.alias_type(current.id(1))?.nominal.owner == current.id(0)
+}
+
+fn test_new_embedding_inherits_an_invalid_already_loaded_target() {
+	mut base_registry := Registry{ file: FileId(1) }
+	mut app_registry := Registry{ file: FileId(2) }
+	library := EntryPoint.file.source('pub struct Bad { Missing }')!
+	client := EntryPoint.file.source('import lib\nstruct Box { lib.Bad }')!
+	base := base_registry.revise(library.tree)
+	app := app_registry.revise(client.tree)
+	lib := Module[&hir.Index]{'lib', [base]}
+	main_module := Module[&hir.Index]{'app', [app]}
+	world := World.new([lib, main_module], none)!
+	leaf := (world.lookup(FileId(1), 'Bad') as Definition).id.owner
+	outer := (world.lookup(FileId(2), 'Box') as Definition).id.owner
+	first := world.member_scope(leaf)?
+	assert world.facts.members.scopes[first].embedding?.invalid
+	second := world.member_scope(outer)?
+	assert world.facts.members.scopes[second].embedding?.invalid
+}
+
+fn test_member_lookup_only_materializes_the_selected_receiver() {
+	mut registry := Registry{ file: FileId(1) }
+	code := 'struct Apple {}\nstruct Pear {}\nfn (a Apple) pick() {}\n' +
+		'fn (p Pear) pick() {}'
+	parse := EntryPoint.file.source(code)!
+	source := registry.source(parse.tree)!
+	group := Module[&hir.Index]{'app', [source.index]}
+	world := World.new([group], none)!
+	apple := (world.lookup(FileId(1), 'Apple') as Definition).id.owner
+	pear := (world.lookup(FileId(1), 'Pear') as Definition).id.owner
+	first := world.member_scope(apple)?
+	assert world.facts.members.scopes.len == 1
+	second := world.member_scope(pear)?
+	members := world.facts.members
+	assert members.scopes[first].names == none
+	assert members.scopes[second].names == none
+	query := MemberQuery{0, 'pick', .callee, .method, .field, .absent}
+	left := world.select_member(first, query)?.definition?
+	assert members.scopes[first].names != none
+	assert members.scopes[second].names == none
+	right := world.select_member(second, query)?.definition?
+	assert left.id != right.id
+}
+
+fn test_name_query_keeps_receiver_dependencies_and_full_bindings() {
+	lines := [
+		'struct Leaf { value int }',
+		'struct Tree { leaf Leaf }',
+		'fn root() Tree { return Tree{} }',
+		'fn read(value int) int { return root().leaf.value + value }',
+	]
+	text := lines.join('\n')
+	mut registry := Registry{ file: FileId(1) }
+	parse := EntryPoint.file.source(text)!
+	region := registry.source(parse.tree)!
+	group := Module[&hir.Index]{'app', [region.index]}
+	world := World.new([group], none)!
+	complete := world.bind_source(region)!
+	last := text.index('.value +')? + 1
+	target := complete.definition_at(last)?.target.symbol
+	assert target.kind == .declaration
+	query := NameQuery{ source: &region, name: 'value' }
+	sites := query.candidates(world)!
+	mut offsets := []int{}
+	for site in sites.values {
+		if site.id.symbol != target { continue }
+		offsets << site.selection.start
+	}
+	offsets.sort()
+	assert offsets == [text.index('value int')?, last]
+	local_use := text.last_index('value')?
+	assert complete.definition_at(local_use)?.target.symbol != target
+}
+
+fn test_receivers_do_not_carry_across_adjacent_bodies() {
+	content := 'struct Leaf { value int }\n' +
+		'fn root() Leaf { return Leaf{} }\n' +
+		'fn good() int { return root().value }\n' +
+		'fn bad() int { return unknown().value }'
+	mut registry := Registry{ file: FileId(1) }
+	tree := EntryPoint.file.source(content)!.tree
+	source := registry.source(tree)!
+	group := Module[&hir.Index]{'app', [source.index]}
+	world := World.new([group], none)!
+	bindings := world.bind_source(source)!
+	first := content.index('root().value')? + 'root().'.len
+	last := content.last_index('.value')? + 1
+	assert bindings.definition_at(first) != none
+	assert bindings.definition_at(last) == none
+}
+
+fn test_cancelled_member_expansion_preserves_published_receivers() {
+	code := 'struct Keep {}\nstruct Leaf {}\nstruct Parent { Leaf }'
+	mut registry := Registry{ file: FileId(1) }
+	index := registry.revise(EntryPoint.file.source(code)!.tree)
+	group := Module[&hir.Index]{'app', [index]}
+	world := World.new([group], none)!
+	keep := (world.lookup(FileId(1), 'Keep') as Definition).id.owner
+	parent := (world.lookup(FileId(1), 'Parent') as Definition).id.owner
+	assert world.member_scope(keep)? == 0
+	mut token := &Cancellation{}
+	active := world.with_control(Control{ token: token })
+	token.cancel()
+	assert active.member_scope(parent) == none
+	assert world.facts.members.scopes.len == 1
+	assert world.facts.members.slots.len == 1
+	assert world.facts.members.scopes[0].embedding == none
+	second := world.member_scope(parent)?
+	assert world.facts.members.scopes[second].embedding?.edges.len == 1
+	assert world.member_scope(keep)? == 0
 }

@@ -1,7 +1,8 @@
 module main
 
+import modules.testkit.semantic
 import modules.analysis { Project, Source }
-import modules.project { BuildConfig, Module, Search, WorkspaceSet }
+import modules.project { BuildConfig, Module, Membership, Discovery }
 import modules.testkit.io { Memory }
 import modules.vfs { Store }
 import rand
@@ -26,19 +27,20 @@ fn Campaign.import_contexts() ! {
 		fs.contents[dependency] = 'pub struct Item {}'
 		expected['file://' + source] = 'file://' + dependency
 	}
-	config := BuildConfig.new(.linux, .amd64)
-	search := Search.read(fs, '/root', [])!
-	workspace := search.capture(fs, config, '/root')!
-	captured := WorkspaceSet.new(workspace)!
-	mut store := Store.new()
-	membership := captured.install(mut store, project.empty_membership)!
-	mut inputs := []Module[Source]{cap: membership.modules.len}
+	config := BuildConfig.from_platform('linux', 'amd64')!
+	search := []string{}
+	inventory := config.inventory(fs, '/root')!
+	workspace_input := Discovery{ fs: fs, config: config, roots: search }
+	workspace := semantic.capture(workspace_input, inventory)!
+	mut store := &Store{}
+	membership := Membership.load(mut store, workspace)!
+	mut inputs := []Module[analysis.Source]{cap: membership.modules.len}
 	for item in membership.modules {
 		sources := Campaign.sources(store, item.files)!
-		inputs << Module[Source]{item.path, sources}
+		inputs << Module[analysis.Source]{item.path, sources}
 	}
 	first := store.view(membership.modules[0].files[0])!
-	snapshot := Project.new(first.revision, inputs)!
+	snapshot := Project.new(first.revision, inputs, none)!
 	for id, _ in membership.owners {
 		source := snapshot.source(id) or { return error('missing source') }
 		if !source.view.uri.ends_with('/main.v') { continue }

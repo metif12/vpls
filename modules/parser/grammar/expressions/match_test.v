@@ -1,6 +1,5 @@
 module parser
 
-import modules.lexer { Lexed }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { Shape }
 
@@ -11,7 +10,7 @@ fn test_match_patterns_accept_types_and_values() {
 		'match [1, 2]! { [1, 2]! {} else {} }',
 	]
 	for source in sources {
-		parsed := Parse.expression(Lexed.new(source))!
+		parsed := EntryPoint.expression.source(source)!
 		assert parsed.diagnostics.len == 0, '${source}: ${parsed.diagnostics}'
 	}
 }
@@ -39,7 +38,7 @@ fn test_match_preserves_subject_patterns_and_branch_blocks() {
 	]
 	for subject in ['value', 'mut value'] {
 		source := 'match ${subject} { .red, .blue { 1 } else { 2 } }'
-		parsed := Parse.expression(Lexed.new(source))!
+		parsed := EntryPoint.expression.source(source)!
 		assert parsed.diagnostics.len == 0
 		shape := Shape.new(parsed.tree, [.match_pattern])
 		assert shape.kinds == expected
@@ -64,7 +63,7 @@ fn test_match_expressions_compose_with_existing_grammar() {
 		'match x { 0 { if ready { 1 } else { 2 } } else { 3 } }',
 	]
 	for source in sources {
-		parsed := Parse.expression(Lexed.new(source))!
+		parsed := EntryPoint.expression.source(source)!
 		assert parsed.diagnostics.len == 0, source
 		assert parsed.tree.root().text() == source
 	}
@@ -72,14 +71,14 @@ fn test_match_expressions_compose_with_existing_grammar() {
 
 fn test_match_ranges_are_inclusive_and_keep_bound_expressions() {
 	source := 'match value { low + 1 ... high - 1, 100 { true } else {} }'
-	parsed := Parse.expression(Lexed.new(source))!
+	parsed := EntryPoint.expression.source(source)!
 	assert parsed.diagnostics.len == 0
 	shape := Shape.new(parsed.tree, [.match_pattern, .range_expression])
 	expected := ['low + 1 ... high - 1', '100']
 	assert shape.texts[.match_pattern] == expected
 	assert shape.texts[.range_expression] == expected[..1]
 	invalid := 'match value { 0 .. 10 {} else {} }'
-	broken := Parse.expression(Lexed.new(invalid))!
+	broken := EntryPoint.expression.source(invalid)!
 	assert broken.diagnostics.len == 1
 	assert broken.diagnostics[0].expected == .ellipsis
 	assert broken.tree.root().text() == invalid
@@ -93,7 +92,8 @@ fn test_match_patterns_and_bodies_have_separate_line_boundaries() {
 		'match value { 0 {}\r\n 1 {}; else {} }',
 	]
 	for source in sources {
-		assert Parse.expression(Lexed.new(source))!.diagnostics.len == 0, source
+		parsed := EntryPoint.expression.source(source)!
+		assert parsed.diagnostics.len == 0, source
 	}
 	invalid := [
 		'match value { 0\n , 1 {} }',
@@ -101,7 +101,7 @@ fn test_match_patterns_and_bodies_have_separate_line_boundaries() {
 		'match value { 0, {} }',
 	]
 	for source in invalid {
-		assert Parse.expression(Lexed.new(source))!.diagnostics.len > 0, source
+		assert EntryPoint.expression.source(source)!.diagnostics.len > 0, source
 	}
 }
 
@@ -116,7 +116,7 @@ fn test_match_recovery_preserves_default_branch_and_call_closer() {
 	]
 	for prefix in prefixes {
 		source := prefix + '\nelse { fallback() } }'
-		parsed := Parse.expression(Lexed.new(source))!
+		parsed := EntryPoint.expression.source(source)!
 		assert parsed.diagnostics.len > 0, prefix
 		shape := Shape.new(parsed.tree, [.match_branch])
 		branches := shape.texts[.match_branch]
@@ -124,7 +124,7 @@ fn test_match_recovery_preserves_default_branch_and_call_closer() {
 		assert parsed.tree.root().text() == source
 	}
 	source := 'consume(match value { 0 { 1 })'
-	parsed := Parse.expression(Lexed.new(source))!
+	parsed := EntryPoint.expression.source(source)!
 	assert parsed.diagnostics.len == 1
 	assert parsed.diagnostics[0].expected == .right_brace
 	mut children := parsed.tree.root().children()
@@ -144,7 +144,7 @@ fn test_match_recovery_preserves_following_function() {
 	]
 	for prefix in prefixes {
 		source := 'fn broken() { return ' + prefix + '\nfn next() {}'
-		parsed := Parse.file(Lexed.new(source))!
+		parsed := EntryPoint.file.source(source)!
 		assert parsed.diagnostics.len > 0, prefix
 		mut items := parsed.tree.root().children()
 		assert items.next()?.kind == .function_declaration
@@ -163,7 +163,7 @@ fn test_unexpected_pattern_tokens_make_progress() {
 		'match value { ) ] }',
 	]
 	for source in sources {
-		parsed := Parse.expression(Lexed.new(source))!
+		parsed := EntryPoint.expression.source(source)!
 		assert parsed.diagnostics.len > 0, source
 		assert parsed.tree.root().text() == source
 	}
@@ -172,9 +172,9 @@ fn test_unexpected_pattern_tokens_make_progress() {
 fn test_deep_matches_and_missing_closers_use_task_storage() {
 	depth := 10000
 	prefix := 'match value { 0 { '.repeat(depth) + '1'
-	closed := Parse.expression(Lexed.new(prefix + '} }'.repeat(depth)))!
+	closed := EntryPoint.expression.source(prefix + '} }'.repeat(depth))!
 	assert closed.diagnostics.len == 0
-	open := Parse.expression(Lexed.new(prefix))!
+	open := EntryPoint.expression.source(prefix)!
 	assert open.diagnostics.len == depth * 2
 	assert open.tree.root().end == prefix.len
 }

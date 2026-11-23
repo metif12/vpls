@@ -1,13 +1,12 @@
 module main
 
-import modules.analysis { File, Project, Source }
-import modules.hir { Registry }
+import modules.analysis { Project, Source }
 import modules.project {
 	BuildConfig,
 	Disk,
 	Module,
-	Search,
-	WorkspaceSet,
+	Membership,
+	Discovery,
 }
 import modules.testkit.semantic { ProjectModel }
 import modules.vfs { FileId, Store }
@@ -17,46 +16,42 @@ fn Campaign.discovery_corpus(args []string) ! {
 		return error('expected entry directory and optional search roots')
 	}
 	path := args[0]
-	roots := args[1..]
-	config := BuildConfig.new(.linux, .amd64)
-	search := Search.read(Disk{}, path, roots)!
-	workspace := search.discover(Disk{}, config, path)!
-	mut store := Store.new()
-	workspace_set := WorkspaceSet.new(workspace)!
-	membership := workspace_set.install(mut store, project.empty_membership)!
-	mut inputs := []Module[Source]{cap: membership.modules.len}
+	config := BuildConfig.from_platform('linux', 'amd64')!
+	discovery := Discovery{ fs: Disk{}, config: config, roots: args[1..] }
+	workspace := semantic.discover(discovery, path)!
+	mut store := &Store{}
+	membership := Membership.load(mut store, workspace)!
+	mut inputs := []Module[analysis.Source]{cap: membership.modules.len}
 	mut revision := u64(0)
 	for input in membership.modules {
 		sources := Campaign.sources(store, input.files)!
-		inputs << Module[Source]{input.path, sources}
+		inputs << Module[analysis.Source]{input.path, sources}
 		first := sources[0] or { continue }
 		revision = first.view.revision
 	}
-	snapshot := Project.new(revision, inputs)!
+	snapshot := Project.new(revision, inputs, none)!
 	model := ProjectModel{snapshot}
-	workspace_set.install(mut store, membership)!
+	Membership.load(mut store, workspace)!
 	mut links := 0
 	for id, _ in membership.owners {
 		source := snapshot.source(id) or { return error('missing source') }
 		assert store.view(id)! == source.view
 		links += model.verify(source)
 	}
-	dependencies := workspace.dependencies()
-	for edge in dependencies {
-		println('${edge.importer}\t${edge.path}\t${edge.location}')
+	for input in workspace.modules {
+		resolved := input.path as project.ResolvedModule
+		println('${resolved.targets}')
 	}
 	count := membership.owners.len
-	missing := dependencies.filter(it.location is project.Missing)
 	println('modules=${inputs.len}; files=${count}; links=${links}')
-	println('edges=${dependencies.len}; missing=${missing.len}')
 }
 
-fn Campaign.sources(store &Store, files []FileId) ![]Source {
-	mut sources := []Source{cap: files.len}
+fn Campaign.sources(store &Store, files []FileId) ![]analysis.Source {
+	mut sources := []analysis.Source{cap: files.len}
+	mut registry := analysis.Files.new(store)
 	for id in files {
 		view := store.view(id)!
-		mut registry := Registry.new(id)
-		sources << File.new(view.text)!.source(view, mut registry)!
+		sources << registry.source(view)!
 	}
 	return sources
 }

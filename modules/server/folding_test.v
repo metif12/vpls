@@ -1,5 +1,6 @@
 module server
 
+import modules.testkit.protocol
 import modules.rpc { Codec, Payload, RemoteError, Response }
 import modules.lsp { FoldingRange }
 import modules.vfs { Store }
@@ -8,9 +9,10 @@ fn test_folding_query_shares_cached_analysis_and_handles_deep_regions() {
 	depth := 3000
 	source := 'fn f(){\n' + '(\n'.repeat(depth) + 'x' +
 		'\n)'.repeat(depth) + '\n}'
-	mut store := Store.new()
+	mut store := &Store{}
 	store.open('untitled:x', 1, source)!
-	mut session := Session.new(store)
+	mut session_workspace := &protocol.Workspace{ store: store }
+	mut session := Session.new(store, session_workspace)
 	session.state = .running
 	before := session.analysis('untitled:x')!
 	input := '{"jsonrpc":"2.0","id":1,"method":"textDocument/foldingRange",' +
@@ -20,11 +22,12 @@ fn test_folding_query_shares_cached_analysis_and_handles_deep_regions() {
 	assert payload.decode[[]FoldingRange]()!.len == depth + 1
 	assert response.encode().contains('"result":[')
 	after := session.analysis('untitled:x')!
-	assert voidptr(before.file) == voidptr(after.file)
+	assert voidptr(before.syntax) == voidptr(after.syntax)
 }
 
 fn test_invalid_folding_capabilities_leave_initialization_retryable() {
-	mut session := Session.new(Store.new())
+	store := &Store{}
+	mut session := Session.new(store, protocol.Workspace{ store: store })
 	invalid := '{"jsonrpc":"2.0","id":1,"method":"initialize",' +
 		'"params":{"capabilities":{"textDocument":{"foldingRange":' +
 		'{"rangeLimit":-1}}}}}'

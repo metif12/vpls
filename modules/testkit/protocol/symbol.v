@@ -1,8 +1,9 @@
 module protocol
 
 import json2
+import modules.server { Session }
 import modules.lsp { DocumentSymbol, SymbolInformation }
-import modules.rpc { Payload }
+import modules.rpc { Id, Payload, Request, Response }
 import modules.testkit.text as textkit { Coordinates, TextModel }
 import modules.text { Encoding }
 
@@ -75,7 +76,17 @@ fn (m SymbolModel) verify_flat(payload Payload, expected []ExpectedSymbol,
 			assert item.container_name == none
 			continue
 		}
-		container := item.container_name or { panic('missing symbol container') }
+		container := item.container_name or { panic('missing container') }
 		assert container == expected[parent].name
 	}
+}
+
+pub fn symbols(mut session Session, query string) ![]SymbolInformation {
+	params := Payload.from(lsp.WorkspaceSymbolParams{query})
+	request := Request{Id(i32(1)), 'workspace/symbol', params}
+	response := session.handle(request) as Response
+	outcome := response.outcome
+	if outcome is rpc.RemoteError { return error(outcome.message) }
+	payload := outcome as Payload
+	return payload.decode[[]SymbolInformation]()
 }

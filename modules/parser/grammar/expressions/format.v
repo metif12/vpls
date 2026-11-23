@@ -12,37 +12,22 @@ mut:
 }
 
 fn (mut f Format) valid() bool {
-	for f.cursor < f.end && f.input.source[f.cursor].is_space() {
+	text := f.input.source
+	for f.cursor < f.end {
+		if !text[f.cursor].is_space() { break }
 		f.cursor++
 	}
-	if f.cursor == f.end {
-		return false
-	}
-	if f.input.source[f.cursor] in [`+`, `-`, ` `] {
-		f.cursor++
-	}
-	if !f.number() {
-		return false
-	}
-	if f.cursor < f.end && f.input.source[f.cursor] == `.` {
+	if f.cursor == f.end { return false }
+	f.cursor += int(text[f.cursor] in [`+`, `-`])
+	if !f.number() { return false }
+	if f.cursor < f.end && text[f.cursor] == `.` {
 		f.cursor++
 		start := f.cursor
-		if !f.number() {
-			return false
-		}
-		if start == f.cursor {
-			return false
-		}
+		if !f.number() || f.cursor == start { return false }
 	}
-	if f.cursor == f.end {
-		return true
-	}
-	letter := f.input.source[f.cursor]
-	if !letter.is_letter() && letter != `_` {
-		return false
-	}
-	f.cursor++
-	return f.cursor == f.end
+	if f.cursor == f.end { return true }
+	typ := text[f.cursor]
+	return f.cursor + 1 == f.end && (typ.is_letter() || typ == `_`)
 }
 
 fn (mut f Format) number() bool {
@@ -64,40 +49,16 @@ fn (mut f Format) number() bool {
 	for f.input.token(f.index).start < f.cursor {
 		f.index++
 	}
-	mut depth := 0
-	for f.input.token(f.index).start < f.end {
-		token := f.input.token(f.index)
-		f.index++
-		match token.kind {
-			.left_paren { depth++ }
-			.right_paren { depth-- }
-			else {}
-		}
-		if depth == 0 {
-			f.cursor = token.end
-			return true
-		}
-	}
-	return false
+	f.index = f.input.closing(f.index + 1, .left_paren)
+	token := f.input.token(f.index)
+	f.cursor = token.end
+	return token.kind == .right_paren && f.cursor <= f.end
 }
 
 fn (mut p Parser) format_spec() Dispatch {
-	marker := p.events.start()
+	marker := p.builder.start()
 	start := p.input.token(p.cursor).end
-	mut index := p.cursor + 1
-	mut depth := 0
-	for p.input.kinds[index] != .eof {
-		kind := p.input.kinds[index]
-		if kind == .interpolation_end && depth == 0 {
-			break
-		}
-		match kind {
-			.interpolation_start { depth++ }
-			.interpolation_end { depth-- }
-			else {}
-		}
-		index++
-	}
+	index := p.input.closing(p.cursor + 1, .interpolation_start)
 	end := p.input.token(index).start
 	mut format := Format{
 		input:  p.input
@@ -109,7 +70,7 @@ fn (mut p Parser) format_spec() Dispatch {
 		p.diagnostics << Diagnostic{.invalid_format, .eof, start, end}
 	}
 	p.bump()
-	return p.queue(marker, Parser.format_parts)
+	return Invocation[syntax.Marker]{marker, Parser.format_parts}
 }
 
 fn (mut p Parser) format_parts(marker Marker) Dispatch {
@@ -118,8 +79,9 @@ fn (mut p Parser) format_parts(marker Marker) Dispatch {
 	}
 	if p.current() == .left_paren {
 		resume := Rule[Marker](Parser.format_parts)
-		return p.call(p.events.start(), Parser.atom, marker, resume)
+		group := Invocation[syntax.Marker]{p.builder.start(), Parser.group}
+		return p.then(group, marker, resume)
 	}
 	p.bump()
-	return p.queue(marker, Parser.format_parts)
+	return Invocation[syntax.Marker]{marker, Parser.format_parts}
 }

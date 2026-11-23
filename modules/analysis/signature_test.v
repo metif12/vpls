@@ -1,29 +1,29 @@
 module analysis
 
-import modules.hir { Registry }
+import modules.testkit.semantic
 import modules.project { Module }
-import modules.text { Snapshot }
 import modules.vfs { FileId, Store }
 
-fn signature_project(content string) (&Project, &File, FileId) {
-	mut store := Store.new()
+fn signature_project(content string) (&Project, FileId) {
+	mut store := &Store{}
 	id := store.open('untitled:signature', 1, content) or { panic(err) }
 	view := store.view(id) or { panic(err) }
-	file := File.new(view.text) or { panic(err) }
-	mut registry := Registry.new(id)
-	source := file.source(view, mut registry) or { panic(err) }
+	file := semantic.file(.file, view.text) or { panic(err) }
+	mut registry := analysis.Files.new(store)
+	source := registry.source(view) or { panic(err) }
 	inputs := [Module[Source]{'app', [source]}]
-	return Project.new(view.revision, inputs) or { panic(err) }, file, id
+	return Project.new(view.revision, inputs, none) or { panic(err) }, id
 }
 
 fn test_signature_projects_grouped_discarded_mutable_and_variadic_slots() {
 	content := '// Documentation.\n' +
 		'fn target[T](_, a, b int, mut text string, rest ...T) !T {}\n' +
 		'fn f() { target[int](1, 2, 3, text, 5, 6) }'
-	project, parsed, id := signature_project(content)
+	project, id := signature_project(content)
+	source := project.source(id)?
 	point := content.last_index('6)')?
-	target := project.call(id, parsed, point)?
-	help := target.signature(parsed)!
+	site := source.call(point)?
+	help := project.signature(site)?
 	label := help.signature()
 	assert label == 'fn target[T](_, a, b int, mut text string, rest ...T) !T'
 	assert help.documentation() == 'Documentation.'
@@ -42,15 +42,16 @@ fn test_signature_resolves_methods_static_functions_and_interface_members() {
 		'interface Reader { read(x int) int }\n' +
 		'fn f(box Box, reader Reader) { box.read(1)\n' +
 		'Box.make(2)\nreader.read(3) }'
-	project, parsed, id := signature_project(content)
+	project, id := signature_project(content)
+	source := project.source(id)?
 	expected := {
 		'1)': 'fn (b Base) read(x int) int'
 		'2)': 'fn Box.make(x int) Box'
 		'3)': 'read(x int) int'
 	}
 	for query, label in expected {
-		target := project.call(id, parsed, content.index(query)?)?
-		help := target.signature(parsed)!
+		site := source.call(content.index(query)?)?
+		help := project.signature(site)?
 		assert help.signature() == label
 		assert help.parameters.len == 1
 		assert help.active == 0
@@ -61,18 +62,26 @@ fn test_signature_unknown_callees_shadowing_empty_and_incomplete_calls() {
 	content := 'struct Box {}\nfn target() {}\n' +
 		'fn f(target int) { target(1)\nBox(2)\nmissing(3) }\n' +
 		'fn g() { target() }\nfn h() { target('
-	project, parsed, id := signature_project(content)
+	project, id := signature_project(content)
+	source := project.source(id)?
 	for query in ['1)', '2)', '3)'] {
-		assert project.call(id, parsed, content.index(query)?) == none
+		site := source.call(content.index(query)?)?
+		assert project.signature(site) == none
 	}
-	target := project.call(id, parsed, content.len)?
-	help := target.signature(parsed)!
+	site := source.call(content.len)?
+	help := project.signature(site)?
 	assert help.signature() == 'fn target()'
 	assert help.parameters.len == 0
 	assert help.active == -1
-	other := File.new(Snapshot.new(content)!)!
-	assert project.call(id, other, content.len) == none
-	if _ := target.signature(other) {
-		assert false
-	}
+	assert source.call(content.len + 1) == none
+}
+
+fn test_call_sites_remain_bound_to_the_source_snapshot_that_created_them() {
+	content := 'fn target(value int) {}\nfn use() { target(1) }'
+	before, id := signature_project(content)
+	source := before.source(id)?
+	site := source.call(content.last_index('1)')?)?
+	after, _ := signature_project(content.replace('target', 'renamed'))
+	assert after.signature(site) == none
+	assert before.signature(site)?.signature() == 'fn target(value int)'
 }

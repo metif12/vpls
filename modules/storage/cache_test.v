@@ -1,0 +1,34 @@
+module storage
+
+struct CachedBytes {
+	values []u8
+}
+
+fn (v &CachedBytes) cache_cost() uint {
+	return uint(v.values.len) + 1
+}
+
+fn test_pin_and_mutation_keep_reclaimable_cost_and_recency_consistent() {
+	mut cache := &Cache[CachedBytes]{}
+	mut first := cache.insert(CachedBytes{[]u8{len: 512}})
+	mut second := cache.insert(CachedBytes{[]u8{len: 1024}})
+	assert cache.cost == 1538
+	first.pin(true)
+	assert cache.cost == 1025
+	assert voidptr(cache.oldest?) == voidptr(second)
+	first.value = CachedBytes{[]u8{len: 2048}}
+	first.changed()
+	assert cache.cost == 1025
+	first.pin(false)
+	assert cache.cost == 3074
+	assert voidptr(cache.latest?) == voidptr(first)
+	second.remove()
+	first.remove()
+	assert cache.cost == 0
+	assert cache.oldest == none && cache.latest == none
+	first.changed()
+	first.pin(false)
+	first.touch()
+	assert cache.cost == 0
+	assert cache.oldest == none && cache.latest == none
+}

@@ -2,19 +2,52 @@ module syntax
 
 import strings
 
+fn test_walk_skips_complete_subtrees_without_losing_boundary_tokens() {
+	mut builder := Builder{}
+	builder.reserve(0)
+	root := builder.start()
+	for _ in 0 .. 1024 {
+		node := builder.start()
+		builder.token(.identifier, 2)
+		builder.token(.whitespace, 1)
+		builder.complete(node, .name)
+	}
+	builder.token(.eof, 0)
+	builder.complete(root, .root)
+	tree := builder.build('ab '.repeat(1024))!
+	mut tail := tree.walk()
+	tail.skip_before(3069)
+	assert tail.next()?.kind == .name
+	assert tail.token()?.text() == 'ab'
+	assert tail.next()?.text() == ' '
+	assert tail.next()?.token == .eof
+	assert tail.next() == none
+	mut inside := tree.walk()
+	inside.skip_before(3070)
+	assert inside.next()?.text() == 'ab'
+	inside.skip_before(0)
+	assert inside.next()?.text() == ' '
+	mut shallow := tree.root().children()
+	shallow.skip_before(3070)
+	assert shallow.next()?.kind == .name
+	assert shallow.next()?.token == .eof
+	mut past := tree.walk()
+	past.skip_before(3073)
+	assert past.next() == none
+}
+
 fn test_trailing_trivia_borrows_only_contiguous_final_tokens() {
-	events := [
-		Event{ action: .start, kind: .root },
-		Event{ action: .start, kind: .name },
-		Event{ action: .token, token: .identifier, width: 1 },
-		Event{ action: .token, token: .whitespace, width: 1 },
-		Event{ action: .token, token: .line_comment, width: 3 },
-		Event{ action: .token, token: .whitespace, width: 1 },
-		Event{ action: .finish },
-		Event{ action: .token, token: .eof },
-		Event{ action: .finish },
-	]
-	tree := Tree.build('x\n//d\n', events)!
+	mut builder := Builder{}
+	root_marker := builder.start()
+	name_marker := builder.start()
+	builder.token(.identifier, 1)
+	builder.token(.whitespace, 1)
+	builder.token(.line_comment, 3)
+	builder.token(.whitespace, 1)
+	builder.complete(name_marker, .name)
+	builder.token(.eof, 0)
+	builder.complete(root_marker, .root)
+	tree := builder.build('x\n//d\n')!
 	name := tree.root().lookup(.name)?
 	mut tail := name.trivia()
 	expected := ['\n', '//d', '\n']
@@ -30,22 +63,21 @@ fn test_trailing_trivia_borrows_only_contiguous_final_tokens() {
 	assert root_tail.next() == none
 }
 
-fn test_forward_parents_build_relative_tree() {
-	events := [
-		Event{ action: .start, kind: .root },
-		Event{ action: .start, kind: .name, parent: 3 },
-		Event{ action: .token, token: .identifier, width: 1 },
-		Event{ action: .finish },
-		Event{ action: .start, kind: .binary_expression },
-		Event{ action: .token, token: .plus, width: 1 },
-		Event{ action: .start, kind: .name },
-		Event{ action: .token, token: .identifier, width: 1 },
-		Event{ action: .finish },
-		Event{ action: .finish },
-		Event{ action: .token, token: .eof },
-		Event{ action: .finish },
-	]
-	tree := Tree.build('a+b', events)!
+fn test_preceding_nodes_build_relative_tree() {
+	mut builder := Builder{}
+	root_marker := builder.start()
+	name_marker := builder.start()
+	builder.token(.identifier, 1)
+	name_node := builder.complete(name_marker, .name)
+	sum_marker := builder.precede(name_node)
+	builder.token(.plus, 1)
+	name_marker_2 := builder.start()
+	builder.token(.identifier, 1)
+	builder.complete(name_marker_2, .name)
+	builder.complete(sum_marker, .binary_expression)
+	builder.token(.eof, 0)
+	builder.complete(root_marker, .root)
+	tree := builder.build('a+b')!
 	assert tree.root().text() == 'a+b'
 	mut root_children := tree.root().children()
 	binary := root_children.next()?
@@ -81,19 +113,17 @@ fn test_forward_parents_build_relative_tree() {
 		assert nested.node()?.kind == kind
 	}
 	assert nested.node() == none
-	assert events[1].parent == 3
-	assert Tree.build('a+b', events)!.root().text() == 'a+b'
+	assert builder.build('a+b')!.root().text() == 'a+b'
 }
 
 fn test_empty_nodes_have_zero_width_and_no_children() {
-	events := [
-		Event{ action: .start, kind: .root },
-		Event{ action: .start, kind: .missing },
-		Event{ action: .finish },
-		Event{ action: .token, token: .eof },
-		Event{ action: .finish },
-	]
-	tree := Tree.build('', events)!
+	mut builder := Builder{}
+	root_marker := builder.start()
+	missing_marker := builder.start()
+	builder.complete(missing_marker, .missing)
+	builder.token(.eof, 0)
+	builder.complete(root_marker, .root)
+	tree := builder.build('')!
 	mut children := tree.root().children()
 	missing := children.next()?
 	assert missing.start == missing.end
@@ -106,89 +136,28 @@ fn test_empty_nodes_have_zero_width_and_no_children() {
 	assert leaf_children.next() == none
 }
 
-fn test_malformed_event_streams_are_rejected() {
-	root := Event{ action: .start, kind: .root }
-	finish := Event{ action: .finish }
-	eof := Event{ action: .token, token: .eof }
-	cases := [
-		[]Event{},
-		[Event{ action: .pending }],
-		[finish],
-		[eof],
-		[Event{ action: .start, kind: .token }],
-		[Event{ ...root, parent: -1 }],
-		[Event{ ...root, parent: 100 }],
-		[Event{ ...root, parent: 1 }, finish],
-		[root, Event{ action: .token, token: .identifier, width: 0 }],
-		[root, Event{ action: .token, token: .identifier, width: -1 }],
-		[root, Event{ action: .token, token: .identifier, width: 2 }],
-		[root, Event{ action: .token, token: .eof, width: 1 }],
-		[root, eof, Event{ action: .token, token: .identifier, width: 1 }],
-	]
-	for events in cases {
-		if _ := Tree.build('a', events) {
-			assert false, '${events}'
-		}
-	}
-}
-
-fn test_incomplete_trees_and_forests_are_rejected() {
-	events := [
-		Event{ action: .start, kind: .root },
-		Event{ action: .token, token: .eof },
-		Event{ action: .finish },
-	]
-	if _ := Tree.build('a', events) {
-		assert false
-	}
-	if _ := Tree.build('', events[..2]) {
-		assert false
-	}
-	mut forest := events.clone()
-	forest << events
-	if _ := Tree.build('', forest) {
-		assert false
-	}
-}
-
-fn test_missing_nodes_cannot_contain_children() {
-	events := [
-		Event{ action: .start, kind: .root },
-		Event{ action: .start, kind: .missing },
-		Event{ action: .token, token: .eof },
-		Event{ action: .finish },
-		Event{ action: .finish },
-	]
-	if _ := Tree.build('', events) {
-		assert false
-	}
-}
-
-fn test_chained_forward_parents_preserve_input_and_child_order() {
-	mut events := [
-		Event{ action: .start, kind: .root },
-		Event{ action: .start, kind: .name, parent: 3 },
-		Event{ action: .token, token: .identifier, width: 1 },
-		Event{ action: .finish },
-		Event{ action: .start, kind: .binary_expression, parent: 6 },
-		Event{ action: .token, token: .plus, width: 1 },
-		Event{ action: .start, kind: .name },
-		Event{ action: .token, token: .identifier, width: 1 },
-		Event{ action: .finish },
-		Event{ action: .finish },
-		Event{ action: .start, kind: .binary_expression },
-		Event{ action: .token, token: .plus, width: 1 },
-		Event{ action: .start, kind: .name },
-		Event{ action: .token, token: .identifier, width: 1 },
-		Event{ action: .finish },
-		Event{ action: .finish },
-		Event{ action: .token, token: .eof },
-		Event{ action: .finish },
-	]
-	before := events.clone()
-	tree := Tree.build('a+b+c', events)!
-	assert events == before
-	events[0].kind = .error
+fn test_chained_parents_preserve_input_and_child_order() {
+	mut builder := Builder{}
+	root_marker := builder.start()
+	name_marker := builder.start()
+	builder.token(.identifier, 1)
+	name_node := builder.complete(name_marker, .name)
+	sum_marker := builder.precede(name_node)
+	builder.token(.plus, 1)
+	name_marker_2 := builder.start()
+	builder.token(.identifier, 1)
+	builder.complete(name_marker_2, .name)
+	sum := builder.complete(sum_marker, .binary_expression)
+	outer_marker := builder.precede(sum)
+	builder.token(.plus, 1)
+	name_marker_3 := builder.start()
+	builder.token(.identifier, 1)
+	builder.complete(name_marker_3, .name)
+	builder.complete(outer_marker, .binary_expression)
+	builder.token(.eof, 0)
+	builder.complete(root_marker, .root)
+	tree := builder.build('a+b+c')!
+	builder.reset()
 	assert tree.root().kind == .root
 	mut root := tree.root().children()
 	outer := root.next()?
@@ -205,26 +174,9 @@ fn test_chained_forward_parents_preserve_input_and_child_order() {
 	assert root.next() == none
 }
 
-fn test_forward_parent_cannot_be_claimed_twice() {
-	events := [
-		Event{ action: .start, kind: .root },
-		Event{ action: .start, kind: .name, parent: 3 },
-		Event{ action: .finish },
-		Event{ action: .start, kind: .name, parent: 1 },
-		Event{ action: .start, kind: .binary_expression },
-		Event{ action: .finish },
-		Event{ action: .token, token: .eof },
-		Event{ action: .finish },
-	]
-	Tree.build('', events) or {
-		assert err.msg() == 'invalid forward parent'
-		return
-	}
-	assert false
-}
-
 fn test_significant_tokens_preserve_nested_ranges_and_copy_bytes() {
-	mut builder := Builder.new(16)
+	mut builder := Builder{}
+	builder.reserve(16)
 	root := builder.start()
 	name := builder.start()
 	builder.token(.identifier, 1)
@@ -252,11 +204,11 @@ fn test_significant_tokens_preserve_nested_ranges_and_copy_bytes() {
 		assert token.text() == text
 		assert token.matches(text)
 		assert !token.matches(text + 'x')
-		token.write_to(mut joined)
+		joined.write_string(token.borrowed_text())
 	}
 	assert walk.token() == none
 	assert joined.str() == 'a+b'
-	tree.root().write_to(mut joined)
+	joined.write_string(tree.root().borrowed_text())
 	assert joined.str() == source
 	assert tree.root().matches(source)
 	assert !tree.root().matches(source.replace('中', '文'))
@@ -264,16 +216,15 @@ fn test_significant_tokens_preserve_nested_ranges_and_copy_bytes() {
 }
 
 fn test_child_prefix_stops_at_direct_boundary_without_changing_walks() {
-	events := [
-		Event{ action: .start, kind: .root },
-		Event{ action: .start, kind: .name },
-		Event{ action: .finish },
-		Event{ action: .start, kind: .block },
-		Event{ action: .finish },
-		Event{ action: .token, token: .eof },
-		Event{ action: .finish },
-	]
-	tree := Tree.build('', events)!
+	mut builder := Builder{}
+	root_marker := builder.start()
+	name_marker := builder.start()
+	builder.complete(name_marker, .name)
+	block_marker := builder.start()
+	builder.complete(block_marker, .block)
+	builder.token(.eof, 0)
+	builder.complete(root_marker, .root)
+	tree := builder.build('')!
 	root := tree.root()
 	mut prefix := root.prefix(.block)
 	assert prefix.next()?.kind == .name
@@ -284,4 +235,36 @@ fn test_child_prefix_stops_at_direct_boundary_without_changing_walks() {
 	assert all.node() == none
 	mut empty := root.prefix(.name)
 	assert empty.next() == none
+}
+
+fn test_fragment_views_keep_global_positions_without_copying_nodes() {
+	mut builder := Builder{}
+	root := builder.start()
+	name := builder.start()
+	builder.token(.identifier, 4)
+	builder.complete(name, .name)
+	builder.token(.eof, 0)
+	builder.complete(root, .root)
+	original := builder.build('name')!
+	source := 'prefix name suffix'
+	mapped := original.in_source(source, 7)!
+	assert mapped.root().start == 7
+	assert mapped.root().end == 11
+	assert mapped.root().text() == 'name'
+	storage := original.primary.block.entries.data
+	assert mapped.primary.block.entries.data == storage
+	mut walk := mapped.walk()
+	assert walk.seek(.name)?.start == 7
+	token := walk.token()?
+	assert token.start == 7
+	assert token.end == 11
+	assert token.text() == 'name'
+	assert original.root().start == 0
+	assert original.source == 'name'
+	for offset in [-1, 0, source.len] {
+		original.in_source(source, offset) or { continue }
+		assert false
+	}
+	mapped.root().children().replace('name', original.root()) or { return }
+	assert false
 }

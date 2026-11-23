@@ -1,18 +1,19 @@
 module main
 
-import modules.project { BuildConfig, Directory, Workspace, WorkspaceSet }
+import modules.testkit.semantic
+import modules.project { BuildConfig, Membership, Discovery, DirectoryListing }
 import modules.testkit.io { Memory }
 import modules.vfs { Store }
 
 fn (b Benchmark) run_workspaces() ! {
-	sampling := Benchmark{int_max(1, b.iterations / 100)}
+	sampling := b.scaled(100)
 	for size in [10, 1000] {
 		sampling.workspace(size)!
 	}
 }
 
 fn (b Benchmark) workspace(size int) ! {
-	config := BuildConfig.new(.linux, .amd64)
+	config := BuildConfig.from_platform('linux', 'amd64')!
 	mut names := []string{cap: size * 3}
 	mut fs := Memory{}
 	for i in 0 .. size {
@@ -23,24 +24,26 @@ fn (b Benchmark) workspace(size int) ! {
 		fs.contents['/lib/' + name] = 'struct Item${i} {}'
 	}
 	fs.directories['/lib'] = names
-	mut selection := Sampling{ iterations: b.iterations }
+	listing := DirectoryListing.read(fs, '/lib')!
+	mut selection := Sampling{ batch: b }
 	mut checksum := u64(0)
 	for selection.next() {
-		checksum += u64(config.select(names).len)
+		checksum += u64(listing.sources(config)!.len)
 	}
-	b.report('workspace/${size}/selection', selection.elapsed[1..])
-	directories := [Directory{'lib', '/lib'}]
-	mut capture := Sampling{ iterations: b.iterations }
-	mut store := Store.new()
-	loaded := Workspace.read(fs, config, directories)!
-	loaded_set := WorkspaceSet.new(loaded)!
-	previous := loaded_set.install(mut store, project.empty_membership)!
+	selection.report('workspace/${size}/sources')
+	fs.directories['/'] = ['lib']
+	search := []string{}
+	mut capture := Sampling{ batch: b }
+	mut store := &Store{}
+	loaded_input := Discovery{ fs: fs, config: config, roots: search }
+	loaded := semantic.discover(loaded_input, '/lib')!
+	Membership.load(mut store, loaded)!
 	for capture.next() {
-		current := Workspace.read(fs, config, directories)!
-		current_set := WorkspaceSet.new(current)!
-		membership := current_set.install(mut store, previous)!
+		current_input := Discovery{ fs: fs, config: config, roots: search }
+		current := semantic.discover(current_input, '/lib')!
+		membership := Membership.load(mut store, current)!
 		checksum += u64(membership.modules[0].files.len)
 	}
-	b.report('workspace/${size}/refresh', capture.elapsed[1..])
+	capture.report('workspace/${size}/refresh')
 	println('workspace/${size} checksum=${checksum}')
 }

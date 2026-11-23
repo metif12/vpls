@@ -1,24 +1,33 @@
 module resolve
 
-import modules.hir { Registry }
-import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.project { Module }
+import modules.hir { Registry, NameSite }
+import modules.parser { EntryPoint }
 import modules.vfs { FileId }
 
 fn bound_bodies(content string, library string) SourceBindings {
-	mut app := Registry.new(FileId(1))
-	mut lib := Registry.new(FileId(2))
-	parsed := Parse.file(Lexed.new(content)) or { panic(err) }
+	mut app := Registry{ file: FileId(1) }
+	mut lib := Registry{ file: FileId(2) }
+	parsed := EntryPoint.file.source(content) or { panic(err) }
 	assert parsed.diagnostics.len == 0, content
 	source := app.source(parsed.tree) or { panic(err) }
-	dependency := Parse.file(Lexed.new(library)) or { panic(err) }
+	dependency := EntryPoint.file.source(library) or { panic(err) }
 	index := lib.source(dependency.tree) or { panic(err) }
 	inputs := [
-		ModuleInput{'app', [source.index]},
-		ModuleInput{'lib', [index.index]},
+		Module[&hir.Index]{'app', [source.index]},
+		Module[&hir.Index]{'lib', [index.index]},
 	]
-	world := World.new(inputs) or { panic(err) }
-	return world.bind_source(source) or { panic(err) }
+	world := World.new(inputs, none) or { panic(err) }
+	bound := world.bind_source(source) or { panic(err) }
+	for site in bound.names.values {
+		target := world.source_target(source, site.id.symbol) or {
+			panic('missing binding target')
+		}
+		local := site.id.symbol.owner.file == source.index.file
+		declared := local && target.selection == site.selection
+		assert (site.id.kind == .declaration) == declared
+	}
+	return bound
 }
 
 fn (b SourceBindings) check(content string, expected map[string]int) {
@@ -32,6 +41,21 @@ fn (b SourceBindings) check(content string, expected map[string]int) {
 		assert link.source.start == position, query
 		assert b.definition_at(link.source.end) == none, query
 	}
+}
+
+fn test_binding_reads_value_types_only_for_value_flow_consumers() {
+	library := 'pub struct Item {\npub:\nfield int\n}\n' +
+		'pub fn make() Item { return Item{} }'
+	unused := 'import lib\nfn f() { lib.make() }'
+	direct := bound_bodies(unused, library)
+	call := unused.index('make()')?
+	assert direct.definition_at(call)?.target.symbol.owner.file == FileId(2)
+	used := 'import lib\nfn f() { value := lib.make()\nvalue.field }'
+	flow := bound_bodies(used, library)
+	field := used.index('field')?
+	target := flow.definition_at(field)?.target
+	assert target.symbol.owner.file == FileId(2)
+	assert target.selection.start == library.index('field')?
 }
 
 fn test_body_module_values_respect_import_visibility_and_ambiguity() {
@@ -72,6 +96,8 @@ fn test_body_module_fallback_stops_at_local_and_capture_barriers() {
 	}
 	bindings := bound_bodies(content, '')
 	bindings.check(content, expected)
+	implicit := content.index('err) }')?
+	assert bindings.names.values.all(it.selection.start != implicit)
 	last := bindings.definition_at(content.last_index('value)')?)?
 	assert last.target.selection.start == content.index('value := 4')?
 }
@@ -201,18 +227,18 @@ fn test_body_module_calls_keep_names_matching_implicit_array_methods() {
 fn test_body_values_use_builtin_fallback_only_after_module_lookup() {
 	content := 'fn f() { builtin_fn()\nshared_name()\n' +
 		'{ builtin_fn := 1\nbuiltin_fn() } }\nconst shared_name = 1'
-	parsed := Parse.file(Lexed.new(content))!
-	mut registry := Registry.new(FileId(1))
+	parsed := EntryPoint.file.source(content)!
+	mut registry := Registry{ file: FileId(1) }
 	source := registry.source(parsed.tree)!
 	library := 'pub fn builtin_fn() {}\npub fn shared_name() {}'
-	declared := Parse.file(Lexed.new(library))!
-	mut builtins := Registry.new(FileId(2))
+	declared := EntryPoint.file.source(library)!
+	mut builtins := Registry{ file: FileId(2) }
 	builtin := builtins.source(declared.tree)!.index
 	inputs := [
-		ModuleInput{'app', [source.index]},
-		ModuleInput{'builtin', [builtin]},
+		Module[&hir.Index]{'app', [source.index]},
+		Module[&hir.Index]{'builtin', [builtin]},
 	]
-	world := World.new(inputs)!
+	world := World.new(inputs, none)!
 	bindings := world.bind_source(source)!
 	first := bindings.definition_at(content.index('builtin_fn()')?)?
 	assert first.target.symbol.owner.file == FileId(2)
@@ -237,23 +263,52 @@ fn test_local_alias_type_references_use_the_declarations_own_generics() {
 	bound_bodies(content, library).check(content, expected)
 }
 
-fn test_body_binding_rejects_stale_or_unregistered_file_sources() {
+fn test_body_binding_uses_explicit_bodies_and_compatible_declaration_positions() {
 	content := 'fn f(seed int) { use(seed) }'
-	parsed := Parse.file(Lexed.new(content))!
-	mut registry := Registry.new(FileId(1))
+	parsed := EntryPoint.file.source(content)!
+	mut registry := Registry{ file: FileId(1) }
 	before := registry.source(parsed.tree)!
-	after := registry.source(parsed.tree)!
-	assert before.index.ids == after.index.ids
-	world := World.new([ModuleInput{'app', [before.index]}])!
+	world := World.new([Module[&hir.Index]{'app', [before.index]}], none)!
 	bindings := world.bind_source(before)!
 	point := content.index('use(seed)')? + 4
 	link := bindings.definition_at(point)?
-	if _ := world.bind_source(after) {
+	same := registry.source(EntryPoint.file.source(content.clone())!.tree)!
+	assert voidptr(same.index) == voidptr(before.index)
+	assert (world.bind_source(same)!).names == bindings.names
+	changed := content.replace('use(seed)', 'use(1234)')
+	after := registry.source(EntryPoint.file.source(changed)!.tree)!
+	assert voidptr(after.index) == voidptr(before.index)
+	assert world.bind_source(after)!.definition_at(point) == none
+	shifted := registry.source(EntryPoint.file.source('\n' + changed)!.tree)!
+	if _ := world.bind_source(shifted) {
 		assert false
 	}
-	empty := World.new([]ModuleInput{})!
+	empty := World.new([]Module[&hir.Index]{}, none)!
 	if _ := empty.bind_source(before) {
 		assert false
 	}
 	assert bindings.definition_at(point)? == link
+}
+
+fn test_embedded_type_binding_precedes_its_field_declaration_at_equal_offsets() {
+	content := 'import lib\nstruct Outer { lib.Row }\n' +
+		'fn f(x Outer) { x.Row }'
+	point := content.index('Row }')?
+	declaration := 'pub struct Row {}'
+	padding := point - declaration.index('Row')?
+	library := ' '.repeat(padding) + declaration
+	bindings := bound_bodies(content, library)
+	typ := bindings.definition_at(point)?.target
+	assert typ.symbol.owner.file == FileId(2)
+	assert typ.selection.start == point
+	assert NameSite.at(bindings.names.values, point)?.id.symbol == typ.symbol
+	member := bindings.definition_at(content.last_index('Row')?)?.target
+	assert member.symbol.owner.file == FileId(1)
+	assert member.selection.start == point
+	assert member.symbol != typ.symbol
+	mut overlapping := 0
+	for site in bindings.names.values {
+		overlapping += int(site.selection.start == point)
+	}
+	assert overlapping == 2
 }

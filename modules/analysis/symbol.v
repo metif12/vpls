@@ -1,7 +1,9 @@
 module analysis
 
-import modules.ast { Declaration, DeclarationKind }
-import modules.syntax { Element, Walk }
+import modules.ast { DeclarationKind }
+import modules.syntax { Kind, Tree, Walk }
+import modules.sequence { partition_point }
+import modules.task { Control }
 
 pub struct Symbol {
 pub:
@@ -14,70 +16,106 @@ pub:
 	parent          int = -1
 }
 
+fn Symbol.declared(node syntax.Element, kind DeclarationKind,
+	name ast.Name, parent int) Symbol {
+	return Symbol{
+		name:            name.borrowed_text()
+		kind:            kind
+		start:           node.start
+		end:             node.end
+		selection_start: name.start
+		selection_end:   name.end
+		parent:          parent
+	}
+}
+
+fn Symbol.visit[T](walk Walk, start int, control Control, mut output T) ! {
+	root := SymbolScope{-1, walk}
+	mut scopes := [root]
+	mut count, mut steps := start, 0
+	for scopes.len > 0 {
+		if control.checkpoint(steps) {
+			return error('request cancelled')
+		}
+		steps++
+		last := scopes.len - 1
+		node := scopes[last].walk.node() or {
+			scopes.delete_last()
+			continue
+		}
+		parent := scopes[last].parent
+		if SymbolScope.container(node.kind) {
+			scopes << SymbolScope{parent, node.children()}
+			continue
+		}
+		kind := DeclarationKind.of(node) or { continue }
+		first := count
+		for name in ast.Children.new[ast.Name](node) {
+			row := Symbol.declared(node, kind, name, parent)
+			output.write(row)!
+			count++
+		}
+		owner := match kind {
+			.structure, .union_type, .field { true }
+			.enumeration, .interface_type, .type_alias { true }
+			else { false }
+		}
+		if owner && count == first + 1 {
+			scopes << SymbolScope{first, node.children()}
+		}
+	}
+}
+
+@[noinit]
+pub struct Outline {
+pub:
+	items []Symbol
+}
+
+fn (o Outline) write[T](mut output T) ! {
+	for row in o.items { output.write(row)! }
+}
+
+fn (prior Outline) revise(previous &Tree, tree &Tree, control Control) !Outline {
+	walk, end := tree.changed_children(previous)
+	before_end := fn (row Symbol, limit int) bool { return row.start < limit }
+	count := partition_point(prior.items, end, before_end)
+	return Outline.collect(walk, prior.items[..count], control)
+}
+
+pub fn Outline.read(tree &Tree, control Control) !Outline {
+	return Outline.collect(tree.root().children(), [], control)
+}
+
+fn Outline.collect(walk Walk, prefix []Symbol, control Control) !Outline {
+	count := prefix.len + walk.count(.nodes, control)
+	mut rows := SymbolRows{ cap: count }
+	rows << prefix
+	Symbol.visit(walk, prefix.len, control, mut rows)!
+	return Outline{rows}
+}
+
+type SymbolRows = []Symbol
+
+fn (mut r SymbolRows) write(row Symbol) ! {
+	r << Symbol{ ...row, name: row.name.clone() }
+}
+
 struct SymbolScope {
 	parent int
 mut:
 	walk Walk
 }
 
-const symbol_containers = [
-	syntax.Kind.union_type,
-	.member_list,
-	.global_declaration,
-	.global_list,
-	.comptime_if,
-	.comptime_for,
-	.comptime_block,
-	.comptime_expression,
-	.match_expression,
-	.match_body,
-	.match_branch,
-	.struct_type,
-	.reference_type,
-	.option_type,
-	.result_type,
-	.modified_type,
-	.array_type,
-	.fixed_array_type,
-]!
-
-pub fn (f &File) symbols() []Symbol {
-	mut items := []Symbol{}
-	root := SymbolScope{-1, f.syntax.tree.root().children()}
-	mut scopes := [root]
-	for scopes.len > 0 {
-		last := scopes.len - 1
-		node := scopes[last].walk.next() or {
-			scopes.delete_last()
-			continue
-		}
-		scope := scopes[last]
-		next := SymbolScope.from(node, scope.parent, mut items) or { continue }
-		scopes << next
-	}
-	return items
-}
-
-fn SymbolScope.from(node Element, parent int, mut items []Symbol) ?SymbolScope {
-	if node.kind in symbol_containers {
-		return SymbolScope{parent, node.children()}
-	}
-	declaration := Declaration.cast(node)?
-	before := items.len
-	kind := declaration.kind
-	start, end := node.start, node.end
-	mut names := declaration.names()
-	for name in names {
-		text := name.text()
-		items << Symbol{text, kind, start, end, name.start, name.end, parent}
-	}
-	owner := match kind {
-		.structure, .union_type, .enumeration, .interface_type { true }
-		.type_alias, .field { true }
+fn SymbolScope.container(kind Kind) bool {
+	return match kind {
+		.struct_type, .union_type, .member_list { true }
+		.global_declaration, .global_list { true }
+		.comptime_if, .comptime_for { true }
+		.comptime_block, .comptime_expression { true }
+		.match_expression, .match_body, .match_branch { true }
+		.reference_type, .option_type, .result_type { true }
+		.modified_type, .array_type, .fixed_array_type { true }
 		else { false }
 	}
-	if !owner || items.len != before + 1 {
-		return none
-	}
-	return SymbolScope{before, node.children()}
 }

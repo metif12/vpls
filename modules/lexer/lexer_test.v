@@ -463,12 +463,105 @@ fn test_keyword_classification_excludes_identifiers_and_symbols() {
 fn test_token_random_access_after_growth() {
 	source := 'a + '.repeat(1000)
 	lexed := Lexed.new(source)
-	assert lexed.offsets.len == lexed.kinds.len + 1
+	assert (lexed.offsets as []u32).len == lexed.kinds.len + 1
 	assert lexed.kinds.len == 4001
 	assert lexed.token(4000) == Token{.eof, source.len, source.len}
 	for index := 999; index >= 0; index-- {
 		offset := index * 4
 		assert lexed.token(offset) == Token{.identifier, offset, offset + 1}
 		assert lexed.token(offset + 2) == Token{.plus, offset + 2, offset + 3}
+	}
+}
+
+fn test_token_offset_representations_agree() {
+	sources := ['', 'a', 'a '.repeat(512), '/* 中😀 */ fn name() {}\r\n']
+	for source in sources {
+		mut compact_buffer := TokenBuffer{}
+		mut wide_buffer := TokenBuffer{}
+		compact := compact_buffer.lex[u32](source)
+		wide := wide_buffer.lex[int](source)
+		assert compact.kinds == wide.kinds
+		assert compact.diagnostics == wide.diagnostics
+		assert compact.offsets is []u32
+		assert wide.offsets is []int
+		assert compact.kinds.flags.has(.noscan_data)
+		assert (compact.offsets as []u32).flags.has(.noscan_data)
+		assert (wide.offsets as []int).flags.has(.noscan_data)
+		for index in 0 .. compact.kinds.len {
+			assert compact.token(index) == wide.token(index)
+		}
+	}
+}
+
+fn test_identifier_prefilter_rejects_longer_names_and_keeps_recovery_tokens() {
+	present := [
+		'find',
+		'x.find()',
+		'@find',
+		'find.find',
+		'/* find */',
+		'"find"',
+	]
+	absent := ['', 'find_index', 'find2', 'find_finder']
+	for source in present {
+		assert Identifier.may_occur(source, 'find')
+	}
+	for source in absent {
+		assert !Identifier.may_occur(source, 'find')
+	}
+	assert Identifier.may_occur('find_index find', 'find')
+	assert Identifier.may_occur('中文 find 中文', 'find')
+	name := 'read_event'
+	assert Identifier.may_occur('_event bad_event 7read_event', name)
+	assert !Identifier.may_occur('_event wrong_event read_events', name)
+	compound := 'write_long_event'
+	values := '_event read_long_event write_long_event'
+	assert Identifier.may_occur(values, compound)
+	assert !Identifier.may_occur('_event write_long_events', compound)
+	assert Identifier.may_occur('event_ else', 'event_')
+	assert Identifier.may_occur('a + b', '+')
+	assert Identifier.may_occur('anything', '')
+}
+
+fn test_identifier_prefilter_never_excludes_scanned_identifiers() {
+	inputs := ['7alue2', '1_foo', '1efoo', '1e2foo', '@find', 'name_0']
+	for source in inputs {
+		verify_identifier_prefilter(Lexed.new(source))
+	}
+}
+
+fn verify_identifier_prefilter(input &Lexed) {
+	source := input.source
+	for slot, kind in input.kinds {
+		if kind != .identifier { continue }
+		token := input.token(slot)
+		name := Identifier.unescape(source[token.start..token.end])
+		assert Identifier.may_occur(source, name), name
+	}
+}
+
+fn test_quote_windows_preserve_escapes_and_split_interpolation() {
+	for width in [4094, 4095, 4096, 4097, 8191] {
+		text := 'x'.repeat(width)
+		escaped := '"' + text + '\\"' + text + '"'
+		quoted := [Kind.string_start, .string_text, .string_end]
+		LexicalCase{escaped, quoted}.verify()
+		interpolated := '"' + text + r'${value}' + text + '"'
+		parts := [
+			Kind.string_start,
+			.string_text,
+			.interpolation_start,
+			.identifier,
+			.interpolation_end,
+			.string_text,
+			.string_end,
+		]
+		LexicalCase{interpolated, parts}.verify()
+		raw := "r'" + text + '\x00' + text + "'"
+		LexicalCase{raw, [Kind.raw_string]}.verify()
+		unfinished := '"' + text + '\\'
+		scanned := Lexed.new(unfinished)
+		expected := Diagnostic{.unterminated_string, 0, unfinished.len}
+		assert scanned.diagnostics == [expected]
 	}
 }

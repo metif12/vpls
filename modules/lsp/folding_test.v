@@ -6,17 +6,15 @@ fn test_folding_capabilities_normalize_kinds_and_optional_limit() {
 	defaults := FoldingCapabilities{}.options()!
 	assert defaults.limit == -1
 	assert !defaults.line_only
-	assert defaults.kind('comment')? == 'comment'
+	assert defaults.kind(.comment)? == 'comment'
 	raw := '{"lineFoldingOnly":true,"rangeLimit":3,' +
 		'"foldingRangeKind":{"valueSet":["comment","custom"]}}'
 	capabilities := json2.decode[FoldingCapabilities](raw, strict: true)!
 	options := capabilities.options()!
 	assert options.limit == 3 && options.line_only
-	assert options.kind('comment')? == 'comment'
-	assert options.kind('region') == none
-	assert options.kind('imports') == none
-	assert options.kind('custom') == none
-	assert FoldingOptions{}.kind('unknown') == none
+	assert options.kind(.comment)? == 'comment'
+	assert options.kind(.region) == none
+	assert options.kind(.imports) == none
 }
 
 fn test_folding_limit_requires_a_nonnegative_protocol_integer() {

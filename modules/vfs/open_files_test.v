@@ -1,7 +1,7 @@
 module vfs
 
 fn test_open_files_excludes_disk_only_and_closed_documents() {
-	mut store := Store.new()
+	mut store := &Store{}
 	store.set_disk('file:///disk.v', 'struct Disk {}')!
 	assert store.open_files().len == 0
 	first := store.open('untitled:first', 1, '')!

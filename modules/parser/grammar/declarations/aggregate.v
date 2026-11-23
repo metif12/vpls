@@ -1,7 +1,7 @@
 module parser
 
-import modules.syntax { Marker, Kind }
 import modules.lexer
+import modules.syntax { Kind, Marker }
 
 enum MemberForm as u8 {
 	field
@@ -24,18 +24,15 @@ fn (mut p Parser) aggregate_declaration(marker Marker) Dispatch {
 			else { kind }
 		}
 	}
-	name := p.events.start()
-	p.expect(.identifier)
-	p.type_qualification()
-	p.events.complete(name, .declaration_name)
+	p.declaration_name()
 	node := Node{marker, kind}
 	if kind == .enum_declaration && p.current() == .kw_as {
 		p.bump()
-		mode := TypeMode.normal
-		return p.call(mode, Parser.parse_type, node, Parser.aggregate_bases)
+		return p.then(TypeMode.normal, node, Parser.aggregate_bases)
 	}
 	if kind != .enum_declaration && p.current() == .left_bracket {
-		return p.then(Parser.generic_parameters, node, Parser.aggregate_bases)
+		entry := Entry{Parser.generic_parameters}
+		return p.then(entry, node, Parser.aggregate_bases)
 	}
 	return p.aggregate_bases(node)
 }
@@ -45,123 +42,92 @@ fn (mut p Parser) aggregate_body(node Node) Dispatch {
 		if node.kind !in [.foreign_struct, .foreign_union] {
 			p.expect(.left_brace)
 		}
-		return p.complete(node.marker, node.kind)
+		return node.resume(mut p)
 	}
-	marker := p.events.start()
-	p.bump()
-	members := Node{marker, node.kind}
-	return p.call(members, Parser.member_items, node, Parser.finish)
+	p.pending << node
+	return p.braced(.member_list, Scope{.member, node.kind})
 }
 
-fn (mut p Parser) member_items(node Node) Dispatch {
-	if node.kind != .enum_declaration && p.member_section() {
-		return p.queue(node, Parser.member_items)
-	}
-	closing := p.current() in [.right_brace, .eof] || p.outer_attributes()
-	if closing || p.member_boundary(node.kind) {
-		p.expect(.right_brace)
-		return p.complete(node.marker, .member_list)
-	}
-	p.repeat(node, Parser.member_next)
-	scope := Scope{.member, node.kind}
-	return p.queue(scope, Parser.member_items_once)
-}
-
-fn (mut p Parser) member_next(list Node, checkpoint Checkpoint) Dispatch {
-	closing := p.current() in [.right_brace, .eof] || p.outer_attributes()
-	if !closing && !p.member_boundary(list.kind) {
-		p.progress(checkpoint)
-	}
-	return p.queue(list, Parser.member_items)
-}
-
-fn (mut p Parser) member_items_once(scope Scope) Dispatch {
+fn (mut p Parser) member_item(scope Scope) Dispatch {
 	if p.current() == .dollar {
-		return p.comptime_start(Scoped{p.events.start(), scope})
+		return p.comptime_start(Scoped{p.builder.start(), scope})
 	}
-	if p.member_section() {
+	if p.member_section() || p.take(.semicolon) {
 		return p.advance()
 	}
-	if p.current() == .semicolon {
-		p.bump()
-		return p.advance()
-	}
-	node := Node{p.events.start(), scope.owner}
-	return p.call(false, Parser.attributes, node, Parser.member_declaration)
+	node := Node{p.builder.start(), scope.owner}
+	return p.then(AttributePlacement.leading, node, Parser.member_declaration)
 }
 
 fn (mut p Parser) member_declaration(node Node) Dispatch {
 	reference := p.current() in [.ampersand, .logical_and]
 	if reference && node.kind != .enum_declaration {
-		embedded := Node{node.marker, .embedded_type}
-		finish := Rule[Node](Parser.member_attributes)
-		return p.call(TypeMode.normal, Parser.parse_type, embedded, finish)
+		return p.embedded(node.marker)
 	}
-	word := p.current() == .identifier || p.current().is_keyword()
-	if !word {
+	if !p.current().is_word() {
 		p.report(.unexpected_token, .identifier)
 		p.bump()
 		return p.complete(node.marker, .error)
 	}
 	if node.kind == .enum_declaration {
-		name := p.events.start()
-		p.bump()
-		p.events.complete(name, .declaration_name)
+		name := p.open()
+		p.builder.complete(name, .declaration_name)
 		variant := Node{node.marker, .enum_variant}
-		return p.then(Parser.initializer, variant, Parser.member_attributes)
+		entry := Entry{Parser.initializer}
+		return p.then(entry, variant, Parser.member_attributes)
 	}
 	return p.field_declaration(node.marker, node.kind)
 }
 
 fn (mut p Parser) member_attributes(node Node) Dispatch {
-	return p.call(true, Parser.attributes, node, Parser.finish)
+	p.pending << node
+	return AttributePlacement.trailing
 }
 
-fn (mut p Parser) field_initializer(node Node) Dispatch {
-	return p.then(Parser.initializer, node, Parser.member_attributes)
+fn (mut p Parser) embedded(marker Marker) Dispatch {
+	node := Node{marker, .embedded_type}
+	return p.then(TypeMode.normal, node, Parser.member_attributes)
 }
 
 fn (mut p Parser) field_declaration(marker Marker, owner Kind) Dispatch {
-	embedded := Node{marker, .embedded_type}
 	qualifier := p.current() == .kw_volatile && p.peek() == .identifier
-	following := if qualifier {
-		p.next_on_line(p.next) or { lexer.Kind.eof }
-	} else {
-		lexer.Kind.eof
-	}
-	match following {
-		.eof, .semicolon, .right_brace, .assign, .attribute_start {}
-		else { p.bump() }
+	if qualifier {
+		following := p.next_on_line(p.next) or { lexer.Kind.eof }
+		match following {
+			.eof, .semicolon, .right_brace {}
+			.assign, .attribute_start {}
+			else { p.bump() }
+		}
 	}
 	form := p.member_form(owner)
 	if form == .embedded {
-		finish := Rule[Node](Parser.member_attributes)
-		return p.call(TypeMode.normal, Parser.parse_type, embedded, finish)
+		return p.embedded(marker)
 	}
-	mut name := p.events.start()
+	mut name := p.builder.start()
 	p.bump()
 	ended := match p.current() {
 		.right_brace, .semicolon, .eof, .attribute_start { true }
 		else { p.line_break }
 	}
 	if ended {
-		p.events.complete(name, .named_type)
-		return p.member_attributes(embedded)
+		p.builder.complete(name, .named_type)
+		return p.member_attributes(Node{marker, .embedded_type})
 	}
-	p.events.complete(name, .declaration_name)
+	p.builder.complete(name, .declaration_name)
 	if form == .method {
 		method := Node{marker, .interface_method}
 		return p.function_generics(method)
 	}
-	for p.current() == .comma {
-		p.bump()
-		name = p.events.start()
+	for p.take(.comma) {
+		name = p.builder.start()
 		p.expect(.identifier)
-		p.events.complete(name, .declaration_name)
+		p.builder.complete(name, .declaration_name)
 	}
 	node := Node{marker, .field_declaration}
-	mode := TypeMode.normal
-	return p.call(mode, Parser.parse_type, node, Parser.field_initializer)
+	p.pending << node
+	p.pending << AttributePlacement.trailing
+	p.pending << Entry{Parser.initializer}
+	return TypeMode.normal
 }
 
 fn (mut p Parser) member_form(owner Kind) MemberForm {
@@ -183,18 +149,17 @@ fn (mut p Parser) member_section() bool {
 		else { return false }
 	}
 	next := p.peek()
-	module_mut := next == .identifier && p.token_word(p.next, 'module_mut')
+	module_mut := p.word(p.next) == 'module_mut'
 	combined := p.current() == .kw_pub && (next == .kw_mut || module_mut)
 	if next != .colon && !combined {
 		return false
 	}
-	marker := p.events.start()
-	p.bump()
+	marker := p.open()
 	if combined {
 		p.bump()
 	}
 	p.expect(.colon)
-	p.events.complete(marker, .member_section)
+	p.builder.complete(marker, .member_section)
 	return true
 }
 
@@ -216,4 +181,16 @@ fn (mut p Parser) member_boundary(owner Kind) bool {
 		.eof, .assign, .attribute_start, .semicolon, .right_brace { false }
 		else { p.declaration_start() }
 	}
+}
+
+fn (mut p Parser) aggregate_bases(node Node) Dispatch {
+	if p.word(p.cursor) != 'implements' {
+		return p.aggregate_body(node)
+	}
+	if node.kind !in [.struct_declaration, .union_declaration] {
+		p.report(.unexpected_token, .left_brace)
+	}
+	marker := p.open()
+	series := Series{ marker: marker, kind: .implements_clause }
+	return p.then(series, node, Parser.aggregate_body)
 }

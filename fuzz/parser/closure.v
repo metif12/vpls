@@ -1,7 +1,7 @@
 module main
 
 import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
 import rand
@@ -24,7 +24,7 @@ const closure_binding_texts = {
 }
 
 fn Campaign.function_expression() ! {
-	ending := ['\n', '\r\n', '\r'][rand.intn(3)!]
+	ending := rand.element(source_line_endings)!
 	depth := 1 + rand.intn(12)!
 	mut builder := strings.new_builder(0)
 	mut bindings := []string{}
@@ -52,7 +52,7 @@ fn Campaign.function_expression() ! {
 	}
 	source := builder.str()
 	input := Lexed.new(source)
-	parsed := Parse.expression(input)!
+	parsed := EntryPoint.expression.parse(input)!
 	assert parsed.diagnostics.len == 0, source
 	model := SyntaxModel{ input: input }
 	model.verify(parsed)
@@ -69,6 +69,5 @@ fn Campaign.function_expression() ! {
 	assert shape.kinds.filter(it == .closure_bindings).len == lists
 	assert shape.kinds.filter(it == .function_expression).len == depth
 	assert shape.kinds.filter(it == .return_statement).len == depth
-	bytes := Campaign.mutate(source.bytes())!
-	Campaign.parse_source(Lexed.new(bytes.bytestr()))!
+	Campaign.parse_mutation(source)!
 }

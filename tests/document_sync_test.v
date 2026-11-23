@@ -100,9 +100,10 @@ fn test_close_reopen_and_shutdown_obey_lifecycle() {
 		assert false
 	}
 	client.notify('textDocument/didOpen', open)!
-	assert client.store.id('untitled:x')? == id
+	reopened := client.store.id('untitled:x')?
+	assert reopened != id
 	shutdown := Request{Id(i32(2)), 'shutdown', none}
 	client.session.handle(shutdown)
 	assert client.notify('textDocument/didClose', close)! is Silent
-	assert client.store.view(id)!.text.content == 'unsaved'
+	assert client.store.view(reopened)!.text.content == 'unsaved'
 }

@@ -4,7 +4,7 @@ import modules.testkit.io as iokit { Buffer }
 import io { Reader, Writer }
 
 fn test_fragmentation_and_coalescing() {
-	bodies := ['{}', '', '中文😀', 'x'.repeat(20000)]
+	bodies := ['{}', '', '中文😀', 'a\x00b', 'x'.repeat(20000)]
 	mut wire := ''
 	for body in bodies {
 		wire += 'Content-Length: ${body.len}\r\n\r\n${body}'
@@ -18,9 +18,12 @@ fn test_fragmentation_and_coalescing() {
 		output := Writer(buffer)
 		config := Config{ input: input, output: output }
 		mut stream := Stream.new(config)!
-		for body in bodies {
-			assert stream.receive()! == body
+		mut received := []string{cap: bodies.len}
+		for _ in bodies {
+			received << stream.receive()!
 		}
+		gc_collect()
+		assert received == bodies
 		stream.receive() or {
 			assert err is io.Eof
 			continue
@@ -201,4 +204,24 @@ fn test_nonprogressing_writer_is_rejected() {
 	if _ := stream.send('x') {
 		assert false
 	}
+}
+
+fn test_fragmented_output_checks_the_total_before_emitting_a_header() {
+	mut buffer := &Buffer{ write_size: 2 }
+	config := Config{
+		input:  Reader(buffer)
+		output: Writer(buffer)
+		limits: Limits{ content_bytes: 9, buffer_bytes: 4 }
+	}
+	mut stream := Stream.new(config)!
+	if _ := stream.send('12345', '67890') {
+		assert false
+	}
+	assert buffer.output.len == 0
+	stream.send('a', 'bc')!
+	stream.send()!
+	stream.send('[', '"中"', ']')!
+	expected := 'Content-Length: 3\r\n\r\nabc' +
+		'Content-Length: 0\r\n\r\n' + 'Content-Length: 7\r\n\r\n["中"]'
+	assert buffer.output.bytestr() == expected
 }

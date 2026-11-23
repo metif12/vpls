@@ -1,7 +1,7 @@
 module main
 
 import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
 import rand
@@ -19,7 +19,7 @@ const attributed_member_kinds = [
 ]
 
 fn Campaign.member_attributes() ! {
-	ending := ['\n', '\r\n', '\r'][rand.intn(3)!]
+	ending := rand.element(source_line_endings)!
 	owner := rand.intn(attributed_member_owners.len)!
 	count := 1 + rand.intn(12)!
 	mut builder := strings.new_builder(0)
@@ -45,7 +45,7 @@ fn Campaign.member_attributes() ! {
 	attributes << 'inline'
 	source := builder.str()
 	input := Lexed.new(source)
-	parsed := Parse.file(input)!
+	parsed := EntryPoint.file.parse(input)!
 	assert parsed.diagnostics.len == 0, source
 	model := SyntaxModel{ input: input, entry: .file }
 	model.verify(parsed)
@@ -56,6 +56,5 @@ fn Campaign.member_attributes() ! {
 	assert shape.texts[.attribute] == attributes
 	function := '@[inline]' + ending + 'fn next() {}'
 	assert shape.texts[.function_declaration] == [function]
-	bytes := Campaign.mutate(source.bytes())!
-	Campaign.parse_source(Lexed.new(bytes.bytestr()))!
+	Campaign.parse_mutation(source)!
 }

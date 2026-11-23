@@ -1,13 +1,15 @@
 module server
 
+import modules.testkit.protocol
 import modules.rpc { Id, Payload, Request, Response }
 import modules.lsp
 import modules.vfs { Store }
 
 fn test_symbol_and_diagnostic_queries_share_the_same_parse() {
-	mut store := Store.new()
+	mut store := &Store{}
 	store.open('untitled:x', 1, 'struct Item { value int }')!
-	mut session := Session.new(store)
+	mut session_workspace := &protocol.Workspace{ store: store }
+	mut session := Session.new(store, session_workspace)
 	session.state = .running
 	before := session.analysis('untitled:x')!
 	identifier := lsp.DocumentIdentifier{ uri: 'untitled:x' }
@@ -23,7 +25,7 @@ fn test_symbol_and_diagnostic_queries_share_the_same_parse() {
 			assert items.map(it.name) == ['Item', 'value']
 		}
 		after := session.analysis('untitled:x')!
-		assert voidptr(after.file) == voidptr(before.file)
-		assert after.result_id == before.result_id
+		assert voidptr(after.syntax) == voidptr(before.syntax)
+		assert voidptr(after.text) == voidptr(before.text)
 	}
 }

@@ -1,9 +1,13 @@
 module hir
 
+import modules.sequence { partition_point }
+
 @[noinit]
 pub struct ScopeId {
 	index int @[required]
 }
+
+pub const root_scope = ScopeId{0}
 
 @[noinit]
 pub struct LocalId {
@@ -14,9 +18,34 @@ pub fn (a LocalId) < (b LocalId) bool {
 	return a.index < b.index
 }
 
+pub fn (id LocalId) symbol(owner ItemId) SymbolId {
+	return SymbolId{.local, id.index, owner}
+}
+
 @[noinit]
 pub struct ReferenceId {
+pub:
 	index int @[required]
+}
+
+pub fn (a ReferenceId) < (b ReferenceId) bool {
+	return a.index < b.index
+}
+
+@[noinit]
+pub struct Ids[T] {
+	end int
+mut:
+	next int
+}
+
+pub fn (mut i Ids[T]) next() ?T {
+	if i.next == i.end {
+		return none
+	}
+	id := T{ index: i.next }
+	i.next++
+	return id
 }
 
 pub enum LocalKind as u8 {
@@ -42,17 +71,23 @@ pub:
 	kind    LocalKind
 }
 
-@[noinit]
-pub struct Reference {
-pub:
-	name     string
-	scope    ScopeId
-	kind     ReferenceKind
-	receiver ?ValueOrigin
+fn (l Local) capture_reference() ?ReferenceId {
+	if l.kind != .capture { return none }
+	return ReferenceId{l.visible - 1}
 }
 
-pub fn (l Local) precedes(reference ReferenceId) bool {
-	return l.visible <= reference.index
+@[noinit]
+pub struct Reference {
+	receiver int = -1
+pub:
+	name  string
+	scope ScopeId
+	kind  ReferenceKind
+	input int
+}
+
+pub fn (r Reference) operand(body &Body) ?ValueOrigin {
+	return body.operands[r.receiver] or { none }
 }
 
 pub enum ReferenceKind as u8 {
@@ -65,16 +100,60 @@ pub enum ReferenceKind as u8 {
 	layout_field
 }
 
+struct SparseEntry[K, V] {
+	id    K
+	value V
+}
+
+@[noinit]
+pub struct SparseMap[K, V] {
+mut:
+	entries []SparseEntry[K, V]
+}
+
+fn (mut m SparseMap[K, V]) append(id K, value V) {
+	assert m.entries.len == 0 || m.entries.last().id < id
+	m.entries << SparseEntry[K, V]{id, value}
+}
+
+pub fn (m &SparseMap[K, V]) get(id K) ?V {
+	before := fn (entry SparseEntry[K, V], key K) bool { return entry.id < key }
+	slot := partition_point(m.entries, id, before)
+	entry := m.entries[slot] or { return none }
+	return if entry.id == id { entry.value } else { none }
+}
+
+struct BodyDetails {
+mut:
+	scopes      LexicalScopes
+	operands    []ValueOrigin
+	projections []ValueUse
+	annotations SparseMap[ReferenceId, TypeShape]
+	signatures  SparseMap[LocalId, Span]
+	captures    SparseMap[LocalId, LocalId]
+pub:
+	local_sites     SiteRanges[LocalId]
+	reference_sites SiteRanges[ReferenceId]
+	inputs          int
+	locals          []Local
+	references      []Reference
+	types           SparseMap[LocalId, ValueOrigin]
+}
+
 @[heap; noinit]
 pub struct Body {
-	scopes      []LexicalScope @[required]
-	projections []ValueUse
-	annotations []TypeAnnotation
+	BodyDetails
+	names LocalNames
 pub:
-	locals     []Local
-	references []Reference
-	captures   LocalMap[ReferenceId]
-	types      LocalMap[ValueOrigin]
+	owner ItemId
+	range Span
+}
+
+pub fn (b &Body) cache_cost() uint {
+	mut bytes := uint(b.locals.cap) * sizeof(Local)
+	bytes += uint(b.references.cap) * sizeof(Reference)
+	bytes += uint(b.operands.cap) * sizeof(ValueOrigin)
+	return bytes + b.local_sites.cost() + b.reference_sites.cost()
 }
 
 pub fn (b &Body) local(id LocalId) Local {
@@ -86,86 +165,178 @@ pub fn (b &Body) reference(id ReferenceId) Reference {
 }
 
 pub fn (b &Body) contains(outer ScopeId, inner ScopeId) bool {
-	parent := b.scopes[outer.index]
-	child := b.scopes[inner.index]
-	return parent.start <= child.start && child.start < parent.end
-}
-
-@[noinit]
-pub struct ScopeOrder {
-	index int @[required]
-}
-
-pub fn (a ScopeOrder) < (b ScopeOrder) bool {
-	return a.index < b.index
-}
-
-pub fn (b &Body) scope_order(scope ScopeId) ScopeOrder {
-	return ScopeOrder{b.scopes[scope.index].start}
-}
-
-pub enum Visibility as u8 {
-	hidden
-	visible
-	boundary
-}
-
-pub fn (b &Body) visibility(local LocalId,
-	reference ReferenceId) Visibility {
-	binding := b.local(local)
-	if !binding.precedes(reference) {
-		return .hidden
+	if outer == root_scope { return true }
+	mut scope := inner
+	for scope.index > outer.index {
+		scope = b.scopes[scope.index - 1].parent
 	}
-	scope := b.reference(reference).scope
-	boundary := b.scopes[scope.index].boundary
-	type_binding := binding.kind in [.type_name, .type_parameter]
-	inside := type_binding || b.contains(boundary, binding.scope)
-	target := if inside { scope } else { boundary }
-	return match true {
-		!b.contains(binding.scope, target) { .hidden }
-		inside { .visible }
-		else { .boundary }
-	}
+	return scope == outer
 }
 
-@[noinit]
-pub struct ReferenceIterator {
-	end int
-mut:
-	next int
+pub fn (b &Body) uses() Ids[ReferenceId] {
+	return Ids[ReferenceId]{ end: b.references.len }
 }
 
-pub fn (b &Body) uses() ReferenceIterator {
-	return ReferenceIterator{ end: b.references.len }
+pub fn (b &Body) declarations() Ids[LocalId] {
+	return Ids[LocalId]{ end: b.locals.len }
 }
 
-pub fn (mut i ReferenceIterator) next() ?ReferenceId {
-	if i.next == i.end {
+pub fn Body.at(bodies []&Body, id ItemId) ?&Body {
+	start := partition_point(bodies, id, fn (item &Body, key ItemId) bool {
+		return item.owner < key
+	})
+	if start == bodies.len || bodies[start].owner != id {
 		return none
 	}
-	id := ReferenceId{i.next}
-	i.next++
+	return bodies[start]
+}
+
+pub fn (b &Body) projections(origin ValueOrigin) []ValueUse {
+	return b.projections[origin.start..origin.end]
+}
+
+pub fn (body &Body) original(id LocalId) ?LocalId {
+	if body.local(id).kind == .capture { return body.captures.get(id) }
 	return id
 }
 
-@[noinit]
-pub struct LocalIterator {
-	body &Body
-mut:
-	next int
-}
-
-pub fn (b &Body) declarations() LocalIterator {
-	return LocalIterator{ body: b }
-}
-
-pub fn (mut i LocalIterator) next() ?LocalId {
-	if i.next == i.body.locals.len {
+pub fn (body &Body) resolve(id ReferenceId) ?LocalId {
+	reference := body.reference(id)
+	if reference.receiver >= 0 {
 		return none
 	}
-	id := LocalId{i.next}
-	i.next++
-	return id
+	first := body.visible(id, reference.name)?
+	return body.binding(id, first)
+}
+
+pub fn (body &Body) binding(id ReferenceId, first LocalEntry) ?LocalId {
+	local := body.local(first.id)
+	use := body.reference(id)
+	type_name := local.kind in [.type_name, .type_parameter]
+	boundary := body.scopes.boundary(use.scope)
+	if !type_name && local.scope.index < boundary.index { return none }
+	compatible := use.kind !in [.type_name, .signature_type] || type_name
+	if !compatible || first.duplicate { return none }
+	return first.id
+}
+
+pub fn (body &Body) visible(id ReferenceId, name &string) ?LocalEntry {
+	group := body.names.group(*name)
+	if group.len == 0 { return none }
+	mut scope := body.reference(id).scope
+	if group.len == 1 {
+		key := group[0]
+		if key.local.visible > id.index { return none }
+		if !body.contains(key.local.scope, scope) { return none }
+		return LocalEntry{key.id, false}
+	}
+	for scope.index >= group[0].local.scope.index {
+		point := [scope.index, id.index]!
+		end := partition_point(group, point, ScopedLocal.visible_before)
+		key := group[end - 1] or { return none }
+		if key.local.scope == scope {
+			duplicate := end > 1 && group[end - 2].local.scope == scope
+			return LocalEntry{key.id, duplicate}
+		}
+		if scope == root_scope { break }
+		scope = body.scopes[scope.index - 1].parent
+	}
+	return none
+}
+
+pub fn (body &Body) definition_at(offset int) ?LocalMatch {
+	site := if declaration := body.local_sites.at(offset) {
+		declaration
+	} else {
+		reference := body.reference_sites.at(offset)?
+		id := body.resolve(reference.id)?
+		NameSite[LocalId]{id, reference.selection}
+	}
+	original := body.original(site.id)?
+	local := LocalSource{body, original}
+	return local.at(site.selection)
+}
+
+pub fn (body &Body) completions(id ReferenceId, prefix string,
+	limit int) LocalCompletions {
+	reference := body.reference(id)
+	allowed := match reference.kind {
+		.value, .callee { reference.receiver < 0 }
+		else { false }
+	}
+	if !allowed || limit <= 0 { return LocalCompletions{} }
+	names := body.names
+	start := names.lower_bound(prefix)
+	mut candidates := []string{cap: int_min(limit, names.len - start)}
+	for slot in start .. names.len {
+		name := names[slot].local.name
+		if !name.starts_with(prefix) { break }
+		if slot > start && name == names[slot - 1].local.name { continue }
+		entry := body.visible(id, name) or { continue }
+		local := body.binding(id, entry) or { continue }
+		kind := body.local(local).kind
+		eligible := match kind {
+			.type_name, .type_parameter, .reflection { false }
+			.capture { body.original(local) != none }
+			else { true }
+		}
+		if !eligible { continue }
+		if candidates.len == limit {
+			return LocalCompletions{candidates, true}
+		}
+		candidates << name
+	}
+	return LocalCompletions{candidates, false}
+}
+
+pub fn (b &Body) annotation(id ReferenceId) TypeShape {
+	return b.annotations.get(id) or { nominal_shape }
+}
+
+@[noinit]
+pub struct SiteRanges[T] {
+mut:
+	spans []Span
+	runs  []int
+}
+
+pub fn (s &SiteRanges[T]) selection(id T) ?Span {
+	span := s.spans[id.index] or { return none }
+	return if span.end == 0 { none } else { span }
+}
+
+pub fn (ranges &SiteRanges[T]) at(offset int) ?NameSite[T] {
+	mut start := 0
+	for run in 0 .. ranges.runs.len + 1 {
+		end := ranges.runs[run] or { ranges.spans.len }
+		base := start
+		start = end
+		spans := ranges.spans[base..end]
+		if spans.len == 0 || offset < spans[0].start { continue }
+		if offset >= spans.last().end { continue }
+		index := partition_point(spans, offset, fn (s Span, at int) bool {
+			return s.end <= at
+		})
+		span := spans[index]
+		if span.start > offset { continue }
+		id := T{ index: base + index }
+		return NameSite[T]{id, span}
+	}
+	return none
+}
+
+fn (s &SiteRanges[T]) cost() uint {
+	return uint(s.spans.cap) * sizeof(Span) + uint(s.runs.cap) * sizeof(int)
+}
+
+fn (mut s SiteRanges[T]) append(id T, span Span) {
+	slot := id.index
+	reordered := s.spans.len > 0 && span.start < s.spans.last().end
+	if reordered || slot > s.spans.len {
+		s.runs << s.spans.len
+	}
+	for s.spans.len < slot { s.spans << Span{} }
+	s.spans << span
 }
 
 pub struct NameSite[T] {
@@ -175,37 +346,12 @@ pub:
 }
 
 pub fn NameSite.at[T](sites []NameSite[T], offset int) ?NameSite[T] {
-	mut start := 0
-	mut end := sites.len
-	for start < end {
-		middle := start + (end - start) / 2
-		past := sites[middle].selection.end <= offset
-		start = if past { middle + 1 } else { start }
-		end = if past { end } else { middle }
-	}
+	start := partition_point(sites, offset, fn (site NameSite[T], at int) bool {
+		return site.selection.end <= at
+	})
 	if start == sites.len {
 		return none
 	}
 	site := sites[start]
 	return if offset < site.selection.start { none } else { site }
-}
-
-struct LocalOrigin {
-	selection Span
-	signature Span
-}
-
-@[noinit]
-pub struct BodySource {
-	definitions LocalMap[LocalOrigin] @[required]
-pub:
-	owner      ItemId
-	range      Span
-	body       &Body
-	locals     []NameSite[LocalId]
-	references []NameSite[ReferenceId]
-}
-
-pub fn (s &BodySource) selection(id LocalId) ?Span {
-	return s.definitions.get(id)?.selection
 }

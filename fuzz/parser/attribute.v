@@ -1,7 +1,7 @@
 module main
 
 import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
 import rand
@@ -23,7 +23,7 @@ const attribute_arguments = {
 }
 
 fn Campaign.attributed_declarations() ! {
-	ending := ['\n', '\r\n', '\r'][rand.intn(3)!]
+	ending := rand.element(source_line_endings)!
 	count := 1 + rand.intn(8)!
 	mut builder := strings.new_builder(0)
 	mut attributes := []string{}
@@ -42,7 +42,7 @@ fn Campaign.attributed_declarations() ! {
 	}
 	source := builder.str()
 	input := Lexed.new(source)
-	parsed := Parse.file(input)!
+	parsed := EntryPoint.file.parse(input)!
 	assert parsed.diagnostics.len == 0, source
 	model := SyntaxModel{ input: input, entry: .file }
 	model.verify(parsed)
@@ -59,8 +59,7 @@ fn Campaign.attributed_declarations() ! {
 	assert shape.texts[.function_declaration] == declarations
 	assert shape.texts[.declaration_name] == names
 	assert shape.kinds.filter(it == .attribute_list).len == count
-	bytes := Campaign.mutate(source.bytes())!
-	Campaign.parse_source(Lexed.new(bytes.bytestr()))!
+	Campaign.parse_mutation(source)!
 }
 
 fn Campaign.attribute_group(mut builder strings.Builder,

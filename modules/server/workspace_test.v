@@ -1,119 +1,86 @@
 module server
 
-import modules.project { BuildConfig, Directory, Workspace }
+import modules.project { BuildConfig, Discovery }
 import modules.testkit.io { Memory }
+import modules.testkit.protocol
 import modules.vfs { Store }
+import modules.lsp { FileEvent }
 
 fn workspace_files() Memory {
-	directories := {
-		'/app': ['main.v']
-		'/lib': ['item.v', 'extra.v']
+	return Memory{
+		directories: {
+			'/':    ['app', 'lib']
+			'/app': ['main.v']
+			'/lib': ['item.v']
+		}
+		contents:    {
+			'/app/main.v': 'import lib\nfn f() lib.Item {}'
+			'/lib/item.v': 'pub struct Item {}'
+		}
 	}
-	contents := {
-		'/app/main.v':  'import lib\nfn f() lib.Item {}'
-		'/lib/item.v':  'pub struct Item {}'
-		'/lib/extra.v': 'pub struct Extra {}'
-	}
-	return Memory{ directories: directories, contents: contents }
 }
 
-fn test_workspace_loading_refreshes_navigation_and_retains_old_project() {
+fn test_workspace_notifications_refresh_navigation_and_keep_old_snapshots() {
 	mut fs := workspace_files()
-	mut store := Store.new()
-	mut session := Session.new(store)
-	config := BuildConfig.new(.linux, .amd64)
-	directories := [Directory{'app', '/app'}, Directory{'lib', '/lib'}]
-	loaded := Workspace.read(fs, config, directories)!
-	session.install_workspace(loaded)!
-	app := store.id('file:///app/main.v')?
-	lib := store.id('file:///lib/item.v')?
-	view := store.view(app)!
+	mut store := &Store{}
+	search := ['/']
+	loader := Discovery{
+		fs:     &fs
+		config: BuildConfig.from_platform('linux', 'amd64')!
+		roots:  search
+	}
+	provider := protocol.Workspace{ store: store, loader: loader }
+	mut session := Session.new(store, provider)
+	view := session.documents.view('file:///app/main.v')!
 	before := session.documents.project(view)!
+	app := view.id
+	lib := store.id('file:///lib/item.v')?
 	offset := view.text.content.index('Item')?
 	assert before.definition(app, offset)?.target.symbol.owner.file == lib
-	unchanged := Workspace.read(fs, config, directories)!
-	session.install_workspace(unchanged)!
-	reused := session.documents.project(store.view(app)!)!
-	assert voidptr(reused) == voidptr(before)
 	fs.contents['/lib/item.v'] = 'struct Item {}'
-	updated := Workspace.read(fs, config, directories)!
-	session.install_workspace(updated)!
-	current := session.documents.project(store.view(app)!)!
-	assert current.definition(app, offset) == none
+	event := FileEvent{'file:///lib/item.v', .changed}
+	session.refresh_workspace([event])!
+	after := session.documents.project(store.view(app)!)!
+	assert after.definition(app, offset) == none
 	assert before.definition(app, offset) != none
-	assert before.source(lib)?.view.text.content == 'pub struct Item {}'
-	store.open('file:///lib/item.v', 1, 'pub struct Item {}')!
+	store.open(event.uri, 1, 'pub struct Item {}')!
 	opened := session.documents.project(store.view(app)!)!
 	assert opened.definition(app, offset) != none
 	fs.contents['/lib/item.v'] = 'struct Changed {}'
-	overridden := Workspace.read(fs, config, directories)!
-	session.install_workspace(overridden)!
+	session.refresh_workspace([event])!
 	masked := session.documents.project(store.view(app)!)!
 	assert masked.definition(app, offset) != none
-	store.close('file:///lib/item.v')!
+	store.close(event.uri)!
 	closed := session.documents.project(store.view(app)!)!
 	assert closed.definition(app, offset) == none
 }
 
-fn test_failed_workspace_refresh_preserves_disk_membership_and_cache() {
+fn test_failed_dependency_notification_preserves_inputs_and_queries() {
 	mut fs := workspace_files()
-	mut store := Store.new()
-	mut session := Session.new(store)
-	config := BuildConfig.new(.linux, .amd64)
-	directories := [Directory{'app', '/app'}, Directory{'lib', '/lib'}]
-	loaded := Workspace.read(fs, config, directories)!
-	session.install_workspace(loaded)!
-	app := store.id('file:///app/main.v')?
-	before := store.view(app)!
-	cached := session.documents.project(before)!
-	fs.contents['/app/main.v'] = 'module changed'
+	store := &Store{}
+	search := ['/']
+	loader := Discovery{
+		fs:     &fs
+		config: BuildConfig.from_platform('linux', 'amd64')!
+		roots:  search
+	}
+	provider := protocol.Workspace{ store: store, loader: loader }
+	mut session := Session.new(store, provider)
+	view := session.documents.view('file:///app/main.v')!
+	before := session.documents.project(view)!
+	committed := store.view(view.id)!
+	event := FileEvent{'file:///lib/item.v', .changed}
 	fs.failures['/lib/item.v'] = true
-	if _ := Workspace.read(fs, config, directories) {
+	if _ := session.refresh_workspace([event]) {
 		assert false
 	}
-	assert store.view(app)! == before
-	assert voidptr(session.documents.project(before)!) == voidptr(cached)
+	assert store.view(view.id)! == committed
+	assert voidptr(session.documents.project(committed)!) == voidptr(before)
 	fs.failures.clear()
 	fs.contents['/lib/item.v'] = [u8(0xff)].bytestr()
-	invalid := Workspace.read(fs, config, directories)!
-	if _ := session.install_workspace(invalid) {
+	if _ := session.refresh_workspace([event]) {
 		assert false
 	}
-	assert store.view(app)! == before
-	assert voidptr(session.documents.project(before)!) == voidptr(cached)
-}
-
-fn test_workspace_configuration_switch_deletion_and_empty_membership() {
-	mut fs := workspace_files()
-	fs.directories['/lib'] = ['item_linux.v', 'item_windows.v']
-	fs.contents['/lib/item_linux.v'] = 'pub struct Item {}'
-	fs.contents['/lib/item_windows.v'] = 'pub struct Other {}'
-	mut store := Store.new()
-	mut session := Session.new(store)
-	config := BuildConfig.new(.linux, .amd64)
-	directories := [Directory{'app', '/app'}, Directory{'lib', '/lib'}]
-	loaded := Workspace.read(fs, config, directories)!
-	session.install_workspace(loaded)!
-	app := store.id('file:///app/main.v')?
-	view := store.view(app)!
-	offset := view.text.content.index('Item')?
-	before := session.documents.project(view)!
-	assert before.definition(app, offset) != none
-	other := BuildConfig.new(.windows, .amd64)
-	targeted := Workspace.read(fs, other, directories)!
-	session.install_workspace(targeted)!
-	switched := session.documents.project(store.view(app)!)!
-	assert switched.definition(app, offset) == none
-	fs.directories['/lib'] = []string{}
-	deleted := Workspace.read(fs, config, directories)!
-	session.install_workspace(deleted)!
-	installed := session.documents.semantics.modules
-	assert installed.modules[1].files.len == 0
-	content := 'struct Item {}\nfn f() Item {}'
-	store.open('file:///app/main.v', 1, content)!
-	cleared := Workspace.read(fs, config, [])!
-	session.install_workspace(cleared)!
-	empty := session.documents.project(store.view(app)!)!
-	assert empty.definition(app, content.last_index('Item')?) != none
-	assert store.view(app)!.text.content == content
+	assert store.view(view.id)! == committed
+	assert voidptr(session.documents.project(committed)!) == voidptr(before)
 }

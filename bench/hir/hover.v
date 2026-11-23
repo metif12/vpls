@@ -1,7 +1,6 @@
 module main
 
-import modules.analysis { File, Project, Source }
-import modules.hir { Registry }
+import modules.analysis { Project, Source }
 import modules.project { Module }
 import modules.vfs { FileId, Store }
 import modules.lsp { MarkupContent }
@@ -21,49 +20,48 @@ fn (b Benchmark) hover_size(size int) ! {
 		content.write_string(signature + ' { return value }\n')
 	}
 	text := content.str()
-	mut store := Store.new()
+	mut store := &Store{}
 	id := store.open('untitled:hover-bench', 1, text)!
 	view := store.view(id)!
-	file := File.new(view.text)!
-	mut registry := Registry.new(id)
-	source := file.source(view, mut registry)!
+
+	mut registry := analysis.Files.new(store)
+	source := registry.source(view)!
 	inputs := [Module[Source]{'app', [source]}]
-	snapshot := Project.new(view.revision, inputs)!
+	snapshot := Project.new(view.revision, inputs, none)!
 	declaration := text.last_index('read_') or { panic('missing declaration') }
 	local := text.last_index('value') or { panic('missing local') }
 	b.hover_query(snapshot, id, declaration, 'hover/${size}/declaration')
 	b.hover_query(snapshot, id, local, 'hover/${size}/local')
-	construction := Benchmark{int_max(1, b.iterations / 1000)}
-	mut sampling := Sampling{ iterations: construction.iterations }
+	mut sampling := Sampling{ batch: b.scaled(1000) }
 	mut checksum := u64(0)
 	for sampling.next() {
-		mut next := Registry.new(id)
-		updated := file.source(view, mut next)!
+		mut next := analysis.Files.new(store)
+		updated := next.source(view)!
 		modules := [Module[Source]{'app', [updated]}]
-		built := Project.new(view.revision, modules)!
+		built := Project.new(view.revision, modules, none)!
 		checksum += built.revision
 	}
-	construction.report('hover/${size}/build', sampling.elapsed[1..])
+	sampling.report('hover/${size}/build')
 	println('hover/${size}/build checksum=${checksum}')
 }
 
 fn (b Benchmark) hover_query(snapshot &Project, file FileId,
 	offset int, label string) {
-	mut sampling := Sampling{ iterations: b.iterations }
+	mut sampling := Sampling{ batch: b }
 	mut checksum := u64(0)
 	for sampling.next() {
 		hover := snapshot.hover(file, offset) or { panic('missing hover') }
 		checksum += u64(hover.range.start)
 	}
-	b.report('${label}/lookup', sampling.elapsed[1..])
+	sampling.report('${label}/lookup')
 	println('${label}/lookup checksum=${checksum}')
-	sampling = Sampling{ iterations: b.iterations }
+	sampling = Sampling{ batch: b }
 	for sampling.next() {
 		hover := snapshot.hover(file, offset) or { panic('missing hover') }
 		markup := MarkupContent.new(.markdown, hover.signature(),
 			hover.documentation())
 		checksum += u64(markup.value.len)
 	}
-	b.report('${label}/render', sampling.elapsed[1..])
+	sampling.report('${label}/render')
 	println('${label}/render checksum=${checksum}')
 }

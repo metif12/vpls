@@ -1,114 +1,167 @@
 module syntax
 
-type Block = []Entry
+import modules.lexer
+import math.bits
+import modules.sequence { coalesce }
+
+const compact_limit = u32(max_u16) | u32(max_u8) << 16
+
+struct NativeEntry {
+	kind  Kind
+	token lexer.Kind
+mut:
+	width int
+	next  int
+}
+
+@[inline]
+fn (e NativeEntry) encode() (u64, bool) {
+	tags := u64(e.kind) | u64(e.token) << 8
+	fits := u64(e.width) <= u64(compact_limit)
+		&& u64(e.next) <= u64(compact_limit)
+	return tags | u64(e.width) << 16 | u64(e.next) << 40, fits
+}
+
+@[inline]
+fn NativeEntry.decode(e u64) NativeEntry {
+	kind := unsafe { Kind(u8(e)) }
+	token := unsafe { lexer.Kind(u8(e >> 8)) }
+	width := int((e >> 16) & u64(compact_limit))
+	return NativeEntry{kind, token, width, int(e >> 40)}
+}
+
+struct Packed {
+mut:
+	entries  []u64
+	overflow []NativeEntry
+}
+
+@[inline]
+fn (p &Packed) at(index int) NativeEntry {
+	value := p.entries[index]
+	if u8(value) == max_u8 {
+		return p.overflow[int(value >> 8)]
+	}
+	return NativeEntry.decode(value)
+}
+
+@[inline]
+fn (mut p Packed) encode(value NativeEntry) u64 {
+	packed, fits := value.encode()
+	if fits {
+		return packed
+	}
+	index := p.overflow.len
+	p.overflow << value
+	return u64(index) << 8 | u64(max_u8)
+}
+
+@[inline]
+fn (mut p Packed) append(value NativeEntry) {
+	p.entries << p.encode(value)
+}
+
+@[inline]
+fn (mut p Packed) replace(index int, value NativeEntry) {
+	p.entries[index] = p.encode(value)
+}
+
+fn (p &Packed) capacity() uint {
+	return uint(p.entries.cap) * uint(sizeof(p.entries[0])) +
+		uint(p.overflow.cap) * uint(sizeof(p.overflow[0]))
+}
 
 struct Segment {
-	block  Block
+	block  Packed
 	begin  int
 	end    int
 	offset int
 }
 
-fn Tree.from(entries []Entry, source string) &Tree {
-	block := Block(entries)
-	segment := Segment{block, 0, entries.len, 0}
-	return &Tree{segment, [], source}
+fn (s &Segment) shared(other &Segment) bool {
+	block := s.block.entries.data == other.block.entries.data
+	return s.begin == other.begin && block
 }
 
-fn (t &Tree) len() int {
-	end := t.primary.offset + t.primary.end - t.primary.begin
-	if t.tail.len == 0 { return end }
-	last := t.tail[t.tail.len - 1]
-	return int_max(end, last.offset + last.end - last.begin)
-}
-
-fn (t &Tree) segment(index int) int {
-	mut start := 0
-	mut end := t.tail.len
-	for start + 1 < end {
-		middle := start + (end - start) / 2
-		preceding := t.tail[middle].offset <= index
-		start = if preceding { middle } else { start }
-		end = if preceding { end } else { middle }
+fn (s &Segment) same(other &Segment, length int) bool {
+	if s.shared(other) {
+		return true
 	}
-	return start
-}
-
-@[inline]
-fn (t &Tree) entry(index int) Entry {
-	relative := index - t.primary.offset
-	length := t.primary.end - t.primary.begin
-	if u64(relative) < u64(length) {
-		return t.primary.block[t.primary.begin + relative]
+	left_end, right_end := s.begin + length, other.begin + length
+	if s.block.overflow.len == 0 && other.block.overflow.len == 0 {
+		left := s.block.entries
+		right := other.block.entries
+		return left[s.begin..left_end] == right[other.begin..right_end]
 	}
-	segment := t.tail[t.segment(index)]
-	return segment.block[segment.begin + index - segment.offset]
+	for index in 0 .. length {
+		left := s.block.at(s.begin + index)
+		right := other.block.at(other.begin + index)
+		if left != right {
+			return false
+		}
+	}
+	return true
 }
 
-fn (s Segment) append(mut segments []Segment) {
-	if s.begin == s.end { return }
-	if segments.len == 0 {
-		segments << Segment{ ...s, offset: 0 }
+fn (s &Segment) append_entries(mut output Packed) {
+	if s.block.overflow.len == 0 {
+		output.entries << s.block.entries[s.begin..s.end]
 		return
 	}
-	last := segments[segments.len - 1]
-	if last.block.data == s.block.data && last.end == s.begin {
-		segments[segments.len - 1] = Segment{ ...last, end: s.end }
-		return
+	for index in s.begin .. s.end {
+		output.append(s.block.at(index))
 	}
-	offset := last.offset + last.end - last.begin
-	segments << Segment{ ...s, offset: offset }
 }
 
-fn (s Segment) slice(start int, end int, mut segments []Segment) {
+fn (s &Segment) append(mut segments []Segment) {
+	if s.begin == s.end {
+		return
+	}
+	next := coalesce(mut segments, *s, Segment.join)
+	mut offset := 0
+	if segments.len > 0 {
+		last := segments[segments.len - 1]
+		offset = last.offset + last.end - last.begin
+	}
+	segments << Segment{ ...next, offset: offset }
+}
+
+fn (s Segment) join(other Segment) (Segment, bool) {
+	same_block := s.block.entries.data == other.block.entries.data
+	if same_block && s.end == other.begin {
+		return Segment{ ...s, end: other.end }, true
+	}
+	left := bits.len_64(u64(s.end - s.begin))
+	right := bits.len_64(u64(other.end - other.begin))
+	if left != right {
+		return other, false
+	}
+	if !s.is_lexical() || !other.is_lexical() {
+		return other, false
+	}
+	length := s.end - s.begin + other.end - other.begin
+	mut block := Packed{ entries: []u64{cap: length} }
+	s.append_entries(mut block)
+	other.append_entries(mut block)
+	return Segment{block, 0, length, s.offset}, true
+}
+
+fn (s &Segment) is_lexical() bool {
+	for index in s.begin .. s.end {
+		if s.block.at(index).kind != .token {
+			return false
+		}
+	}
+	return true
+}
+
+fn (s &Segment) slice(start int, end int, mut segments []Segment) {
 	base := s.begin - s.offset
 	begin := int_max(s.begin, start + base)
 	limit := int_min(s.end, end + base)
-	if begin >= limit { return }
+	if begin >= limit {
+		return
+	}
 	part := Segment{ ...s, begin: begin, end: limit }
 	part.append(mut segments)
-}
-
-fn (t &Tree) append_range(start int, end int, mut segments []Segment) {
-	if start == end { return }
-	mut slot := t.segment(start)
-	mut inserted := false
-	for slot < t.tail.len {
-		segment := t.tail[slot]
-		if !inserted && t.primary.offset < segment.offset {
-			t.primary.slice(start, end, mut segments)
-			inserted = true
-		}
-		if segment.offset >= end { break }
-		segment.slice(start, end, mut segments)
-		slot++
-	}
-	if !inserted { t.primary.slice(start, end, mut segments) }
-}
-
-fn Tree.compact(mut segments []Segment, source string) &Tree {
-	mut blocks := map[voidptr]bool{}
-	mut retained := 0
-	mut live := 0
-	mut primary := 0
-	for slot, segment in segments {
-		length := segment.end - segment.begin
-		live += length
-		largest := segments[primary]
-		if length > largest.end - largest.begin { primary = slot }
-		if segment.block.data in blocks { continue }
-		blocks[segment.block.data] = true
-		retained += segment.block.cap
-	}
-	metadata := segments.cap * int(sizeof(Segment))
-	if retained <= live * 2 && metadata <= live * int(sizeof(Entry)) {
-		selected := segments[primary]
-		segments.delete(primary)
-		return &Tree{selected, segments, source}
-	}
-	mut entries := []Entry{cap: live}
-	for segment in segments {
-		entries << segment.block[segment.begin..segment.end]
-	}
-	return Tree.from(entries, source)
 }

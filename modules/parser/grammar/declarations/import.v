@@ -9,54 +9,49 @@ fn (mut p Parser) import_declaration(marker Marker) Dispatch {
 }
 
 fn (mut p Parser) import_spec() {
-	marker := p.events.start()
+	marker := p.builder.start()
 	if !p.module_name() {
-		p.events.complete(marker, .error)
+		p.builder.complete(marker, .error)
 		return
 	}
-	for p.current() == .dot {
-		p.bump()
+	for p.take(.dot) {
 		if !p.module_name() {
 			break
 		}
 	}
 	if p.current() == .kw_as {
-		alias := p.events.start()
-		p.bump()
+		alias := p.open()
 		p.expect(.identifier)
-		p.events.complete(alias, .import_alias)
+		p.builder.complete(alias, .import_alias)
 	}
 	if p.current() == .left_brace {
 		p.import_symbols()
 	}
-	p.events.complete(marker, .import_spec)
+	p.builder.complete(marker, .import_spec)
 }
 
 fn (mut p Parser) import_symbols() {
-	marker := p.events.start()
-	p.bump()
+	marker := p.open()
 	for {
 		closing := p.current() in [.right_brace, .eof]
 		boundary := p.line_break && p.declaration_start()
 		if closing || (boundary && p.peek() == .identifier) {
 			break
 		}
-		word := p.current() == .identifier || p.current().is_keyword()
+		word := p.current().is_word()
 		if !word {
 			p.report(.unexpected_token, .identifier)
 		}
 		p.bump()
-		if word && p.current() == .comma {
-			p.bump()
-		}
+		if word { p.take(.comma) }
 	}
 	p.expect(.right_brace)
-	p.events.complete(marker, .import_symbols)
+	p.builder.complete(marker, .import_symbols)
 }
 
 fn (mut p Parser) module_name() bool {
 	boundary := p.line_break && p.declaration_start()
-	word := p.current() == .identifier || p.current().is_keyword()
+	word := p.current().is_word()
 	if boundary || !word {
 		p.expect(.identifier)
 		return false

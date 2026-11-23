@@ -1,7 +1,6 @@
 module main
 
-import modules.analysis { File, Project, Source }
-import modules.hir { Registry }
+import modules.analysis { Project, Source }
 import modules.project { Module }
 import modules.vfs { FileId, Store, View }
 
@@ -21,22 +20,22 @@ fn (b Benchmark) body_name_size(count int) ! {
 }
 
 fn (b Benchmark) body_name_case(content string, label string) ! {
-	mut store := Store.new()
+	mut store := &Store{}
 	lib := store.set_disk('file:///lib.v',
 		'pub fn make() {}\npub struct Item {}')!
 	app := store.open('untitled:body-names', 1, content)!
-	mut lr := Registry.new(lib)
-	mut ar := Registry.new(app)
+	mut lr := analysis.Files.new(store)
+	mut ar := analysis.Files.new(store)
 	view := store.view(app)!
 	dependency := store.view(lib)!
-	file := File.new(view.text)!
-	library := File.new(dependency.text)!.source(dependency, mut lr)!
-	client := file.source(view, mut ar)!
+
+	library := lr.source(dependency)!
+	client := ar.source(view)!
 	inputs := [
 		Module[Source]{'app', [client]},
 		Module[Source]{'lib', [library]},
 	]
-	snapshot := Project.new(view.revision, inputs)!
+	snapshot := Project.new(view.revision, inputs, none)!
 	points := {
 		'value': content.last_index('make') or { panic('make') }
 		'type':  content.last_index('Item') or { panic('Item') }
@@ -44,34 +43,34 @@ fn (b Benchmark) body_name_case(content string, label string) ! {
 	for kind, offset in points {
 		b.measure_body_name(snapshot, app, offset, '${label}/${kind}')
 	}
-	construction := Benchmark{int_max(1, b.iterations / 1000)}
-	construction.build_body_names(file, view, library, label)!
+	construction := b.scaled(1000)
+	construction.build_body_names(store, view, library, label)!
 }
 
 fn (b Benchmark) measure_body_name(snapshot &Project, file FileId,
 	offset int, label string) {
-	mut sampling := Sampling{ iterations: b.iterations }
+	mut sampling := Sampling{ batch: b }
 	mut checksum := 0
 	for sampling.next() {
 		link := snapshot.definition(file, offset) or { panic('missing name') }
 		checksum += link.target.selection.start
 	}
-	b.report('body-name/${label}', sampling.elapsed[1..])
+	sampling.report('body-name/${label}')
 	println('body-name/${label} checksum=${checksum}')
 }
 
-fn (b Benchmark) build_body_names(file &File, view View,
+fn (b Benchmark) build_body_names(store &Store, view View,
 	library Source, label string) ! {
-	mut sampling := Sampling{ iterations: b.iterations }
+	mut sampling := Sampling{ batch: b }
 	mut checksum := u64(0)
 	for sampling.next() {
-		mut registry := Registry.new(view.id)
-		client := file.source(view, mut registry)!
+		mut registry := analysis.Files.new(store)
+		client := registry.source(view)!
 		app := Module[Source]{'app', [client]}
 		lib := Module[Source]{'lib', [library]}
-		snapshot := Project.new(view.revision, [app, lib])!
+		snapshot := Project.new(view.revision, [app, lib], none)!
 		checksum += snapshot.revision
 	}
-	b.report('body-name-build/${label}', sampling.elapsed[1..])
+	sampling.report('body-name-build/${label}')
 	println('body-name-build/${label} checksum=${checksum}')
 }

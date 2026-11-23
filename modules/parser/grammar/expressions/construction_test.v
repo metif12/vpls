@@ -30,7 +30,7 @@ fn test_container_literals_and_conversions() {
 	]
 	for source in sources {
 		input := Lexed.new(source)
-		parsed := Parse.expression(input)!
+		parsed := EntryPoint.expression.parse(input)!
 		model := SyntaxModel{ input: input, entry: .expression }
 		model.verify(parsed)
 		assert parsed.diagnostics.len == 0, '${source}: ${parsed.diagnostics}'
@@ -46,11 +46,11 @@ fn test_struct_values_and_short_arguments_preserve_fields() {
 		'configure(width: 1\nheight: 2\ntype: .normal)',
 	]
 	for source in sources {
-		parsed := Parse.expression(Lexed.new(source))!
+		parsed := EntryPoint.expression.source(source)!
 		assert parsed.diagnostics.len == 0, source
 	}
 	source := 'Item{...base, value: [1, 2], nested: Other{flag: true}}'
-	parsed := Parse.expression(Lexed.new(source))!
+	parsed := EntryPoint.expression.source(source)!
 	shape := Shape.new(parsed.tree, [.field_initializer, .update_expression])
 	expected := ['value: [1, 2]', 'nested: Other{flag: true}', 'flag: true']
 	assert shape.texts[.field_initializer] == expected
@@ -74,27 +74,29 @@ fn test_constructor_and_control_head_boundaries() {
 	]
 	for header in headers {
 		source := 'fn main() { ${header} {} }'
-		parsed := Parse.file(Lexed.new(source))!
+		parsed := EntryPoint.file.source(source)!
 		assert parsed.diagnostics.len == 0, '${header}: ${parsed.diagnostics}'
 	}
 }
 
 fn test_bracket_application_keeps_syntactic_ambiguity() {
 	for source in ['f[T](x)', 'callbacks[index](x)', 'Box[T]{value: x}'] {
-		parsed := Parse.expression(Lexed.new(source))!
+		parsed := EntryPoint.expression.source(source)!
 		assert parsed.diagnostics.len == 0
 		shape := Shape.new(parsed.tree, [])
 		assert shape.kinds.contains(.bracket_application)
 	}
-	for source in ['f[[]int](x)', 'f[fn (int) !int](x)', 'f[map[int]string](x)'] {
-		assert Parse.expression(Lexed.new(source))!.diagnostics.len == 0, source
+	types := ['f[[]int](x)', 'f[fn (int) !int](x)', 'f[map[int]string](x)']
+	for source in types {
+		parsed := EntryPoint.expression.source(source)!
+		assert parsed.diagnostics.len == 0, source
 	}
 }
 
 fn test_container_recovery_and_deep_nesting() {
 	for prefix in ['[1,', 'Item{value:', 'map[string]int{', '[..]int['] {
 		source := 'fn broken() { ${prefix}\nfn next() {}'
-		parsed := Parse.file(Lexed.new(source))!
+		parsed := EntryPoint.file.source(source)!
 		assert parsed.diagnostics.len > 0
 		shape := Shape.new(parsed.tree, [.function_declaration])
 		functions := shape.texts[.function_declaration]
@@ -102,7 +104,7 @@ fn test_container_recovery_and_deep_nesting() {
 	}
 	depth := 10000
 	source := 'Item{value: '.repeat(depth) + '0' + '}'.repeat(depth)
-	assert Parse.expression(Lexed.new(source))!.diagnostics.len == 0
+	assert EntryPoint.expression.source(source)!.diagnostics.len == 0
 	arrays := '['.repeat(depth) + '0' + ']'.repeat(depth)
-	assert Parse.expression(Lexed.new(arrays))!.diagnostics.len == 0
+	assert EntryPoint.expression.source(arrays)!.diagnostics.len == 0
 }

@@ -3,11 +3,10 @@ module main
 import modules.analysis { Project, Source }
 import modules.project {
 	BuildConfig,
-	Directory,
 	Disk,
 	Module,
-	Workspace,
-	WorkspaceSet,
+	Membership,
+	Discovery,
 }
 import modules.testkit.semantic { ProjectModel }
 import modules.vfs { Store }
@@ -23,7 +22,7 @@ fn Campaign.workspace_corpus(directory string) ! {
 	}
 	mut paths := parents.keys()
 	paths.sort()
-	config := BuildConfig.new(.linux, .amd64)
+	config := BuildConfig.from_platform('linux', 'amd64')!
 	mut files := 0
 	mut links := 0
 	for path in paths {
@@ -36,25 +35,26 @@ fn Campaign.workspace_corpus(directory string) ! {
 }
 
 fn Campaign.check_module(path string, config BuildConfig) !(int, int) {
-	directories := [Directory{'corpus', path}]
-	loaded := Workspace.read(Disk{}, config, directories)!
-	mut store := Store.new()
-	loaded_set := WorkspaceSet.new(loaded)!
-	membership := loaded_set.install(mut store, project.empty_membership)!
+	fs := Disk{}
+	search := []string{}
+	loaded_input := Discovery{ fs: fs, config: config, roots: search }
+	loaded := semantic.discover(loaded_input, path)!
+	mut store := &Store{}
+	membership := Membership.load(mut store, loaded)!
 	files := membership.modules[0].files
 	if files.len == 0 {
 		return 0, 0
 	}
 	sources := Campaign.sources(store, files)!
 	view := sources[0].view
-	input := Module[Source]{'corpus', sources}
-	snapshot := Project.new(view.revision, [input])!
+	input := Module[analysis.Source]{'corpus', sources}
+	snapshot := Project.new(view.revision, [input], none)!
 	model := ProjectModel{snapshot}
 	mut links := 0
 	for source in sources {
 		links += model.verify(source)
 	}
-	loaded_set.install(mut store, membership)!
+	Membership.load(mut store, loaded)!
 	assert store.view(view.id)! == view
 	return files.len, links
 }

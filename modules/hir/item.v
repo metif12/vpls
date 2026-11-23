@@ -1,23 +1,87 @@
 module hir
 
-import modules.syntax { Kind }
+import modules.ast { ImportPath, StaticMethod, DeclarationKind }
+import modules.lexer { Identifier }
+import modules.syntax { Element, Kind, Tree }
+import modules.sequence { partition_point }
 
 @[flag]
 pub enum Modifiers as u8 {
 	exported
 	conditional
 	method
+	scoped
 }
 
+fn Modifiers.read(node Element) Modifiers {
+	mut flags := Modifiers.zero()
+	mut children := node.children()
+	for child in children {
+		if child.kind == .token && child.token == .kw_pub {
+			flags.set(.exported)
+		}
+		if child.kind == .receiver {
+			flags.set(.method)
+		}
+		if child.kind == .attribute_list && Modifiers.gated(child) {
+			flags.set(.conditional)
+		}
+	}
+	return flags
+}
+
+fn Modifiers.gated(attributes Element) bool {
+	mut walk := attributes.walk()
+	return walk.seek(.attribute_condition) != none
+}
+
+type SharedItemFacts = &ItemFacts
+
 pub struct Item {
+	SharedItemFacts = empty_facts
 pub:
-	kind       Kind
-	names      []string
-	receiver   string
-	parent     int = -1
-	signature  string
-	modifiers  Modifiers
-	parameters TypeParameters = empty_parameters
+	kind      Kind
+	names     []string
+	parent    int = -1
+	modifiers Modifiers
+}
+
+pub fn (a Item) == (b Item) bool {
+	if a.kind != b.kind || a.parent != b.parent { return false }
+	if a.modifiers != b.modifiers || a.names != b.names { return false }
+	left, right := a.SharedItemFacts, b.SharedItemFacts
+	return voidptr(left) == voidptr(right) || *left == *right
+}
+
+pub fn (i &Item) module_local() bool {
+	return i.parent < 0 && !i.modifiers.has(.exported)
+}
+
+const empty_facts = &ItemFacts{}
+
+@[heap]
+struct ItemFacts {
+pub:
+	imported   ?&Import
+	typ        ?&TypeHint
+	method     ?&MethodHint
+	parameters ?&TypeParameters = ?&TypeParameters(empty_parameters)
+}
+
+fn ItemFacts.read(node Element, flags Modifiers, direct ?StaticMethod,
+	parameters ?&TypeParameters) &ItemFacts {
+	imported := Import.lower(node, flags)
+	typ := TypeHint.lower(node)
+	method := if flags.has(.method) {
+		MethodHint.lower(node, direct)
+	} else {
+		none
+	}
+	plain := imported == none && typ == none && method == none
+	if plain && parameters == ?&TypeParameters(empty_parameters) {
+		return empty_facts
+	}
+	return &ItemFacts{imported, typ, method, parameters}
 }
 
 pub struct Span {
@@ -27,69 +91,230 @@ pub:
 }
 
 pub fn (s Span) contains(other Span) bool {
-	if other.start < s.start || other.start >= s.end { return false }
-	return other.end <= s.end
+	return s.start <= other.start && other.start < s.end && other.end <= s.end
 }
 
-fn (s Span) shifted(delta int) Span {
-	return Span{s.start + delta, s.end + delta}
+pub fn (s Span) declaration(tree &Tree) Element {
+	root := tree.root()
+	mut walk := root.children()
+	for {
+		node := walk.enclosing(s.start, s.end) or { return root }
+		if DeclarationKind.from(node.kind) != none {
+			return node
+		}
+	}
+	return root
 }
 
+pub fn (s Span) exact(tree &Tree, kind Kind) ?Element {
+	mut walk := tree.root().children()
+	for {
+		node := walk.enclosing(s.start, s.end)?
+		if node.kind == kind && node.start == s.start && node.end == s.end {
+			return node
+		}
+	}
+	return none
+}
+
+fn Span.signature(node Element) Span {
+	mut start := node.end
+	mut last := node
+	mut children := node.children()
+	for child in children {
+		if child.kind in [.block, .member_list] { break }
+		if child.kind == .attribute_list { continue }
+		trivia := child.kind == .token && child.token.is_trivia()
+		if trivia { continue }
+		start = int_min(start, child.start)
+		last = child
+	}
+	if start == node.end {
+		return Span{node.start, node.start}
+	}
+	return Span{start, last.trimmed_end()}
+}
+
+@[noinit]
 pub struct Origin {
+	sites []Span @[required]
 pub:
+	name_count    int
 	range         Span
-	names         []Span
 	signature     Span
 	documentation Span
-	parameters    []Span
 }
+
+fn (o &Origin) selections(kind SymbolKind) []Span {
+	return match kind {
+		.declaration { o.sites[..o.name_count] }
+		.parameter { o.sites[o.name_count..] }
+		.local { []Span{} }
+	}
+}
+
+pub fn (o &Origin) selection(kind SymbolKind, slot int) ?Span {
+	return o.selections(kind)[slot] or { none }
+}
+
+@[heap; noinit]
+pub struct Declarations {
+pub:
+	items            []Item
+	name_count       int
+	top_names        int
+	imports_complete bool = true
+	imports          []&Import
+}
+
+pub type SharedDeclarations = &Declarations
 
 @[noinit]
 pub struct Surface {
 pub:
-	items   []Item
-	origins []Origin
-	imports map[int]Import
-	types   map[int]TypeHint
-	methods map[int]MethodHint
+	SharedDeclarations = &Declarations{}
+	origins            []Origin
 }
 
-fn (s &Surface) same_semantics(other &Surface) bool {
-	if s.items != other.items { return false }
-	if s.imports != other.imports { return false }
-	return s.types == other.types && s.methods == other.methods
+fn (s &Surface) partition(offset int, inclusive bool) int {
+	key := [offset, int(inclusive)]!
+	origins := s.origins
+	return partition_point(origins, key, fn (item Origin, bound [2]int) bool {
+		point := item.range.start
+		return point < bound[0] || (bound[1] != 0 && point == bound[0])
+	})
 }
 
-const item_kinds = [
-	Kind.module_declaration,
-	Kind.import_declaration,
-	Kind.directive,
-	Kind.function_declaration,
-	Kind.foreign_function,
-	Kind.interface_method,
-	Kind.struct_declaration,
-	Kind.union_declaration,
-	Kind.foreign_struct,
-	Kind.foreign_union,
-	Kind.enum_declaration,
-	Kind.interface_declaration,
-	Kind.type_declaration,
-	Kind.field_declaration,
-	Kind.enum_variant,
-	Kind.const_declaration,
-	Kind.global_binding,
-	Kind.global_declaration,
-	Kind.global_list,
-	Kind.member_list,
-	Kind.member_section,
-	Kind.embedded_type,
-	Kind.struct_type,
-	Kind.union_type,
-	Kind.comptime_if,
-	Kind.comptime_for,
-	Kind.comptime_expression,
-	Kind.comptime_block,
-	Kind.match_expression,
-	Kind.match_body,
-	Kind.match_branch,
-]!
+pub fn Surface.lower(tree &Tree) Surface {
+	element := tree.root()
+	mut count := 0
+	mut walk := element.walk()
+	for {
+		node := walk.node() or { break }
+		role := SurfaceNode.of(node.kind)
+		if role in [.pruned, .section] { walk.skip_children(node) }
+		count += int(role == .item)
+	}
+	mut lowering := Lowering{
+		items:   []Item{cap: count}
+		origins: []Origin{cap: count}
+		spans:   []Span{cap: count}
+		labels:  []string{cap: count}
+	}
+	root := Scope{ parent: -1, walk: element.children() }
+	lowering.walk(root)
+	return lowering.finish()
+}
+
+pub fn (s &Surface) revise(before &Tree, after &Tree) Surface {
+	walk, end := after.changed_children(before)
+	root := Scope{ parent: -1, walk: walk }
+	start := s.partition(end, false)
+	mut lowering := Lowering{ previous: s, start: start }
+	lowering.walk(root)
+	return lowering.finish()
+}
+
+@[heap; noinit]
+pub struct TypeParameters {
+pub:
+	names []string
+}
+
+fn TypeParameters.lower(node Element, mut origins []Span) ?&TypeParameters {
+	list := node.lookup(.generic_parameters) or {
+		return empty_parameters
+	}
+	mut children := list.walk()
+	for child in children {
+		if child.kind in [.missing, .error] {
+			return none
+		}
+	}
+	mut names := []string{}
+	start := origins.len
+	mut declared := map[string]bool{}
+	children = list.children()
+	for child in children {
+		if child.kind != .token || child.token != .identifier {
+			continue
+		}
+		name := Identifier.unescape(child.text())
+		if name == '_' || is_builtin_type(name) || name in declared {
+			origins.trim(start)
+			return none
+		}
+		declared[name] = true
+		names << name
+		origins << Span{child.start, child.end}
+	}
+	if names.len == 0 { return empty_parameters }
+	return &TypeParameters{names}
+}
+
+const empty_parameters = &TypeParameters{}
+
+pub struct Import {
+pub:
+	path        string
+	alias       string
+	symbols     []string
+	complete    bool = true
+	conditional bool
+}
+
+fn Import.lower(node Element, flags Modifiers) ?&Import {
+	if node.kind != .import_declaration || flags.has(.scoped) {
+		return none
+	}
+	if node.lookup(.missing) != none {
+		return none
+	}
+	spec := node.lookup(.import_spec)?
+	path := ImportPath.read(spec)?
+	text := string(path)
+	alias := if named := spec.lookup(.import_alias) {
+		mut tokens := named.children()
+		mut name := tokens.token()?
+		if name.token == .kw_as { name = tokens.token()? }
+		if name.token != .identifier { return none }
+		Identifier.unescape(name.text())
+	} else {
+		text.all_after_last('.')
+	}
+	symbols := if selected := spec.lookup(.import_symbols) {
+		Import.symbols(selected)
+	} else {
+		[]string{}
+	}
+	return &Import{
+		path:        text
+		alias:       alias
+		symbols:     symbols
+		complete:    Import.complete(spec)
+		conditional: flags.has(.conditional)
+	}
+}
+
+fn Import.symbols(node Element) []string {
+	mut symbols := []string{}
+	for child in node.children() {
+		if !child.token.is_word() { continue }
+		symbols << Identifier.unescape(child.text())
+	}
+	return symbols
+}
+
+fn Import.complete(node Element) bool {
+	for child in node.walk() {
+		if child.kind in [.missing, .error] { return false }
+		if child.kind != .token { continue }
+		kind := child.token
+		if kind.is_word() || kind.is_trivia() { continue }
+		match kind {
+			.dot, .comma, .left_brace, .right_brace {}
+			else { return false }
+		}
+	}
+	return true
+}

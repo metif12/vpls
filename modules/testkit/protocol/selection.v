@@ -60,19 +60,23 @@ pub fn (m SelectionModel) report(offsets []int, payload Payload, encoding Encodi
 	items := payload.decode[[]json2.Any]()!
 	assert items.len == offsets.len
 	for index, offset in offsets {
-		expected := m.chain(offset)
-		mut item := items[index] as map[string]json2.Any
-		for part := expected.len - 2; part >= 0; part -= 2 {
-			range := json2.decode[Range](json2.encode(item['range']!))!
-			assert positions.offset(range.start)! == expected[part]
-			assert positions.offset(range.end)! == expected[part + 1]
-			parent := item['parent'] or { break }
-			assert part > 0
-			item = parent as map[string]json2.Any
-		}
-		assert 'parent' !in item
-		root := json2.decode[Range](json2.encode(item['range']!))!
-		assert positions.offset(root.start)! == 0
-		assert positions.offset(root.end)! == m.tree.source.len
+		m.verify_chain(offset, items[index], positions)!
 	}
+}
+
+fn (m SelectionModel) verify_chain(offset int, value json2.Any, positions Coordinates) ! {
+	expected := m.chain(offset)
+	mut item := value as map[string]json2.Any
+	for part := expected.len - 2; part >= 0; part -= 2 {
+		range := json2.decode[Range](json2.encode(item['range']!))!
+		assert positions.offset(range.start)! == expected[part]
+		assert positions.offset(range.end)! == expected[part + 1]
+		parent := item['parent'] or { break }
+		assert part > 0
+		item = parent as map[string]json2.Any
+	}
+	assert 'parent' !in item
+	root := json2.decode[Range](json2.encode(item['range']!))!
+	assert positions.offset(root.start)! == 0
+	assert positions.offset(root.end)! == m.tree.source.len
 }

@@ -1,6 +1,6 @@
 module main
 
-import modules.project { Membership, Module }
+import modules.project { Module }
 import modules.rpc { Payload }
 import modules.testkit.protocol { Client }
 import modules.text { Edit }
@@ -17,9 +17,8 @@ fn (b Benchmark) session_revisions(size int) ! {
 		files << client.store.set_disk(path, 'struct Item${slot} {}')!
 	}
 	modules := [Module[FileId]{'app', files}]
-	client.session.set_modules(Membership.new(modules)!)
-	batch := Benchmark{int_max(1, b.iterations / 100)}
-	mut sampling := Sampling{ iterations: batch.iterations }
+	client.modules(modules)
+	mut sampling := Sampling{ batch: b.scaled(100) }
 	mut version := i32(1)
 	mut checksum := u64(0)
 	point := content.last_index('value') or { panic('missing value') }
@@ -34,10 +33,12 @@ fn (b Benchmark) session_revisions(size int) ! {
 		response := client.request('textDocument/hover', params)!
 		payload := response.outcome as Payload
 		encoded := payload.to_json()
-		assert encoded.contains('parameter value int')
+		if !encoded.contains('parameter value int') {
+			panic('revision: benchmark expectation failed')
+		}
 		checksum += u64(encoded.len)
 	}
 	label := 'session/${size}/edit-hover'
-	batch.report(label, sampling.elapsed[1..])
+	sampling.report(label)
 	println('${label} checksum=${checksum}')
 }

@@ -1,7 +1,7 @@
 module main
 
 import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
 import modules.text { Edit, Range }
@@ -24,12 +24,12 @@ const grammar_source = '$if linux { fn platform() {} } ' +
 	'}\nfn next() {}'
 
 fn test_incremental_edit_repairs_combined_grammar_without_mutating_snapshot() {
-	mut store := Store.new()
+	mut store := &Store{}
 	uri := 'untitled:grammar'
 	id := store.open(uri, 1, grammar_source)!
 	before := store.view(id)!
 	input := Lexed.new(before.text.content)
-	old := Parse.file(input)!
+	old := EntryPoint.file.parse(input)!
 	old_model := SyntaxModel{ input: input, entry: .file }
 	old_model.verify(old)
 	assert old.diagnostics.len > 0
@@ -40,7 +40,7 @@ fn test_incremental_edit_repairs_combined_grammar_without_mutating_snapshot() {
 	store.change(uri, 2, [edit], .utf16)!
 	after := store.view(id)!
 	current_input := Lexed.new(after.text.content)
-	current := Parse.file(current_input)!
+	current := EntryPoint.file.parse(current_input)!
 	assert current.diagnostics.len == 0, current.diagnostics.str()
 	model := SyntaxModel{ input: current_input, entry: .file }
 	model.verify(current)

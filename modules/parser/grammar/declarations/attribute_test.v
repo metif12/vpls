@@ -1,12 +1,11 @@
 module parser
 
-import modules.lexer { Lexed }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { Shape }
 
 fn test_attributes_belong_to_their_declaration() {
 	source := '@[inline; aligned: 8]\npub fn work() {}\nfn next() {}'
-	parsed := Parse.file(Lexed.new(source))!
+	parsed := EntryPoint.file.source(source)!
 	assert parsed.diagnostics.len == 0
 	expected := [
 		Kind.function_declaration,
@@ -34,7 +33,7 @@ fn test_attributes_belong_to_their_declaration() {
 fn test_attribute_arguments_keep_labels_and_expression_structure() {
 	source := "@[deprecated('old', after: '2026'); custom(code: 2 + 3)]\n" +
 		'fn work() {}'
-	parsed := Parse.file(Lexed.new(source))!
+	parsed := EntryPoint.file.source(source)!
 	assert parsed.diagnostics.len == 0
 	expected := [
 		Kind.function_declaration,
@@ -78,7 +77,7 @@ fn test_file_declaration_kinds_share_attribute_parsing() {
 	]
 	for declaration in declarations {
 		source := '@[custom]\n' + declaration
-		parsed := Parse.file(Lexed.new(source))!
+		parsed := EntryPoint.file.source(source)!
 		assert parsed.diagnostics.len == 0, declaration
 		mut items := parsed.tree.root().children()
 		item := items.next()?
@@ -93,7 +92,7 @@ fn test_conditional_attributes_preserve_conditions_without_selecting_code() {
 	text_kinds := [Kind.attribute_condition, .declaration_name]
 	for condition in conditions {
 		source := '@[if ${condition}]\nfn work() {}\nfn next() {}'
-		parsed := Parse.file(Lexed.new(source))!
+		parsed := EntryPoint.file.source(source)!
 		assert parsed.diagnostics.len == 0, condition
 		shape := Shape.new(parsed.tree, text_kinds)
 		assert shape.texts[.attribute_condition] == ['if ' + condition]
@@ -117,7 +116,7 @@ fn test_attribute_forms_and_line_endings() {
 		text := attributes_source + '\nfn work() {}'
 		for ending in ['\n', '\r\n', '\r'] {
 			source := text.replace('\n', ending)
-			parsed := Parse.file(Lexed.new(source))!
+			parsed := EntryPoint.file.source(source)!
 			assert parsed.diagnostics.len == 0, source
 			assert parsed.tree.root().text() == source
 		}
@@ -136,7 +135,7 @@ fn test_attribute_recovery_keeps_annotated_declaration() {
 	]
 	for prefix in prefixes {
 		source := prefix + '\npub fn work() {}\nfn next() {}'
-		parsed := Parse.file(Lexed.new(source))!
+		parsed := EntryPoint.file.source(source)!
 		assert parsed.diagnostics.len > 0, prefix
 		shape := Shape.new(parsed.tree, [.declaration_name])
 		assert shape.texts[.declaration_name] == ['work', 'next'], prefix
@@ -158,7 +157,7 @@ fn test_attribute_start_recovers_from_unclosed_previous_constructs() {
 		for attribute in attributes {
 			function := attribute + '\nfn next() {}'
 			source := prefix + '\n' + function
-			parsed := Parse.file(Lexed.new(source))!
+			parsed := EntryPoint.file.source(source)!
 			assert parsed.diagnostics.len > 0, prefix
 			shape := Shape.new(parsed.tree, text_kinds)
 			assert shape.texts[.attribute_list] == [attribute]
@@ -184,14 +183,14 @@ fn test_invalid_attribute_elements_and_missing_values_make_progress() {
 	]
 	for attribute in attributes {
 		source := attribute + '\nfn next() {}'
-		parsed := Parse.file(Lexed.new(source))!
+		parsed := EntryPoint.file.source(source)!
 		assert parsed.diagnostics.len > 0, attribute
 		shape := Shape.new(parsed.tree, [.declaration_name])
 		assert shape.texts[.declaration_name] == ['next'], attribute
 		assert parsed.tree.root().text() == source
 	}
 	for source in ['@[inline]', '@[', '@[custom('] {
-		parsed := Parse.file(Lexed.new(source))!
+		parsed := EntryPoint.file.source(source)!
 		assert parsed.diagnostics.len > 0
 		assert parsed.tree.root().text() == source
 	}
@@ -200,13 +199,13 @@ fn test_invalid_attribute_elements_and_missing_values_make_progress() {
 fn test_long_attribute_lists_and_nested_arguments_use_task_storage() {
 	count := 10000
 	list := '@[' + 'custom;'.repeat(count - 1) + 'custom]\nfn work() {}'
-	parsed := Parse.file(Lexed.new(list))!
+	parsed := EntryPoint.file.source(list)!
 	assert parsed.diagnostics.len == 0
 	shape := Shape.new(parsed.tree, [])
 	assert shape.kinds.filter(it == .attribute).len == count
 	groups := '@[custom]\n'.repeat(count) + 'fn work() {}'
-	assert Parse.file(Lexed.new(groups))!.diagnostics.len == 0
+	assert EntryPoint.file.source(groups)!.diagnostics.len == 0
 	value := 'f('.repeat(count) + '0' + ')'.repeat(count)
 	source := '@[custom(value: ${value})]\nfn work() {}'
-	assert Parse.file(Lexed.new(source))!.diagnostics.len == 0
+	assert EntryPoint.file.source(source)!.diagnostics.len == 0
 }

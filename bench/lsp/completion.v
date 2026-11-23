@@ -14,7 +14,7 @@ enum CompletionMode {
 }
 
 fn (b Benchmark) run_completion() ! {
-	batch := Benchmark{int_max(1, b.iterations / 100)}
+	batch := b.scaled(100)
 	for size in [10, 1000] {
 		for mode in [CompletionMode.prefix, .recovery, .index, .slice] {
 			batch.completion_size(size, mode)!
@@ -45,17 +45,24 @@ fn (b Benchmark) completion_size(size int, mode CompletionMode) ! {
 	builder.write_string(closing + '\n}')
 	content := builder.str()
 	model := LocalModel.new(content)!
-	verified := model.project.completions(model.id, model.file, offset, 128)!
-	assert verified.range.start == start
-	assert verified.candidates.len() == int_min(128, size + int(recovery))
-	mut sampling := Sampling{ iterations: b.iterations }
+	source := model.project.source(model.id) or {
+		return error('missing completion source')
+	}
+	verified := source.completions(offset, 128)!
+	if verified.range.start != start {
+		panic('completion: benchmark expectation failed')
+	}
+	if verified.candidates.len != int_min(128, size + int(recovery)) {
+		panic('completion: benchmark expectation failed')
+	}
+	mut sampling := Sampling{ batch: b }
 	mut checksum := u64(0)
 	for sampling.next() {
-		found := model.project.completions(model.id, model.file, offset, 128)!
-		checksum += u64(found.candidates.len())
+		found := source.completions(offset, 128)!
+		checksum += u64(found.candidates.len)
 	}
 	label := 'completion/${size}/${mode}'
-	b.report(label, sampling.elapsed[1..])
+	sampling.report(label)
 	println('${label} checksum=${checksum}')
 	mut client := Client.initialize('{}')!
 	client.store.open('untitled:completion-bench', 1, content)!
@@ -68,6 +75,8 @@ fn (b Benchmark) completion_size(size int, mode CompletionMode) ! {
 	request := Codec{}.decode(packet)! as Request
 	response := client.session.handle(request) as Response
 	report := (response.outcome as Payload).decode[CompletionList]()!
-	assert report.items.len == int_min(128, size + int(recovery))
+	if report.items.len != int_min(128, size + int(recovery)) {
+		panic('completion: benchmark expectation failed')
+	}
 	b.request_sample(mut client.session, request, '${label}/request')
 }

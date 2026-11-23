@@ -44,7 +44,7 @@ fn test_repository_statement_boundaries_preserve_distinct_expressions() {
 		assert parsed.diagnostics.len == 0, statement
 	}
 	text := 'fn work() { a := []u8{} @[freed]\n next() }'
-	parsed := Parse.file(Lexed.new(text))!
+	parsed := EntryPoint.file.source(text)!
 	shape := Shape.new(parsed.tree, [.local_declaration, .expression_statement])
 	assert shape.texts[.local_declaration] == ['a := []u8{} @[freed]']
 	assert shape.texts[.expression_statement] == ['next()']

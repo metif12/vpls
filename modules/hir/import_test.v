@@ -1,11 +1,10 @@
 module hir
 
-import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 import modules.vfs { FileId }
 
 fn import_surface(source string) Surface {
-	parsed := Parse.file(Lexed.new(source)) or { panic(err) }
+	parsed := EntryPoint.file.source(source) or { panic(err) }
 	return Surface.lower(parsed.tree)
 }
 
@@ -14,9 +13,9 @@ fn test_imports_lower_paths_aliases_and_selected_names_without_trivia() {
 		'import os\nimport io as _\nimport foo as @match'
 	surface := import_surface(source)
 	assert surface.imports.len == 4
-	expected := Import{'net.http', 'web', ['Request', 'type'], true}
-	assert surface.imports[0] == expected
-	assert surface.imports[1] == Import{'os', 'os', []string{}, true}
+	expected := Import{'net.http', 'web', ['Request', 'type'], true, false}
+	assert *surface.imports[0] == expected
+	assert *surface.imports[1] == Import{ path: 'os', alias: 'os' }
 	assert surface.imports[2].alias == '_'
 	assert surface.imports[3].alias == 'match'
 	assert surface.items.all(it.kind == .import_declaration)
@@ -47,17 +46,19 @@ fn test_modifiers_distinguish_public_methods_and_conditional_attributes() {
 }
 
 fn test_definition_ids_map_each_name_and_reject_missing_or_foreign_names() {
-	mut registry := Registry.new(FileId(4))
-	index := registry.update(import_surface('struct S { x, y int }'))!
-	id := index.ids[2]
-	first := DefId{id, 'x'}
-	second := DefId{id, 'y'}
-	assert index.declaration(first)?.selection.start == 11
-	assert index.declaration(second)?.selection.start == 14
-	assert index.declaration(DefId{id, 'missing'}) == none
-	mut other := Registry.new(FileId(5))
-	foreign := other.update(import_surface('struct S { x int }'))!
-	assert foreign.declaration(first) == none
+	mut registry := Registry{ file: FileId(4) }
+	parsed := EntryPoint.file.source('struct S { x, y int }')!
+	index := registry.revise(parsed.tree)
+	id := index.id(1)
+	first := SymbolId{.declaration, 0, id}
+	second := SymbolId{.declaration, 1, id}
+	assert index.definition(first)?.selection.start == 11
+	assert index.definition(second)?.selection.start == 14
+	assert index.definition(SymbolId{.declaration, 2, id}) == none
+	mut other := Registry{ file: FileId(5) }
+	other_parse := EntryPoint.file.source('struct S { x int }')!
+	foreign := other.revise(other_parse.tree)
+	assert foreign.definition(first) == none
 }
 
 fn test_keyword_module_paths_and_escaped_module_rejection() {

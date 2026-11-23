@@ -1,39 +1,39 @@
 module server
 
-import json2
+import modules.testkit.protocol { DocumentMethod }
+import os
+import modules.host { Workspaces }
 import modules.lsp
-import modules.project { Membership, Module }
-import modules.rpc { Codec, Payload, RemoteError, Response }
+import modules.project { Module }
+import modules.rpc { Payload, RemoteError }
 import modules.text { Encoding, Position }
 import modules.vfs { FileId, Store }
 
-fn name_request(mut s Session, method string, uri string,
-	position Position, context string) Response {
-	params := '{"textDocument":{"uri":${json2.encode(uri)}},' +
-		'"position":${json2.encode(position)}${context}}'
-	packet := '{"jsonrpc":"2.0","id":1,"method":' +
-		'"textDocument/${method}","params":${params}}'
-	return s.handle(Codec{}.decode(packet) or { panic(err) }) as Response
+const references = DocumentMethod{
+	name:    'references'
+	context: '{"includeDeclaration":true}'
 }
+const highlight_method = DocumentMethod{ name: 'documentHighlight' }
 
 fn test_reference_and_highlight_protocol_uses_snapshot_unicode_coordinates() {
-	mut store := Store.new()
+	mut store := &Store{}
 	library := '/* 中😀 */ pub struct Item {}'
 	content := '/* 中😀 */ import lib as api\n' +
 		'fn f(x api.Item) api.Item { return x }'
 	lib := store.set_disk('file:///ref%20lib.v', library)!
 	app := store.open('untitled:ref', 1, content)!
-	mut session := Session.new(store)
+	mut session_workspace := &protocol.Workspace{ store: store }
+	mut session := Session.new(store, session_workspace)
 	session.state = .running
 	inputs := [Module[FileId]{'lib', [lib]}, Module[FileId]{'app', [app]}]
-	session.set_modules(Membership.new(inputs)!)
+	session_workspace.groups = [inputs]
+	session.documents.projects.structure++
+	session.index_workspace([])!
 	view := store.view(app)!
 	for encoding in [Encoding.utf8, .utf16, .utf32] {
 		session.documents.encoding = encoding
 		point := view.text.position(content.index('Item')?, encoding)!
-		context := ',"context":{"includeDeclaration":true}'
-		response := name_request(mut session, 'references', view.uri,
-			point, context)
+		response := references.at(mut session, view.uri, point)
 		locations := (response.outcome as Payload).decode[[]lsp.Location]()!
 		assert locations.len == 3
 		assert locations[0].uri == 'file:///ref%20lib.v'
@@ -42,8 +42,7 @@ fn test_reference_and_highlight_protocol_uses_snapshot_unicode_coordinates() {
 		assert locations[0].range.start == declaration
 		assert locations[1].uri == view.uri
 		assert locations[1].range.start == point
-		highlight := name_request(mut session, 'documentHighlight',
-			view.uri, point, '')
+		highlight := highlight_method.at(mut session, view.uri, point)
 		payload := highlight.outcome as Payload
 		items := payload.decode[[]lsp.DocumentHighlight]()!
 		assert items.len == 2
@@ -52,63 +51,126 @@ fn test_reference_and_highlight_protocol_uses_snapshot_unicode_coordinates() {
 		assert items.all(it.kind == 1)
 	}
 	point := view.text.position(content.index('Item')?, .utf32)!
-	context := ',"context":{"includeDeclaration":false}'
-	response := name_request(mut session, 'references', view.uri,
-		point, context)
+	uses := DocumentMethod{
+		...references
+		context: '{"includeDeclaration":false}'
+	}
+	response := uses.at(mut session, view.uri, point)
 	assert (response.outcome as Payload).decode[[]lsp.Location]()!.len == 2
 }
 
 fn test_reference_requests_validate_context_positions_and_lifecycle() {
-	mut store := Store.new()
+	mut store := &Store{}
 	store.open('untitled:ref', 1, '/* 😀 */ fn f() { f() }')!
-	mut session := Session.new(store)
-	context := ',"context":{"includeDeclaration":true}'
-	early := name_request(mut session, 'references', 'untitled:ref',
-		Position{}, context)
+	mut session_workspace := &protocol.Workspace{ store: store }
+	mut session := Session.new(store, session_workspace)
+	early := references.at(mut session, 'untitled:ref', Position{})
 	assert (early.outcome as RemoteError).code == -32002
 	session.state = .running
 	invalid_contexts := [
 		'',
-		',"context":{}',
-		',"context":{"includeDeclaration":1}',
+		'{}',
+		'{"includeDeclaration":1}',
 	]
 	for invalid in invalid_contexts {
-		response := name_request(mut session, 'references', 'untitled:ref',
-			Position{}, invalid)
+		query := DocumentMethod{ ...references, context: invalid }
+		response := query.at(mut session, 'untitled:ref', Position{})
 		assert (response.outcome as RemoteError).code == -32602
 	}
 	for point in [Position{-1, 0}, Position{0, 4}] {
-		response := name_request(mut session, 'references', 'untitled:ref',
-			point, context)
+		response := references.at(mut session, 'untitled:ref', point)
 		assert (response.outcome as RemoteError).code == -32602
 	}
-	empty := name_request(mut session, 'references', 'untitled:ref',
-		Position{0, 0}, context)
+	empty := references.at(mut session, 'untitled:ref', Position{0, 0})
 	assert (empty.outcome as Payload).decode[[]lsp.Location]()!.len == 0
 	session.state = .shutdown
-	late := name_request(mut session, 'documentHighlight', 'untitled:ref',
-		Position{}, '')
+	late := highlight_method.at(mut session, 'untitled:ref', Position{})
 	assert (late.outcome as RemoteError).code == -32600
 }
 
 fn test_references_reject_lost_dependency_synchronization_in_cached_project() {
-	mut store := Store.new()
+	mut store := &Store{}
 	lib := store.open('untitled:lib', 1, 'pub struct Item {}')!
 	app := store.open('untitled:app', 1, 'import lib\nfn f(x lib.Item) {}')!
-	mut session := Session.new(store)
+	mut session_workspace := &protocol.Workspace{ store: store }
+	mut session := Session.new(store, session_workspace)
 	session.state = .running
 	inputs := [Module[FileId]{'lib', [lib]}, Module[FileId]{'app', [app]}]
-	session.set_modules(Membership.new(inputs)!)
-	context := ',"context":{"includeDeclaration":true}'
+	session_workspace.groups = [inputs]
+	session.documents.projects.structure++
+	session.index_workspace([])!
 	point := Position{1, 11}
-	before := name_request(mut session, 'references', 'untitled:app',
-		point, context)
+	before := references.at(mut session, 'untitled:app', point)
 	assert (before.outcome as Payload).decode[[]lsp.Location]()!.len == 2
-	session.documents.lost['untitled:lib'] = 2
-	after := name_request(mut session, 'references', 'untitled:app',
-		point, context)
+	session.documents.lost[lib] = 2
+	after := references.at(mut session, 'untitled:app', point)
 	assert (after.outcome as RemoteError).code == -32801
-	highlights := name_request(mut session, 'documentHighlight',
-		'untitled:app', point, '')
-	assert (highlights.outcome as RemoteError).code == -32801
+	highlight := highlight_method.at(mut session, 'untitled:app', point)
+	assert (highlight.outcome as RemoteError).code == -32801
+}
+
+fn test_reference_target_switch_rechecks_excluded_homonym_projects() {
+	mut store := &Store{}
+	content := 'import b\npub fn find() {}\nfn use() { b.find() }'
+	a := store.set_disk('untitled:a', content)!
+	b := store.set_disk('untitled:b', 'pub fn find() {}')!
+	c := store.set_disk('untitled:c', 'import b\nfn use() { b.find() }')!
+	first := Module[FileId]{'a', [a]}
+	second := Module[FileId]{'b', [b]}
+	caller := Module[FileId]{'c', [c]}
+	mut workspace := &protocol.Workspace{ store: store }
+	workspace.groups = [[first, second], [caller, second]]
+	mut session := Session.new(store, workspace)
+	session.index_workspace([])!
+	mut documents := &session.documents
+	snapshot := documents.project(store.view(a)!)!
+	options := ReferenceOptions{true, .utf16}
+	query := ProjectPosition{snapshot, a, content.index('find')?}
+	initial := options.execute(mut documents, query)!
+	assert initial.len == 1
+	assert initial[0].uri == 'untitled:a'
+	assert !documents.projects.workspace_contains(c)
+	assert snapshot.source(c) == none
+	changed := ProjectPosition{snapshot, b, 'pub fn '.len}
+	found := options.execute(mut documents, changed)!
+	assert found.map(it.uri) == ['untitled:a', 'untitled:b', 'untitled:c']
+}
+
+fn test_references_recheck_excluded_projects_when_peer_inputs_change() {
+	root := @VMODROOT + '/build/reference-roots-${os.getpid()}'
+	for dir in ['a', 'dep', 'c'] {
+		os.mkdir_all(root + '/' + dir)!
+	}
+	defer { os.rmdir_all(root) or { panic(err) } }
+	os.write_file(root + '/v.mod', 'Module {}')!
+	os.write_file(root + '/c/v.mod', "Module { base_url: '..' }")!
+	definition := 'module dep\npub struct Image {}\npub fn (i Image) find() {}'
+	caller := 'import dep\nfn use(x dep.Image) { x.find() }'
+	other := 'module c\nfn use(x Item) { x.find() }'
+	os.write_file(root + '/dep/item.v', definition)!
+	os.write_file(root + '/a/item.v', caller)!
+	os.write_file(root + '/c/item.v', other)!
+	mut session := Session.new(&Store{}, Workspaces.system()!)
+	session.state = .running
+	session.index_workspace(['file://' + root])!
+	uri := 'file://' + root + '/a/item.v'
+	view := session.documents.view(uri)!
+	point := view.text.position(caller.index('find')?, .utf16)!
+	other_uri := 'file://' + root + '/c/item.v'
+	other_id := session.documents.store.open(other_uri, 1, other)!
+	first := references.at(mut session, uri, point)
+	assert (first.outcome as Payload).decode[[]lsp.Location]()!.len == 2
+	session.documents.lost[other_id] = 2
+	invalid := references.at(mut session, uri, point)
+	assert (invalid.outcome as RemoteError).code == -32801
+	session.documents.lost.delete(other_id)
+
+	alias := 'module c\nimport dep\npub type Item = dep.Image'
+	session.documents.store.open('file://' + root + '/c/alias.v', 1, alias)!
+	warm := references.at(mut session, uri, point)
+	session.documents.references = none
+	cold := references.at(mut session, uri, point)
+	expected := (cold.outcome as Payload).decode[[]lsp.Location]()!
+	assert expected.len == 3
+	assert (warm.outcome as Payload).decode[[]lsp.Location]()! == expected
 }

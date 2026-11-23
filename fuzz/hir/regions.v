@@ -1,7 +1,7 @@
 module main
 
 import encoding.utf8
-import modules.analysis { File, Project, Source }
+import modules.analysis { Project, Source }
 import modules.hir { Registry }
 import modules.project { Module }
 import modules.testkit.semantic { ProjectModel }
@@ -12,48 +12,6 @@ struct RegionSample {
 mut:
 	content  string
 	expected map[int]int
-}
-
-fn Campaign.regions() ! {
-	prefix := '/* 中😀 */ '.repeat(rand.intn(3)!)
-	mut sample := RegionSample{
-		content: prefix + 'struct Item {}\nconst index = 42\n'
-	}
-	for slot in 0 .. rand.intn(5)! + 1 {
-		sample.owner(slot, rand.intn(3)!)!
-		sample.enumeration(slot)!
-	}
-	sample.nested_defaults(rand.intn(4)! + 1)
-	mut store := Store.new()
-	id := store.open('untitled:regions', 1, sample.content)!
-	view := store.view(id)!
-	file := File.new(view.text)!
-	assert file.syntax.diagnostics.len == 0, sample.content
-	mut registry := Registry.new(id)
-	semantics := registry.source(file.syntax.tree)!
-	mut regions := semantics.bodies.map(it.range)
-	regions.sort(a.start < b.start)
-	mut end := 0
-	for region in regions {
-		assert end <= region.start, sample.content
-		end = region.end
-	}
-	for slot in 1 .. semantics.bodies.len {
-		previous := semantics.bodies[slot - 1].owner
-		current := semantics.bodies[slot].owner
-		assert previous < current
-	}
-	source := file.source(view, mut registry)!
-	inputs := [Module[Source]{'app', [source]}]
-	snapshot := Project.new(view.revision, inputs)!
-	for offset, target in sample.expected {
-		sample.check(snapshot, source, offset, target)
-	}
-	ProjectModel{snapshot}.verify(source)
-	mutated := Campaign.mutate(sample.content.bytes())!.bytestr()
-	if utf8.validate_str(mutated) {
-		Campaign.project_text(mutated)!
-	}
 }
 
 fn (mut s RegionSample) owner(slot int, kind int) ! {
@@ -164,4 +122,65 @@ fn (s &RegionSample) check(snapshot &Project, source Source,
 	assert link.source.start == offset
 	assert link.target.selection.start == target, s.content
 	assert link.target.symbol.owner.file == source.view.id
+}
+
+fn (mut s RegionSample) enumeration(slot int) ! {
+	constant := s.content.index('index =') or { panic('index') }
+	count := rand.intn(8)! + 2
+	mut names := []string{len: count, init: 'value${index}'}
+	mut targets := []int{len: count, init: -1}
+	names[0], targets[0] = 'index', constant
+	s.content += 'enum Code${slot} {\n'
+	for index, name in names {
+		s.content += '${name} = '
+		prior := rand.intn(index + 1)!
+		s.use(names[prior], targets[prior])
+		s.content += ' + '
+		s.use('index', constant)
+		s.content += '\n'
+	}
+	s.content += '}\n'
+}
+
+fn Campaign.regions() ! {
+	prefix := '/* 中😀 */ '.repeat(rand.intn(3)!)
+	mut sample := RegionSample{
+		content: prefix + 'struct Item {}\nconst index = 42\n'
+	}
+	for slot in 0 .. rand.intn(5)! + 1 {
+		sample.owner(slot, rand.intn(3)!)!
+		sample.enumeration(slot)!
+	}
+	sample.nested_defaults(rand.intn(4)! + 1)
+	mut store := &Store{}
+	id := store.open('untitled:regions', 1, sample.content)!
+	view := store.view(id)!
+	file := semantic.file(.file, view.text)!
+	assert file.syntax.diagnostics.len == 0, sample.content
+	mut registry := Registry{ file: id }
+	semantics := registry.source(file.syntax.tree)!
+	mut regions := semantics.bodies.map(it.range)
+	regions.sort(a.start < b.start)
+	mut end := 0
+	for region in regions {
+		assert end <= region.start, sample.content
+		end = region.end
+	}
+	for slot in 1 .. semantics.bodies.len {
+		previous := semantics.bodies[slot - 1].owner
+		current := semantics.bodies[slot].owner
+		assert previous < current
+	}
+	mut files := analysis.Files.new(store)
+	source := files.source(view)!
+	inputs := [Module[analysis.Source]{'app', [source]}]
+	snapshot := Project.new(view.revision, inputs, none)!
+	for offset, target in sample.expected {
+		sample.check(snapshot, source, offset, target)
+	}
+	ProjectModel{snapshot}.verify(source)
+	mutated := Campaign.mutate(sample.content)!
+	if utf8.validate_str(mutated) {
+		Campaign.project_text(mutated)!
+	}
 }

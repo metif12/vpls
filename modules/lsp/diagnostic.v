@@ -1,6 +1,7 @@
 module lsp
 
-import modules.text { Range }
+import modules.text { Range, Encoding, Snapshot }
+import modules.analysis { File }
 
 pub const syntax_diagnostics = 'vpls.syntax'
 
@@ -39,8 +40,31 @@ pub:
 	items     []Diagnostic
 }
 
+pub fn FullDiagnosticReport.from(file &File, encoding Encoding, id string) !FullDiagnosticReport {
+	count := file.syntax.lexical.len + file.syntax.diagnostics.len
+	mut items := []Diagnostic{cap: count}
+	report := DiagnosticSource{file.text, encoding}
+	report.append('lexer', file.syntax.lexical, mut items)!
+	report.append('parser', file.syntax.diagnostics, mut items)!
+	return FullDiagnosticReport{ result_id: id, items: items }
+}
+
 pub struct UnchangedDiagnosticReport {
 pub:
 	kind      string = 'unchanged'
 	result_id string @[json: 'resultId']
+}
+
+struct DiagnosticSource {
+	text     &Snapshot
+	encoding Encoding
+}
+
+fn (s DiagnosticSource) append[T](domain string, issues []T, mut items []Diagnostic) ! {
+	for issue in issues {
+		range := s.text.range(issue.start, issue.end, s.encoding)!
+		code := '${domain}.${issue.code}'
+		message := issue.message()
+		items << Diagnostic{ range: range, code: code, message: message }
+	}
 }

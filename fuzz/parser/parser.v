@@ -1,7 +1,7 @@
 module main
 
 import modules.lexer { Lexed }
-import modules.parser { EntryPoint, Parse }
+import modules.parser { EntryPoint }
 import modules.testkit.syntax { SyntaxModel }
 import rand
 
@@ -10,6 +10,11 @@ fn Campaign.parse_source(input &Lexed) ! {
 		model := SyntaxModel{ input: input, entry: entry }
 		model.check()!
 	}
+}
+
+fn Campaign.parse_mutation(source string) ! {
+	mutated := Campaign.mutate(source)!
+	Campaign.parse_source(Lexed.new(mutated))!
 }
 
 fn Campaign.product(mut parts []string) !i64 {
@@ -37,7 +42,7 @@ fn Campaign.expression() ! {
 		expected += sign * product
 	}
 	input := Lexed.new(parts.join(''))
-	parsed := Parse.expression(input)!
+	parsed := EntryPoint.expression.parse(input)!
 	assert parsed.diagnostics.len == 0
 	actual := SyntaxModel.evaluate(parsed.tree.root()) or {
 		return error('${err}; source=${input.source}')

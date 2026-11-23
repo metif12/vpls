@@ -5,18 +5,16 @@ import modules.lsp { FullDiagnosticReport, UnchangedDiagnosticReport }
 import modules.rpc { Payload }
 import modules.testkit.protocol { Client, DiagnosticModel }
 import modules.testkit.text as textkit { TextModel }
-import modules.text { Edit, Encoding, Range }
+import modules.text { Edit, Range }
 import json2
+import os
 import rand
 
 const diagnostic_edit_steps = 4
 
 fn Campaign.diagnostic_edits() ! {
-	names := ['utf-8', 'utf-16', 'utf-32']
-	encodings := [Encoding.utf8, .utf16, .utf32]
-	index := rand.intn(names.len)!
-	encoding := encodings[index]
-	mut client := Client.start(names[index])!
+	encoding := rand.element(position_encodings)!
+	mut client := Client.start(encoding.wire)!
 	mut source := "fn f() {\r\n println('中😀')\r\n}"
 	open := '{"textDocument":{"uri":"untitled:fuzz","languageId":"v",' +
 		'"version":1,"text":${json2.encode(source)}}}'
@@ -25,7 +23,7 @@ fn Campaign.diagnostic_edits() ! {
 	params := '{"textDocument":{"uri":"untitled:fuzz"}}'
 	for version in 2 .. diagnostic_edit_steps + 2 {
 		model := TextModel{source}
-		boundaries := model.boundaries(encoding)
+		boundaries := model.boundaries(encoding.units)
 		first := rand.intn(boundaries.len)!
 		last := first + rand.intn(boundaries.len - first)!
 		start := boundaries[first]
@@ -40,7 +38,7 @@ fn Campaign.diagnostic_edits() ! {
 		response := client.request('textDocument/diagnostic', params)!
 		payload := response.outcome as Payload
 		report := payload.decode[FullDiagnosticReport]()!
-		expected := DiagnosticModel{source, encoding}
+		expected := DiagnosticModel{source, encoding.units}
 		expected.verify(report)!
 		previous := '{"textDocument":{"uri":"untitled:fuzz"},' +
 			'"previousResultId":${json2.encode(report.result_id)}}'
@@ -50,4 +48,22 @@ fn Campaign.diagnostic_edits() ! {
 		assert unchanged.kind == 'unchanged'
 		assert unchanged.result_id == report.result_id
 	}
+}
+
+fn (paths Corpus) diagnostics() ! {
+	mut client := Client.start('utf-16')!
+	mut count := 0
+	for path in paths {
+		source := os.read_file(path)!
+		client.store.set_disk('untitled:corpus', source)!
+		params := '{"textDocument":{"uri":"untitled:corpus"}}'
+		response := client.request('textDocument/diagnostic', params)!
+		payload := response.outcome as Payload
+		report := payload.decode[FullDiagnosticReport]()!
+		model := DiagnosticModel{source, .utf16}
+		model.verify(report)!
+		count += report.items.len
+		println('file\t${path}\t${source.len}\t${report.items.len}')
+	}
+	println('files=${paths.len}; diagnostics=${count}')
 }

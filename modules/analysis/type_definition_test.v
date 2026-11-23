@@ -1,19 +1,42 @@
 module analysis
 
-import modules.hir { Registry }
+import modules.hir { Span }
 import modules.project { Module }
+import modules.task { Cancellation }
 import modules.vfs { FileId, Store }
 
 fn type_project(content string) (&Project, FileId) {
-	mut store := Store.new()
+	mut store := &Store{}
 	id := store.open('untitled:types', 1, content) or { panic(err) }
 	view := store.view(id) or { panic(err) }
-	file := File.new(view.text) or { panic(err) }
-	mut registry := Registry.new(id)
-	source := file.source(view, mut registry) or { panic(err) }
+	mut registry := analysis.Files.new(store)
+	source := registry.source(view) or { panic(err) }
 	inputs := [Module[Source]{'app', [source]}]
-	snapshot := Project.new(view.revision, inputs) or { panic(err) }
+	snapshot := Project.new(view.revision, inputs, none) or { panic(err) }
 	return snapshot, id
+}
+
+fn test_local_alias_chains_preserve_value_projections_and_namespace_boundaries() {
+	header := 'struct Row {}\nstruct Box { item Row }\n' +
+		'fn make() Row {}\nfn Row.make() Row {}\n'
+	cases := {
+		'first := make\ncopy := first\nvalue := copy()':     true
+		'first := &input\ncopy := first\nvalue := *copy':    true
+		'first := rows\ncopy := first\nvalue := copy[0]':    true
+		'first := Box{}\ncopy := first\nvalue := copy.item': true
+		'first := Row\ncopy := first\nvalue := copy.make()': false
+		'first := make\nvalue := first':                     false
+	}
+	for statements, known in cases {
+		content := header + 'fn f(input Row, rows []Row) {\n' +
+			statements + '\nuse(value) }'
+		snapshot, id := type_project(content)
+		point := content.last_index('value')?
+		link := snapshot.type_definition(id, point)
+		assert (link != none) == known, statements
+		target := link or { continue }
+		assert target.target.selection.start == content.index('Row')?
+	}
 }
 
 fn test_type_definition_preserves_aliases_and_projects_local_values() {
@@ -43,8 +66,8 @@ fn test_type_definition_preserves_aliases_and_projects_local_values() {
 		link := snapshot.type_definition(id, point) or { panic(query) }
 		assert link.source.start == point, query
 		assert link.target.selection.start == content.index(declaration)?, query
-		assert link.target.range().start <= link.target.selection.start
-		assert link.target.selection.end <= link.target.range().end
+		assert link.target.range.start <= link.target.selection.start
+		assert link.target.selection.end <= link.target.range.end
 	}
 }
 
@@ -139,4 +162,49 @@ fn test_type_definition_respects_shadowing_ambiguity_and_recovery() {
 	incomplete := 'struct Row {}\nfn f(x Row) { use(x'
 	recovered, recovered_id := type_project(incomplete)
 	assert recovered.type_definition(recovered_id, incomplete.len - 1) != none
+}
+
+fn test_navigation_at_declaration_names_does_not_bind_following_bodies() {
+	content := 'struct Row {}\nfn make(x Row) Row { return x }'
+	project, file := type_project(content)
+	source := project.source(file)?
+	row := content.index('Row')?
+	function := content.index('make')?
+	assert project.hover(file, row)?.signature() == 'struct Row'
+	assert project.type_definition(file, row)? == project.definition(file, row)?
+	assert project.type_definition(file, function) == none
+	references := project.references(file, function)
+	assert references.items.len == 1
+	assert references.items[0].range.start == function
+	for _, entry in source.queries.slots {
+		assert entry.value.prepared == none
+		assert entry.value.bound == none
+	}
+}
+
+fn test_cached_names_use_the_current_request_for_deferred_type_lookup() {
+	content := 'struct Row {}\nfn f() { seed := Row{}\nuse(seed) }'
+	mut store := &Store{}
+	id := store.open('untitled:deferred', 1, content)!
+	view := store.view(id)!
+	mut files := Files.new(store)
+	mut projects := Projects.new(files)
+	mut snapshot := projects.project(view)!
+	point := content.last_index('seed')?
+	first := snapshot.type_definition(id, point)?
+	mut token := &Cancellation{}
+	files.cancel_with(token)
+	snapshot = projects.project(view)!
+	bound := snapshot.source(id)?.bind(Span{point, point}, snapshot.world)!
+	target := bound.definition_at(point)?.target
+	token.cancel()
+	assert bound.local_type(target) == none
+	if _ := snapshot.source(id)?.bind(Span{point, point}, snapshot.world) {
+		assert false
+	} else {
+		assert err.msg() == 'request cancelled'
+	}
+	files.cancel_with(&Cancellation{})
+	snapshot = projects.project(view)!
+	assert snapshot.type_definition(id, point)? == first
 }

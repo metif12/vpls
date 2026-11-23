@@ -1,6 +1,6 @@
 module rpc
 
-import json2
+import strconv
 
 pub struct Codec {
 pub:
@@ -15,75 +15,74 @@ pub fn (c Codec) decode(text string) !Message {
 	fields := document.parse() or {
 		return Fault{.parse_error, err.msg()}
 	}
-	version := json2.decode[string](fields['jsonrpc'], strict: true) or {
-		return Fault{.invalid_request, 'jsonrpc must be "2.0"'}
-	}
+	version := fields.jsonrpc.decode_string() or { '' }
 	if version != '2.0' {
 		return Fault{.invalid_request, 'jsonrpc must be "2.0"'}
 	}
-	if 'method' in fields {
+	if fields.method != '' {
 		return Codec.call(fields)
 	}
 	return c.response(fields)
 }
 
-fn Codec.call(fields map[string]string) !Message {
-	if 'result' in fields || 'error' in fields {
+fn Codec.call(fields Envelope) !Message {
+	if fields.result != '' || fields.error != '' {
 		return Fault{.invalid_request, 'call contains response fields'}
 	}
-	method := json2.decode[string](fields['method'], strict: true) or {
+	method := fields.method.decode_string() or {
 		return Fault{.invalid_request, 'method must be a string'}
 	}
 	mut params := ?Payload(none)
-	if raw := fields['params'] {
-		if raw[0] !in [`{`, `[`] {
-			return Fault{.invalid_request, 'params must be an object or array'}
-		}
-		params = Payload{raw}
+	raw := fields.params
+	if raw != '' && raw[0] !in [`{`, `[`] {
+		return Fault{.invalid_request, 'params must be an object or array'}
 	}
-	if raw := fields['id'] {
-		id := Codec.id(raw)!
+	if raw != '' { params = Payload{string(raw)} }
+	if fields.id != '' {
+		id := Codec.id(fields.id)!
 		return Request{id, method, params}
 	}
 	return Notification{method, params}
 }
 
-fn (c Codec) response(fields map[string]string) !Message {
-	if 'params' in fields || 'id' !in fields {
+fn (c Codec) response(fields Envelope) !Message {
+	if fields.params != '' || fields.id == '' {
 		return Fault{.invalid_request, 'invalid response fields'}
 	}
-	if ('result' in fields) == ('error' in fields) {
+	if (fields.result != '') == (fields.error != '') {
 		return Fault{.invalid_request, 'response needs result or error'}
 	}
 	mut id := ?Id(none)
-	if fields['id'] != 'null' {
-		id = Codec.id(fields['id'])!
+	if fields.id != 'null' {
+		id = Codec.id(fields.id)!
 	}
-	if result := fields['result'] {
-		if id == none {
-			return Fault{.invalid_request, 'successful response needs an id'}
-		}
-		return Response{id, Payload{result}}
+	success := fields.result != ''
+	if success && id == none {
+		return Fault{.invalid_request, 'successful response needs an id'}
 	}
+	if success { return Response{id, Payload{string(fields.result)}} }
 	mut document := Document{
-		text:      fields['error']
+		text:      fields.error
 		max_depth: c.max_depth
 	}
 	data := document.parse() or {
 		return Fault{.invalid_request, 'invalid response error'}
 	}
-	code := Codec.integer(data['code'])!
-	message := json2.decode[string](data['message'], strict: true) or {
+	code := Codec.integer(data.code)!
+	message := data.message.decode_string() or {
 		return Fault{.invalid_request, 'error message must be a string'}
 	}
-	details := if raw := data['data'] { ?Payload(Payload{raw}) } else { none }
+	mut details := ?Payload(none)
+	if data.data != '' {
+		details = Payload{string(data.data)}
+	}
 	failure := RemoteError{code, message, details}
 	return Response{id, failure}
 }
 
-fn Codec.id(text string) !Id {
+fn Codec.id(text JsonValue) !Id {
 	if text.starts_with('"') {
-		return Id(json2.decode[string](text, strict: true)!)
+		return Id(text.decode_string()!)
 	}
 	return Id(Codec.integer(text)!)
 }
@@ -93,4 +92,13 @@ fn Codec.integer(text string) !i32 {
 		return Fault{.invalid_request, 'expected a 32-bit integer'}
 	}
 	return i32(number)
+}
+
+pub type Integer = i32
+
+pub fn Integer.parse(source string) !Integer {
+	if !source.is_int() || source[0] == `+` {
+		return error('expected a 32-bit integer')
+	}
+	return Integer(strconv.atoi32(source)!)
 }

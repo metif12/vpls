@@ -1,8 +1,7 @@
 module hir
 
 import modules.ast
-import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 
 fn test_type_shapes_preserve_layers_and_reject_unknown_heads() {
 	forms := {
@@ -18,7 +17,7 @@ fn test_type_shapes_preserve_layers_and_reject_unknown_heads() {
 		'(Row, Row)':            'unknown'
 	}
 	for content, expected in forms {
-		parsed := Parse.type_expression(Lexed.new(content))!
+		parsed := EntryPoint.type_expression.source(content)!
 		mut children := parsed.tree.root().children()
 		typ := ast.TypeRef.cast(children.node()?)?
 		shaped := ShapedType.lower(typ, .nominal) or {
@@ -73,10 +72,10 @@ fn test_alias_hints_keep_shape_and_reject_unresolved_representations() {
 		'fn () Row':       'unknown'
 	}
 	for form, expected in forms {
-		parsed := Parse.file(Lexed.new('type Alias = ${form}'))!
+		parsed := EntryPoint.file.source('type Alias = ${form}')!
 		assert parsed.diagnostics.len == 0
 		surface := Surface.lower(parsed.tree)
-		hint := surface.types[0] or {
+		hint := surface.items[0].typ or {
 			assert expected == 'unknown', form
 			continue
 		}
@@ -100,17 +99,17 @@ fn test_embedded_names_and_hints_preserve_terminal_source_positions() {
 	}
 	for form, head in forms {
 		content := 'struct Outer { ' + form + ' }'
-		parsed := Parse.file(Lexed.new(content))!
+		parsed := EntryPoint.file.source(content)!
 		assert parsed.diagnostics.len == 0, form
 		surface := Surface.lower(parsed.tree)
 		slot := surface.items.len - 1
 		item := surface.items[slot]
 		assert item.kind == .embedded_type
 		assert item.names == ['Row']
-		origin := surface.origins[slot].names[0]
+		origin := surface.origins[slot].selections(.declaration)[0]
 		assert origin.start == content.index('Row')?
 		assert content[origin.start..origin.end] == 'Row'
-		hint := surface.types[slot] or {
+		hint := surface.items[slot].typ or {
 			assert head == 'unknown', form
 			continue
 		}

@@ -1,8 +1,7 @@
 module main
 
 import encoding.utf8
-import modules.analysis { File, Project, Source }
-import modules.hir { Registry }
+import modules.analysis { Project, Source }
 import modules.project { Module }
 import modules.testkit.semantic { ProjectModel }
 import modules.vfs { FileId, Store }
@@ -13,6 +12,206 @@ struct BodyNameSample {
 mut:
 	content string
 	queries map[int]string
+}
+
+fn (mut s BodyNameSample) fragment(form string, target string) {
+	s.content += '{\n'
+	word := target.trim_string_left('blocked_')
+	point := form.last_index(word) or { panic(form) }
+	s.queries[s.content.len + point] = target
+	s.content += form + '\n}\n'
+}
+
+fn (s &BodyNameSample) verify(library string) ! {
+	mut store := &Store{}
+	lib := store.set_disk('file:///body-lib.v', library)!
+	app := store.open('untitled:body-names', 1, s.content)!
+	mut lr := analysis.Files.new(store)
+	mut ar := analysis.Files.new(store)
+	view := store.view(app)!
+	file := semantic.file(.file, view.text)!
+	assert file.syntax.diagnostics.len == 0, s.content
+	source := ar.source(view)!
+	dependency := store.view(lib)!
+	imported := lr.source(dependency)!
+	inputs := [
+		Module[analysis.Source]{'app', [source]},
+		Module[analysis.Source]{'lib', [imported]},
+	]
+	before := Project.new(view.revision, inputs, none)!
+	s.check(before, app, imported, true)
+	ProjectModel{before}.verify(source)
+	store.set_disk(dependency.uri, library.replace('pub ', ''))!
+	changed := store.view(lib)!
+	hidden := lr.source(changed)!
+	current := store.view(app)!
+	reused := ar.source(current)!
+	updated := [
+		Module[analysis.Source]{'app', [reused]},
+		Module[analysis.Source]{'lib', [hidden]},
+	]
+	after := Project.new(reused.view.revision, updated, none)!
+	s.check(after, app, hidden, false)
+	s.check(before, app, imported, true)
+}
+
+fn (s &BodyNameSample) check(snapshot &Project, app FileId,
+	dependency Source, exported bool) {
+	library := dependency.view.text.content
+	external_names := [
+		'make',
+		'@make',
+		'value',
+		'Item',
+		'red',
+		'field',
+		'hidden',
+		'inspect',
+		'create',
+		'fetch_row',
+	]!
+	for offset, name in s.queries {
+		external := name in external_names
+		visible := if external {
+			exported && s.module_complete
+		} else {
+			name in ['T', 'U', 'seed']
+		}
+		link := snapshot.definition(app, offset) or {
+			message := '${name}@${offset}: ${s.content}\n${library}'
+			assert !visible, message
+			continue
+		}
+		assert visible, '${name}: ${s.content}'
+		assert link.source.start == offset
+		owner := if external { dependency.view.id } else { app }
+		assert link.target.symbol.owner.file == owner
+		target := s.target(name, offset, library)
+		assert link.target.selection.start == target, name
+	}
+}
+
+fn (s &BodyNameSample) target(name string, offset int, library string) int {
+	return match name {
+		'T' { s.content.index('[T]') or { panic('T') } + 1 }
+		'U' { s.content[..offset].last_index('[U]') or { panic('U') } + 1 }
+		'seed' { s.content.index('seed int') or { panic('seed') } }
+		else { library.index(name.trim_string_left('@')) or { panic(name) } }
+	}
+}
+
+fn (mut s BodyNameSample) shaped_flow() !string {
+	forms := {
+		'&':           '*'
+		'[]':          '[0]'
+		'[3]':         '[0]'
+		'map[string]': "['k']"
+	}
+	choices := forms.keys()
+	mut typ := 'Item'
+	mut operations := []string{}
+	for _ in 0 .. rand.intn(8)! + 1 {
+		layer := choices[rand.intn(choices.len)!]
+		typ = layer + typ
+		operations << forms[layer]
+	}
+	wrapper := ['?', '!', ''][rand.intn(3)!]
+	typ = wrapper + typ
+	mut expression := 'api.shaped()' + wrapper
+	for index := operations.len - 1; index >= 0; index-- {
+		operation := operations[index]
+		expression = if operation == '*' {
+			'(*(${expression}))'
+		} else {
+			'(${expression})${operation}'
+		}
+	}
+	s.fragment('copy := ${expression}\ncopy.field', 'field')
+	s.fragment('(${expression})[0].field', 'blocked_field')
+	return 'pub fn shaped() ${typ} {}\n'
+}
+
+fn (mut s BodyNameSample) alias_flow() !string {
+	forms := {
+		'':            ''
+		'&':           '*'
+		'[]':          '[0]'
+		'[3]':         '[0]'
+		'map[string]': "['k']"
+		'?':           '?'
+	}
+	choices := forms.keys()
+	mut declarations := 'pub type Shape0 = Item\n'
+	mut operations := []string{}
+	depth := rand.intn(10)! + 1
+	for i in 1 .. depth + 1 {
+		layer := choices[rand.intn(choices.len)!]
+		declarations += 'pub type Shape${i} = ${layer}Shape${i - 1}\n'
+		operations << forms[layer]
+	}
+	mut expression := 'api.aliased()'
+	mut steps := ''
+	for i := operations.len - 1; i >= 0; i-- {
+		steps += 'step${i} := ${expression}\n'
+		operation := operations[i]
+		expression = if operation == '*' {
+			'(*step${i})'
+		} else {
+			'step${i}${operation}'
+		}
+	}
+	s.fragment(steps + 'copy := ${expression}\ncopy.field', 'field')
+	s.fragment('api.Shape0{field: seed}', 'field')
+	s.fragment('api.result_alias()!.field', 'field')
+	s.fragment('api.Paint.red', 'red')
+	s.fragment('api.reader_alias().item.field', 'field')
+	s.fragment('api.reader_alias().fetch_row().field', 'field')
+	s.fragment('api.Shape0{}.inspect().field', 'field')
+	s.fragment('api.Shape0.create().field', 'field')
+	s.fragment('api.Shape0{}.own().field', 'field')
+	s.fragment('api.loop()[0].field', 'blocked_field')
+	return declarations + 'pub fn aliased() Shape${depth} {}\n' +
+		'pub fn result_alias() !Shape0 {}\n' +
+		'pub type Paint = Color\npub type ReaderAlias = Reader\n' +
+		'pub fn reader_alias() ReaderAlias {}\n' +
+		'pub fn (a Shape0) own() Shape0 {}\n' +
+		'pub type Loop = []Loop\npub fn loop() Loop {}\n'
+}
+
+fn (mut s BodyNameSample) embedding_flow() !string {
+	depth := rand.intn(8)! + 1
+	mut declarations := 'pub struct Embed0 { Item }\n'
+	for i in 1 .. depth + 1 {
+		previous := 'Embed${i - 1}'
+		reference := if rand.intn(2)! == 0 { '&' } else { '' }
+		declarations += 'pub struct Left${i} { ${reference}${previous} }\n'
+		declarations += 'pub struct Right${i} { ${previous} }\n'
+		parents := 'Left${i}\nRight${i}'
+		declarations += 'pub struct Embed${i} { ${parents} }\n'
+	}
+	declarations += 'pub type Embedded = Embed${depth}\n'
+	declarations += 'pub struct Conflict { pub: field int }\n'
+	declarations += 'pub struct Ambiguous { Embedded\nConflict }\n'
+	declarations += 'pub interface Extended { Reader }\n'
+	declarations += 'pub fn extended() Extended {}\n'
+	declarations += 'pub interface BadReader { &Reader }\n'
+	declarations += 'pub fn bad_reader() BadReader {}\n'
+	declarations += 'pub type EmbeddedReaderAlias = Reader\n'
+	declarations += 'pub struct AliasReader { EmbeddedReaderAlias }\n'
+	declarations += 'pub struct Invalid { Embedded\nAbsent }\n'
+	declarations += 'pub struct Recursive { &Recursive\nEmbedded }\n'
+	s.fragment('x := api.Embedded{}\nx.field', 'field')
+	s.fragment('x := api.Embedded{}\nx.Item.field', 'field')
+	s.fragment('x := api.Embedded{}\nx.inspect().field', 'field')
+	s.fragment('api.Embedded{field: seed}', 'field')
+	s.fragment('api.extended().fetch_row().field', 'field')
+	s.fragment('api.bad_reader().item.field', 'blocked_field')
+	s.fragment('api.AliasReader{}.fetch_row().field', 'blocked_field')
+	s.fragment('x := api.Ambiguous{}\nx.field', 'blocked_field')
+	s.fragment('x := api.Invalid{}\nx.field', 'blocked_field')
+	s.fragment('x := api.Recursive{}\nx.field', 'blocked_field')
+	s.fragment('x := []api.Embedded{}\nx.field', 'blocked_field')
+	return declarations
 }
 
 fn Campaign.body_names() ! {
@@ -145,209 +344,8 @@ fn Campaign.body_names() ! {
 		'pub fn mapped() map[string]Item {}\n' + shape +
 		'pub const value = 42\npub enum Color { red }\n' + aliases + embeds
 	sample.verify(library)!
-	mutated := Campaign.mutate(sample.content.bytes())!.bytestr()
+	mutated := Campaign.mutate(sample.content)!
 	if utf8.validate_str(mutated) {
 		Campaign.project_text(mutated)!
 	}
-}
-
-fn (mut s BodyNameSample) fragment(form string, target string) {
-	s.content += '{\n'
-	word := target.trim_string_left('blocked_')
-	point := form.last_index(word) or { panic(form) }
-	s.queries[s.content.len + point] = target
-	s.content += form + '\n}\n'
-}
-
-fn (s &BodyNameSample) verify(library string) ! {
-	mut store := Store.new()
-	lib := store.set_disk('file:///body-lib.v', library)!
-	app := store.open('untitled:body-names', 1, s.content)!
-	mut lr := Registry.new(lib)
-	mut ar := Registry.new(app)
-	view := store.view(app)!
-	file := File.new(view.text)!
-	assert file.syntax.diagnostics.len == 0, s.content
-	source := file.source(view, mut ar)!
-	dependency := store.view(lib)!
-	lf := File.new(dependency.text)!
-	imported := lf.source(dependency, mut lr)!
-	inputs := [
-		Module[Source]{'app', [source]},
-		Module[Source]{'lib', [imported]},
-	]
-	before := Project.new(view.revision, inputs)!
-	s.check(before, app, lib, library, true)
-	ProjectModel{before}.verify(source)
-	store.set_disk(dependency.uri, library.replace('pub ', ''))!
-	changed := store.view(lib)!
-	new_file := File.new(changed.text)!
-	hidden := new_file.source(changed, mut lr)!
-	current := store.view(app)!
-	reused := source.reuse(current) or { return error('missing reuse') }
-	updated := [
-		Module[Source]{'app', [reused]},
-		Module[Source]{'lib', [hidden]},
-	]
-	after := Project.new(reused.view.revision, updated)!
-	s.check(after, app, lib, library, false)
-	s.check(before, app, lib, library, true)
-}
-
-fn (s &BodyNameSample) check(snapshot &Project, app FileId, lib FileId,
-	library string, exported bool) {
-	external_names := [
-		'make',
-		'@make',
-		'value',
-		'Item',
-		'red',
-		'field',
-		'hidden',
-		'inspect',
-		'create',
-		'fetch_row',
-	]!
-	for offset, name in s.queries {
-		external := name in external_names
-		visible := if external {
-			exported && s.module_complete
-		} else {
-			name in ['T', 'U', 'seed']
-		}
-		link := snapshot.definition(app, offset) or {
-			message := '${name}@${offset}: ${s.content}\n${library}'
-			assert !visible, message
-			continue
-		}
-		assert visible, '${name}: ${s.content}'
-		assert link.source.start == offset
-		owner := if external { lib } else { app }
-		assert link.target.symbol.owner.file == owner
-		target := s.target(name, offset, library)
-		assert link.target.selection.start == target, name
-	}
-}
-
-fn (s &BodyNameSample) target(name string, offset int, library string) int {
-	return match name {
-		'T' { s.content.index('[T]') or { panic('T') } + 1 }
-		'U' { s.content[..offset].last_index('[U]') or { panic('U') } + 1 }
-		'seed' { s.content.index('seed int') or { panic('seed') } }
-		else { library.index(name.trim_string_left('@')) or { panic(name) } }
-	}
-}
-
-fn (mut s BodyNameSample) shaped_flow() !string {
-	forms := {
-		'&':           '*'
-		'[]':          '[0]'
-		'[3]':         '[0]'
-		'map[string]': "['k']"
-	}
-	choices := forms.keys()
-	mut typ := 'Item'
-	mut operations := []string{}
-	for _ in 0 .. rand.intn(8)! + 1 {
-		layer := choices[rand.intn(choices.len)!]
-		typ = layer + typ
-		operations << forms[layer]
-	}
-	wrapper := ['?', '!', ''][rand.intn(3)!]
-	typ = wrapper + typ
-	mut expression := 'api.shaped()' + wrapper
-	for index := operations.len - 1; index >= 0; index-- {
-		operation := operations[index]
-		expression = if operation == '*' {
-			'(*(${expression}))'
-		} else {
-			'(${expression})${operation}'
-		}
-	}
-	s.fragment('copy := ${expression}\ncopy.field', 'field')
-	s.fragment('(${expression})[0].field', 'blocked_field')
-	return 'pub fn shaped() ${typ} {}\n'
-}
-
-fn (mut s BodyNameSample) alias_flow() !string {
-	forms := {
-		'':            ''
-		'&':           '*'
-		'[]':          '[0]'
-		'[3]':         '[0]'
-		'map[string]': "['k']"
-		'?':           '?'
-	}
-	choices := forms.keys()
-	mut declarations := 'pub type Shape0 = Item\n'
-	mut operations := []string{}
-	depth := rand.intn(10)! + 1
-	for i in 1 .. depth + 1 {
-		layer := choices[rand.intn(choices.len)!]
-		declarations += 'pub type Shape${i} = ${layer}Shape${i - 1}\n'
-		operations << forms[layer]
-	}
-	mut expression := 'api.aliased()'
-	mut steps := ''
-	for i := operations.len - 1; i >= 0; i-- {
-		steps += 'step${i} := ${expression}\n'
-		operation := operations[i]
-		expression = if operation == '*' {
-			'(*step${i})'
-		} else {
-			'step${i}${operation}'
-		}
-	}
-	s.fragment(steps + 'copy := ${expression}\ncopy.field', 'field')
-	s.fragment('api.Shape0{field: seed}', 'field')
-	s.fragment('api.result_alias()!.field', 'field')
-	s.fragment('api.Paint.red', 'red')
-	s.fragment('api.reader_alias().item.field', 'field')
-	s.fragment('api.reader_alias().fetch_row().field', 'field')
-	s.fragment('api.Shape0{}.inspect().field', 'field')
-	s.fragment('api.Shape0.create().field', 'field')
-	s.fragment('api.Shape0{}.own().field', 'field')
-	s.fragment('api.loop()[0].field', 'blocked_field')
-	return declarations + 'pub fn aliased() Shape${depth} {}\n' +
-		'pub fn result_alias() !Shape0 {}\n' +
-		'pub type Paint = Color\npub type ReaderAlias = Reader\n' +
-		'pub fn reader_alias() ReaderAlias {}\n' +
-		'pub fn (a Shape0) own() Shape0 {}\n' +
-		'pub type Loop = []Loop\npub fn loop() Loop {}\n'
-}
-
-fn (mut s BodyNameSample) embedding_flow() !string {
-	depth := rand.intn(8)! + 1
-	mut declarations := 'pub struct Embed0 { Item }\n'
-	for i in 1 .. depth + 1 {
-		previous := 'Embed${i - 1}'
-		reference := if rand.intn(2)! == 0 { '&' } else { '' }
-		declarations += 'pub struct Left${i} { ${reference}${previous} }\n'
-		declarations += 'pub struct Right${i} { ${previous} }\n'
-		parents := 'Left${i}\nRight${i}'
-		declarations += 'pub struct Embed${i} { ${parents} }\n'
-	}
-	declarations += 'pub type Embedded = Embed${depth}\n'
-	declarations += 'pub struct Conflict { pub: field int }\n'
-	declarations += 'pub struct Ambiguous { Embedded\nConflict }\n'
-	declarations += 'pub interface Extended { Reader }\n'
-	declarations += 'pub fn extended() Extended {}\n'
-	declarations += 'pub interface BadReader { &Reader }\n'
-	declarations += 'pub fn bad_reader() BadReader {}\n'
-	declarations += 'pub type EmbeddedReaderAlias = Reader\n'
-	declarations += 'pub struct AliasReader { EmbeddedReaderAlias }\n'
-	declarations += 'pub struct Invalid { Embedded\nAbsent }\n'
-	declarations += 'pub struct Recursive { &Recursive\nEmbedded }\n'
-	s.fragment('x := api.Embedded{}\nx.field', 'field')
-	s.fragment('x := api.Embedded{}\nx.Item.field', 'field')
-	s.fragment('x := api.Embedded{}\nx.inspect().field', 'field')
-	s.fragment('api.Embedded{field: seed}', 'field')
-	s.fragment('api.extended().fetch_row().field', 'field')
-	s.fragment('api.bad_reader().item.field', 'blocked_field')
-	s.fragment('api.AliasReader{}.fetch_row().field', 'blocked_field')
-	s.fragment('x := api.Ambiguous{}\nx.field', 'blocked_field')
-	s.fragment('x := api.Invalid{}\nx.field', 'blocked_field')
-	s.fragment('x := api.Recursive{}\nx.field', 'blocked_field')
-	s.fragment('x := []api.Embedded{}\nx.field', 'blocked_field')
-	return declarations
 }

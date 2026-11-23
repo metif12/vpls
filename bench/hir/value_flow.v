@@ -1,7 +1,7 @@
 module main
 
-import modules.analysis { File, Project, Source }
-import modules.hir { Registry }
+import modules.testkit.semantic
+import modules.analysis { Project, Source }
 import modules.project { Module }
 import modules.vfs { Store }
 
@@ -31,24 +31,24 @@ fn (b Benchmark) value_flow_size(count int) ! {
 
 fn (b Benchmark) value_flow_case(content string, library string,
 	label string) ! {
-	mut store := Store.new()
+	mut store := &Store{}
 	lib := store.set_disk('file:///value-flow-lib.v', library)!
 	app := store.open('untitled:value-flows', 1, content)!
-	mut lr := Registry.new(lib)
-	mut ar := Registry.new(app)
+	mut lr := analysis.Files.new(store)
+	mut ar := analysis.Files.new(store)
 	view := store.view(app)!
 	dependency := store.view(lib)!
-	file := File.new(view.text)!
-	imported := File.new(dependency.text)!.source(dependency, mut lr)!
-	client := file.source(view, mut ar)!
+	file := semantic.file(.file, view.text)!
+	imported := lr.source(dependency)!
+	client := ar.source(view)!
 	inputs := [
 		Module[Source]{'app', [client]},
 		Module[Source]{'lib', [imported]},
 	]
-	snapshot := Project.new(view.revision, inputs)!
+	snapshot := Project.new(view.revision, inputs, none)!
 	point := content.last_index('value') or { panic(label) }
 	b.measure_body_name(snapshot, app, point, 'flow/${label}')
-	construction := Benchmark{int_max(1, b.iterations / 1000)}
-	construction.build_body_names(file, view, imported, 'flow/${label}')!
+	construction := b.scaled(1000)
+	construction.build_body_names(store, view, imported, 'flow/${label}')!
 	construction.measure_body_build(file.syntax.tree, 'flow/${label}')!
 }

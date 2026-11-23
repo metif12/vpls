@@ -1,20 +1,20 @@
 module main
 
 import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 import modules.testkit.syntax { Shape, SyntaxModel }
 import modules.text { Edit, Position, Range }
 import modules.vfs { Store }
 
 fn test_editor_repair_preserves_else_and_old_control_tree() {
-	mut store := Store.new()
+	mut store := &Store{}
 	uri := 'untitled:control'
 	source := 'fn choose() { return if ready {\n' +
 		" emit('😀')\nelse { 0 }\n}"
 	id := store.open(uri, 1, source)!
 	before := store.view(id)!
 	input := Lexed.new(before.text.content)
-	old := Parse.file(input)!
+	old := EntryPoint.file.parse(input)!
 	model := SyntaxModel{ input: input, entry: .file }
 	model.verify(old)
 	assert old.diagnostics.len == 1
@@ -24,7 +24,7 @@ fn test_editor_repair_preserves_else_and_old_control_tree() {
 	store.change(uri, 2, [edit], .utf16)!
 	after := store.view(id)!
 	current_input := Lexed.new(after.text.content)
-	current := Parse.file(current_input)!
+	current := EntryPoint.file.parse(current_input)!
 	current_model := SyntaxModel{ input: current_input, entry: .file }
 	current_model.verify(current)
 	current_model.deterministic(current)!

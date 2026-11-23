@@ -1,7 +1,7 @@
 module main
 
 import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { SyntaxModel }
 import rand
@@ -21,7 +21,7 @@ const control_headers = {
 const control_prefixes = control_headers.keys()
 
 fn Campaign.control_flow() ! {
-	ending := ['\n', '\r\n', '\r'][rand.intn(3)!]
+	ending := rand.element(source_line_endings)!
 	mut builder := strings.new_builder(0)
 	mut branches := []bool{}
 	mut expected := {
@@ -66,7 +66,7 @@ fn Campaign.control_flow() ! {
 	builder.write_u8(`}`)
 	source := builder.str()
 	input := Lexed.new(source)
-	parsed := Parse.file(input)!
+	parsed := EntryPoint.file.parse(input)!
 	assert parsed.diagnostics.len == 0, source
 	model := SyntaxModel{ input: input, entry: .file }
 	model.verify(parsed)
@@ -79,6 +79,5 @@ fn Campaign.control_flow() ! {
 	for kind, count in expected {
 		assert counts[kind] == count, '${kind}: ${source}'
 	}
-	bytes := Campaign.mutate(source.bytes())!
-	Campaign.parse_source(Lexed.new(bytes.bytestr()))!
+	Campaign.parse_mutation(source)!
 }

@@ -1,45 +1,166 @@
 module hir
 
-import modules.ast { MemberAccess, NamePath }
+import modules.ast { Children, MemberAccess, NamePath, NominalHead }
 import modules.syntax { Element, Walk }
+import modules.lexer { Identifier }
+
+pub enum ValueUse as u8 {
+	member
+	invalid
+	construct
+	typed
+	call
+	application
+	specialize
+	address
+	dereference
+	index
+	option
+	result
+	unwrap
+	checked_index
+}
+
+fn ValueUse.from(node Element) ?ValueUse {
+	operator := match node.kind {
+		.call_expression { return ValueUse.call }
+		.bracket_application { return ValueUse.application }
+		.index_expression { return ValueUse.index }
+		.prefix_expression, .postfix_expression {
+			mut children := node.children()
+			children.token()?.token
+		}
+		else { return none }
+	}
+	use := match operator {
+		.ampersand { ValueUse.address }
+		.star { ValueUse.dereference }
+		.question { ValueUse.option }
+		.bang { ValueUse.result }
+		else { return none }
+	}
+	prefix := use in [.address, .dereference]
+	if prefix != (node.kind == .prefix_expression) {
+		return none
+	}
+	return use
+}
+
+fn (use ValueUse) indexed(arguments Walk) ?ValueUse {
+	mut children := arguments
+	argument := children.node()?
+	single := children.node() == none
+	indexable := single && ast.TypeRef.cast(argument) == none
+	if indexable {
+		return use
+	}
+	return if use == .application { ValueUse.specialize } else { none }
+}
+
+fn ValueUse.call_arguments(node Element) bool {
+	callee := node.lookup(.member_expression) or { return true }
+	member := MemberAccess.cast(callee) or { return true }
+	token := member.name
+	name := token.borrowed_text()
+	implicit := Identifier.unescape(name) in ['map', 'filter', 'any', 'all']
+	if !implicit {
+		return true
+	}
+	mut children := node.children()
+	children.node() or { return false }
+	mut argument := children.node() or { return false }
+	for argument.kind in [.group_expression, .argument] {
+		mut inner := argument.children()
+		argument = inner.node() or { return false }
+	}
+	return match argument.kind {
+		.function_expression, .lambda_expression { true }
+		else { false }
+	}
+}
+
+@[noinit]
+pub struct ValueOrigin {
+	start int
+	end   int
+pub:
+	reference ReferenceId @[required]
+}
+
+pub fn (o ValueOrigin) plain() bool {
+	return o.start == o.end
+}
+
+fn (mut l BodyLowering) project(origin ValueOrigin,
+	use ValueUse) ValueOrigin {
+	last := origin.end - 1
+	previous := l.projections[last] or { ValueUse.invalid }
+	indexed := !origin.plain() && previous in [.index, .application]
+	indexed_use := match use {
+		.option { ValueUse.invalid }
+		.result, .unwrap { ValueUse.checked_index }
+		else { use }
+	}
+	if indexed && indexed_use != use {
+		l.projections[last] = indexed_use
+		return origin
+	}
+	start := if origin.plain() { l.projections.len } else { origin.start }
+	l.projections << use
+	return ValueOrigin{start, l.projections.len, origin.reference}
+}
 
 struct ValueStep {
 	syntax     Element
-	projection ?ValueUse
+	projection ValueUse
+	role       ReferenceKind
 }
 
 fn (mut l BodyLowering) value(node Element, scope ScopeId,
 	role ReferenceKind) ?ValueOrigin {
 	mut current := node
-	l.value_steps.clear()
+	mut member_role := role
+	l.work.value_steps.clear()
 	for {
-		next := l.value_operand(current, scope) or { break }
+		next := l.value_operand(current, scope, member_role) or { break }
 		current = next
+		if role != .value { continue }
+		step := l.work.value_steps[l.work.value_steps.len - 1] or { continue }
+		member_role = match step.projection {
+			.call { .callee }
+			.application, .specialize { member_role }
+			else { .value }
+		}
 	}
 	mut origin := l.value_root(current, scope, role)?
-	for index := l.value_steps.len - 1; index >= 0; index-- {
-		origin = l.value_step(index, origin, scope, role)
+	for index := l.work.value_steps.len - 1; index >= 0; index-- {
+		step := l.work.value_steps[index]
+		if step.projection != .member {
+			origin = l.project(origin, step.projection)
+			continue
+		}
+		reference := l.path_part(step.syntax, scope, step.role, origin)
+		origin = ValueOrigin{ reference: reference }
 	}
 	return origin
 }
 
 fn (mut l BodyLowering) value_operand(node Element,
-	scope ScopeId) ?Element {
+	scope ScopeId, role ReferenceKind) ?Element {
 	if member := MemberAccess.cast(node) {
-		l.value_steps << ValueStep{member.name, none}
+		l.work.value_steps << ValueStep{member.name, .member, role}
 		return member.receiver
 	}
-	mut children := node.children()
 	if node.kind in [.group_expression, .expression_list] {
-		child := children.node()?
-		return if children.node() == none { child } else { none }
+		return node.children().only_node()
 	}
 	if node.kind == .or_expression {
 		operand := l.handler(node, scope)?
-		l.value_steps << ValueStep{node, ValueUse.unwrap}
+		l.work.value_steps << ValueStep{node, .unwrap, role}
 		return operand
 	}
 	mut use := ValueUse.from(node)?
+	mut children := node.children()
 	operand := children.node()?
 	if use in [.index, .application] {
 		use = use.indexed(children)?
@@ -51,31 +172,10 @@ fn (mut l BodyLowering) value_operand(node Element,
 	}
 	if visit_arguments {
 		frame := BodyFrame{ scope: scope, walk: children }
-		l.enqueue(frame)
+		l.work.frames << frame
 	}
-	l.value_steps << ValueStep{node, use}
+	l.work.value_steps << ValueStep{node, use, role}
 	return operand
-}
-
-fn ValueUse.from(node Element) ?ValueUse {
-	mut children := node.children()
-	operator := match node.kind {
-		.call_expression { return ValueUse.call }
-		.bracket_application { return ValueUse.application }
-		.index_expression { return ValueUse.index }
-		.prefix_expression, .postfix_expression { children.token()?.token }
-		else { return none }
-	}
-	use := match operator {
-		.ampersand { ValueUse.address }
-		.star { ValueUse.dereference }
-		.question { ValueUse.option }
-		.bang { ValueUse.result }
-		else { return none }
-	}
-	prefix := use in [.address, .dereference]
-	if prefix != (node.kind == .prefix_expression) { return none }
-	return use
 }
 
 fn (mut l BodyLowering) value_root(node Element, scope ScopeId,
@@ -91,79 +191,90 @@ fn (mut l BodyLowering) value_root(node Element, scope ScopeId,
 		reference := l.path(path, scope, role)
 		return ValueOrigin{ reference: reference }
 	}
-	frame := match body_rules[int(node.kind)] {
-		.value { BodyFrame{ scope: scope, role: role, walk: node.children() } }
-		else { BodyFrame.region(node, scope) }
+	frame := if node.kind in value_expressions {
+		BodyFrame{scope, role, node.children()}
+	} else {
+		BodyFrame.region(node, scope)
 	}
-	l.enqueue(frame)
+	l.work.frames << frame
 	return none
 }
 
-fn (mut l BodyLowering) value_step(index int, origin ValueOrigin,
-	scope ScopeId, role ReferenceKind) ValueOrigin {
-	step := l.value_steps[index]
-	if use := step.projection {
-		return l.project(origin, use)
+fn (mut l BodyLowering) container(node Element,
+	scope ScopeId) ?ValueOrigin {
+	mut outer := TypeLayer.nominal
+	if node.kind == .array_initializer {
+		l.array(node, scope)
+		mut children := node.children()
+		children.token()?
+		fixed := children.next()?.token != .right_bracket
+		outer = if fixed { .fixed_array } else { .array }
+	} else {
+		l.children(node, scope, .value)
 	}
-	kind := l.member_role(index, role)
-	reference := l.path_part(step.syntax, scope, kind, origin)
-	return ValueOrigin{ reference: reference }
+	inner := Children.new[ast.TypeRef](node).first()?
+	typ := ShapedType.lower(inner, outer)?
+	return l.type_value(typ, scope)
 }
 
-fn (l &BodyLowering) member_role(index int, role ReferenceKind) ReferenceKind {
-	if role != .value {
-		return role
+fn (mut l BodyLowering) construction(node Element,
+	scope ScopeId) ?ValueOrigin {
+	mut walk := node.children()
+	name := walk.node()?
+	values := BodyFrame{ scope: scope, walk: walk }
+	l.work.frames << values
+	head := NominalHead.cast(name) or {
+		typ := BodyFrame{scope, .type_name, Walk.single(name)}
+		l.work.frames << typ
+		return none
 	}
-	for cursor := index - 1; cursor >= 0; cursor-- {
-		kind := l.value_steps[cursor].member_role() or { continue }
-		return kind
+	receiver := l.nominal(head, scope)
+	if fields := node.lookup(.construction_body) {
+		l.field_labels(fields, receiver, scope)
 	}
-	return role
+	return l.project(ValueOrigin{ reference: receiver }, .construct)
 }
 
-fn (s ValueStep) member_role() ?ReferenceKind {
-	use := s.projection or { return ReferenceKind.value }
-	return match use {
-		.call { ReferenceKind.callee }
-		.application, .specialize { none }
-		else { ReferenceKind.value }
+fn (mut l BodyLowering) field_labels(node Element,
+	receiver ReferenceId, scope ScopeId) {
+	origin := ValueOrigin{ reference: receiver }
+	for field in node.children() {
+		if field.kind != .field_initializer { continue }
+		mut values := field.children()
+		name := values.token() or { continue }
+		if !name.token.is_word() { continue }
+		colon := values.token() or { continue }
+		if colon.token != .colon { continue }
+		l.path_part(name, scope, .field, origin)
 	}
 }
 
-fn (use ValueUse) indexed(arguments Walk) ?ValueUse {
-	mut children := arguments
-	argument := children.node()?
-	single := children.node() == none
-	indexable := single && ast.TypeRef.cast(argument) == none
-	if indexable { return use }
-	return if use == .application { ValueUse.specialize } else { none }
+fn (mut l BodyLowering) array(node Element, scope ScopeId) {
+	start := l.work.frames.len
+	frame := BodyFrame{
+		scope: scope
+		walk:  node.prefix(.construction_body)
+	}
+	l.work.frames << frame
+	fields := node.lookup(.construction_body) or { return }
+	for entry in fields.children() {
+		l.array_entry(entry, scope)
+	}
+	l.work.reverse_frames(start)
 }
 
-fn ValueUse.call_arguments(node Element) bool {
-	callee := node.lookup(.member_expression) or { return true }
-	mut tokens := callee.children()
-	mut name := tokens.token() or { return true }
-	for {
-		token := tokens.token() or { break }
-		name = token
+fn (mut l BodyLowering) array_entry(node Element, parent ScopeId) {
+	if node.kind != .field_initializer { return }
+	mut values := node.children()
+	label := values.token() or { return }
+	element := label.matches('init')
+	if !element && !label.matches('len') && !label.matches('cap') { return }
+	colon := values.token() or { return }
+	if colon.token != .colon { return }
+	scope := if element { l.scope(parent, .inherit) } else { parent }
+	if element {
+		l.locals << Local{'index', scope, l.references.len, .implicit}
 	}
-	implicit := match true {
-		name.matches('map'), name.matches('@map') { true }
-		name.matches('filter'), name.matches('@filter') { true }
-		name.matches('any'), name.matches('@any') { true }
-		name.matches('all'), name.matches('@all') { true }
-		else { false }
-	}
-	if !implicit { return true }
-	mut children := node.children()
-	children.node() or { return false }
-	mut argument := children.node() or { return false }
-	for argument.kind in [.group_expression, .argument] {
-		mut inner := argument.children()
-		argument = inner.node() or { return false }
-	}
-	return match argument.kind {
-		.function_expression, .lambda_expression { true }
-		else { false }
-	}
+	frame := BodyFrame{ scope: scope, walk: values }
+	l.work.frames << frame
 }

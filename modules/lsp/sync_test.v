@@ -1,6 +1,51 @@
 module lsp
 
+import json2 { decode }
 import modules.rpc { Codec, Notification, Payload }
+
+struct CollectedText {
+mut:
+	value string
+}
+
+pub fn (mut c CollectedText) from_json_string(value string) ! {
+	gc_collect()
+	c.value = value
+}
+
+struct VersionCollection {
+	VersionedParams
+	collected CollectedText
+}
+
+fn test_embedded_version_survives_collection_during_decode() {
+	document := '{"uri":"file:///app/main.v","version":144}'
+	source := '{"textDocument":${document},"collected":"alive"}'
+	for _ in 0 .. 32 {
+		params := decode[VersionCollection](source, strict: true)!
+		assert params.text_document.version()! == 144
+		assert params.collected.value == 'alive'
+	}
+}
+
+fn test_decoded_change_keeps_values_independent_of_decoder_storage() {
+	point := '{"line":1314,"character":0}'
+	range := '{"start":${point},"end":${point}}'
+	change := '{"range":${range},"text":"next"}'
+	document := '{"uri":"file:///app/main.v","version":144}'
+	source := '{"textDocument":${document},"contentChanges":[${change}]}'
+	for _ in 0 .. 256 {
+		params := decode[DidChangeParams](source, strict: true)!
+		gc_collect()
+		assert params.text_document.version()! == 144
+		input := decode[InputRange](range, strict: true)!
+		gc_collect()
+		assert input.range()!.start.line == 1314
+		edits := params.edits()!
+		actual := edits[0].range?
+		assert actual.end.character == 0
+	}
+}
 
 fn test_encoding_negotiation_honors_supported_client_order() {
 	empty := '{"general":{"positionEncodings":[]}}'
@@ -31,10 +76,20 @@ fn test_versions_are_strict_integers() {
 	body := '{"jsonrpc":"2.0","method":"test","params":' +
 		'{"textDocument":{"uri":"untitled:x","version":\${version}},' +
 		'"contentChanges":[]}}'
-	for version in ['1.5', '1e2', '"2"', '2147483648', 'null', '{}'] {
+	versions := [
+		'1.5',
+		'1e2',
+		'"2"',
+		'2147483648',
+		'-2147483649',
+		'null',
+		'{}',
+		'{"parsed":true,"value":1}',
+	]
+	for version in versions {
 		request := body.replace('\${version}', version)
 		note := Codec{}.decode(request)! as Notification
-		params := note.params?.decode[DidChangeParams]()!
+		params := note.params?.decode[DidChangeParams]() or { continue }
 		params.text_document.version() or { continue }
 		assert false, version
 	}
@@ -92,4 +147,18 @@ fn test_log_notification_is_a_notification_on_the_wire() {
 	note := Notification{'window/logMessage', params}
 	decoded := Codec{}.decode(note.encode())!
 	assert decoded is Notification
+}
+
+fn test_file_events_validate_protocol_change_types() {
+	for kind in ['0', '4', '-1', '1.5', '"changed"', 'null'] {
+		body := '{"changes":[{"uri":"file:///source.v","type":${kind}}]}'
+		params := decode[DidChangeWatchedFilesParams](body, strict: true) or {
+			continue
+		}
+		params.events() or { continue }
+		assert false, kind
+	}
+	body := '{"changes":[{"uri":"file:///source.v","type":2}]}'
+	params := decode[DidChangeWatchedFilesParams](body, strict: true)!
+	assert params.events()![0].kind == .changed
 }

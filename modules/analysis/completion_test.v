@@ -2,17 +2,17 @@ module analysis
 
 import modules.hir { Span }
 import modules.testkit.semantic { LocalModel }
+import modules.task { Cancellation }
 
 fn completion_case(marked string, expected []string) !Completions {
 	offset := marked.index('|') or { return error('missing cursor') }
 	content := marked.replace('|', '')
 	model := LocalModel.new(content)!
-	found := model.project.completions(model.id, model.file, offset, 128)!
-	mut names := []string{}
-	for name in found.candidates.iter() {
-		names << name.name
+	source := model.project.source(model.id) or {
+		panic('missing completion source')
 	}
-	assert names == expected, marked
+	found := source.completions(offset, 128)!
+	assert found.candidates == expected, marked
 	assert !found.incomplete
 	assert model.file.text.content == content
 	return found
@@ -105,36 +105,55 @@ fn test_completion_rejects_unmodeled_or_nonvalue_contexts() {
 	completion_case("fn f(value int) { use('\${va|}') }", ['value'])!
 }
 
-fn test_completion_bounds_results_and_rejects_foreign_snapshots() {
+fn test_completion_bounds_results_and_rejects_invalid_positions() {
 	model := LocalModel.new('fn f(alpha int, beta int) { use() }')!
-	offset := model.file.text.content.index(') }')?
-	limited := model.project.completions(model.id, model.file, offset, 1)!
-	assert limited.candidates.len() == 1
-	assert limited.candidates[0].name == 'alpha'
-	assert limited.incomplete
-	exact := model.project.completions(model.id, model.file, offset, 2)!
-	assert exact.candidates.len() == 2
-	assert !exact.incomplete
-	other := LocalModel.new(model.file.text.content)!
-	if _ := model.project.completions(model.id, other.file, offset, 128) {
-		assert false
+	source := model.project.source(model.id) or {
+		panic('missing completion source')
 	}
+	offset := model.file.text.content.index(') }')?
+	limited := source.completions(offset, 1)!
+	assert limited.candidates.len == 1
+	assert limited.candidates[0] == 'alpha'
+	assert limited.incomplete
+	exact := source.completions(offset, 2)!
+	assert exact.candidates.len == 2
+	assert !exact.incomplete
 	for point in [-1, model.file.text.content.len + 1] {
-		if _ := model.project.completions(model.id, model.file, point, 128) {
+		if _ := source.completions(point, 128) {
 			assert false
 		}
 	}
-	if _ := model.project.completions(model.id, model.file, offset, 0) {
+	if _ := source.completions(offset, 0) {
 		assert false
 	}
+}
+
+fn test_cancelled_completion_rejects_warm_source_facts() {
+	content := 'fn f(value int) { use(va) }'
+	model := LocalModel.new(content)!
+	source := model.project.source(model.id)?
+	offset := content.index('va)')? + 2
+	before := source.completions(offset, 128)!
+	assert before.candidates[0] == 'value'
+	mut token := &Cancellation{}
+	token.cancel()
+	source.completions(offset, 128, token: token) or {
+		assert err.msg() == 'request cancelled'
+		assert source.completions(offset, 128)! == before
+		return
+	}
+	assert false
 }
 
 fn test_completion_applied_candidates_keep_the_nearest_binding() {
 	content := 'fn f(alpha int, beta int) {\n' +
 		'{ alpha := 1\nuse() }\n}'
 	model := LocalModel.new(content)!
+	source := model.project.source(model.id) or {
+		panic('missing completion source')
+	}
 	offset := content.index(') }')?
-	found := model.project.completions(model.id, model.file, offset, 128)!
+	found := source.completions(offset, 128)!
 	expected := {
 		'alpha': content.index('alpha :=')?
 		'beta':  content.index('beta int')?

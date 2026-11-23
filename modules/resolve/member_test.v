@@ -1,8 +1,8 @@
 module resolve
 
+import modules.project { Module }
 import modules.hir { Registry }
-import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 import modules.vfs { FileId }
 import strings
 
@@ -13,19 +13,19 @@ struct MemberCase {
 }
 
 fn (c MemberCase) check() {
-	parsed := Parse.file(Lexed.new(c.content)) or { panic(err) }
+	parsed := EntryPoint.file.source(c.content) or { panic(err) }
 	assert parsed.diagnostics.len == 0, c.content
-	dependency := Parse.file(Lexed.new(c.library)) or { panic(err) }
+	dependency := EntryPoint.file.source(c.library) or { panic(err) }
 	assert dependency.diagnostics.len == 0, c.library
-	mut app := Registry.new(FileId(1))
-	mut lib := Registry.new(FileId(2))
+	mut app := Registry{ file: FileId(1) }
+	mut lib := Registry{ file: FileId(2) }
 	source := app.source(parsed.tree) or { panic(err) }
 	library := lib.source(dependency.tree) or { panic(err) }
 	inputs := [
-		ModuleInput{'app', [source.index]},
-		ModuleInput{'lib', [library.index]},
+		Module[&hir.Index]{'app', [source.index]},
+		Module[&hir.Index]{'lib', [library.index]},
 	]
-	world := World.new(inputs) or { panic(err) }
+	world := World.new(inputs, none) or { panic(err) }
 	bound := world.bind_source(source) or { panic(err) }
 	for query, target in c.expected {
 		point := c.content.index(query) or { panic(query) }
@@ -331,9 +331,7 @@ fn test_deep_captures_share_the_original_nominal_without_recursive_typing() {
 	content := 'struct Record { value int }\nfn f(input Record) {\n' +
 		'call(fn [input] () {'.repeat(2000) +
 		'input.value' + '})'.repeat(2000) + '}'
-	expected := {
-		'value}': content.index('value int')?
-	}
+	expected := { 'value}': content.index('value int')? }
 	case := MemberCase{content, '', expected}
 	case.check()
 }
@@ -435,9 +433,7 @@ fn test_long_nominal_field_chains_do_not_expand_recursive_types() {
 	content := 'struct Node { next &Node\nvalue int }\n' +
 		'fn make() Node { return Node{} }\n' +
 		'fn f() { make()' + '.next'.repeat(10000) + '.value }'
-	expected := {
-		'value }': content.index('value int')?
-	}
+	expected := { 'value }': content.index('value int')? }
 	case := MemberCase{content, '', expected}
 	case.check()
 }
@@ -455,19 +451,19 @@ fn test_qualified_field_and_return_types_use_their_own_import_environment() {
 		'dep': dependency
 	}
 	paths := ['app', 'lib', 'dep']
-	mut inputs := []ModuleInput{}
-	mut client := ?hir.FileSource(none)
+	mut inputs := []Module[&hir.Index]{}
+	mut client := ?hir.Region(none)
 	for slot, path in paths {
-		parsed := Parse.file(Lexed.new(contents[path]))!
+		parsed := EntryPoint.file.source(contents[path])!
 		assert parsed.diagnostics.len == 0
-		mut registry := Registry.new(FileId(slot + 1))
+		mut registry := Registry{ file: FileId(slot + 1) }
 		source := registry.source(parsed.tree)!
-		inputs << ModuleInput{path, [source.index]}
+		inputs << Module[&hir.Index]{path, [source.index]}
 		if path == 'app' {
 			client = source
 		}
 	}
-	world := World.new(inputs)!
+	world := World.new(inputs, none)!
 	bound := world.bind_source(client?)!
 	queries := ['value\napi', 'value }']
 	for query in queries {
@@ -521,9 +517,8 @@ fn test_shaped_parameters_project_only_valid_members() {
 		'optional ?api.Row, unknown []T) {\n'
 	for form, valid in forms {
 		content := header + form + '\n}'
-		expected := {
-			'value\n}': if valid { library.index('value int')? } else { -1 }
-		}
+		target := if valid { library.index('value int')? } else { -1 }
+		expected := { 'value\n}': target }
 		case := MemberCase{content, library, expected}
 		case.check()
 	}
@@ -559,9 +554,7 @@ fn test_declared_field_and_call_shapes_compose_without_unwrapping_early() {
 	for form, valid in forms {
 		content := 'import lib as api\nfn f(batch api.Batch) {\n' + form + '\n}'
 		target := if valid { library.index('value int')? } else { -1 }
-		expected := {
-			'value\n}': target
-		}
+		expected := { 'value\n}': target }
 		case := MemberCase{content, library, expected}
 		case.check()
 	}
@@ -601,9 +594,7 @@ fn test_deep_type_layers_and_recursive_element_members_are_iterative() {
 	typ := '[]'.repeat(depth) + 'api.Row'
 	expression := 'rows' + '[0]'.repeat(depth) + '.value'
 	content := 'import lib as api\nfn f(rows ${typ}) { ${expression} }'
-	expected := {
-		'value }': library.index('value int')?
-	}
+	expected := { 'value }': library.index('value int')? }
 	case := MemberCase{content, library, expected}
 	case.check()
 	chain := 'row' + '.children[0]'.repeat(depth) + '.value'
@@ -624,12 +615,8 @@ fn test_checked_indices_do_not_unwrap_optional_elements_twice() {
 	}
 	header := 'import lib as api\n' +
 		'fn f(rows []?api.Row, mapped map[string]?api.Row) { '
-	resolved := {
-		'value }': library.index('value int')?
-	}
-	unresolved := {
-		'value }': -1
-	}
+	resolved := { 'value }': library.index('value int')? }
+	unresolved := { 'value }': -1 }
 	for form, valid in forms {
 		content := header + form + ' }'
 		expected := if valid { resolved } else { unresolved }
@@ -668,9 +655,7 @@ fn test_instance_static_and_interface_members_keep_distinct_access_modes() {
 	for form, valid in forms {
 		content := header + form + '\n}'
 		target := if valid { library.index('number int')? } else { -1 }
-		expected := {
-			'number\n}': target
-		}
+		expected := { 'number\n}': target }
 		case := MemberCase{content, library, expected}
 		case.check()
 	}
@@ -713,9 +698,7 @@ fn test_callable_copies_and_captures_keep_return_types() {
 		content := 'import lib as api\nfn f(store api.Store) {\n' + form + '\n}'
 		query := if form.ends_with('}') { 'number }' } else { 'number\n}' }
 		target := if valid { library.index('number int')? } else { -1 }
-		expected := {
-			query: target
-		}
+		expected := { query: target }
 		case := MemberCase{content, library, expected}
 		case.check()
 	}
@@ -741,9 +724,7 @@ fn test_ambiguous_conditional_and_parameterized_methods_remain_unknown() {
 		content := 'import lib as api\n' +
 			'fn f(store api.Store, box api.Box[string]) { ' +
 			form + '.number }'
-		expected := {
-			'number }': -1
-		}
+		expected := { 'number }': -1 }
 		case := MemberCase{content, library, expected}
 		case.check()
 	}
@@ -757,19 +738,19 @@ fn test_methods_across_files_use_the_declaration_import_context() {
 		'pub fn Store.make() Store {}'
 	content := 'import app as api\nstruct Row { number bool }\n' +
 		'fn f() { api.Store.make().read().number }'
-	mut sources := []hir.FileSource{}
+	mut sources := []hir.Region{}
 	for slot, text in [types, data, methods, content] {
-		parsed := Parse.file(Lexed.new(text))!
+		parsed := EntryPoint.file.source(text)!
 		assert parsed.diagnostics.len == 0
-		mut registry := Registry.new(FileId(slot + 1))
+		mut registry := Registry{ file: FileId(slot + 1) }
 		sources << registry.source(parsed.tree)!
 	}
 	inputs := [
-		ModuleInput{'lib', [sources[0].index]},
-		ModuleInput{'app', [sources[1].index, sources[2].index]},
-		ModuleInput{'client', [sources[3].index]},
+		Module[&hir.Index]{'lib', [sources[0].index]},
+		Module[&hir.Index]{'app', [sources[1].index, sources[2].index]},
+		Module[&hir.Index]{'client', [sources[3].index]},
 	]
-	world := World.new(inputs)!
+	world := World.new(inputs, none)!
 	bound := world.bind_source(sources[3])!
 	link := bound.definition_at(content.index('number }')?)?
 	assert link.target.symbol.owner.file == FileId(1)
@@ -784,9 +765,7 @@ fn test_deep_method_result_chains_do_not_expand_bodies_or_recurse() {
 		'pub fn (r Row) next() Row { return r.next() }'
 	expression := 'row' + '.next()'.repeat(10000) + '.number'
 	content := 'import lib as api\nfn f(row api.Row) { ' + expression + ' }'
-	expected := {
-		'number }': library.index('number int')?
-	}
+	expected := { 'number }': library.index('number int')? }
 	case := MemberCase{content, library, expected}
 	case.check()
 }
@@ -983,15 +962,11 @@ fn test_long_alias_chains_and_cycles_use_an_iterative_graph() {
 	}
 	source.write_string('fn f(x Alias9999) { x.number }')
 	content := source.str()
-	expected := {
-		'number }': content.index('number int')?
-	}
+	expected := { 'number }': content.index('number int')? }
 	case := MemberCase{content, '', expected}
 	case.check()
 	cyclic := content.replace('Alias0 = Row', 'Alias0 = Alias9999')
-	missing := {
-		'number }': -1
-	}
+	missing := { 'number }': -1 }
 	blocked := MemberCase{cyclic, '', missing}
 	blocked.check()
 }
@@ -1004,19 +979,19 @@ fn test_aliases_and_methods_use_their_own_file_imports() {
 		'pub fn (a Alias) own() result.Row {}'
 	content := 'import app as api\nstruct Row { number bool }\n' +
 		'fn f(a api.Alias) { a.number\na.inherited().number\na.own().number }'
-	mut sources := []hir.FileSource{}
+	mut sources := []hir.Region{}
 	for slot, text in [types, aliases, methods, content] {
-		parsed := Parse.file(Lexed.new(text))!
+		parsed := EntryPoint.file.source(text)!
 		assert parsed.diagnostics.len == 0
-		mut registry := Registry.new(FileId(slot + 1))
+		mut registry := Registry{ file: FileId(slot + 1) }
 		sources << registry.source(parsed.tree)!
 	}
 	inputs := [
-		ModuleInput{'lib', [sources[0].index]},
-		ModuleInput{'app', [sources[1].index, sources[2].index]},
-		ModuleInput{'client', [sources[3].index]},
+		Module[&hir.Index]{'lib', [sources[0].index]},
+		Module[&hir.Index]{'app', [sources[1].index, sources[2].index]},
+		Module[&hir.Index]{'client', [sources[3].index]},
 	]
-	world := World.new(inputs)!
+	world := World.new(inputs, none)!
 	bound := world.bind_source(sources[3])!
 	for query in ['number\n', 'number }'] {
 		link := bound.definition_at(content.index(query)?)?
@@ -1188,15 +1163,11 @@ fn test_deep_embeddings_and_exponential_diamonds_use_bounded_iteration() {
 	}
 	source.write_string('fn f(x Node9999) { x.number }')
 	content := source.str()
-	expected := {
-		'number }': content.index('number int')?
-	}
+	expected := { 'number }': content.index('number int')? }
 	case := MemberCase{content, '', expected}
 	case.check()
 	cyclic := content.replace('Node0 { Leaf', 'Node0 { Node9999')
-	missing := {
-		'number }': -1
-	}
+	missing := { 'number }': -1 }
 	blocked := MemberCase{cyclic, '', missing}
 	blocked.check()
 	mut diamond := strings.new_builder(10000)
@@ -1241,19 +1212,19 @@ fn test_embedded_targets_and_method_results_use_declaration_imports() {
 	content := 'import lib as api\nstruct Row { number bool }\n' +
 		'fn f(x api.Outer) { x.child.number\nx.Alias.read()![0].number\n' +
 		'x.Alias.child.number\nx.read()!\nx.hidden\n}'
-	mut sources := []hir.FileSource{}
+	mut sources := []hir.Region{}
 	for slot, text in [models, methods, embeds, content] {
-		parsed := Parse.file(Lexed.new(text))!
+		parsed := EntryPoint.file.source(text)!
 		assert parsed.diagnostics.len == 0
-		mut registry := Registry.new(FileId(slot + 1))
+		mut registry := Registry{ file: FileId(slot + 1) }
 		sources << registry.source(parsed.tree)!
 	}
 	inputs := [
-		ModuleInput{'model', [sources[0].index, sources[1].index]},
-		ModuleInput{'lib', [sources[2].index]},
-		ModuleInput{'client', [sources[3].index]},
+		Module[&hir.Index]{'model', [sources[0].index, sources[1].index]},
+		Module[&hir.Index]{'lib', [sources[2].index]},
+		Module[&hir.Index]{'client', [sources[3].index]},
 	]
-	world := World.new(inputs)!
+	world := World.new(inputs, none)!
 	bound := world.bind_source(sources[3])!
 	expected := {
 		'child.number':          models.index('child Row')?
@@ -1295,12 +1266,12 @@ fn test_embedding_aliases_share_edges_without_hiding_distinct_methods() {
 fn test_missing_embedded_name_keeps_promotion_incomplete() {
 	content := 'struct Leaf { number int }\n' +
 		'struct Outer { Leaf\n& }\nfn f(x Outer) { x.number }'
-	parsed := Parse.file(Lexed.new(content))!
+	parsed := EntryPoint.file.source(content)!
 	assert parsed.diagnostics.len > 0
-	mut registry := Registry.new(FileId(1))
+	mut registry := Registry{ file: FileId(1) }
 	source := registry.source(parsed.tree)!
-	inputs := [ModuleInput{'app', [source.index]}]
-	world := World.new(inputs)!
+	inputs := [Module[&hir.Index]{'app', [source.index]}]
+	world := World.new(inputs, none)!
 	bound := world.bind_source(source)!
 	assert bound.definition_at(content.last_index('number')?) == none
 }

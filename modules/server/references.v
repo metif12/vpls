@@ -1,70 +1,308 @@
 module server
 
+import os
+import modules.sequence { deduplicate }
+import modules.lexer { Identifier, Lexed }
+import modules.analysis { Project, Reference, References, Source }
+import modules.vfs { FileId }
+import modules.hir { SymbolId }
+import modules.project {
+	CapturedFile,
+	Module,
+	SourceInputs,
+	LocalPath,
+	Workspace,
+}
+import modules.text { Encoding }
 import modules.lsp { DocumentHighlight, Location, PositionParams }
-import modules.rpc { Fault, Payload, Request, Response }
+import modules.rpc { Payload, Request }
 
-fn (mut s Session) references(request Request) Response {
-	fault := Fault{.invalid_params, 'expected reference parameters'}
-	payload := request.params or {
-		return Response.failure(request.id, fault)
+fn (mut s Session) references(request Request) !Payload {
+	params := request.arguments[lsp.ReferenceParams]()!
+	point := s.position(params)!
+	include := params.context.include_declaration
+	options := ReferenceOptions{include, s.documents.encoding}
+	control := s.documents.files.Control
+	if local := point.Source.local(point.offset, control) {
+		found := local.local_references(control)
+		mut locations := []Location{cap: found.items.len}
+		options.append_file(point.Source, found.items, mut locations)!
+		return Payload.from(locations)
 	}
-	params := payload.decode[lsp.ReferenceParams]() or {
-		return Response.failure(request.id, fault)
-	}
-	position := PositionParams{params.text_document, params.position}
-	query := s.project_position(position) or {
-		return Response.failure(request.id, err)
-	}
-	report := s.reference_report(query, params.context.include_declaration) or {
-		return Response.failure(request.id, err)
-	}
-	return Response.success(request.id, report)
+	query := point.resolve(mut s.documents)!
+	report := options.execute(mut s.documents, query)!
+	return Payload.from(report)
 }
 
-fn (s &Session) reference_report(query ProjectPosition,
-	include bool) ![]Location {
-	project := query.project
-	references := project.references(query.file, query.offset, include)
-	mut locations := []Location{cap: references.len()}
-	for slot in 0 .. references.len() {
-		reference := references.get(slot)
-		source := project.source(reference.file) or {
-			return error('missing reference document')
-		}
+fn (mut s Session) document_highlights(request Request) !Payload {
+	params := request.arguments[PositionParams]()!
+	point := s.position(params)!
+	control := s.documents.files.Control
+	if local := point.Source.local(point.offset, control) {
+		found := local.local_references(control)
+		return s.highlight_report(point.Source, found)
+	}
+	query := point.resolve(mut s.documents)!
+	found := query.project.references(query.file, query.offset)
+	return s.highlight_report(point.Source, found.in_file(query.file))
+}
+
+fn (s &Session) highlight_report(source Source, local References) !Payload {
+	mut highlights := []DocumentHighlight{cap: local.items.len}
+	for reference in local.items {
 		range := source.range(reference.range, s.documents.encoding)!
-		locations << Location{source.view.uri, range}
+		highlights << DocumentHighlight{ range: range }
+	}
+	return Payload.from(highlights)
+}
+
+@[noinit]
+struct ReferenceResult {
+	search      ReferenceSearch
+	verified_at u64
+	epoch       u64
+	catalog     u64
+	locations   []Location
+	coverage    ReferenceCoverage @[required]
+}
+
+type ReferenceCoverage = map[string]bool
+
+fn (mut c ReferenceCoverage) include(input Module[&CapturedFile]) {
+	c[input.path.identity()] = true
+	for file in input.files { c[file.uri] = true }
+}
+
+fn (c ReferenceCoverage) affected(uri string) bool {
+	if uri in c { return true }
+	if !uri.starts_with('file:') { return false }
+	path := LocalPath.from_uri(uri) or { return true }
+	return os.dir(path) in c
+}
+
+struct ReferenceOptions {
+	include  bool
+	encoding Encoding
+}
+
+fn (r ReferenceOptions) append_file(source Source, references []Reference,
+	mut output []Location) ! {
+	for reference in references {
+		if !r.include && reference.kind == .declaration { continue }
+		range := source.range(reference.range, r.encoding)!
+		output << Location{source.view.uri, range}
+	}
+}
+
+fn (r ReferenceOptions) append_project(snapshot &Project, found References,
+	mut output []Location) ! {
+	mut start := 0
+	for slot, ref in found.items {
+		end := slot + 1
+		same_file := end < found.items.len && found.items[end].file == ref.file
+		if same_file { continue }
+		group := found.items[start..end]
+		start = end
+		source := snapshot.source(ref.file) or { continue }
+		r.append_file(source, group, mut output)!
+	}
+}
+
+fn (r ReferenceOptions) execute(mut d Documents,
+	query ProjectPosition) ![]Location {
+	snapshot := query.project
+	link := snapshot.definition(query.file, query.offset) or { return [] }
+	if link.target.symbol.kind != .declaration {
+		found := snapshot.references(query.file, query.offset)
+		mut locations := []Location{cap: found.items.len}
+		r.append_project(snapshot, found, mut locations)!
+		return locations
+	}
+	target := link.target.symbol
+	source := snapshot.source(target.owner.file) or { return [] }
+	item := source.index().item(target.owner) or { return [] }
+	if item.module_local() {
+		found := snapshot.declaration_references(target)
+		mut locations := []Location{cap: found.items.len}
+		r.append_project(snapshot, found, mut locations)!
+		locations.sort_with_compare(ReferenceSearch.compare)
+		deduplicate(mut locations)
+		return locations
+	}
+	spelling := item.names[target.slot] or { return [] }
+	name := Identifier.unescape(spelling)
+	method := item.kind == .function_declaration && item.modifiers.has(.method)
+	search := ReferenceSearch{
+		ReferenceOptions: r
+		name:             name
+		selector:         method && name.is_identifier()
+		target:           target
+	}
+	cached := search.cached(mut d, query.file)
+	d.files.check()!
+	if locations := cached {
+		return locations
+	}
+	d.references = none
+	return search.collect(mut d, query)
+}
+
+@[noinit]
+struct ReferenceSearch {
+	ReferenceOptions
+	name     string
+	selector bool
+	target   SymbolId
+}
+
+fn (r ReferenceSearch) locations(snapshots []&Project) ![]Location {
+	mut locations := []Location{}
+	for snapshot in snapshots {
+		found := snapshot.declaration_references(r.target)
+		r.append_project(snapshot, found, mut locations)!
+	}
+
+	locations.sort_with_compare(ReferenceSearch.compare)
+	deduplicate(mut locations)
+	return locations
+}
+
+fn (search ReferenceSearch) cached(mut d Documents,
+	file FileId) ?[]Location {
+	memo := d.references or { return none }
+	if memo.epoch != d.projects.structure {
+		return none
+	}
+	if !d.projects.workspace_contains(file) {
+		return none
+	}
+	changes := d.store.changes(memo.verified_at)
+	revision := changes.revision
+	catalog := memo.catalog == d.symbols.revision
+	for id, _ in d.lost {
+		uri := d.store.uri(id) or { return none }
+		if memo.coverage.affected(uri) { return none }
+	}
+	if catalog && revision == memo.verified_at && memo.search == search {
+		return memo.locations
+	}
+	if !d.projects.workspace_contains(search.target.owner.file) {
+		return none
+	}
+	if !changes.complete { return none }
+	for id in changes {
+		if d.projects.workspace_contains(id) { continue }
+		uri := d.store.uri(id) or { continue }
+		if memo.coverage.affected(uri) { return none }
+		view := d.store.view(id) or { continue }
+		content := view.text.content
+		if Identifier.may_occur(content, search.name) { return none }
+	}
+	possible := if memo.search.target == search.target && catalog {
+		[]string{}
+	} else {
+		d.reference_candidates(search.name) or { return none }
+	}
+	for uri in possible {
+		id := d.store.id(uri) or { return none }
+		if !d.projects.workspace_contains(id) { return none }
+	}
+	snapshots := d.projects.workspace_snapshots() or { return none }
+	if snapshots.len == 0 {
+		return none
+	}
+	for snapshot in snapshots {
+		d.check_project(snapshot) or { return none }
+	}
+	verified := snapshots.all(it.revision <= memo.verified_at)
+	unchanged := memo.search == search && verified
+	locations := if unchanged {
+		memo.locations
+	} else {
+		search.locations(snapshots) or { return none }
+	}
+	d.files.check() or { return none }
+	d.references = ReferenceResult{
+		...memo
+		search:      search
+		verified_at: revision
+		catalog:     d.symbols.revision
+		locations:   locations
 	}
 	return locations
 }
 
-fn (mut s Session) document_highlights(request Request) Response {
-	fault := Fault{.invalid_params, 'expected document highlight parameters'}
-	payload := request.params or {
-		return Response.failure(request.id, fault)
+fn (search ReferenceSearch) collect(mut d Documents,
+	query ProjectPosition) ![]Location {
+	possible := d.reference_candidates(search.name)!
+	provider := d.workspace_source
+	snapshot := query.project
+	requested := snapshot.source(query.file) or {
+		return error('missing requested source')
 	}
-	params := payload.decode[PositionParams]() or {
-		return Response.failure(request.id, fault)
+	inputs := d.files.inputs()
+	control := inputs.control
+	mut uris := []string{cap: possible.len}
+	mut captured := map[string]string{}
+	for uri in possible {
+		d.files.check()!
+		cached := inputs.content(uri)
+		content := cached or { provider.read(uri)! }
+		if !Identifier.may_occur(content, search.name) {
+			continue
+		}
+		if search.selector && !Lexed.selects(content, search.name, control)! {
+			continue
+		}
+		if cached == none {
+			captured[uri] = content
+		}
+		uris << uri
 	}
-	query := s.project_position(params) or {
-		return Response.failure(request.id, err)
+	target := d.store.uri(search.target.owner.file)!
+	if target !in uris {
+		uris << target
 	}
-	report := s.highlight_report(query) or {
-		return Response.failure(request.id, err)
+	if requested.view.uri !in uris {
+		uris << requested.view.uri
 	}
-	return Response{request.id, report}
+	sources := SourceInputs{ ...inputs, captured: captured }
+	loaded := provider.resolve(uris, sources)!
+	mut relevant := []Workspace{}
+	mut coverage := ReferenceCoverage(map[string]bool{})
+	for workspace in loaded {
+		for input in workspace.modules { coverage.include(input) }
+		if workspace.modules.any(it.files.any(it.uri == target)) {
+			relevant << workspace
+		}
+	}
+	for id, _ in d.lost {
+		uri := d.store.uri(id)!
+		if coverage.affected(uri) { d.synchronized(id)! }
+	}
+	snapshots := d.projects.read(relevant, snapshot)!
+	for loaded_snapshot in snapshots {
+		d.check_project(loaded_snapshot)!
+	}
+	locations := search.locations(snapshots)!
+	d.files.check()!
+	d.references = ReferenceResult{
+		search:      search
+		verified_at: d.store.changes(0).revision
+		epoch:       d.projects.structure
+		catalog:     d.symbols.revision
+		locations:   locations
+		coverage:    coverage
+	}
+	return locations
 }
 
-fn (s &Session) highlight_report(query ProjectPosition) !Payload {
-	project := query.project
-	references := project.references(query.file, query.offset, true)
-	local := references.in_file(query.file)
-	source := project.source(query.file) or {
-		return error('missing highlight document')
+fn ReferenceSearch.compare(left &Location, right &Location) int {
+	order := left.uri.compare(right.uri)
+	if order != 0 {
+		return order
 	}
-	mut highlights := []DocumentHighlight{cap: local.len()}
-	for slot in 0 .. local.len() {
-		range := source.range(local.get(slot).range, s.documents.encoding)!
-		highlights << DocumentHighlight{ range: range }
-	}
-	return Payload.from(highlights)
+	a, b := left.range, right.range
+	start := a.start.compare(b.start)
+	return if start != 0 { start } else { a.end.compare(b.end) }
 }

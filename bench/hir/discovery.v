@@ -1,16 +1,16 @@
 module main
 
+import modules.testkit.semantic
 import modules.project {
 	BuildConfig,
-	Manifest,
-	Search,
-	WorkspaceSet,
+	Membership,
+	Discovery,
 }
 import modules.testkit.io { Memory }
 import modules.vfs { Store }
 
 fn (b Benchmark) run_discovery() ! {
-	sampling := Benchmark{int_max(1, b.iterations / 100)}
+	sampling := b.scaled(100)
 	for size in [10, 1000] {
 		sampling.discovery(size)!
 		sampling.capture_tree(size)!
@@ -30,37 +30,35 @@ fn (b Benchmark) discovery(size int) ! {
 	manifest := "Module { name: 'app' base_url: '' dependencies: [] }"
 	fs.directories['/app'] = names
 	fs.contents['/app/v.mod'] = manifest
-	config := BuildConfig.new(.linux, .amd64)
+	config := BuildConfig.from_platform('linux', 'amd64')!
 	entry := '/app/m0'
-	mut metadata := Sampling{ iterations: b.iterations }
 	mut checksum := u64(0)
-	for metadata.next() {
-		checksum += u64(Manifest.parse(manifest)!.name.len)
-	}
-	b.report('discovery/${size}/manifest', metadata.elapsed[1..])
-	search := Search.read(fs, '/app', [])!
-	initial := search.discover(fs, config, entry)!
-	mut store := Store.new()
-	initial_set := WorkspaceSet.new(initial)!
-	membership := initial_set.install(mut store, project.empty_membership)!
-	mut capture := Sampling{ iterations: b.iterations }
+	search := []string{}
+	initial_input := Discovery{ fs: fs, config: config, roots: search }
+	initial := semantic.discover(initial_input, entry)!
+	mut store := &Store{}
+	Membership.load(mut store, initial)!
+	mut capture := Sampling{ batch: b }
 	for capture.next() {
-		workspace := search.discover(fs, config, entry)!
-		workspace_set := WorkspaceSet.new(workspace)!
-		installed := workspace_set.install(mut store, membership)!
+		discovery := Discovery{ fs: fs, config: config, roots: search }
+		workspace := semantic.discover(discovery, entry)!
+		installed := Membership.load(mut store, workspace)!
 		checksum += u64(installed.modules.len)
 	}
-	b.report('discovery/${size}/refresh', capture.elapsed[1..])
-	mut initialize := Sampling{ iterations: b.iterations }
+	capture.report('discovery/${size}/refresh')
+	mut initialize := Sampling{ batch: b }
 	for initialize.next() {
-		discovered := Search.read(fs, entry, [])!
-		workspace := discovered.capture(fs, config, entry)!
-		workspace_set := WorkspaceSet.new(workspace)!
-		installed := workspace_set.install(mut store, membership)!
-		assert installed.modules.len == size
+		discovered := []string{}
+		inventory := config.inventory(fs, entry)!
+		discovery := Discovery{ fs: fs, config: config, roots: discovered }
+		workspace := semantic.capture(discovery, inventory)!
+		installed := Membership.load(mut store, workspace)!
+		if installed.modules.len != size {
+			panic('discovery: benchmark expectation failed')
+		}
 		checksum += u64(installed.modules.len)
 	}
-	b.report('discovery/${size}/initialize', initialize.elapsed[1..])
+	initialize.report('discovery/${size}/initialize')
 	println('discovery/${size} checksum=${checksum}')
 }
 
@@ -77,19 +75,24 @@ fn (b Benchmark) capture_tree(size int) ! {
 		fs.contents[path + '/item.v'] = 'pub struct Item${index} {}'
 	}
 	fs.directories['/app'] = names
-	config := BuildConfig.new(.linux, .amd64)
-	search := Search.read(fs, '/app', [])!
-	mut store := Store.new()
-	mut capture := Sampling{ iterations: b.iterations }
+	config := BuildConfig.from_platform('linux', 'amd64')!
+	search := []string{}
+	mut store := &Store{}
+	mut capture := Sampling{ batch: b }
 	mut checksum := u64(0)
 	for capture.next() {
-		workspace := search.capture(fs, config, '/app')!
-		set := WorkspaceSet.new(workspace)!
-		membership := set.install(mut store, project.empty_membership)!
-		assert membership.modules.len == size + 1
-		assert membership.owners.len == size + 1
+		inventory := config.inventory(fs, '/app')!
+		discovery := Discovery{ fs: fs, config: config, roots: search }
+		workspace := semantic.capture(discovery, inventory)!
+		membership := Membership.load(mut store, workspace)!
+		if membership.modules.len != size + 1 {
+			panic('discovery: benchmark expectation failed')
+		}
+		if membership.owners.len != size + 1 {
+			panic('discovery: benchmark expectation failed')
+		}
 		checksum += u64(membership.owners.len)
 	}
-	b.report('discovery/${size}/unimported', capture.elapsed[1..])
+	capture.report('discovery/${size}/unimported')
 	println('discovery/${size}/unimported checksum=${checksum}')
 }

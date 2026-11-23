@@ -1,97 +1,137 @@
 module analysis
 
-import modules.hir { FileSource, Span }
-import modules.resolve { DefinitionLink, SourceBindings }
-import modules.vfs { FileId }
+import modules.hir { BodySource, BodyId, Index, NameSite, Region, TypeRefs }
+import modules.parser { Parse, ParseBuffer }
+import modules.resolve { World, BindingFacts, BindingSites, NameQuery }
+import modules.storage { Cache }
+import modules.task { Control }
+import modules.sequence { partition_point }
+import modules.syntax
 
-@[heap; noinit]
-struct BoundSource {
-	SourceBindings
-	source Source
+type RegionEntry = storage.CacheEntry[RegionMemo]
+
+struct ParsedRegions {
+	file   &Parse
+	source BodySource
 }
 
-pub fn (mut p Project) definition(file FileId, offset int) ?DefinitionLink {
-	source := p.query(file, offset) or { return none }
-	return source.definition_at(offset)
+struct RegionMemo {
+	id    BodyId
+	owner &Regions
+mut:
+	parsed   ?ParsedRegions
+	types    ?TypeRefs
+	prepared ?&Region
+	bound    ?BindingFacts
 }
 
-fn (mut p Project) query[T](file FileId, selection T) !&BoundSource {
-	region := $if T is int { Span{selection, selection} } $else { selection }
-	if cached := p.bound {
-		view := cached.source.view
-		same_world := voidptr(cached.world) == voidptr(p.world)
-		current := view.id == file && same_world
-		covered := current && cached.scope().contains(region)
-		if covered { return cached }
+fn (v &RegionMemo) cache_cost() uint {
+	mut cost := uint(1)
+	if types := v.types {
+		cost += uint(types.sites.cap) * sizeof(NameSite[string])
+		for site in types.sites { cost += uint(site.id.len) }
 	}
-	source := p.files[file] or { return error('missing source') }
-	prepared, semantics := p.prepare(source, region)!
-	mut retained := ?SourceBindings(none)
-	if previous := p.bound {
-		retained = previous.SourceBindings.revise(p.world, semantics)
+	if bound := v.bound {
+		cost += bound.cache_cost()
 	}
-	bindings := retained or { p.world.bind_source(semantics)! }
-	bound := &BoundSource{bindings, prepared}
-	p.bound = bound
-	return bound
+	if full := v.parsed { cost += uint(full.file.tree.source.len) }
+	prepared := v.prepared or { return cost }
+	for body in prepared.bodies {
+		cost += body.cache_cost()
+	}
+	return cost
 }
 
-fn (p &Project) prepare(source Source, region Span) !(Source, FileSource) {
-	cached := p.bound or { return source.lower(region) }
-	if cached.source.view.id != source.view.id {
-		return source.lower(region)
+fn (m &RegionMemo) candidates(query NameQuery, world &World) !BindingSites {
+	if cached := m.bound {
+		if bound := cached.in_world(world) { return bound.names }
 	}
-	mut prepared := source
-	if voidptr(cached.source.view.text) == voidptr(source.view.text) {
-		prepared = Source{ ...source, syntax: cached.source.syntax }
-	}
-	semantics := cached.reuse(prepared, region) or {
-		return prepared.lower(region)
-	}
-	return prepared, semantics
+	return query.candidates(world)
 }
 
-fn (b &BoundSource) scope() Span {
-	return b.semantics.region() or { Span{0, b.source.view.text.content.len} }
+@[heap]
+struct Regions {
+	syntax  &Parse @[required]
+	parsing &ParseBuffer = &ParseBuffer{ limit: 1024 * 1024 }
+pub:
+	index &Index @[required]
+mut:
+	slots []&RegionEntry
+	cache ?&Cache[RegionMemo]
 }
 
-fn (mut p Project) release_closed() {
-	cached := p.bound or { return }
-	source := p.files[cached.source.view.id] or {
-		p.bound = none
-		return
+fn (mut q Regions) input(parsed &Parse) {
+	if parsed.entry != .file { return }
+	mut query := q.query(BodyId(0))
+	if previous := query.value.parsed {
+		if voidptr(previous.file) == voidptr(parsed) { return }
 	}
-	if source.view.version == none && cached.source.view.version != none {
-		p.bound = none
-	}
+	source := BodySource{ tree: parsed.tree }
+	query.value.parsed = ParsedRegions{parsed, source}
+	query.changed()
 }
 
-fn (b &BoundSource) reuse(source Source, requested Span) ?FileSource {
-	before := b.source.view.text.content
-	after := source.view.text.content
-	region := b.scope()
-	if voidptr(b.source.view.text) == voidptr(source.view.text) {
-		if !region.contains(requested) { return none }
-		return b.semantics.relocated(source.index, 0)
+fn (q &Regions) inputs(node syntax.Element, control Control) hir.RegionInputs {
+	empty := hir.RegionInputs{ control: control }
+	root := q.cached(BodyId(0)) or { return empty }
+	parsed := root.value.parsed or { return empty }
+	mut regions := []&Region{}
+	base := hir.RegionInputs{ control: control, source: parsed.source }
+	if node.kind != .root { return base }
+	for entry in q.slots {
+		if region := entry.value.prepared { regions << region }
 	}
-	whole := b.semantics.region() == none
-	if whole && !b.source.index.same_declarations(source.index) {
-		return none
+	return hir.RegionInputs{ ...base, regions: regions }
+}
+
+fn (q &Regions) slot(id BodyId) int {
+	before := fn (entry &RegionEntry, key BodyId) bool {
+		return entry.value.id < key
 	}
-	if b.source.index.ids.len == 0 {
-		return b.semantics.relocated(source.index, 0)
+	return partition_point(q.slots, id, before)
+}
+
+fn (q &Regions) cached(id BodyId) ?&RegionEntry {
+	mut entry := q.slots[q.slot(id)] or { return none }
+	if entry.value.id != id { return none }
+	entry.touch()
+	return entry
+}
+
+fn (q &Regions) parsed() ?&Parse {
+	return q.cached(BodyId(0))?.value.parsed?.file
+}
+
+fn (mut q Regions) query(id BodyId) &RegionEntry {
+	if entry := q.cached(id) { return entry }
+	mut cache := q.cache or {
+		q.discard(0)
+		&Cache[RegionMemo]{}
 	}
-	start_slot, _ := b.semantics.slots()
-	owner := b.source.index.ids[start_slot]
-	old := b.source.index.origin(owner)?
-	current := source.index.origin(owner)?
-	if !whole && !current.range.contains(requested) { return none }
-	delta := current.range.start - old.range.start
-	start := int_max(region.start, -delta)
-	end := int_min(region.end, after.len - delta)
-	if start > end { return none }
-	for offset in start .. end {
-		if before[offset] != after[offset + delta] { return none }
+	entry := cache.insert(RegionMemo{ id: id, owner: q })
+	q.slots.insert(q.slot(id), entry)
+	return entry
+}
+
+fn (mut q Regions) discard(keep int) {
+	if keep == q.slots.len { return }
+	for slot in keep .. q.slots.len {
+		mut entry := q.slots[slot]
+		entry.remove()
 	}
-	return b.semantics.relocated(source.index, delta)
+	q.slots.delete_many(keep, q.slots.len - keep)
+	if keep == 0 { q.slots = [] }
+}
+
+fn (mut q Regions) detach() {
+	q.discard(0)
+	q.cache = none
+}
+
+fn (mut q Regions) remove(id BodyId) {
+	slot := q.slot(id)
+	mut entry := q.slots[slot] or { return }
+	if entry.value.id != id { return }
+	entry.remove()
+	q.slots.delete(slot)
 }

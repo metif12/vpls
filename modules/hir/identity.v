@@ -1,146 +1,211 @@
 module hir
 
-import modules.syntax { Kind }
+import modules.syntax { Tree, Element }
+import modules.ast { DeclarationKind }
 import modules.vfs { FileId }
-import strings
+
+@[heap; noinit]
+pub struct DeclarationFile {
+pub:
+	file FileId @[required]
+}
+
+pub type Generation = &DeclarationFile
 
 @[noinit]
 pub struct ItemId {
-	serial u64
+	Generation
 pub:
-	file FileId
+	ordinal int
+}
+
+pub fn (a ItemId) == (b ItemId) bool {
+	same := voidptr(a.Generation) == voidptr(b.Generation)
+	return same && a.ordinal == b.ordinal
 }
 
 pub fn (a ItemId) < (b ItemId) bool {
-	return if a.file == b.file {
-		a.serial < b.serial
-	} else {
-		a.file < b.file
-	}
+	if a.file != b.file { return a.file < b.file }
+	return a.ordinal < b.ordinal
 }
 
 @[heap; noinit]
 pub struct Index {
-	slots map[u64]int
+	Generation
 pub:
-	file    FileId
 	surface Surface
-	ids     []ItemId
 }
 
-pub fn (i &Index) item(id ItemId) ?Item {
-	if id.file != i.file {
-		return none
-	}
-	if slot := i.slots[id.serial] {
-		return i.surface.items[slot]
-	}
-	return none
+pub fn (i &Index) id(slot int) ItemId {
+	assert slot >= 0 && slot < i.surface.items.len
+	return ItemId{i.Generation, slot + 1}
 }
 
-pub fn (i &Index) origin(id ItemId) ?Origin {
-	if id.file != i.file {
-		return none
-	}
-	if slot := i.slots[id.serial] {
-		return i.surface.origins[slot]
-	}
-	return none
+pub fn (i &Index) slot(id ItemId) ?int {
+	if voidptr(id.Generation) != voidptr(i.Generation) { return none }
+	return id.ordinal - 1
 }
 
-@[noinit]
-pub struct Registry {
-pub:
-	file FileId
-mut:
-	next     u64 = 1
-	previous &Index
+pub fn (i &Index) item(id ItemId) ?&Item {
+	slot := i.slot(id)?
+	return &i.surface.items[slot]
 }
 
-pub fn Registry.new(file FileId) Registry {
-	index := &Index{map[u64]int{}, file, Surface{}, []ItemId{}}
-	return Registry{ file: file, previous: index }
-}
-
-pub fn (mut r Registry) clear() {
-	r.previous = &Index{ file: r.file }
-}
-
-pub fn (mut r Registry) update(surface Surface) !&Index {
-	previous := r.previous
-	if previous.surface.same_semantics(surface) {
-		mapped := Surface{ ...previous.surface, origins: surface.origins }
-		index := &Index{ ...previous, surface: mapped }
-		r.previous = index
-		return index
-	}
-	mut next := r.next
-	mut candidates := map[string]int{}
-	mut links := []int{len: previous.ids.len}
-	for slot := previous.surface.items.len - 1; slot >= 0; slot-- {
-		item := previous.surface.items[slot]
-		key := item.key(previous.ids)
-		links[slot] = candidates[key]
-		candidates[key] = slot + 1
-	}
-	mut ids := []ItemId{cap: surface.items.len}
-	mut slots := map[u64]int{}
-	slots.reserve(u32(surface.items.len))
-	for slot, item in surface.items {
-		id := r.match_id(item.key(ids), next, mut candidates, links)!
-		next += u64(id.serial == next)
-		ids << id
-		slots[id.serial] = slot
-	}
-	index := &Index{slots, r.file, surface, ids}
-	r.next = next
-	r.previous = index
-	return index
-}
-
-fn (r &Registry) match_id(key string, next u64,
-	mut candidates map[string]int, links []int) !ItemId {
-	candidate := candidates[key] - 1
-	if candidate >= 0 {
-		candidates[key] = links[candidate]
-		return r.previous.ids[candidate]
-	}
-	if next == max_u64 {
-		return error('declaration identity space exhausted')
-	}
-	return ItemId{next, r.file}
-}
-
-const identity_containers = [
-	Kind.member_list,
-	.global_list,
-	.global_declaration,
-	.comptime_block,
-	.match_body,
-]!
-
-fn (item Item) key(ids []ItemId) string {
-	parent := item.parent
-	owner := if parent < 0 { u64(0) } else { ids[parent].serial }
-	anchor := match true {
-		item.kind in identity_containers { '' }
-		item.names.len == 0 { item.signature }
-		else { item.receiver }
-	}
-	mut key := Signature{strings.new_builder(64)}
-	key.number(owner)
-	key.bytes.write_u8(u8(item.kind))
-	key.number(u64(item.names.len))
-	for name in item.names {
-		key.number(u64(name.len))
-		key.bytes.write_string(name)
-	}
-	key.bytes.write_string(anchor)
-	return key.bytes.str()
+pub fn (i &Index) origin(id ItemId) ?&Origin {
+	slot := i.slot(id)?
+	return &i.surface.origins[slot]
 }
 
 pub fn (i &Index) same_declarations(other &Index) bool {
-	if voidptr(i) == voidptr(other) { return true }
-	if i.file != other.file || i.ids != other.ids { return false }
-	return i.surface.same_semantics(other.surface)
+	return voidptr(i.Generation) == voidptr(other.Generation)
+}
+
+pub fn (i &Index) owner(region Span) ?ItemId {
+	start := i.surface.partition(region.start, true)
+	mut slot := start - 1
+	mut owner := ?ItemId(none)
+	for slot >= 0 {
+		origin := i.surface.origins[slot].range
+		item := i.surface.items[slot]
+		current := slot
+		slot = item.parent
+		if !origin.contains(region) {
+			continue
+		}
+		if DeclarationKind.from(item.kind) == none {
+			continue
+		}
+		owner = i.id(current)
+	}
+	return owner
+}
+
+pub fn (index &Index) lower(root Element, inputs RegionInputs) !Region {
+	control := inputs.control
+	work := BodyWork{ control: control }
+	mut lowering := RegionBuilder{ index: index, work: work }
+	lowering.reuse(root, inputs)
+	mut bodies := []&Body{}
+	mut id := BodyId(0)
+	mut walk := RegionWalk{ nodes: root.walk() }
+	region := Span{root.start, root.end}
+	first := index.surface.partition(region.start, false)
+	last := index.surface.partition(region.end, true)
+	for slot in first .. last {
+		control.check()!
+		range := index.surface.origins[slot].range
+		if range.end > root.end {
+			continue
+		}
+		kind := index.surface.items[slot].kind
+		exact := range.start == root.start && range.end == root.end
+		if exact && kind == root.kind {
+			id = BodyId(slot + 1)
+		}
+		node := walk.declaration(kind, range) or { continue }
+		body := lowering.collect(node, index.id(slot)) or { continue }
+		walk.covered << body.range
+		bodies << body
+	}
+	if root.kind != .root && id == 0 {
+		return error('syntax region does not belong to declaration index')
+	}
+	control.check()!
+	return Region{
+		index:     index
+		input:     lowering.input
+		id:        id
+		fragments: lowering.fragments
+		bodies:    bodies
+	}
+}
+
+pub fn (i &Index) parameter(owner ItemId, slot int) ?SymbolId {
+	position := i.slot(owner)?
+	parameters := i.surface.items[position].parameters or { return none }
+	if slot < 0 || slot >= parameters.names.len {
+		return none
+	}
+	return SymbolId{.parameter, slot, owner}
+}
+
+@[inline]
+pub fn (i &Index) declaration(owner ItemId, slot int) ?SymbolId {
+	position := i.slot(owner)?
+	if slot < 0 || slot >= i.surface.items[position].names.len { return none }
+	return SymbolId{.declaration, slot, owner}
+}
+
+pub fn (i &Index) declaration_at(owner ItemId, point Span) ?DefinitionLink {
+	origin := i.origin(owner)?
+	item := i.item(owner)?
+	for slot, selection in origin.selections(.declaration) {
+		if !selection.contains(point) { continue }
+		name := item.names[slot]
+		if name == '_' || name.contains('.') { return none }
+		symbol := SymbolId{.declaration, slot, owner}
+		target := DefinitionTarget{origin.range, symbol, selection}
+		return DefinitionLink{selection, target}
+	}
+	return none
+}
+
+pub fn (i &Index) definition(symbol SymbolId) ?DefinitionTarget {
+	origin := i.origin(symbol.owner)?
+	selection := origin.selection(symbol.kind, symbol.slot)?
+	return DefinitionTarget{origin.range, symbol, selection}
+}
+
+pub fn (i &Index) presentation(symbol SymbolId) ?Presentation {
+	origin := i.origin(symbol.owner)?
+	if symbol.kind == .declaration {
+		return Presentation{'', origin.signature, origin.documentation}
+	}
+	if symbol.kind != .parameter { return none }
+	signature := origin.selection(.parameter, symbol.slot)?
+	prefix := LocalKind.type_parameter.label()
+	return Presentation{ prefix: prefix, signature: signature }
+}
+
+pub type BodyId = int
+
+struct IndexedTree {
+	index &Index
+	tree  &Tree
+}
+
+fn (previous IndexedTree) revise(tree &Tree) &Index {
+	index := previous.index
+	if previous.tree.source == tree.source { return index }
+	surface := index.surface.revise(previous.tree, tree)
+	prior_items := index.surface.SharedDeclarations
+	if voidptr(surface.SharedDeclarations) != voidptr(prior_items) {
+		return &Index{&DeclarationFile{index.file}, surface}
+	}
+	origins := surface.origins
+	prior := index.surface.origins
+	if origins.data == prior.data && origins.len == prior.len { return index }
+	return &Index{index.Generation, surface}
+}
+
+pub struct Registry {
+pub:
+	file FileId @[required]
+mut:
+	current ?IndexedTree
+}
+
+pub fn (mut r Registry) revise(tree &Tree) &Index {
+	index := if previous := r.current {
+		previous.revise(tree)
+	} else {
+		&Index{&DeclarationFile{r.file}, Surface.lower(tree)}
+	}
+	r.current = IndexedTree{index, tree}
+	return index
+}
+
+pub fn (mut r Registry) source(tree &Tree) !Region {
+	index := r.revise(tree)
+	return index.lower(tree.root())!
 }

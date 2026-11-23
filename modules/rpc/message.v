@@ -1,18 +1,20 @@
 module rpc
 
 import json2
+import strings
 
 pub type Id = i32 | string
 
 pub enum Code {
-	parse_error      = -32700
-	invalid_request  = -32600
-	method_not_found = -32601
-	invalid_params   = -32602
-	internal_error   = -32603
-	not_initialized  = -32002
-	content_modified = -32801
-	request_failed   = -32803
+	parse_error       = -32700
+	invalid_request   = -32600
+	method_not_found  = -32601
+	invalid_params    = -32602
+	internal_error    = -32603
+	not_initialized   = -32002
+	request_cancelled = -32800
+	content_modified  = -32801
+	request_failed    = -32803
 }
 
 pub struct Fault {
@@ -29,21 +31,80 @@ pub fn (f Fault) msg() string {
 	return f.message
 }
 
+type JsonBody = []string | string
+
 pub struct Payload {
-	text string = 'null'
+	text JsonBody = 'null'
+}
+
+pub fn Payload.fragments(parts ...string) Payload {
+	return Payload{parts}
 }
 
 pub fn Payload.from[T](value T) Payload {
-	return Payload{json2.encode(value)}
+	$if T is json2.JsonEncoder {
+		return Payload{value.to_json()}
+	} $else $if T is $array {
+		mut output := strings.new_builder(value.len * int(sizeof(value[0])))
+		json2.encode_append(value, mut output)
+		return Payload{output.str()}
+	} $else {
+		return Payload{json2.encode(value)}
+	}
 }
 
 pub fn (p Payload) decode[T]() !T {
-	return json2.decode[T](p.text, strict: true)
+	mut tokens := json2.DecodeBuffer{}
+	return json2.decode_reuse[T](p.to_json(), mut tokens, strict: true)
 }
 
 pub fn (p Payload) to_json() string {
-	return p.text
+	return match p.text {
+		string { p.text }
+		[]string { p.text.join('') }
+	}
 }
+
+pub struct ArrayOutput[T] {
+pub mut:
+	buffer strings.Builder
+mut:
+	chunks []string
+}
+
+const output_chunk_bytes = 64 * 1024
+
+pub fn (mut a ArrayOutput[T]) reserve(count int) {
+	width := int(sizeof(T))
+	capacity := int_min(count, output_chunk_bytes / width) * width
+	a.buffer.ensure_cap(capacity)
+}
+
+pub fn (mut a ArrayOutput[T]) write(item T) {
+	separator := if a.buffer.len == 0 { `[` } else { `,` }
+	a.buffer.write_u8(separator)
+	a.encode(item)
+}
+
+pub fn (mut a ArrayOutput[T]) encode(item T) {
+	if a.buffer.len >= output_chunk_bytes {
+		a.chunks << a.buffer.str()
+	}
+	json2.encode_append(item, mut a.buffer)
+}
+
+pub fn (mut a ArrayOutput[T]) finish() Payload {
+	if a.buffer.len == 0 { return Payload{'[]'} }
+	a.buffer.write_u8(`]`)
+	tail := a.buffer.str()
+	if a.chunks.len == 0 { return Payload{tail} }
+	a.chunks << tail
+	chunks := a.chunks
+	a.chunks = []
+	return Payload{chunks}
+}
+
+pub type Message = Notification | Request | Response
 
 pub struct Request {
 pub:
@@ -52,16 +113,33 @@ pub:
 	params ?Payload
 }
 
+pub fn (r Request) arguments[T]() !T {
+	if payload := r.params {
+		if value := payload.decode[T]() { return value }
+	}
+	return Fault{.invalid_params, 'invalid ${r.method} parameters'}
+}
+
+struct CallPacket {
+	jsonrpc string = '2.0'
+	id      ?Id
+	method  string
+	params  ?Payload
+}
+
+pub fn (r Request) encode() string {
+	packet := CallPacket{ id: r.id, method: r.method, params: r.params }
+	return json2.encode(packet)
+}
+
 pub struct Notification {
 pub:
 	method string
 	params ?Payload
 }
 
-pub struct Response {
-pub:
-	id      ?Id
-	outcome Outcome
+pub fn (n Notification) encode() string {
+	return json2.encode(CallPacket{ method: n.method, params: n.params })
 }
 
 pub type Outcome = Payload | RemoteError
@@ -73,13 +151,10 @@ pub:
 	data    ?Payload
 }
 
-pub type Message = Notification | Request | Response
-
-pub fn Response.success[T](id Id, value T) Response {
-	return Response{
-		id:      id
-		outcome: Payload.from(value)
-	}
+pub struct Response {
+pub:
+	id      ?Id
+	outcome Outcome
 }
 
 pub fn Response.failure(id ?Id, fault IError) Response {
@@ -92,4 +167,31 @@ pub fn Response.failure(id ?Id, fault IError) Response {
 		message: fault.msg()
 	}
 	return Response{id, remote}
+}
+
+struct ResponsePacket {
+	jsonrpc string = '2.0'
+	id      ?Id @[json_null]
+	error   ?RemoteError
+}
+
+pub fn (r Response) fragments() []string {
+	if r.outcome is RemoteError {
+		packet := ResponsePacket{ id: r.id, error: r.outcome }
+		return [json2.encode(packet)]
+	}
+	payload := r.outcome as Payload
+	id := if value := r.id { json2.encode(value) } else { 'null' }
+	header := '{"jsonrpc":"2.0","id":' + id + ',"result":'
+	if payload.text is string { return [header, payload.text, '}'] }
+	body := payload.text as []string
+	mut parts := []string{cap: body.len + 2}
+	parts << header
+	parts << body
+	parts << '}'
+	return parts
+}
+
+pub fn (r Response) encode() string {
+	return r.fragments().join('')
 }

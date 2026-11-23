@@ -1,45 +1,360 @@
 module hir
 
+import modules.ast {
+	Binding,
+	Children,
+	Function,
+	Initializer,
+	NamePath,
+	NominalHead,
+	Parameter,
+}
+import modules.lexer { Identifier }
+import modules.syntax { Element, Walk }
+
 enum ScopeBoundary as u8 {
 	inherit
 	isolated
 }
 
-struct ScopeDraft {
+struct LexicalScope {
 	parent   ScopeId
 	boundary ScopeId
 }
 
-struct LexicalScope {
-	start    int
-	end      int
-	boundary ScopeId
-}
+type LexicalScopes = []LexicalScope
 
-fn LexicalScope.index(drafts []ScopeDraft) []LexicalScope {
-	mut sizes := []int{len: drafts.len, init: 1}
-	for index := drafts.len - 1; index > 0; index-- {
-		parent := drafts[index].parent.index
-		sizes[parent] += sizes[index]
-	}
-	mut next := []int{len: drafts.len}
-	mut scopes := []LexicalScope{cap: drafts.len}
-	for index, draft in drafts {
-		parent := draft.parent.index
-		start := if index == 0 { 0 } else { next[parent] }
-		scopes << LexicalScope{start, start + sizes[index], draft.boundary}
-		next[parent] += sizes[index]
-		next[index] = start + 1
-	}
-	return scopes
+fn (scopes LexicalScopes) boundary(scope ScopeId) ScopeId {
+	if scope == root_scope { return root_scope }
+	return scopes[scope.index - 1].boundary
 }
 
 fn (mut l BodyLowering) scope(parent ScopeId, boundary ScopeBoundary) ScopeId {
-	id := ScopeId{l.scopes.len}
+	id := ScopeId{l.scopes.len + 1}
 	root := match boundary {
-		.inherit { l.scopes[parent.index].boundary }
+		.inherit { l.scopes.boundary(parent) }
 		.isolated { id }
 	}
-	l.scopes << ScopeDraft{parent, root}
+	l.scopes << LexicalScope{parent, root}
 	return id
+}
+
+fn (mut l BodyLowering) branch(node Element, scope ScopeId) {
+	guard := node.lookup(.guard_expression) or {
+		l.children(node, scope, .value)
+		return
+	}
+	initializer := Initializer.cast(guard) or { return }
+	mut children := node.children()
+	children.skip_children(guard)
+	block := children.seek(.block) or { return }
+	positive := l.scope(scope, .inherit)
+	start := l.locals.len
+	l.bindings(initializer.names, .guard, positive)
+	end := l.locals.len
+	if failure := children.node() {
+		negative := l.scope(scope, .inherit)
+		l.locals << Local{'err', negative, l.references.len, .implicit}
+		recovery := BodyFrame.region(failure, negative)
+		l.work.frames << recovery
+	}
+	success := BodyFrame.region(block, positive)
+	l.work.frames << success
+	expression := initializer.value() or {
+		condition := BodyFrame{ scope: scope, walk: initializer.values }
+		l.work.frames << condition
+		return
+	}
+	origin := l.value(expression, scope, .value) or { return }
+	typ := l.project(origin, .unwrap)
+	l.local_types(start, end, typ)
+}
+
+fn (mut l BodyLowering) handler(node Element, scope ScopeId) ?Element {
+	mut children := node.children()
+	operand := children.node()?
+	block := children.seek(.block)?
+	inner := l.scope(scope, .inherit)
+	l.locals << Local{'err', inner, l.references.len, .implicit}
+	handler := BodyFrame.region(block, inner)
+	l.work.frames << handler
+	return operand
+}
+
+fn (mut l BodyLowering) closure(node Element, parent ScopeId) {
+	function := Function.cast(node) or { return }
+	block := node.lookup(.block) or { return }
+	signature_scope := l.scope(parent, .inherit)
+	l.parameters(node, signature_scope)
+	scope := l.scope(signature_scope, .isolated)
+	l.capture_list(node, parent, scope)
+	l.arguments(function, signature_scope, scope)
+	signature := BodyFrame{
+		scope: signature_scope
+		walk:  node.prefix(.block)
+	}
+	body := BodyFrame.region(block, scope)
+	l.work.frames << body
+	l.work.frames << signature
+}
+
+fn (mut l BodyLowering) capture_list(node Element,
+	parent ScopeId, scope ScopeId) {
+	captures := node.lookup(.closure_bindings) or { return }
+	for binding in Children.new[Binding](captures) {
+		token := binding.token
+		spelling := token.borrowed_text()
+		if Identifier.unescape(spelling) == '_' { continue }
+		id := l.path_part(token, parent, .capture, none)
+		name := l.references[id.index].name
+		l.locals << Local{name, scope, id.index + 1, .capture}
+	}
+}
+
+fn (mut l BodyLowering) lambda(node Element, parent ScopeId) {
+	mut children := node.children()
+	parameters := children.seek(.lambda_parameters) or { return }
+	scope := l.scope(parent, .inherit)
+	l.bindings(parameters, .parameter, scope)
+	body := children.node() or { return }
+	frame := BodyFrame.region(body, scope)
+	l.work.frames << frame
+}
+
+fn (mut l BodyLowering) select_arm(node Element, parent ScopeId) {
+	block := node.lookup(.block) or { return }
+	mut head := node.prefix(.block)
+	mut children := node.children()
+	first := children.node() or { return }
+	scope := l.scope(parent, .inherit)
+	received := if first.kind == .local_declaration {
+		initializer := Initializer.cast(first) or { return }
+		head = initializer.values
+		initializer.receive()
+	} else {
+		none
+	}
+	if binding := received {
+		l.binding(binding, .receive, scope)
+	}
+	condition := BodyFrame{ scope: parent, walk: head }
+	body := BodyFrame.region(block, scope)
+	l.work.frames << body
+	l.work.frames << condition
+}
+
+fn (mut l BodyLowering) assembly_operand(node Element, scope ScopeId) {
+	mut values := node.after(.left_paren) or { return }
+	expression := values.node() or { return }
+	l.work.frames << BodyFrame.region(expression, scope)
+}
+
+fn (mut l BodyLowering) reflection_loop(node Element, parent ScopeId) {
+	mut values := node.after(.kw_in) or { return }
+	value := values.node() or { return }
+	if value.kind in [.missing, .error, .comptime_block] { return }
+	block := node.lookup(.comptime_block) or { return }
+	mut tokens := block.children()
+	opening := tokens.token() or { return }
+	if opening.token != .left_brace { return }
+	scope := l.scope(parent, .inherit)
+	for child in node.children() {
+		if child.kind != .parameter_name { continue }
+		binding := Binding.cast(child) or { continue }
+		l.binding(binding, .reflection, scope)
+	}
+	iterable := BodyFrame{ scope: parent, walk: Walk.single(value) }
+	body := BodyFrame{ scope: scope, walk: block.children() }
+	l.work.frames << body
+	l.work.frames << iterable
+}
+
+fn (mut l BodyLowering) conditional_regions(node Element, scope ScopeId) {
+	mut children := node.children()
+	children.node() or { return }
+	frame := BodyFrame{ scope: scope, walk: children }
+	l.work.frames << frame
+}
+
+const sql_reference_roles = {
+	'insert': ReferenceKind.value
+	'upsert': ReferenceKind.value
+	'update': ReferenceKind.value
+	'create': ReferenceKind.value
+	'drop':   ReferenceKind.value
+	'limit':  ReferenceKind.value
+	'offset': ReferenceKind.value
+	'from':   ReferenceKind.type_name
+	'into':   ReferenceKind.type_name
+	'join':   ReferenceKind.type_name
+	'left':   ReferenceKind.type_name
+	'right':  ReferenceKind.type_name
+	'inner':  ReferenceKind.type_name
+	'full':   ReferenceKind.type_name
+	'cross':  ReferenceKind.type_name
+}
+
+fn (mut l BodyLowering) sql_region(node Element, scope ScopeId) {
+	mut children := node.children()
+	mut keyword := children.token() or { return }
+	if keyword.matches('dynamic') {
+		keyword = children.token() or { return }
+	}
+	word := keyword.borrowed_text()
+	if word == 'set' {
+		value := children.node() or { return }
+		if value.kind == .field_initializer { return }
+		l.work.frames << BodyFrame.region(value, scope)
+		return
+	}
+	if word !in ['select', 'delete'] {
+		role := sql_reference_roles[word] or { return }
+		frame := BodyFrame{ scope: scope, role: role, walk: children }
+		l.work.frames << frame
+		return
+	}
+	start := l.work.frames.len
+	for {
+		child := children.seek(.sql_clause) or { break }
+		l.work.frames << BodyFrame.region(child, scope)
+	}
+	l.work.reverse_frames(start)
+}
+
+fn (mut l BodyLowering) reference(node Element, scope ScopeId,
+	kind ReferenceKind) {
+	path := NamePath.cast(node) or { return }
+	l.path(path, scope, kind)
+}
+
+fn (mut l BodyLowering) path(path NamePath, scope ScopeId,
+	kind ReferenceKind) ReferenceId {
+	mut receiver := l.path_part(path.root, scope, kind, none)
+	for name in path.members {
+		origin := ValueOrigin{ reference: receiver }
+		receiver = l.path_part(name, scope, kind, origin)
+	}
+	return receiver
+}
+
+fn (mut l BodyLowering) path_part(token Element, scope ScopeId,
+	kind ReferenceKind, receiver ?ValueOrigin) ReferenceId {
+	id := ReferenceId{l.references.len}
+	spelling := token.borrowed_text()
+	name := l.work.names.intern(Identifier.unescape(spelling))
+	mut operand := -1
+	if origin := receiver {
+		l.require_value(origin)
+		operand = l.operands.len
+		l.operands << origin
+	}
+	l.references << Reference{operand, name, scope, kind, 0}
+	if kind != .signature_type {
+		l.reference_sites.append(id, Span{token.start, token.end})
+	}
+	return id
+}
+
+fn (mut l BodyLowering) require_value(origin ValueOrigin) {
+	index := origin.reference.index
+	reference := l.references[index]
+	if reference.input != 0 { return }
+	l.inputs++
+	l.references[index] = Reference{ ...reference, input: l.inputs }
+}
+
+fn (mut l BodyLowering) builtin(node Element, scope ScopeId) {
+	mut children := node.children()
+	keyword := children.token() or { return }
+	if keyword.token != .kw_offsetof {
+		l.children(node, scope, .value)
+		return
+	}
+	typ := children.node() or { return }
+	head := NominalHead.cast(typ) or {
+		frame := BodyFrame.region(typ, scope)
+		l.work.frames << frame
+		return
+	}
+	receiver := l.nominal(head, scope)
+	field := children.node() or { return }
+	mut tokens := field.children()
+	name := tokens.token() or { return }
+	valid := name.token.is_word()
+	if valid && tokens.token() == none {
+		origin := ValueOrigin{ reference: receiver }
+		l.path_part(name, scope, .layout_field, origin)
+	}
+}
+
+fn (mut l BodyLowering) nominal(head NominalHead, scope ScopeId) ReferenceId {
+	receiver := l.path(head.path, scope, .type_name)
+	walk := head.arguments or { return receiver }
+	frame := BodyFrame{scope, .type_name, walk}
+	l.work.frames << frame
+	return receiver
+}
+
+fn (mut l BodyLowering) type_declaration(node Element, parent ScopeId) {
+	l.declarations(node, .type_name, parent, none)
+	boundary := match node.kind {
+		.type_declaration { ScopeBoundary.inherit }
+		else { ScopeBoundary.isolated }
+	}
+	scope := l.scope(parent, boundary)
+	l.parameters(node, scope)
+	l.children(node, scope, .value)
+}
+
+fn (mut l BodyLowering) aggregate(node Element, parent ScopeId) {
+	scope := l.scope(parent, .isolated)
+	l.children(node, scope, .value)
+}
+
+fn (mut l BodyLowering) type_value(typ ShapedType,
+	scope ScopeId) ValueOrigin {
+	reference := l.path(typ.head.path, scope, .signature_type)
+	l.annotations.append(reference, typ.shape)
+	return l.project(ValueOrigin{ reference: reference }, .typed)
+}
+
+fn (mut l BodyLowering) parameters(node Element, scope ScopeId) {
+	list := node.lookup(.generic_parameters) or { return }
+	mut tokens := list.children()
+	for {
+		token := tokens.token() or { break }
+		if token.token != .identifier {
+			continue
+		}
+		span := Span{token.start, token.end}
+		origin := LocalOrigin{span, span}
+		name := token.borrowed_text()
+		l.declare(name, origin, .type_parameter, scope)
+	}
+}
+
+fn (mut l BodyLowering) arguments(function Function,
+	signature ScopeId, scope ScopeId) {
+	mut types := []?ValueOrigin{}
+	if receiver := function.receiver() {
+		types << l.parameter_type(receiver, signature)
+	}
+	for parameter in function.parameters() {
+		types << l.parameter_type(parameter, signature)
+	}
+	mut index := 0
+	if receiver := function.receiver() {
+		l.declarations(receiver.syntax, .receiver, scope, types[index])
+		index++
+	}
+	for parameter in function.parameters() {
+		l.declarations(parameter.syntax, .parameter, scope, types[index])
+		index++
+	}
+}
+
+fn (mut l BodyLowering) parameter_type(parameter Parameter,
+	scope ScopeId) ?ValueOrigin {
+	typ := ShapedType.lower(parameter.typ()?, .nominal)?
+	return l.type_value(typ, scope)
 }

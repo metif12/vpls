@@ -24,3 +24,22 @@ pub fn Shape.new(tree &Tree, text_kinds []Kind) Shape {
 	}
 	return Shape{kinds, texts}
 }
+
+pub fn Shape.same(actual &Tree, expected &Tree) bool {
+	if actual.source != expected.source { return false }
+	mut right := expected.walk()
+	for left in actual.walk() {
+		other := right.next() or { return false }
+		if left.kind != other.kind || left.token != other.token {
+			return false
+		}
+		if left.start != other.start || left.end != other.end {
+			return false
+		}
+		mut left_count, mut right_count := 0, 0
+		for _ in left.children() { left_count++ }
+		for _ in other.children() { right_count++ }
+		if left_count != right_count { return false }
+	}
+	return right.next() == none
+}

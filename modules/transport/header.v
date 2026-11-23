@@ -1,18 +1,18 @@
 module transport
 
-struct Header {
-	text string
-}
+import strconv
+
+type Header = string
 
 fn (h Header) content_length(limit int) !int {
 	mut length := ?int(none)
 	mut content_type := false
-	for line in h.text.split('\r\n') {
+	for line in h.split('\r\n') {
 		name, value := Header.field(line)!
+		if name == 'content-length' && length != none {
+			return error('duplicate Content-Length')
+		}
 		if name == 'content-length' {
-			if length != none {
-				return error('duplicate Content-Length')
-			}
 			length = Header.decimal(value, limit)!
 			continue
 		}
@@ -42,21 +42,12 @@ fn Header.field(line string) !(string, string) {
 }
 
 fn Header.decimal(text string, limit int) !int {
-	if text.len == 0 {
-		return error('empty Content-Length')
+	if !text.is_int() || !text[0].is_digit() {
+		return error('invalid Content-Length')
 	}
-	mut value := 0
-	for ch in text {
-		if !ch.is_digit() {
-			return error('invalid Content-Length')
-		}
-		digit := int(ch - `0`)
-		if digit > limit || value > (limit - digit) / 10 {
-			return error('frame body exceeds limit')
-		}
-		value = value * 10 + digit
-	}
-	return value
+	value := strconv.atoi64(text)!
+	if value > limit { return error('frame body exceeds limit') }
+	return int(value)
 }
 
 fn Header.encoding(text string) ! {
@@ -78,7 +69,7 @@ fn Header.encoding(text string) ! {
 			continue
 		}
 		value := parts[1].trim_space().to_lower()
-		quoted := value.len >= 2 && value.starts_with('"') && value.ends_with('"')
+		quoted := value.len > 1 && value[0] == `"` && value.ends_with('"')
 		encoding := if quoted { value[1..value.len - 1] } else { value }
 		if charset || encoding != 'utf-8' {
 			return error('unsupported or duplicate charset')
@@ -89,5 +80,10 @@ fn Header.encoding(text string) ! {
 
 fn Header.is_token(text string) bool {
 	punctuation := "!#$%&'*+-.^_`|~"
-	return text.len > 0 && text.bytes().all(it.is_alnum() || punctuation.contains_u8(it))
+	if text.len == 0 { return false }
+	for byte in text {
+		if byte.is_alnum() { continue }
+		if !punctuation.contains_u8(byte) { return false }
+	}
+	return true
 }

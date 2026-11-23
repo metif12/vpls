@@ -1,7 +1,6 @@
 module ast
 
-import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 
 fn test_type_children_preserve_syntactic_operands_without_expressions() {
 	cases := {
@@ -15,11 +14,11 @@ fn test_type_children_preserve_syntactic_operands_without_expressions() {
 		'union { value int }':     []string{}
 	}
 	for source, expected in cases {
-		parsed := Parse.type_expression(Lexed.new(source))!
+		parsed := EntryPoint.type_expression.source(source)!
 		assert parsed.diagnostics.len == 0
 		mut roots := Children.new[TypeRef](parsed.tree.root())
 		typ := roots.next()?
-		mut children := typ.children()
+		mut children := Children.new[TypeRef](typ.syntax)
 		mut texts := []string{}
 		for child in children {
 			texts << child.syntax.text().trim_space()
@@ -32,14 +31,14 @@ fn test_type_children_preserve_syntactic_operands_without_expressions() {
 
 fn test_deep_type_views_are_iterative_and_keep_the_original_tree() {
 	depth := 10000
-	parsed := Parse.type_expression(Lexed.new('[]'.repeat(depth) + 'int'))!
+	parsed := EntryPoint.type_expression.source('[]'.repeat(depth) + 'int')!
 	assert parsed.diagnostics.len == 0
 	mut roots := Children.new[TypeRef](parsed.tree.root())
 	mut current := roots.next()?
 	for _ in 0 .. depth {
 		assert current.syntax.kind == .array_type
 		assert voidptr(current.syntax.tree) == voidptr(parsed.tree)
-		mut children := current.children()
+		mut children := Children.new[TypeRef](current.syntax)
 		current = children.next()?
 		assert children.next() == none
 	}

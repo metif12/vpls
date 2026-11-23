@@ -1,158 +1,59 @@
 module hir
 
-import modules.syntax { Kind }
+import modules.ast { Name, StaticMethod }
+import modules.syntax { Element }
 
-pub enum TypeKind as u8 {
-	unknown
-	named
-	application
-	reference
-	optional
-	fallible
-	modified
-	variadic
-	lifetime
-	array
-	fixed_array
-	map
-	channel
-	thread
-	parenthesized
-	function
-	type_query
-	structure
-	union_shape
-	sum
-	expression
-	inferred_length
-}
-
-fn TypeKind.from(kind Kind) TypeKind {
-	return match kind {
-		.named_type, .qualified_type { .named }
-		.generic_type { .application }
-		.reference_type { .reference }
-		.option_type { .optional }
-		.result_type { .fallible }
-		.modified_type { .modified }
-		.variadic_type { .variadic }
-		.lifetime_type { .lifetime }
-		.array_type { .array }
-		.fixed_array_type { .fixed_array }
-		.map_type { .map }
-		.channel_type { .channel }
-		.thread_type { .thread }
-		.parenthesized_type { .parenthesized }
-		.function_type, .function_declaration { .function }
-		.foreign_function { .function }
-		.function_expression, .interface_method { .function }
-		.typeof_type { .type_query }
-		.struct_type { .structure }
-		.union_type { .union_shape }
-		.sum_type { .sum }
-		else { .unknown }
-	}
-}
-
-pub enum TypeRole as u8 {
-	operand
-	owner_type
-	receiver_type
-	parameter_type
-	return_type
-	length
-	recovery
-}
-
-@[noinit]
-pub struct TypeId {
-	index int
-}
-
-pub fn (a TypeId) < (b TypeId) bool {
-	return a.index < b.index
-}
-
-@[noinit]
-pub struct TypeIds {
-	end int
-mut:
-	index int
-}
-
-pub fn (mut t TypeIds) next() ?TypeId {
-	if t.index >= t.end {
-		return none
-	}
-	id := TypeId{t.index}
-	t.index++
-	return id
-}
-
-pub struct TypeOperand {
+pub struct TypeReference {
 pub:
-	typ  TypeId
-	role TypeRole
-}
-
-@[noinit]
-pub struct TypeOperands {
-	edges []TypeOperand
-	end   int
-mut:
-	index int
-}
-
-pub fn (mut t TypeOperands) next() ?TypeOperand {
-	if t.index >= t.end {
-		return none
-	}
-	operand := t.edges[t.index]
-	t.index++
-	return operand
-}
-
-@[noinit]
-pub struct TypeRef {
-	start int
-	end   int
-pub:
-	kind TypeKind
-	text string
+	index    &Index @[required]
+	owner    ItemId @[required]
+	range    Span   @[required]
+	spelling string @[required]
 }
 
 @[noinit]
 pub struct TypeRefs {
-	nodes   []TypeRef
-	edges   []TypeOperand
-	origins []Span
 pub:
-	names []TypeName
+	sites []NameSite[string]
 }
 
-pub fn (t &TypeRefs) root() TypeId {
-	return TypeId{t.nodes.len - 1}
+pub type TypeSource = ast.Function | ast.TypeRef
+
+pub fn TypeRefs.lower(view TypeSource) TypeRefs {
+	mut refs := TypeSites{}
+	if method := StaticMethod.cast(view.syntax) {
+		refs.append(method.owner)
+	}
+	mut nodes := view.syntax.walk()
+	for {
+		node := nodes.next() or { break }
+		if !refs.visit(node) {
+			nodes.skip_children(node)
+		}
+	}
+	return TypeRefs{refs}
 }
 
-pub fn (t &TypeRefs) ids() TypeIds {
-	return TypeIds{ end: t.nodes.len }
+type TypeSites = []NameSite[string]
+
+fn (mut r TypeSites) append(node Element) {
+	name, last := Name.spelling(node) or { return }
+	if !last.token.is_word() { return }
+	span := Span{last.start, last.end}
+	r << NameSite[string]{name.text(), span}
 }
 
-pub fn (t &TypeRefs) get(id TypeId) TypeRef {
-	return t.nodes[id.index]
-}
-
-pub fn (t &TypeRefs) operands(id TypeId) TypeOperands {
-	node := t.nodes[id.index]
-	return TypeOperands{t.edges, node.end, node.start}
-}
-
-pub fn (t &TypeRefs) origin(id TypeId) Span {
-	return t.origins[id.index]
-}
-
-fn (t &TypeRefs) same_facts(other &TypeRefs) bool {
-	same_nodes := t.nodes.data == other.nodes.data
-	same_edges := t.edges.data == other.edges.data
-	return same_nodes && same_edges
+fn (mut r TypeSites) visit(node Element) bool {
+	match node.kind {
+		.named_type, .qualified_type {
+			r.append(node)
+			return false
+		}
+		.struct_type, .union_type, .typeof_type { return false }
+		.receiver, .parameter { return true }
+		.declaration_parameters, .parameter_list { return true }
+		.missing, .error { return true }
+		else {}
+	}
+	return ast.TypeRef.cast(node) != none || ast.Function.cast(node) != none
 }

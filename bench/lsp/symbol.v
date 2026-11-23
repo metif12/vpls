@@ -1,6 +1,7 @@
 module main
 
-import modules.analysis { File }
+import modules.testkit.semantic
+import modules.analysis { Outline }
 import modules.testkit.protocol { Client }
 import modules.text { Snapshot }
 import modules.lsp { DocumentIdentifier, DocumentSymbolParams }
@@ -11,14 +12,14 @@ fn (b Benchmark) run_symbols() ! {
 	member := 'struct Item { x int\n y int }\n'
 	body := 'fn f() {\n' + ' local := 1\n'.repeat(100) + '}\n'
 	source := (member + body).repeat(200)
-	file := File.new(Snapshot.new(source)!)!
-	batch := Benchmark{int_max(1, b.iterations / 100)}
-	mut sampling := Sampling{ iterations: batch.iterations }
+	file := semantic.file(.file, Snapshot.new(source)!)!
+	batch := b.scaled(100)
+	mut sampling := Sampling{ batch: batch }
 	mut checksum := 0
 	for sampling.next() {
-		checksum += file.symbols().len
+		checksum += Outline.read(file.syntax.tree)!.items.len
 	}
-	batch.report('symbols/extract-cached-tree', sampling.elapsed[1..])
+	sampling.report('symbols/extract-cached-tree')
 	identifier := DocumentIdentifier{ uri: 'untitled:bench' }
 	params := Payload.from(DocumentSymbolParams{ text_document: identifier })
 	request := Request{Id(i32(1)), 'textDocument/documentSymbol', params}
@@ -33,6 +34,7 @@ fn (b Benchmark) run_symbols() ! {
 		format := if hierarchical { 'hierarchical' } else { 'flat' }
 		batch.request_sample(mut client.session, request, 'symbols/${format}')
 	}
-	println('symbols bytes=${source.len}; items=${file.symbols().len}')
+	count := Outline.read(file.syntax.tree)!.items.len
+	println('symbols bytes=${source.len}; items=${count}')
 	println('symbols checksum=${checksum}; iterations=${batch.iterations}')
 }

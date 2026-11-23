@@ -32,35 +32,6 @@ pub:
 	text_document TextDocumentCapabilities @[json: 'textDocument']
 }
 
-pub struct WorkspaceCapabilities {
-pub:
-	symbol         SymbolCapabilities
-	workspace_edit ?WorkspaceEditCapabilities @[json: 'workspaceEdit']
-}
-
-pub struct TextDocumentCapabilities {
-pub:
-	diagnostic      ?DiagnosticClientCapabilities
-	completion      CompletionCapabilities
-	definition      DefinitionCapabilities
-	type_definition DefinitionCapabilities @[json: 'typeDefinition']
-	hover           HoverCapabilities
-	signature_help  SignatureCapabilities @[json: 'signatureHelp']
-	semantic_tokens ?SemanticCapabilities @[json: 'semanticTokens']
-	document_symbol SymbolCapabilities    @[json: 'documentSymbol']
-	folding_range   FoldingCapabilities   @[json: 'foldingRange']
-}
-
-pub struct DiagnosticClientCapabilities {
-pub:
-	dynamic_registration bool @[json: 'dynamicRegistration']
-}
-
-pub struct GeneralCapabilities {
-pub:
-	position_encodings ?[]string @[json: 'positionEncodings']
-}
-
 pub fn (c ClientCapabilities) encoding() Encoding {
 	general := c.general or { return .utf16 }
 	encodings := general.position_encodings or { return .utf16 }
@@ -73,6 +44,46 @@ pub fn (c ClientCapabilities) encoding() Encoding {
 		return position_encodings[encoding] or { continue }
 	}
 	return .utf16
+}
+
+pub fn (c ClientCapabilities) tokens() !TokenOptions {
+	capabilities := c.text_document.semantic_tokens or { return TokenOptions{} }
+	return capabilities.options()
+}
+
+pub struct WorkspaceCapabilities {
+pub:
+	watched_files  DynamicRegistration @[json: 'didChangeWatchedFiles']
+	symbol         SymbolCapabilities
+	workspace_edit ?WorkspaceEditCapabilities @[json: 'workspaceEdit']
+}
+
+pub struct ValueSet[T] {
+pub:
+	value_set ?[]T @[json: 'valueSet']
+}
+
+pub struct TextDocumentCapabilities {
+pub:
+	diagnostic      ?DynamicRegistration
+	completion      CompletionCapabilities
+	definition      DefinitionCapabilities
+	type_definition DefinitionCapabilities @[json: 'typeDefinition']
+	hover           HoverCapabilities
+	signature_help  SignatureCapabilities @[json: 'signatureHelp']
+	semantic_tokens ?SemanticCapabilities @[json: 'semanticTokens']
+	document_symbol SymbolCapabilities    @[json: 'documentSymbol']
+	folding_range   FoldingCapabilities   @[json: 'foldingRange']
+}
+
+pub struct DynamicRegistration {
+pub:
+	dynamic_registration bool @[json: 'dynamicRegistration']
+}
+
+pub struct GeneralCapabilities {
+pub:
+	position_encodings ?[]string @[json: 'positionEncodings']
 }
 
 pub struct ServerInfo {
@@ -120,6 +131,12 @@ pub:
 	change_notifications bool @[json: 'changeNotifications']
 }
 
+pub struct SyncOptions {
+pub:
+	open_close bool = true @[json: 'openClose']
+	change     i32  = 2
+}
+
 pub fn (c ClientCapabilities) negotiate() ServerCapabilities {
 	name := match c.encoding() {
 		.utf8 { 'utf-8' }
@@ -131,15 +148,4 @@ pub fn (c ClientCapabilities) negotiate() ServerCapabilities {
 		diagnostic_provider: DiagnosticOptions.negotiate(c)
 		rename:              RenameOptions.negotiate(c)
 	}
-}
-
-pub struct SyncOptions {
-pub:
-	open_close bool = true @[json: 'openClose']
-	change     i32  = 2
-}
-
-pub fn (c ClientCapabilities) tokens() !TokenOptions {
-	capabilities := c.text_document.semantic_tokens or { return TokenOptions{} }
-	return capabilities.options()
 }

@@ -1,7 +1,7 @@
 module main
 
 import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 import modules.testkit.syntax { Shape, SyntaxModel }
 import rand
 import strings
@@ -18,7 +18,7 @@ const handler_wrappers = [
 const handler_receivers = ['value', 'fetch()', 'items[key]']
 
 fn Campaign.handler_expression() ! {
-	ending := ['\n', '\r\n', '\r'][rand.intn(3)!]
+	ending := rand.element(source_line_endings)!
 	depth := 1 + rand.intn(12)!
 	mut builder := strings.new_builder(0)
 	mut expected := []string{}
@@ -40,7 +40,7 @@ fn Campaign.handler_expression() ! {
 	}
 	source := builder.str()
 	input := Lexed.new(source)
-	parsed := Parse.expression(input)!
+	parsed := EntryPoint.expression.parse(input)!
 	assert parsed.diagnostics.len == 0, source
 	model := SyntaxModel{ input: input }
 	model.verify(parsed)
@@ -58,6 +58,5 @@ fn Campaign.handler_expression() ! {
 	assert actual == expected, source
 	shape := Shape.new(parsed.tree, [])
 	assert shape.kinds.filter(it == .block).len == depth
-	bytes := Campaign.mutate(source.bytes())!
-	Campaign.parse_source(Lexed.new(bytes.bytestr()))!
+	Campaign.parse_mutation(source)!
 }

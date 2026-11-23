@@ -2,8 +2,7 @@ module main
 
 import modules.ast { Children }
 import modules.hir { TypeRefs }
-import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 import modules.testkit.semantic { TypeModel }
 import os
 import rand
@@ -25,33 +24,26 @@ fn Campaign.type_references() ! {
 			else { 'fn(mut state ' + source + ')' }
 		}
 		count += match choice {
-			0, 1, 2 { 1 }
-			5 { 3 }
-			else { 2 }
+			3, 4, 5 { 1 }
+			else { 0 }
 		}
 	}
-	parsed := Parse.type_expression(Lexed.new(source))!
+	parsed := EntryPoint.type_expression.source(source)!
 	assert parsed.diagnostics.len == 0, source
 	mut roots := Children.new[ast.TypeRef](parsed.tree.root())
 	typ := roots.next() or { return error('generated type has no root') }
 	model := TypeModel{typ.syntax}
 	assert model.verify(TypeRefs.lower(typ)) == count, source
-	mutated := Campaign.mutate(source.bytes())!.bytestr()
-	recovered := Parse.type_expression(Lexed.new(mutated))!
+	mutated := Campaign.mutate(source)!
+	recovered := EntryPoint.type_expression.source(mutated)!
 	TypeModel.tree(recovered.tree)
 }
 
-fn Campaign.type_corpus(directory string) ! {
-	mut paths := os.walk_ext(directory, '.v')
-	paths << os.walk_ext(directory, '.vsh')
-	paths.sort()
-	if paths.len == 0 {
-		return error('corpus contains no V sources')
-	}
+fn (paths Corpus) types() ! {
 	mut roots := 0
 	mut nodes := 0
 	for path in paths {
-		parsed := Parse.file(Lexed.new(os.read_file(path)!))!
+		parsed := EntryPoint.file.source(os.read_file(path)!)!
 		file_roots, file_nodes := TypeModel.tree(parsed.tree)
 		roots += file_roots
 		nodes += file_nodes

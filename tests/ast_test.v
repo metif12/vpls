@@ -1,20 +1,19 @@
 module main
 
 import modules.ast { Children, Function }
-import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 import modules.text { Edit, Position, Range }
 import modules.vfs { FileId, Store }
 
 fn test_typed_views_survive_replacement_close_and_reopen() {
-	mut store := Store.new()
+	mut store := &Store{}
 	uri := 'untitled:views'
 	source := '// 😀\nfn f(x int) bool { return true }'
 	id := store.open(uri, 1, source)!
 	old := function_view(store, id)!
 	mut parameters := old.parameters()
 	parameter := parameters.next()?
-	mut names := parameter.names()
+	mut names := ast.Children.new[ast.Name](parameter.syntax)
 	name := names.next()?
 	range := Range{Position{1, 7}, Position{1, 10}}
 	store.change(uri, 2, [Edit{range, 'string'}], .utf16)!
@@ -34,7 +33,7 @@ fn test_typed_views_survive_replacement_close_and_reopen() {
 
 fn function_view(store &Store, id FileId) !Function {
 	view := store.view(id)!
-	parsed := Parse.file(Lexed.new(view.text.content))!
+	parsed := EntryPoint.file.source(view.text.content)!
 	mut functions := Children.new[Function](parsed.tree.root())
 	return functions.next() or { return error('expected function') }
 }

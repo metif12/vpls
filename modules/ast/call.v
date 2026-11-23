@@ -1,6 +1,6 @@
 module ast
 
-import modules.syntax { Element, Tree }
+import modules.syntax { Element }
 
 @[noinit]
 pub struct Call {
@@ -25,24 +25,19 @@ pub fn (c Call) name() ?Element {
 	return tokens.token()
 }
 
-pub fn Call.at(tree &Tree, offset int) ?Call {
-	if offset < 0 || offset > tree.source.len {
+pub fn Call.at(root Element, offset int) ?Call {
+	if offset < root.start || offset > root.end {
 		return none
 	}
 	mut result := ?Call(none)
-	mut nodes := tree.root().children()
+	mut nodes := root.children()
 	for {
-		node := nodes.next() or { return result }
-		if node.start >= offset { return result }
-		if node.end < offset { continue }
+		node := nodes.enclosing(offset - 1, offset) or { return result }
 		if call := Call.inside(node, offset) {
 			result = call
 		}
 		closure := node.kind in [.function_expression, .lambda_expression]
 		if closure && offset < node.end { result = none }
-		if node.kind != .token && node.end > node.start {
-			nodes = node.children()
-		}
 	}
 }
 

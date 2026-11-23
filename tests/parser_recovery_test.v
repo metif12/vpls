@@ -1,7 +1,7 @@
 module main
 
 import modules.lexer { Lexed }
-import modules.parser { Parse }
+import modules.parser { EntryPoint }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
 import modules.text { Edit, Range }
@@ -10,12 +10,12 @@ import modules.vfs { Store }
 fn test_repairing_nested_call_preserves_following_function_and_snapshot() {
 	source := 'fn run() {\r\n value := f(Item{value: "😀"}\r\n' +
 		'}\r\nfn after() {}\r\n'
-	mut store := Store.new()
+	mut store := &Store{}
 	uri := 'untitled:recovery'
 	id := store.open(uri, 1, source)!
 	before := store.view(id)!
 	input := Lexed.new(before.text.content)
-	old := Parse.file(input)!
+	old := EntryPoint.file.parse(input)!
 	model := SyntaxModel{ input: input, entry: .file }
 	model.verify(old)
 	assert old.diagnostics.len > 0
@@ -44,7 +44,7 @@ fn test_repairing_nested_call_preserves_following_function_and_snapshot() {
 fn test_capture_edit_keeps_outer_call_and_following_declaration() {
 	source := 'fn run() { consume(fn [x] () { return x }, item.field) }\n' +
 		'fn after() {}\n'
-	mut store := Store.new()
+	mut store := &Store{}
 	uri := 'untitled:captures'
 	id := store.open(uri, 1, source)!
 	before := store.view(id)!

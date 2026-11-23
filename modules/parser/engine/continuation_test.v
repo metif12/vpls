@@ -1,26 +1,7 @@
 module parser
 
 import modules.lexer { Lexed }
-import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
-
-fn test_completed_handle_survives_missing_nodes() {
-	input := Lexed.new('x')
-	mut p := Parser{ input: input }
-	root := p.events.start()
-	marker := p.events.start()
-	p.bump()
-	left := p.events.complete(marker, .name)
-	p.expect(.identifier)
-	outer := p.events.precede(left)
-	p.events.complete(outer, .group_expression)
-	p.bump()
-	p.events.complete(root, .root)
-	tree := p.events.build(input.source)!
-	shape := Shape.new(tree, [])
-	expected := [Kind.group_expression, .name, .missing]
-	assert shape.kinds == expected
-}
 
 fn test_nested_rules_restore_outer_expression_boundaries() {
 	sources := [
@@ -122,25 +103,25 @@ fn test_short_recovery_sequences_have_bounded_control_flow() {
 fn verify_recovery_steps(source string) {
 	input := Lexed.new(source)
 	for entry in [EntryPoint.file, .expression, .type_expression]! {
-		mut p := Parser{ input: input }
-		p.events.start()
+		mut p := Parser{ entry: entry }
+		p.reset(input)
+		root := p.builder.start()
 		p.trivia()
+		list := Sequence{ marker: root, kind: .root }
 		mut next := match entry {
-			.file { Dispatch{Parser.file_items} }
-			.expression { p.queue(Expression{}, Parser.expression) }
-			.type_expression { p.queue(TypeMode.normal, Parser.parse_type) }
+			.file { Dispatch(list) }
+			.expression { Dispatch(Expression{}) }
+			.type_expression { Dispatch(TypeMode.normal) }
 		}
 		mut steps := 0
 		limit := (input.kinds.len + 1) * 64
-		stop := Dispatch{Parser.stop}
-		for next.run != stop.run {
+		for next !is Finished {
 			assert steps < limit, '${entry}: ${source}'
 			cursor := p.cursor
-			next = next.run(mut p)
+			next = next.execute(mut p)
 			assert p.cursor >= cursor
 			steps++
 		}
-		assert p.machine.order.len == 0
-		assert p.machine.receptions.len == 0
+		assert p.pending.len == 0
 	}
 }

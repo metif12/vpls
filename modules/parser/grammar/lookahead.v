@@ -1,17 +1,5 @@
 module parser
 
-import modules.lexer
-
-fn (p &Parser) significant_after(index int) int {
-	mut next := int_min(index + 1, p.input.kinds.len - 1)
-	mut kind := p.input.kinds[next]
-	for kind.is_trivia() {
-		next++
-		kind = p.input.kinds[next]
-	}
-	return next
-}
-
 fn (p &Parser) attributes_end() int {
 	mut index := p.cursor
 	for p.input.kinds[index] == .attribute_start {
@@ -38,23 +26,8 @@ fn (p &Parser) outer_attributes() bool {
 }
 
 fn (p &Parser) bracket_end(index int) int {
-	parentheses := p.input.kinds[index] == .left_paren
-	closing := if parentheses {
-		lexer.Kind.right_paren
-	} else {
-		lexer.Kind.right_bracket
-	}
-	last := p.input.kinds.len - 1
-	mut cursor := index
-	mut depth := 1
-	for cursor < last && depth > 0 {
-		cursor++
-		kind := p.input.kinds[cursor]
-		bracket := kind in [.left_bracket, .gated_left_bracket, .attribute_start]
-		opening := if parentheses { kind == .left_paren } else { bracket }
-		depth += int(opening) - int(kind == closing)
-	}
-	return cursor
+	opening := p.input.kinds[index]
+	return p.input.closing(index + 1, opening)
 }
 
 fn (p &Parser) generic_before_literal() bool {
@@ -87,7 +60,7 @@ fn (p &Parser) constructor_head() bool {
 		continued := kind_after in [.left_brace, .dot, .right_paren]
 		return continued || Binding.infix(kind_after) != none
 	}
-	word := kind == .identifier || kind.is_keyword()
+	word := kind.is_word()
 	if word && p.input.kinds[next] == .colon {
 		value := p.significant_after(next)
 		return p.input.kinds[value] != .kw_for

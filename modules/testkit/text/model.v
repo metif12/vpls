@@ -18,7 +18,8 @@ pub fn (c Coordinates) offset(position Position) !int {
 		current := c[middle].position
 		same_line := current.line == position.line
 		before := current.line < position.line
-		precedes := before || (same_line && current.character < position.character)
+		column := same_line && current.character < position.character
+		precedes := before || column
 		low = if precedes { middle + 1 } else { low }
 		high = if precedes { high } else { middle }
 	}
@@ -26,6 +27,15 @@ pub fn (c Coordinates) offset(position Position) !int {
 		return error('position is not a scalar boundary')
 	}
 	return c[low].offset
+}
+
+fn (points Coordinates) verify(snapshot &Snapshot, encoding Encoding) ! {
+	for point in points {
+		offset := snapshot.offset(point.position, encoding)!
+		position := snapshot.position(point.offset, encoding)!
+		assert offset == point.offset
+		assert position == point.position
+	}
 }
 
 pub struct TextModel {
@@ -58,8 +68,17 @@ pub fn (m TextModel) boundaries(encoding Encoding) []Boundary {
 pub fn (m TextModel) verify(snapshot &Snapshot) ! {
 	assert snapshot.content == m.content
 	for encoding in [Encoding.utf8, .utf16, .utf32]! {
-		boundaries := m.boundaries(encoding)
-		assert boundaries.all(snapshot.offset(it.position, encoding)! == it.offset)
-		assert boundaries.all(snapshot.position(it.offset, encoding)! == it.position)
+		points := Coordinates(m.boundaries(encoding))
+		points.verify(snapshot, encoding)!
 	}
+}
+
+pub fn line_offsets(snapshot &Snapshot) ![]int {
+	mut rows := []int{}
+	mut offset := 0
+	for offset <= snapshot.content.len {
+		rows << offset
+		offset = snapshot.next_line(offset)!
+	}
+	return rows
 }

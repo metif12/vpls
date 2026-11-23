@@ -1,7 +1,9 @@
 module main
 
+import modules.testkit.semantic
+import modules.testkit.io { Memory }
+import modules.project { BuildConfig, Discovery }
 import modules.server { Silent }
-import modules.analysis { File }
 import modules.rpc { Payload, RemoteError }
 import modules.testkit.protocol { Client, SelectionModel }
 import modules.text { Encoding, Snapshot }
@@ -10,7 +12,7 @@ import json2
 fn test_selection_requests_preserve_order_in_all_position_encodings() {
 	source := 'fn f(){/*中😀*/ foo(1+2)}\r\n'
 	snapshot := Snapshot.new(source)!
-	file := File.new(snapshot)!
+	file := semantic.file(.file, snapshot)!
 	model := SelectionModel{file.syntax.tree}
 	offsets := [source.index('foo')?, 0, source.len, source.index('2')?, 0]
 	for name, encoding in {
@@ -36,6 +38,18 @@ fn test_selection_requests_preserve_order_in_all_position_encodings() {
 
 fn test_selection_lifecycle_recovers_after_full_sync_and_disk_fallback() {
 	mut client := Client.start('utf-16')!
+	mut memory := &Memory{
+		directories: {
+			'/': []string{}
+		}
+		contents:    {
+			'/selection.v': 'fn disk() {}'
+		}
+	}
+	config := BuildConfig.from_platform('linux', 'amd64')!
+	search := []string{}
+	mut workspace := client.workspace?
+	workspace.loader = Discovery{ fs: memory, config: config, roots: search }
 	uri := 'file:///selection.v'
 	client.store.set_disk(uri, 'fn disk() {}')!
 	params := '{"textDocument":{"uri":"${uri}"},"positions":' +
@@ -59,7 +73,7 @@ fn test_selection_lifecycle_recovers_after_full_sync_and_disk_fallback() {
 	assert (fresh.outcome as Payload).to_json() != previous
 	client.notify('textDocument/didClose', '{"textDocument":{"uri":"${uri}"}}')!
 	fallback := client.request('textDocument/selectionRange', params)!
-	file := File.new(Snapshot.new('fn disk() {}')!)!
+	file := semantic.file(.file, Snapshot.new('fn disk() {}')!)!
 	model := SelectionModel{file.syntax.tree}
 	model.report([3], fallback.outcome as Payload, .utf16)!
 }

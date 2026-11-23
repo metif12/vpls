@@ -130,6 +130,10 @@ pub fn (mut s Store) alias(uri string, id FileId) ! {
 	s.ids[uri] = id
 }
 
+pub fn (s &Store) open_count() int {
+	return s.opened.len
+}
+
 pub fn (s &Store) open_files() []FileId {
 	return s.opened.clone()
 }

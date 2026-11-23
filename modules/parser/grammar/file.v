@@ -118,9 +118,35 @@ fn (mut p Parser) type_declaration(marker Marker) Dispatch {
 
 fn (mut p Parser) type_alias(marker Marker) Dispatch {
 	p.expect(.assign)
+	if p.named_sum() {
+		p.wait(Node{marker, .sum_declaration}, Parser.statement_end)
+		return Series{ marker: p.builder.start(), kind: .named_variants }
+	}
 	p.wait(Node{marker, .type_declaration}, Parser.statement_end)
 	p.pending << Entry{Parser.alias_value}
 	return TypeMode.normal
+}
+
+fn (p &Parser) named_sum() bool {
+	mut slot := p.cursor
+	for p.input.kinds[slot] == .identifier {
+		next := p.significant_after(slot)
+		kind := p.input.kinds[next]
+		if kind == .left_paren { return p.next_on_line(slot) != none }
+		if kind != .pipe { return false }
+		slot = p.significant_after(next)
+	}
+	return false
+}
+
+fn (mut p Parser) sum_variant() Dispatch {
+	marker := p.builder.start()
+	name := p.builder.start()
+	p.expect(.identifier)
+	p.builder.complete(name, .declaration_name)
+	node := Node{marker, .sum_variant}
+	if p.line_break || !p.take(.left_paren) { return node.resume(mut p) }
+	return p.then(TypeMode.normal, node, Parser.delimiter_end)
 }
 
 fn (mut p Parser) alias_value() Dispatch {

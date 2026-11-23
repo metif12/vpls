@@ -2,7 +2,7 @@ module hir
 
 import modules.vfs { FileId }
 import modules.task { Control }
-import modules.sequence { deduplicate }
+import modules.sequence { sort_unique }
 
 pub enum SymbolKind as u8 {
 	declaration
@@ -16,6 +16,62 @@ pub:
 	kind  SymbolKind
 	slot  int
 	owner ItemId @[required]
+}
+
+pub enum OccurrenceKind as u8 {
+	reference
+	declaration
+	modification
+}
+
+pub struct SymbolReference {
+pub:
+	symbol  SymbolId @[required]
+	kind    OccurrenceKind
+	mutable bool
+}
+
+pub fn (id SymbolId) occurrence(body &Body, kind OccurrenceKind) ?SymbolReference {
+	if id.kind != .local { return SymbolReference{ symbol: id, kind: kind } }
+	local := LocalId{id.slot}
+	binding := body.local(local)
+	original := body.original(local)?
+	return SymbolReference{original.symbol(body.owner), kind, binding.mutable}
+}
+
+pub struct Occurrence {
+pub:
+	file  FileId
+	range Span
+	kind  OccurrenceKind
+}
+
+pub fn (a Occurrence) < (b Occurrence) bool {
+	if a.file != b.file { return a.file < b.file }
+	if a.range.start != b.range.start { return a.range.start < b.range.start }
+	if a.range.end != b.range.end { return a.range.end < b.range.end }
+	return int(a.kind) < int(b.kind)
+}
+
+@[noinit]
+pub struct LocalOccurrences {
+	incomplete bool
+pub:
+	items []Occurrence
+}
+
+fn (o LocalOccurrences) rename_ranges() ![]Span {
+	if o.incomplete { return error('unresolved use of the local name') }
+	mut ranges := []Span{cap: o.items.len}
+	mut end := 0
+	for item in o.items {
+		if item.range.start < end {
+			return error('overlapping rename occurrences')
+		}
+		ranges << item.range
+		end = item.range.end
+	}
+	return ranges
 }
 
 @[noinit]
@@ -32,14 +88,15 @@ pub fn (site LocalSource) at(range Span) ?LocalMatch {
 	return LocalMatch{site, DefinitionLink{range, target}}
 }
 
-pub fn (site LocalSource) occurrences(control Control) !([]Span, bool) {
+pub fn (site LocalSource) occurrences(control Control) !LocalOccurrences {
 	body := site.source
 	declaration := body.local_sites.selection(site.id) or {
 		return error('missing local declaration')
 	}
 	name := body.local(site.id).name
-	mut ranges := [declaration]
-	mut complete := true
+	file := body.owner.file
+	mut items := [Occurrence{file, declaration, .declaration}]
+	mut incomplete := false
 	for id in body.uses() {
 		if control.checkpoint(id.index) {
 			return error('request cancelled')
@@ -48,15 +105,15 @@ pub fn (site LocalSource) occurrences(control Control) !([]Span, bool) {
 		if use.receiver >= 0 || use.name != name { continue }
 		selection := body.reference_sites.selection(id) or { continue }
 		resolved := body.resolve(id) or {
-			complete = false
+			incomplete = true
 			continue
 		}
 		original := body.original(resolved) or { continue }
-		if original == site.id { ranges << selection }
+		if original != site.id { continue }
+		items << Occurrence{file, selection, use.kind.occurrence()}
 	}
-	ranges.sort(a.start < b.start)
-	deduplicate(mut ranges)
-	return ranges, complete
+	sort_unique(mut items)
+	return LocalOccurrences{incomplete, items}
 }
 
 pub struct LocalMatch {
@@ -109,22 +166,11 @@ pub:
 	selection Span     @[required]
 }
 
-pub enum OccurrenceKind as u8 {
-	reference
-	declaration
-}
-
-pub struct SymbolReference {
-pub:
-	symbol SymbolId @[required]
-	kind   OccurrenceKind
-}
-
 pub fn (target DefinitionTarget) binding(selection Span,
 	file FileId) NameSite[SymbolReference] {
 	declaration := target.symbol.owner.file == file
 		&& target.selection == selection
 	kind := if declaration { OccurrenceKind.declaration } else { .reference }
-	id := SymbolReference{target.symbol, kind}
+	id := SymbolReference{ symbol: target.symbol, kind: kind }
 	return NameSite[SymbolReference]{id, selection}
 }

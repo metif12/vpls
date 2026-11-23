@@ -7,14 +7,20 @@ fn (mut p Parser) parameter_declaration() Dispatch {
 	if p.current() == .ellipsis {
 		return p.wrap(node, TypeMode.normal)
 	}
-	if p.current() in [.kw_mut, .kw_shared, .kw_atomic] {
+	sharing := p.current() in [.kw_shared, .kw_atomic]
+	modifier := p.current() == .kw_mut || (sharing && p.peek() == .identifier)
+	if modifier {
 		p.bump()
 	}
 	if p.current() == .identifier && p.peek() == .right_paren {
 		return p.wrap(node, TypeMode.normal)
 	}
 	name := p.builder.start()
-	if !p.take(.kw_type) { p.expect(.identifier) }
+	if p.current() in [.kw_type, .kw_module, .kw_shared] {
+		p.bump()
+	} else {
+		p.expect(.identifier)
+	}
 	p.builder.complete(name, .parameter_name)
 	for p.take(.comma) {
 		next := p.builder.start()

@@ -1,15 +1,25 @@
 module ast
 
-import modules.syntax { Element }
+import modules.syntax { Element, Walk }
 
 @[noinit]
-pub struct Call {
+pub struct Invocation {
+	open int
 pub:
-	callee   Element
-	argument int
+	callee    Element
+	arguments Walk
 }
 
-pub fn (c Call) name() ?Element {
+pub fn Invocation.cast(node Element) ?Invocation {
+	if node.kind != .call_expression { return none }
+	mut children := node.children()
+	callee := children.node()?
+	open := children.token()?
+	if open.token != .left_paren { return none }
+	return Invocation{open.end, callee, children}
+}
+
+pub fn (c Invocation) name() ?Element {
 	mut node := c.callee
 	for node.kind in [.group_expression, .bracket_application] {
 		mut children := node.children()
@@ -23,6 +33,13 @@ pub fn (c Call) name() ?Element {
 	}
 	mut tokens := node.children()
 	return tokens.token()
+}
+
+@[noinit]
+pub struct Call {
+	Invocation
+pub:
+	argument int
 }
 
 pub fn Call.at(root Element, offset int) ?Call {
@@ -42,16 +59,11 @@ pub fn Call.at(root Element, offset int) ?Call {
 }
 
 fn Call.inside(node Element, offset int) ?Call {
-	if node.kind != .call_expression { return none }
-	mut children := node.children()
-	callee := children.node()?
-	opening := children.token()?
-	if opening.token != .left_paren || offset < opening.end {
-		return none
-	}
+	call := Invocation.cast(node)?
+	if offset < call.open { return none }
 	mut argument, mut positional := 0, 0
 	mut fields := false
-	for child in children {
+	for child in call.arguments {
 		if child.start > offset { break }
 		fields = fields || child.kind == .field_initializer
 		if fields { argument = int_max(argument, positional) }
@@ -63,5 +75,5 @@ fn Call.inside(node Element, offset int) ?Call {
 		separator := child.token == .comma && child.end <= offset
 		argument += int(!fields && separator)
 	}
-	return Call{callee, argument}
+	return Call{call, argument}
 }

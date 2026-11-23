@@ -3,9 +3,9 @@ module server
 import os
 import modules.sequence { deduplicate }
 import modules.lexer { Identifier, Lexed }
-import modules.analysis { Project, Reference, References, Source }
+import modules.analysis { Project, References, Source }
 import modules.vfs { FileId }
-import modules.hir { SymbolId }
+import modules.hir { Occurrence, SymbolId }
 import modules.project {
 	CapturedFile,
 	Module,
@@ -24,7 +24,7 @@ fn (mut s Session) references(request Request) !Payload {
 	options := ReferenceOptions{include, s.documents.encoding}
 	control := s.documents.files.Control
 	if local := point.Source.local(point.offset, control) {
-		found := local.local_references(control)
+		found := local.site.occurrences(control)!
 		mut locations := []Location{cap: found.items.len}
 		options.append_file(point.Source, found.items, mut locations)!
 		return Payload.from(locations)
@@ -38,20 +38,18 @@ fn (mut s Session) document_highlights(request Request) !Payload {
 	params := request.arguments[PositionParams]()!
 	point := s.position(params)!
 	control := s.documents.files.Control
-	if local := point.Source.local(point.offset, control) {
-		found := local.local_references(control)
-		return s.highlight_report(point.Source, found)
+	source := point.Source
+	items := if local := source.local(point.offset, control) {
+		local.site.occurrences(control)!.items
+	} else {
+		query := point.resolve(mut s.documents)!
+		found := query.project.references(query.file, query.offset)
+		found.in_file(query.file).items
 	}
-	query := point.resolve(mut s.documents)!
-	found := query.project.references(query.file, query.offset)
-	return s.highlight_report(point.Source, found.in_file(query.file))
-}
-
-fn (s &Session) highlight_report(source Source, local References) !Payload {
-	mut highlights := []DocumentHighlight{cap: local.items.len}
-	for reference in local.items {
-		range := source.range(reference.range, s.documents.encoding)!
-		highlights << DocumentHighlight{ range: range }
+	mut highlights := []DocumentHighlight{cap: items.len}
+	for item in items {
+		range := source.range(item.range, s.documents.encoding)!
+		highlights << DocumentHighlight.from(range, item.kind)
 	}
 	return Payload.from(highlights)
 }
@@ -85,7 +83,7 @@ struct ReferenceOptions {
 	encoding Encoding
 }
 
-fn (r ReferenceOptions) append_file(source Source, references []Reference,
+fn (r ReferenceOptions) append_file(source Source, references []Occurrence,
 	mut output []Location) ! {
 	for reference in references {
 		if !r.include && reference.kind == .declaration { continue }

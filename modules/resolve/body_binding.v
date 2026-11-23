@@ -7,8 +7,8 @@ import modules.hir {
 	ReferenceId,
 	Span,
 	SymbolId,
-	ValueOrigin,
 	SymbolReference,
+	ValueOrigin,
 }
 
 struct BodyBinder {
@@ -32,7 +32,8 @@ fn (mut b BodyBinder) collect(mut out SourceBinder) {
 		symbol := b.target(id) or { continue }
 		if !matches { continue }
 		selection := body.reference_sites.selection(id) or { continue }
-		reference := SymbolReference{symbol, .reference}
+		access := use.kind.occurrence()
+		reference := symbol.occurrence(body, access) or { continue }
 		out.sites << NameSite[SymbolReference]{reference, selection}
 	}
 }
@@ -65,13 +66,14 @@ fn (mut b BodyBinder) unqualified(id ReferenceId,
 	local := body.binding(id, first)?
 	original := body.original(local)?
 	target := b.local_symbol(original)?
+	visible := if original == local { target } else { local.symbol(body.owner) }
 	if reference.input == 0 {
-		return target
+		return visible
 	}
-	origin := body.types.get(original) or { return target }
-	projected := b.local_value(origin) or { return target }
+	origin := body.types.get(original) or { return visible }
+	projected := b.local_value(origin) or { return visible }
 	b.receivers[reference.input - 1] = projected
-	return target
+	return visible
 }
 
 fn (b &BodyBinder) local_symbol(original hir.LocalId) ?SymbolId {
@@ -79,6 +81,11 @@ fn (b &BodyBinder) local_symbol(original hir.LocalId) ?SymbolId {
 	symbol := original.symbol(body.owner)
 	local := body.local(original)
 	if local.kind == .implicit { return none }
+	if local.kind == .pattern {
+		origin := body.types.get(original)?
+		receiver := b.value(origin)?
+		if receiver.typ.nominal.kind != .variant { return none }
+	}
 	if local.kind != .type_parameter || local.scope != hir.root_scope {
 		return symbol
 	}
@@ -107,9 +114,8 @@ fn (b &BodyBinder) locals(mut out SourceBinder) {
 	body := b.body
 	for id in body.declarations() {
 		selection := body.local_sites.selection(id) or { continue }
-		original := body.original(id) or { continue }
-		symbol := b.local_symbol(original) or { continue }
-		reference := SymbolReference{symbol, .declaration}
+		symbol := b.local_symbol(id) or { continue }
+		reference := symbol.occurrence(body, .declaration) or { continue }
 		out.sites << NameSite[SymbolReference]{reference, selection}
 	}
 }
@@ -176,6 +182,10 @@ fn (mut b BodyBinder) definition(id ReferenceId,
 	target := definition.id
 	slot := b.body.reference(id).input - 1
 	if slot < 0 {
+		return target
+	}
+	if definition.kind == .variant {
+		b.receivers[slot] = b.world.variant_value(owner)
 		return target
 	}
 	if nominal := Nominal.from(definition) {

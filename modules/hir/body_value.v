@@ -7,6 +7,7 @@ import modules.lexer { Identifier }
 pub enum ValueUse as u8 {
 	member
 	invalid
+	payload
 	construct
 	typed
 	call
@@ -117,7 +118,8 @@ struct ValueStep {
 }
 
 fn (mut l BodyLowering) value(node Element, scope ScopeId,
-	role ReferenceKind) ?ValueOrigin {
+	access ReferenceKind) ?ValueOrigin {
+	role := if access == .write { ReferenceKind.value } else { access }
 	mut current := node
 	mut member_role := role
 	l.work.value_steps.clear()
@@ -141,6 +143,10 @@ fn (mut l BodyLowering) value(node Element, scope ScopeId,
 		}
 		reference := l.path_part(step.syntax, scope, step.role, origin)
 		origin = ValueOrigin{ reference: reference }
+	}
+	if access == .write && origin.plain() {
+		slot := origin.reference.index
+		l.references[slot] = Reference{ ...l.references[slot], kind: .write }
 	}
 	return origin
 }
@@ -190,6 +196,10 @@ fn (mut l BodyLowering) value_root(node Element, scope ScopeId,
 		path := NamePath.cast(node)?
 		reference := l.path(path, scope, role)
 		return ValueOrigin{ reference: reference }
+	}
+	if node.kind == .postfix_expression {
+		l.children(node, scope, .write)
+		return none
 	}
 	frame := if node.kind in value_expressions {
 		BodyFrame{scope, role, node.children()}
@@ -273,7 +283,7 @@ fn (mut l BodyLowering) array_entry(node Element, parent ScopeId) {
 	if colon.token != .colon { return }
 	scope := if element { l.scope(parent, .inherit) } else { parent }
 	if element {
-		l.locals << Local{'index', scope, l.references.len, .implicit}
+		l.locals << Local{'index', scope, l.references.len, .implicit, false}
 	}
 	frame := BodyFrame{ scope: scope, walk: values }
 	l.work.frames << frame

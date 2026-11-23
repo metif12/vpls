@@ -5,6 +5,16 @@ import modules.syntax { Kind, Tree, Walk }
 import modules.sequence { partition_point }
 import modules.task { Control }
 
+const symbol_containers = [
+	DeclarationKind.structure,
+	.union_type,
+	.field,
+	.enumeration,
+	.interface_type,
+	.type_alias,
+	.sum_type,
+]!
+
 pub struct Symbol {
 pub:
 	name            string
@@ -55,12 +65,7 @@ fn Symbol.visit[T](walk Walk, start int, control Control, mut output T) ! {
 			output.write(row)!
 			count++
 		}
-		owner := match kind {
-			.structure, .union_type, .field { true }
-			.enumeration, .interface_type, .type_alias { true }
-			else { false }
-		}
-		if owner && count == first + 1 {
+		if count == first + 1 && kind in symbol_containers {
 			scopes << SymbolScope{first, node.children()}
 		}
 	}
@@ -110,7 +115,7 @@ mut:
 fn SymbolScope.container(kind Kind) bool {
 	return match kind {
 		.struct_type, .union_type, .member_list { true }
-		.global_declaration, .global_list { true }
+		.global_declaration, .global_list, .named_variants { true }
 		.comptime_if, .comptime_for { true }
 		.comptime_block, .comptime_expression { true }
 		.match_expression, .match_body, .match_branch { true }

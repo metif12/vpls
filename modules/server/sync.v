@@ -4,7 +4,6 @@ import modules.lsp
 import modules.analysis { Files, Projects, Project }
 import modules.rpc {
 	Fault,
-	Id,
 	Notification,
 	Payload,
 	RemoteError,
@@ -187,7 +186,7 @@ fn (d &Documents) project_view(id FileId) !View {
 
 fn (mut d Documents) close_analysis() {
 	d.references = none
-	if d.store.open_files().len > 0 {
+	if d.store.open_count() > 0 {
 		d.projects.close()
 		return
 	}
@@ -272,10 +271,11 @@ fn (s &Session) watch_workspace() Action {
 	}
 }
 
-fn (s &Session) registered(response Response) Action {
+fn (mut s Session) acknowledged(response Response) Action {
 	id := response.id or { return Silent{} }
-	if id != Id('workspace-files') {
-		return Silent{}
+	if id !is string { return Silent{} }
+	if id != 'workspace-files' {
+		return s.refresh.acknowledge(id, response)
 	}
 	if response.outcome !is RemoteError {
 		return Silent{}

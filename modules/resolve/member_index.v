@@ -66,16 +66,20 @@ fn (mut names MemberNames) method(world &World, owner ItemId, receiver ItemId) {
 	}
 }
 
+fn (s &MemberNames) lower_bound(name string) int {
+	before := fn (row NamedDefinition, key string) bool {
+		return row.name < key
+	}
+	return partition_point(s.entries, name, before)
+}
+
 fn (s &MemberNames) select(query MemberQuery, external bool) MemberSelection {
 	if !s.complete {
 		return MemberSelection{ rank: .primary }
 	}
 	mut found := ?&Definition(none)
 	mut best := MemberRank.absent
-	before := fn (row NamedDefinition, key string) bool {
-		return row.name < key
-	}
-	start := partition_point(s.entries, query.name, before)
+	start := s.lower_bound(query.name)
 	for slot in start .. s.entries.len {
 		entry := &s.entries[slot]
 		if entry.name != query.name { break }

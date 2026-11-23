@@ -1,21 +1,31 @@
 module lsp
 
 import modules.rpc { Integer }
+import modules.hir { Candidate, CandidateKind }
+import modules.analysis { Completions }
+import modules.text { Range }
+import modules.lexer { Kind }
 
 pub struct CompletionCapabilities {
 pub:
 	item_kind ?ValueSet[int] @[json: 'completionItemKind']
 }
 
-pub fn (c CompletionCapabilities) kind() ?int {
-	kinds := c.item_kind or { return 6 }
-	values := kinds.value_set or { return 6 }
-	return if 6 in values { 6 } else { none }
+pub fn (c CompletionCapabilities) kind(kind CandidateKind) ?int {
+	value := match kind {
+		.method { 2 }
+		.field { 5 }
+		.variable { 6 }
+	}
+	kinds := c.item_kind or { return value }
+	values := kinds.value_set or { return value }
+	return if value in values { value } else { none }
 }
 
 pub struct CompletionProvider {
 pub:
-	resolve_provider bool @[json: 'resolveProvider']
+	resolve_provider bool             @[json: 'resolveProvider']
+	triggers         []string = ['.'] @[json: 'triggerCharacters']
 }
 
 pub struct CompletionList {
@@ -31,6 +41,26 @@ pub:
 	sort_text   string   @[json: 'sortText']
 	filter_text string   @[json: 'filterText']
 	text_edit   TextEdit @[json: 'textEdit']
+}
+
+pub fn (c CompletionCapabilities) report(found Completions, range Range,
+	escaped bool) CompletionList {
+	mut items := []CompletionItem{cap: found.candidates.len}
+	for candidate in found.candidates {
+		items << c.item(candidate, range, escaped)
+	}
+	return CompletionList{found.incomplete, items}
+}
+
+fn (c CompletionCapabilities) item(candidate Candidate, range Range, escaped bool) CompletionItem {
+	name := candidate.name
+	keyword := Kind.word(name).is_keyword()
+	spelling := if keyword || escaped { '@${name}' } else { name }
+	label := if keyword { spelling } else { name }
+	filter := if escaped { spelling } else { name }
+	selected := c.kind(candidate.kind)
+	replacement := TextEdit{range, label}
+	return CompletionItem{label, selected, name, filter, replacement}
 }
 
 pub struct CompletionParams {

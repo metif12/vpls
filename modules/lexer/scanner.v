@@ -68,7 +68,7 @@ fn (mut s Scanner) next() Kind {
 	if c == `.` && next.is_digit() { return s.number() }
 	if c == `@` && next != `[` { return s.identifier() }
 	if c == `/` && next in [`/`, `*`] { return s.comment() }
-	if c == `#` && next != `[` { return s.directive() }
+	if c == `#` && next != `[` { return s.hash() }
 	return s.punctuation()
 }
 
@@ -189,8 +189,19 @@ fn (mut s Scanner) line_end() {
 	s.offset = offset
 }
 
-fn (mut s Scanner) directive() Kind {
+fn (mut s Scanner) hash() Kind {
 	start := s.offset
+	mut before := start
+	for before > 0 && s.source[before - 1] in [` `, `\t`] {
+		before--
+	}
+	prefix := if before > 0 { s.source[before - 1] } else { u8(10) }
+	inline := prefix !in [`\r`, `\n`]
+	numeric := s.peek(1).is_digit() || s.peek(1) == `-`
+	if (inline && numeric) || prefix in [`,`, `[`] {
+		s.offset++
+		return .hash
+	}
 	leading := match start {
 		0 { true }
 		3 { s.source.starts_with('\xef\xbb\xbf') }

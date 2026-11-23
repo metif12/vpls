@@ -31,7 +31,7 @@ pub fn TypeHint.named(spelling string) ?TypeHint {
 
 fn TypeHint.lower(node Element) ?&TypeHint {
 	match node.kind {
-		.field_declaration, .function_declaration {}
+		.field_declaration, .function_declaration, .sum_variant {}
 		.interface_method, .type_declaration, .embedded_type {}
 		else { return none }
 	}

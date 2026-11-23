@@ -53,9 +53,11 @@ pub fn (c ClientCapabilities) tokens() !TokenOptions {
 
 pub struct WorkspaceCapabilities {
 pub:
-	watched_files  DynamicRegistration @[json: 'didChangeWatchedFiles']
-	symbol         SymbolCapabilities
-	workspace_edit ?WorkspaceEditCapabilities @[json: 'workspaceEdit']
+	inlay_hint      RefreshCapabilities @[json: 'inlayHint']
+	semantic_tokens RefreshCapabilities @[json: 'semanticTokens']
+	watched_files   DynamicRegistration @[json: 'didChangeWatchedFiles']
+	symbol          SymbolCapabilities
+	workspace_edit  ?WorkspaceEditCapabilities @[json: 'workspaceEdit']
 }
 
 pub struct ValueSet[T] {
@@ -65,6 +67,8 @@ pub:
 
 pub struct TextDocumentCapabilities {
 pub:
+	rename          RenameCapabilities
+	code_action     CodeActionCapabilities @[json: 'codeAction']
 	diagnostic      ?DynamicRegistration
 	completion      CompletionCapabilities
 	definition      DefinitionCapabilities
@@ -74,6 +78,11 @@ pub:
 	semantic_tokens ?SemanticCapabilities @[json: 'semanticTokens']
 	document_symbol SymbolCapabilities    @[json: 'documentSymbol']
 	folding_range   FoldingCapabilities   @[json: 'foldingRange']
+}
+
+pub struct RefreshCapabilities {
+pub:
+	refresh_support bool @[json: 'refreshSupport']
 }
 
 pub struct DynamicRegistration {
@@ -106,18 +115,21 @@ pub:
 	semantic_tokens     ?SemanticProvider  @[json: 'semanticTokensProvider']
 	diagnostic_provider ?DiagnosticOptions @[json: 'diagnosticProvider']
 	signature_help      SignatureProvider  @[json: 'signatureHelpProvider']
+	code_actions        ?CodeActionOptions @[json: 'codeActionProvider']
 	rename              ?RenameOptions     @[json: 'renameProvider']
 	completion          CompletionProvider @[json: 'completionProvider']
 
-	hover               bool = true @[json: 'hoverProvider']
-	definition          bool = true @[json: 'definitionProvider']
-	type_definition     bool = true @[json: 'typeDefinitionProvider']
-	references          bool = true @[json: 'referencesProvider']
-	document_highlights bool = true @[json: 'documentHighlightProvider']
-	workspace_symbols   bool = true @[json: 'workspaceSymbolProvider']
-	document_symbols    bool = true @[json: 'documentSymbolProvider']
-	selection_ranges    bool = true @[json: 'selectionRangeProvider']
-	folding_ranges      bool = true @[json: 'foldingRangeProvider']
+	hover               bool = true         @[json: 'hoverProvider']
+	definition          bool = true         @[json: 'definitionProvider']
+	type_definition     bool = true         @[json: 'typeDefinitionProvider']
+	inlay_hints         bool = true         @[json: 'inlayHintProvider']
+	document_links      DocumentLinkOptions @[json: 'documentLinkProvider']
+	references          bool = true         @[json: 'referencesProvider']
+	document_highlights bool = true         @[json: 'documentHighlightProvider']
+	workspace_symbols   bool = true         @[json: 'workspaceSymbolProvider']
+	document_symbols    bool = true         @[json: 'documentSymbolProvider']
+	selection_ranges    bool = true         @[json: 'selectionRangeProvider']
+	folding_ranges      bool = true         @[json: 'foldingRangeProvider']
 }
 
 pub struct WorkspaceServerCapabilities {
@@ -143,9 +155,11 @@ pub fn (c ClientCapabilities) negotiate() ServerCapabilities {
 		.utf16 { 'utf-16' }
 		.utf32 { 'utf-32' }
 	}
+	actions := c.text_document.code_action.options(c.workspace.workspace_edit)
 	return ServerCapabilities{
 		position_encoding:   name
 		diagnostic_provider: DiagnosticOptions.negotiate(c)
 		rename:              RenameOptions.negotiate(c)
+		code_actions:        actions
 	}
 }

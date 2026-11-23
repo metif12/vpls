@@ -8,6 +8,8 @@ import modules.sequence { partition_point }
 @[flag]
 pub enum Modifiers as u8 {
 	exported
+	mutable
+	payload
 	conditional
 	method
 	scoped
@@ -15,24 +17,20 @@ pub enum Modifiers as u8 {
 
 fn Modifiers.read(node Element) Modifiers {
 	mut flags := Modifiers.zero()
-	mut children := node.children()
-	for child in children {
-		if child.kind == .token && child.token == .kw_pub {
-			flags.set(.exported)
-		}
-		if child.kind == .receiver {
-			flags.set(.method)
-		}
-		if child.kind == .attribute_list && Modifiers.gated(child) {
-			flags.set(.conditional)
-		}
+	variant := node.kind == .sum_variant
+	access := node.kind in [.member_section, .field_declaration]
+	for child in node.children() {
+		token := child.token
+		if variant && token == .left_paren { flags.set(.payload) }
+		local := access && token == .identifier && child.matches('module_mut')
+		if token == .kw_mut || local { flags.set(.mutable) }
+		if token == .kw_pub { flags.set(.exported) }
+		if child.kind == .receiver { flags.set(.method) }
+		if child.kind != .attribute_list { continue }
+		mut walk := child.walk()
+		if walk.seek(.attribute_condition) != none { flags.set(.conditional) }
 	}
 	return flags
-}
-
-fn Modifiers.gated(attributes Element) bool {
-	mut walk := attributes.walk()
-	return walk.seek(.attribute_condition) != none
 }
 
 type SharedItemFacts = &ItemFacts
@@ -272,7 +270,7 @@ fn Import.lower(node Element, flags Modifiers) ?&Import {
 	}
 	spec := node.lookup(.import_spec)?
 	path := ImportPath.read(spec)?
-	text := string(path)
+	text := path.name
 	alias := if named := spec.lookup(.import_alias) {
 		mut tokens := named.children()
 		mut name := tokens.token()?

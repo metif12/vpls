@@ -49,6 +49,7 @@ pub fn (mut i Ids[T]) next() ?T {
 }
 
 pub enum LocalKind as u8 {
+	pattern
 	parameter
 	receiver
 	variable
@@ -69,6 +70,7 @@ pub:
 	scope   ScopeId
 	visible int
 	kind    LocalKind
+	mutable bool
 }
 
 fn (l Local) capture_reference() ?ReferenceId {
@@ -92,12 +94,17 @@ pub fn (r Reference) operand(body &Body) ?ValueOrigin {
 
 pub enum ReferenceKind as u8 {
 	value
+	write
 	callee
 	type_name
 	signature_type
 	capture
 	field
 	layout_field
+}
+
+pub fn (k ReferenceKind) occurrence() OccurrenceKind {
+	return if k == .write { OccurrenceKind.modification } else { .reference }
 }
 
 struct SparseEntry[K, V] {
@@ -253,21 +260,21 @@ pub fn (body &Body) definition_at(offset int) ?LocalMatch {
 		NameSite[LocalId]{id, reference.selection}
 	}
 	original := body.original(site.id)?
+	if body.local(original).kind == .pattern { return none }
 	local := LocalSource{body, original}
 	return local.at(site.selection)
 }
 
-pub fn (body &Body) completions(id ReferenceId, prefix string,
-	limit int) LocalCompletions {
+pub fn (body &Body) completions(id ReferenceId, prefix string, limit int) Candidates {
 	reference := body.reference(id)
 	allowed := match reference.kind {
-		.value, .callee { reference.receiver < 0 }
+		.value, .write, .callee { reference.receiver < 0 }
 		else { false }
 	}
-	if !allowed || limit <= 0 { return LocalCompletions{} }
+	if !allowed || limit <= 0 { return Candidates{} }
 	names := body.names
 	start := names.lower_bound(prefix)
-	mut candidates := []string{cap: int_min(limit, names.len - start)}
+	mut candidates := []Candidate{cap: int_min(limit, names.len - start)}
 	for slot in start .. names.len {
 		name := names[slot].local.name
 		if !name.starts_with(prefix) { break }
@@ -275,18 +282,15 @@ pub fn (body &Body) completions(id ReferenceId, prefix string,
 		entry := body.visible(id, name) or { continue }
 		local := body.binding(id, entry) or { continue }
 		kind := body.local(local).kind
-		eligible := match kind {
-			.type_name, .type_parameter, .reflection { false }
-			.capture { body.original(local) != none }
-			else { true }
-		}
-		if !eligible { continue }
+		if kind in [.type_name, .type_parameter] { continue }
+		if kind in [.reflection, .pattern] { continue }
+		if kind == .capture && body.original(local) == none { continue }
 		if candidates.len == limit {
-			return LocalCompletions{candidates, true}
+			return Candidates{candidates, true}
 		}
-		candidates << name
+		candidates << Candidate{name, .variable}
 	}
-	return LocalCompletions{candidates, false}
+	return Candidates{candidates, false}
 }
 
 pub fn (b &Body) annotation(id ReferenceId) TypeShape {

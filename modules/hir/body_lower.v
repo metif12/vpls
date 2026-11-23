@@ -11,11 +11,12 @@ type BodyStep = BodyFrame | LocalDeclaration
 struct LocalOrigin {
 	selection Span
 	signature Span
+	mutable   bool
 }
 
 struct LocalDeclaration {
 	scope ScopeId
-	names Element
+	names ast.Bindings
 	kind  LocalKind
 	typ   ?ValueOrigin
 }
@@ -62,10 +63,11 @@ fn (mut l BodyLowering) declarations(node Element,
 	kind LocalKind, scope ScopeId, typ ?ValueOrigin) {
 	start := l.locals.len
 	signature := Span.signature(node)
+	mutable := node.after(.kw_mut) != none
 	names := ast.Children.new[ast.Name](node)
 	for name in names {
 		span := Span{name.start, name.end}
-		origin := LocalOrigin{span, signature}
+		origin := LocalOrigin{span, signature, mutable}
 		l.declare(name.borrowed_text(), origin, kind, scope)
 	}
 	if origin := typ {
@@ -80,7 +82,8 @@ fn (mut l BodyLowering) declare(name string, origin LocalOrigin,
 		return
 	}
 	id := LocalId{l.locals.len}
-	l.locals << Local{l.work.names.intern(key), scope, l.references.len, kind}
+	name_id := l.work.names.intern(key)
+	l.locals << Local{name_id, scope, l.references.len, kind, origin.mutable}
 	l.local_sites.append(id, origin.selection)
 	if origin.signature != origin.selection {
 		l.signatures.append(id, origin.signature)
@@ -102,9 +105,9 @@ fn (mut l BodyLowering) local_types(start int, end int, typ ValueOrigin) {
 	}
 }
 
-fn (mut l BodyLowering) bindings(node Element,
+fn (mut l BodyLowering) bindings(names ast.Bindings,
 	kind LocalKind, scope ScopeId) {
-	for binding in Binding.names(node) {
+	for binding in names {
 		l.binding(binding, kind, scope)
 	}
 }
@@ -113,7 +116,7 @@ fn (mut l BodyLowering) binding(binding Binding,
 	kind LocalKind, scope ScopeId) {
 	token := binding.token
 	span := Span{token.start, token.end}
-	origin := LocalOrigin{span, span}
+	origin := LocalOrigin{span, span, binding.mutable}
 	name := token.borrowed_text()
 	l.declare(name, origin, kind, scope)
 }
@@ -190,6 +193,19 @@ fn (mut l BodyLowering) run() {
 	}
 }
 
+fn (mut l BodyLowering) assignment(node Element, scope ScopeId) {
+	mut children := node.children()
+	left := children.node() or { return }
+	l.work.frames << BodyFrame{ scope: scope, walk: children }
+	l.work.frames << BodyFrame{scope, .write, Walk.single(left)}
+}
+
+fn (mut l BodyLowering) argument(node Element, scope ScopeId) {
+	mutable := node.after(.kw_mut) != none
+	role := if mutable { ReferenceKind.write } else { .value }
+	l.children(node, scope, role)
+}
+
 fn (mut l BodyLowering) initializer(node Element, scope ScopeId) {
 	initializer := Initializer.cast(node) or { return }
 	kind := if node.kind == .iterator_clause {
@@ -262,7 +278,6 @@ const nested_body_kinds = [
 	.type_expression,
 	.channel_expression,
 	.typeof_type,
-	.assignment_statement,
 	.return_statement,
 	.defer_statement,
 	.assert_statement,
@@ -275,6 +290,8 @@ const nested_body_kinds = [
 	.type_test_expression,
 	.match_expression,
 	.match_body,
+	.match_pattern,
+	.match_patterns,
 	.expression_statement,
 	.expression_list,
 	.binary_expression,
@@ -282,7 +299,6 @@ const nested_body_kinds = [
 	.slice_expression,
 	.string_expression,
 	.interpolation,
-	.argument,
 	.array_literal,
 	.construction_body,
 	.field_initializer,
@@ -321,7 +337,7 @@ fn BodyTraversal.rules() [256]BodyRule {
 	rules[int(Kind.comptime_block)] = ScopedRule(BodyLowering.scoped)
 	rules[int(Kind.block)] = ScopedRule(BodyLowering.scoped)
 	rules[int(Kind.for_statement)] = ScopedRule(BodyLowering.scoped)
-	rules[int(Kind.match_branch)] = ScopedRule(BodyLowering.scoped)
+	rules[int(Kind.match_branch)] = ScopedRule(BodyLowering.match_arm)
 	rules[int(Kind.sql_statement)] = ScopedRule(BodyLowering.sql_region)
 	rules[int(Kind.sql_clause)] = ScopedRule(BodyLowering.sql_region)
 	rules[int(Kind.select_branch)] = ScopedRule(BodyLowering.select_arm)
@@ -330,6 +346,8 @@ fn BodyTraversal.rules() [256]BodyRule {
 	rules[int(Kind.union_type)] = ScopedRule(BodyLowering.aggregate)
 	rules[int(Kind.array_initializer)] = ScopedRule(BodyLowering.array)
 	rules[int(Kind.builtin_expression)] = ScopedRule(BodyLowering.builtin)
+	rules[int(Kind.assignment_statement)] = ScopedRule(BodyLowering.assignment)
+	rules[int(Kind.argument)] = ScopedRule(BodyLowering.argument)
 	rules[int(Kind.local_declaration)] = ScopedRule(BodyLowering.initializer)
 	rules[int(Kind.iterator_clause)] = ScopedRule(BodyLowering.initializer)
 	rules[int(Kind.if_expression)] = ScopedRule(BodyLowering.branch)
@@ -340,6 +358,7 @@ fn BodyTraversal.rules() [256]BodyRule {
 	rules[int(Kind.union_declaration)] = declaration
 	rules[int(Kind.enum_declaration)] = declaration
 	rules[int(Kind.type_declaration)] = declaration
+	rules[int(Kind.sum_declaration)] = declaration
 	rules[int(Kind.interface_declaration)] = declaration
 	return rules
 }

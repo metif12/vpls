@@ -1,12 +1,58 @@
 module analysis
 
-import modules.hir { Body, Region, Span, LocalCompletions }
+import modules.task { Control }
+import modules.hir { Body, Region, Span, Candidates }
 import modules.syntax { Element }
 
 pub struct Completions {
-	LocalCompletions
+	Candidates
 pub:
 	range Span
+}
+
+pub struct MemberSelector {
+	source   Source
+	receiver int
+	prefix   string
+pub:
+	range Span
+}
+
+pub fn MemberSelector.at(source Source, offset int, control Control) ?MemberSelector {
+	text := source.view.text.content
+	if offset <= 0 || offset > text.len { return none }
+	mut start := offset
+	for start > 0 {
+		byte := text[start - 1]
+		if !byte.is_alnum() && byte !in [`_`, `@`] { break }
+		start--
+	}
+	if start == 0 || text[start - 1] != `.` { return none }
+	dot := start - 1
+	root := source.region(Span{dot, dot}, control) or { return none }
+	mut walk := root.children()
+	for {
+		node := walk.enclosing(dot, dot) or { return none }
+		if opaque_syntax(node.kind) { return none }
+		walk = node.children()
+		if node.kind != .member_expression { continue }
+		mut parts := walk
+		receiver := parts.node() or { continue }
+		separator := parts.token() or { continue }
+		if separator.start != dot || receiver.kind != .name { continue }
+		mut tokens := receiver.children()
+		name := tokens.token() or { return none }
+		site := CompletionSite.at(root, offset) or { return none }
+		return MemberSelector{source, name.start, site.prefix, site.range}
+	}
+	return none
+}
+
+pub fn (s MemberSelector) complete(project &Project, limit int) !Completions {
+	point := Span{s.receiver, s.receiver}
+	bound := s.source.bind(point, project.world)!
+	members := bound.members(s.receiver, s.prefix, limit)
+	return Completions{members, s.range}
 }
 
 struct CompletionSite {
@@ -14,7 +60,7 @@ struct CompletionSite {
 	prefix string
 }
 
-fn (s CompletionSite) collect(body &Body, limit int) ?LocalCompletions {
+fn (s CompletionSite) collect(body &Body, limit int) ?Candidates {
 	reference := body.reference_sites.at(s.range.start)?
 	return body.completions(reference.id, s.prefix, limit)
 }

@@ -1,8 +1,7 @@
 module analysis
 
-import modules.hir { LocalMatch, Presentation, Span, OccurrenceKind }
+import modules.hir { LocalMatch, Presentation, Span }
 import modules.text { Snapshot }
-import modules.task { Control }
 
 @[noinit]
 pub struct Hover {
@@ -19,22 +18,6 @@ pub struct Resolved {
 
 pub fn (r Resolved) hover() Hover {
 	return Hover{Description{r.text, r.presentation()}, r.link.source}
-}
-
-pub fn (r Resolved) local_references(control Control) References {
-	ranges, _ := r.site.occurrences(control) or { return References{} }
-	file := r.site.source.owner.file
-	declaration := r.link.target.selection
-	mut entries := []Reference{cap: ranges.len}
-	for span in ranges {
-		kind := if span == declaration {
-			OccurrenceKind.declaration
-		} else {
-			OccurrenceKind.reference
-		}
-		entries << Reference{file, span, kind}
-	}
-	return References{entries}
 }
 
 @[noinit]

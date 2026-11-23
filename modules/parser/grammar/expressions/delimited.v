@@ -62,9 +62,9 @@ fn (mut p Parser) index_end(marker Marker) Dispatch {
 	}
 	if p.current() != .range {
 		p.expect(.right_bracket)
-		call := p.current() in [.left_paren, .left_brace]
-		kind := if call { Kind.bracket_application } else { .index_expression }
-		return p.complete(marker, kind)
+		applied := p.current() in [.left_paren, .left_brace, .dot]
+		if applied { return p.complete(marker, .bracket_application) }
+		return p.complete(marker, .index_expression)
 	}
 	p.bump()
 	if p.current() !in [.right_bracket, .comma] {

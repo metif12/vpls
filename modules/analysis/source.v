@@ -7,7 +7,7 @@ import modules.hir {
 	Span,
 	Region,
 	Registry,
-	LocalCompletions,
+	Candidates,
 	ItemId,
 	NameSite,
 	TypeReference,
@@ -19,7 +19,7 @@ import modules.text { Encoding, Range }
 import modules.vfs { View }
 import strings
 import modules.resolve { World, SourceBindings }
-import modules.ast { Function, Call }
+import modules.ast { Function }
 
 type RegionTarget = Span | syntax.Element
 
@@ -48,7 +48,7 @@ fn (s Source) query_region(region Span) Span {
 	return Span{length - 1, length}
 }
 
-fn (s Source) region(selection Span, control Control) !Element {
+fn (s Source) select_region(selection Span) !Element {
 	length := s.view.text.content.len
 	outside := selection.start < 0 || selection.end > length
 	if outside || selection.end < selection.start {
@@ -57,30 +57,35 @@ fn (s Source) region(selection Span, control Control) !Element {
 	selected := s.query_region(selection)
 	parsed := s.queries.parsed() or { s.queries.syntax }
 	whole := selected.start == 0 && selected.end == length
-	node := if whole {
+	return if whole {
 		parsed.tree.root()
 	} else {
 		selected.declaration(parsed.tree)
 	}
-	if parsed.entry == .file {
+}
+
+fn (s Source) region(selection Span, control Control) !Element {
+	node := s.select_region(selection)!
+	return s.expand(node, control)
+}
+
+fn (s Source) expand(node Element, control Control) !Element {
+	outline := s.queries.syntax
+	if outline.entry == .file || voidptr(node.tree) != voidptr(outline.tree) {
 		return node
 	}
 	mut pending := node.walk()
 	if pending.seek(.unparsed_body) == none { return node }
 	mut scratch := s.queries.parsing
-	if node.kind == .root {
-		complete := scratch.source(s.view.text.content, .file, control)!
-		mut queries := s.queries
-		queries.input(complete)
-		return complete.tree.root()
+	source := s.view.text.content
+	if node.kind !in [.root, .unparsed_body] {
+		fragment := scratch.source(node.borrowed_text(), .file, control)!
+		if child := fragment.declaration_in(node) { return child }
 	}
-	content := s.view.text.content.substr_unsafe(node.start, node.end)
-	fragment := scratch.source(content, .file, control)!
-	tree := fragment.tree.in_source(s.view.text.content, node.start)!
-	if replacement := tree.root().children().only_node() {
-		if replacement.kind == node.kind { return replacement }
-	}
-	return s.region(Span{0, length}, control)
+	complete := scratch.source(source, .file, control)!
+	mut queries := s.queries
+	queries.input(complete)
+	return complete.tree.root()
 }
 
 pub fn (source Source) local(offset int, control Control) ?Resolved {
@@ -156,7 +161,7 @@ pub fn (source Source) completions(offset int, limit int,
 	replacement := CompletionSite{Span{start, start}, site.prefix}
 	missing := Completions{ range: site.range }
 	partial := replacement.enclosing(recovered) or { return missing }
-	found := replacement.collect(partial, limit) or { LocalCompletions{} }
+	found := replacement.collect(partial, limit) or { Candidates{} }
 	return Completions{found, site.range}
 }
 
@@ -242,26 +247,9 @@ pub fn (source Source) prepare_rename(offset int, parsed &File,
 		return error('missing enclosing declaration')
 	}
 	region := parsed.rename_region(origin.range)!
-	local := LocalRename.new(site)!
+	local := LocalRename.new(site, control)!
 	selection := resolved.link.source
 	target := RenameTarget{local, region, source, selection}
 	target.coverage(local.name)!
 	return target
-}
-
-@[noinit]
-pub struct CallSite {
-	view     View
-	offset   int
-	argument int
-}
-
-pub fn (s Source) call(offset int, control Control) ?CallSite {
-	if control.checkpoint(0) {
-		return none
-	}
-	prepared := s.region(Span{offset, offset}, control) or { return none }
-	call := Call.at(prepared, offset)?
-	name := call.name()?
-	return CallSite{s.view, name.start, call.argument}
 }

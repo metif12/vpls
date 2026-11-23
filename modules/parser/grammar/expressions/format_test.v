@@ -6,6 +6,8 @@ fn test_interpolation_format_components_and_dynamic_expressions() {
 	formats := [
 		'08.2f',
 		'-10s',
+		'0-+8.2f',
+		'+0-(width)d',
 		'+(width)d',
 		'0(width)d',
 		'(width).(precision)f',

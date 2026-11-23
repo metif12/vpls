@@ -1,6 +1,7 @@
 module lsp
 
 import modules.text { Range }
+import modules.hir { OccurrenceKind }
 
 pub struct PositionParams {
 pub:
@@ -27,10 +28,30 @@ pub:
 	target_selection_range Range  @[json: 'targetSelectionRange']
 }
 
+pub struct DocumentLinkOptions {
+pub:
+	resolve_provider bool @[json: 'resolveProvider']
+}
+
+pub struct DocumentLink {
+pub:
+	range  Range
+	target string
+}
+
 pub struct DocumentHighlight {
 pub:
 	range text.Range
 	kind  int = 1
+}
+
+pub fn DocumentHighlight.from(range Range, access OccurrenceKind) DocumentHighlight {
+	kind := match access {
+		.declaration { 1 }
+		.reference { 2 }
+		.modification { 3 }
+	}
+	return DocumentHighlight{range, kind}
 }
 
 pub struct ReferenceContext {
@@ -86,12 +107,18 @@ pub:
 	document_changes bool @[json: 'documentChanges']
 }
 
+pub struct RenameCapabilities {
+pub:
+	prepare_support bool @[json: 'prepareSupport']
+}
+
 pub struct RenameOptions {
 pub:
-	prepare_provider bool = true @[json: 'prepareProvider']
+	prepare_provider bool @[json: 'prepareProvider']
 }
 
 fn RenameOptions.negotiate(client &ClientCapabilities) ?RenameOptions {
 	edit := client.workspace.workspace_edit?
-	return if edit.document_changes { RenameOptions{} } else { none }
+	if !edit.document_changes { return none }
+	return RenameOptions{client.text_document.rename.prepare_support}
 }

@@ -17,13 +17,7 @@ pub fn (mut e TokenEncoder) write(highlight Highlight) ! {
 	if kind < 0 {
 		return
 	}
-	mut flags := u32(0)
-	if highlight.modifiers.has(.declaration) {
-		flags |= e.options.declaration
-	}
-	if highlight.modifiers.has(.readonly) {
-		flags |= e.options.readonly
-	}
+	flags := e.options.masks[int(highlight.modifiers)]
 	range := highlight.range
 	if range.start < 0 || range.end > e.text.len || range.start > range.end {
 		return error('invalid semantic token range')

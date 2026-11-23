@@ -18,7 +18,15 @@ fn (mut f Format) valid() bool {
 		f.cursor++
 	}
 	if f.cursor == f.end { return false }
-	f.cursor += int(text[f.cursor] in [`+`, `-`])
+	mut flags := u8(0)
+	for f.cursor < f.end {
+		slot := '+-0'.index_u8(text[f.cursor])
+		if slot < 0 { break }
+		flag := u8(1) << slot
+		if flags & flag != 0 { break }
+		flags |= flag
+		f.cursor++
+	}
 	if !f.number() { return false }
 	if f.cursor < f.end && text[f.cursor] == `.` {
 		f.cursor++
@@ -31,28 +39,17 @@ fn (mut f Format) valid() bool {
 }
 
 fn (mut f Format) number() bool {
-	if f.cursor == f.end {
-		return true
+	text := f.input.source
+	if f.cursor < f.end && text[f.cursor] == `0` { f.cursor++ }
+	if f.cursor < f.end && text[f.cursor] == `(` {
+		for f.input.token(f.index).start < f.cursor { f.index++ }
+		f.index = f.input.closing(f.index + 1, .left_paren)
+		token := f.input.token(f.index)
+		f.cursor = token.end
+		return token.kind == .right_paren && f.cursor <= f.end
 	}
-	if f.input.source[f.cursor] == `0` {
-		f.cursor++
-	}
-	if f.cursor == f.end {
-		return true
-	}
-	if f.input.source[f.cursor] != `(` {
-		for f.cursor < f.end && f.input.source[f.cursor].is_digit() {
-			f.cursor++
-		}
-		return true
-	}
-	for f.input.token(f.index).start < f.cursor {
-		f.index++
-	}
-	f.index = f.input.closing(f.index + 1, .left_paren)
-	token := f.input.token(f.index)
-	f.cursor = token.end
-	return token.kind == .right_paren && f.cursor <= f.end
+	for f.cursor < f.end && text[f.cursor].is_digit() { f.cursor++ }
+	return true
 }
 
 fn (mut p Parser) format_spec() Dispatch {

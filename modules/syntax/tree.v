@@ -88,6 +88,9 @@ pub enum Kind as u8 {
 	field_declaration
 	embedded_type
 	enum_variant
+	sum_declaration
+	named_variants
+	sum_variant
 	interface_method
 	declaration_name
 	generic_parameters

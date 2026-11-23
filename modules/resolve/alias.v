@@ -46,6 +46,17 @@ fn (w &World) representation(value ValueType) ?ValueType {
 
 fn (w &World) project(receiver MemberReceiver, use ValueUse) ?MemberReceiver {
 	typ := receiver.typ
+	if typ.nominal.kind == .variant {
+		owner := typ.nominal.owner
+		if use == .payload {
+			return MemberReceiver{w.value_type(owner)?, .instance}
+		}
+		if use != .call { return none }
+		index := w.scope(owner.file)?.index
+		parent := index.item(owner)?.parent
+		nominal := Nominal{index.id(parent), .sum_type}
+		return MemberReceiver{ValueType{nominal, hir.nominal_shape}, .instance}
+	}
 	if receiver.kind == .instance {
 		projected := w.project_type(typ, use)?
 		return MemberReceiver{projected, .instance}

@@ -33,7 +33,12 @@ fn (p &Parser) bracket_end(index int) int {
 fn (p &Parser) generic_before_literal() bool {
 	end := p.bracket_end(p.cursor)
 	next := p.significant_after(end)
-	return p.input.kinds[next] in [.left_bracket, .left_brace, .left_paren]
+	if p.input.kinds[next] != .left_brace {
+		return p.input.kinds[next] in [.left_bracket, .left_paren]
+	}
+	first := p.significant_after(next)
+	if p.input.kinds[first] == .right_brace { return true }
+	return p.constructor_head(next)
 }
 
 fn (p &Parser) bracket_type_at(index int) bool {
@@ -51,8 +56,8 @@ fn (p &Parser) bracket_type_at(index int) bool {
 	}
 }
 
-fn (p &Parser) constructor_head() bool {
-	first := p.significant_after(p.cursor)
+fn (p &Parser) constructor_head(open int) bool {
+	first := p.significant_after(open)
 	next := p.significant_after(first)
 	kind := p.input.kinds[first]
 	if kind == .right_brace {

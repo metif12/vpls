@@ -48,7 +48,7 @@ fn test_reference_and_highlight_protocol_uses_snapshot_unicode_coordinates() {
 		assert items.len == 2
 		assert items[0].range == locations[1].range
 		assert items[1].range == locations[2].range
-		assert items.all(it.kind == 1)
+		assert items.all(it.kind == 2)
 	}
 	point := view.text.position(content.index('Item')?, .utf32)!
 	uses := DocumentMethod{

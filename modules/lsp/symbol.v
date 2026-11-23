@@ -67,6 +67,8 @@ const symbol_preferences = [
 	SymbolPreference{.enum_member, 22, 14},
 	SymbolPreference{.constant, 14, 14},
 	SymbolPreference{.global, 13, 13},
+	SymbolPreference{.sum_type, 10, 10},
+	SymbolPreference{.variant, 22, 14},
 ]!
 
 const default_symbol_kinds = SymbolKinds.negotiate((u32(1) << 18) - 1)

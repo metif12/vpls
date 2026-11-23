@@ -149,6 +149,17 @@ pub fn (mut w Walk) skip_before(offset int) {
 	}
 }
 
+pub fn (mut w Walk) overlapping(start int, end int, control Control) ?Element {
+	for skipped := 0; ; skipped++ {
+		node := w.next()?
+		if node.start >= end { return none }
+		if node.end > start { return node }
+		if control.checkpoint(skipped) { return none }
+		w.skip_children(node)
+	}
+	return none
+}
+
 pub fn (mut w Walk) enclosing(start int, end int) ?Element {
 	for {
 		node := w.next()?

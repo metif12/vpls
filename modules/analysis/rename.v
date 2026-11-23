@@ -27,10 +27,13 @@ fn (t &RenameTarget) coverage(name string) ! {
 		if foreign || incomplete || opaque_syntax(node.kind) {
 			return error('rename requires fully modeled syntax')
 		}
-		if node.token != .identifier { continue }
+		if !node.token.is_binding_name() { continue }
 		if !node.matches(name) && !node.matches(escaped) { continue }
 		body := t.local.body
-		if body.local_sites.at(node.start) != none { continue }
+		if local := body.local_sites.at(node.start) {
+			if body.local(local.id).kind != .pattern { continue }
+			return error('rename requires a verified variant binding')
+		}
 		if body.reference_sites.at(node.start) == none {
 			return error('name occurs outside modeled local bindings')
 		}

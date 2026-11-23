@@ -99,3 +99,42 @@ fn test_type_definition_evaluates_deep_local_dependency_chains() {
 	typ := bindings.local_type(link.target)?
 	assert typ.selection.start == content.index('Row')?
 }
+
+fn test_named_variants_keep_declaration_and_payload_identities() {
+	library := 'pub struct Point { pub: value int }\n' +
+		'pub type Expr = First(Point) | Second(Point) | Empty\n' +
+		'pub type Opt[T] = Some(T) | Nothing'
+	content := 'import lib\nfn run(e lib.Expr) {\n' +
+		'created := lib.Expr.Second(lib.Point{})\n' +
+		'if e is lib.Expr.Empty { use(created) }\n' +
+		'match e { lib.Expr.First(point) { use(point.value) } else {} }\n' +
+		'generic := lib.Opt[int].Some(1)\n' +
+		'if generic is lib.Opt[int].Nothing { use(generic) } }'
+	mut lib := Registry{ file: FileId(2) }
+	external := lib.revise(EntryPoint.file.source(library)!.tree)
+	mut app := Registry{ file: FileId(1) }
+	source := app.source(EntryPoint.file.source(content)!.tree)!
+	inputs := [
+		Module[&hir.Index]{'app', [source.index]},
+		Module[&hir.Index]{'lib', [external]},
+	]
+	world := World.new(inputs, none)!
+	bindings := world.bind_source(source)!
+	expected := {
+		'Second(lib': 'Second(Point)'
+		'Empty {':    'Empty\n'
+		'First(p':    'First(Point)'
+		'value)':     'value int'
+		'Some(1)':    'Some(T)'
+		'Nothing {':  'Nothing'
+	}
+	for use, decl in expected {
+		link := bindings.definition_at(content.index(use)?)?
+		assert link.target.symbol.owner.file == external.file
+		assert link.target.selection.start == library.index(decl)?
+	}
+	point := bindings.definition_at(content.index('point.value')?)?
+	assert point.target.selection.start == content.index('point)')?
+	typ := bindings.local_type(point.target)?
+	assert typ.selection.start == library.index('Point {')?
+}

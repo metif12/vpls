@@ -15,16 +15,25 @@ pub fn partition_point[T, K](values []T, key K, before fn (T, K) bool) int {
 	return start
 }
 
+pub fn sort_unique[T](mut values []T) {
+	for slot in 1 .. values.len {
+		if values[slot - 1] < values[slot] { continue }
+		values.sort()
+		deduplicate(mut values)
+		return
+	}
+}
+
 pub fn deduplicate[T](mut values []T) {
 	mut end := 0
-	for value in values {
-		if end > 0 && value == values[end - 1] {
-			continue
-		}
-		values[end] = value
+	for slot, value in values {
+		if end > 0 && value == values[end - 1] { continue }
+		if end != slot { values[end] = value }
 		end++
 	}
-	values.delete_many(end, values.len - end)
+	if end < values.len {
+		values.delete_many(end, values.len - end)
+	}
 }
 
 @[inline]

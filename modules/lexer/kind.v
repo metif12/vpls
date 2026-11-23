@@ -34,6 +34,7 @@ pub enum Kind as u8 {
 	colon                  @[Punctuation: ':']
 	dot                    @[Punctuation: '.']
 	question               @[Punctuation: '?']
+	hash                   @[Punctuation: '#']
 	dollar                 @[Punctuation: '$']
 	bit_not                @[Punctuation: '~']
 	plus                   @[Punctuation: '+']
@@ -137,6 +138,10 @@ pub fn (k Kind) is_trivia() bool {
 pub fn (k Kind) is_keyword() bool {
 	value := u8(k)
 	return value >= u8(Kind.kw_as) && value <= u8(Kind.kw_volatile)
+}
+
+pub fn (k Kind) is_binding_name() bool {
+	return k in [.identifier, .kw_shared, .kw_module, .kw_type]
 }
 
 pub fn (k Kind) is_word() bool {

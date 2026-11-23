@@ -76,7 +76,7 @@ pub fn (m &LocalModel) verify_completion(found Completions,
 	content := m.file.text.content
 	range := found.range
 	for slot, name in names[..found.candidates.len] {
-		assert found.candidates[slot] == name, content
+		assert found.candidates[slot].name == name, content
 		label := if Kind.word(name).is_keyword() { '@${name}' } else { name }
 		changed := content[..range.start] + label + content[range.end..]
 		after := LocalModel.new(changed)!

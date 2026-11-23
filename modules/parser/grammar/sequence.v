@@ -118,7 +118,7 @@ fn (mut p Parser) sequence_boundary(list &Sequence) bool {
 	branches := kind in [.match_body, .select_body]
 	call := kind == .call_expression
 	named := call || kind == .declaration_parameters
-	parameter := named && current == .kw_type
+	parameter := named && current in [.kw_type, .kw_module]
 	return match current {
 		.right_brace, .right_paren, .right_bracket { true }
 		.interpolation_end, .string_end { true }
@@ -230,6 +230,7 @@ fn (series Series) resume(mut p Parser) Dispatch {
 	p.pending << SeriesTail(series)
 	return match series.kind {
 		.implements_clause, .sum_type { TypeMode.normal.resume(mut p) }
+		.named_variants { p.sum_variant() }
 		.match_patterns { p.match_pattern() }
 		.guard_bindings { p.guard_operand() }
 		.lock_clause { head_expr }
@@ -254,7 +255,8 @@ fn (tail SeriesTail) resume(mut p Parser) Dispatch {
 		.expression_list { series.rules.has(.line_sensitive) }
 		else { false }
 	}
-	separator := if kind == .sum_type { lexer.Kind.pipe } else { .comma }
+	sum := kind in [.sum_type, .named_variants]
+	separator := if sum { lexer.Kind.pipe } else { .comma }
 	if p.current() == separator && !(line && p.line_break) {
 		p.bump()
 		return series

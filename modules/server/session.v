@@ -1,8 +1,8 @@
 module server
 
 import modules.lexer { SourceFilter }
-import modules.lsp { ClientCapabilities, ServerCapabilities }
-import modules.rpc { Fault, Message, Notification, Payload, Request, Response }
+import modules.lsp { ServerCapabilities }
+import modules.rpc { Fault, Message, Notification, Payload, Request, Response, RemoteError }
 import modules.task { Control }
 import modules.vfs
 import modules.project { SourceInputs, Workspace }
@@ -23,6 +23,49 @@ enum State {
 	shutdown
 }
 
+const token_refresh = 'workspace/semanticTokens/refresh'
+const hint_refresh = 'workspace/inlayHint/refresh'
+
+enum RefreshState {
+	negotiated
+	idle
+	queued
+	pending
+	dirty
+}
+
+type RefreshQueue = map[string]RefreshState
+
+fn (mut q RefreshQueue) observe(method string) {
+	state := q[method] or { return }
+	if state == .negotiated { q[method] = .idle }
+}
+
+fn (mut q RefreshQueue) changed() Action {
+	for method, state in q {
+		if state == .idle { q[method] = .queued }
+		if state == .pending { q[method] = .dirty }
+	}
+	return q.dispatch()
+}
+
+fn (mut q RefreshQueue) acknowledge(method string, response Response) Action {
+	state := q[method] or { return Silent{} }
+	if state !in [.pending, .dirty] { return Silent{} }
+	retry := state == .dirty && response.outcome !is RemoteError
+	q[method] = if retry { .queued } else { .idle }
+	return q.dispatch()
+}
+
+fn (mut q RefreshQueue) dispatch() Action {
+	for method, state in q {
+		if state != .queued { continue }
+		q[method] = .pending
+		return Request{ id: method, method: method }
+	}
+	return Silent{}
+}
+
 @[heap; noinit]
 pub struct Session {
 mut:
@@ -34,10 +77,12 @@ mut:
 	type_definition_links bool
 	hover_format          lsp.MarkupKind
 	token_options         lsp.TokenOptions
+	refresh               RefreshQueue
 	signature_options     lsp.SignatureOptions
 	watch_files           bool
 	versioned_edits       bool
-	completion_kind       ?int = 6
+	quick_fixes           bool
+	completion_options    lsp.CompletionCapabilities
 }
 
 pub fn Session.new(store &vfs.Store, source WorkspaceSource) &Session {
@@ -61,7 +106,7 @@ pub fn (mut s Session) handle(message Message) Action {
 	return match message {
 		Request { s.execute(message) }
 		Notification { s.notification(message) }
-		Response { s.registered(message) }
+		Response { s.acknowledged(message) }
 	}
 }
 
@@ -95,9 +140,12 @@ const request_handlers = map[string]RequestHandler{
 	'textDocument/hover':               Session.hover
 	'textDocument/completion':          Session.completion
 	'textDocument/signatureHelp':       Session.signature_help
+	'textDocument/documentLink':        Session.document_links
+	'textDocument/inlayHint':           Session.inlay_hints
 	'textDocument/definition':          Session.definition
 	'textDocument/typeDefinition':      Session.type_definition
 	'textDocument/references':          Session.references
+	'textDocument/codeAction':          Session.code_actions
 	'textDocument/prepareRename':       Session.prepare_rename
 	'textDocument/rename':              Session.rename
 	'textDocument/documentHighlight':   Session.document_highlights
@@ -132,13 +180,11 @@ fn (mut s Session) initialize(request Request) !Payload {
 		return Fault{.invalid_request, 'initialize is only allowed once'}
 	}
 	initialized := request.arguments[lsp.InitializeParams]()!
-	capabilities := s.configure(initialized.capabilities) or {
-		return Fault{.invalid_params, err.msg()}
-	}
-	s.index_workspace(initialized.roots()) or {
+	capabilities := s.configure(initialized) or {
 		return Fault{.invalid_params, err.msg()}
 	}
 	s.versioned_edits = capabilities.rename != none
+	s.quick_fixes = capabilities.code_actions != none
 	watch := initialized.capabilities.workspace.watched_files
 	s.watch_files = watch.dynamic_registration
 	info := lsp.ServerInfo{'vpls', '0.1.0'}
@@ -147,11 +193,13 @@ fn (mut s Session) initialize(request Request) !Payload {
 	return Payload.from(result)
 }
 
-fn (mut s Session) configure(client ClientCapabilities) !ServerCapabilities {
+fn (mut s Session) configure(params lsp.InitializeParams) !ServerCapabilities {
+	client := params.capabilities
 	document := client.text_document
 	folding := document.folding_range.options()!
 	tokens := client.tokens()!
-	s.completion_kind = document.completion.kind()
+	s.index_workspace(params.roots())!
+	s.completion_options = document.completion
 	s.fold_options = folding
 	s.symbols.document = document.document_symbol.options()
 	s.symbols.workspace = client.workspace.symbol.options()
@@ -161,6 +209,13 @@ fn (mut s Session) configure(client ClientCapabilities) !ServerCapabilities {
 	s.signature_options = document.signature_help.options()
 	s.documents.encoding = client.encoding()
 	s.token_options = tokens
+	refresh := client.workspace.semantic_tokens.refresh_support
+	if refresh && tokens.provider != none {
+		s.refresh[token_refresh] = .negotiated
+	}
+	if client.workspace.inlay_hint.refresh_support {
+		s.refresh[hint_refresh] = .negotiated
+	}
 	return ServerCapabilities{
 		...client.negotiate()
 		semantic_tokens: tokens.provider
@@ -179,9 +234,20 @@ fn (mut s Session) notification(note Notification) Action {
 	if s.state != .running {
 		return Silent{}
 	}
+	d := &s.documents
+	revision := d.store.changes(0).revision
+	catalog := d.symbols.revision
 	s.synchronize(note) or {
 		message := lsp.LogMessage{ message: '${note.method}: ${err.msg()}' }
 		return Notification{'window/logMessage', rpc.Payload.from(message)}
+	}
+	if s.refresh.len == 0 { return Silent{} }
+	count := d.store.open_count()
+	watched := d.symbols.revision != catalog
+	other := count > 1 || note.method == 'textDocument/didClose'
+	changed := d.store.changes(revision).revision != revision
+	if count > 0 && (watched || (other && changed)) {
+		return s.refresh.changed()
 	}
 	return Silent{}
 }

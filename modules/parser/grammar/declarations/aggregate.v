@@ -60,9 +60,21 @@ fn (mut p Parser) member_item(scope Scope) Dispatch {
 }
 
 fn (mut p Parser) member_declaration(node Node) Dispatch {
+	if node.kind == .enum_declaration || !p.inline_field_access() {
+		return p.member_value(node)
+	}
+	p.bump()
+	module_mut := p.word(p.cursor) == 'module_mut'
+	if module_mut || (p.current() == .kw_mut && p.inline_field_access()) {
+		p.bump()
+	}
+	return p.then(AttributePlacement.leading, node, Parser.member_value)
+}
+
+fn (mut p Parser) member_value(node Node) Dispatch {
 	reference := p.current() in [.ampersand, .logical_and]
 	if reference && node.kind != .enum_declaration {
-		return p.embedded(node.marker)
+		return p.typed_member(Node{node.marker, .embedded_type})
 	}
 	if !p.current().is_word() {
 		p.report(.unexpected_token, .identifier)
@@ -73,20 +85,17 @@ fn (mut p Parser) member_declaration(node Node) Dispatch {
 		name := p.open()
 		p.builder.complete(name, .declaration_name)
 		variant := Node{node.marker, .enum_variant}
-		entry := Entry{Parser.initializer}
-		return p.then(entry, variant, Parser.member_attributes)
+		p.pending << variant
+		return p.wrap(AttributePlacement.trailing, Entry{Parser.initializer})
 	}
 	return p.field_declaration(node.marker, node.kind)
 }
 
-fn (mut p Parser) member_attributes(node Node) Dispatch {
+fn (mut p Parser) typed_member(node Node) Dispatch {
 	p.pending << node
-	return AttributePlacement.trailing
-}
-
-fn (mut p Parser) embedded(marker Marker) Dispatch {
-	node := Node{marker, .embedded_type}
-	return p.then(TypeMode.normal, node, Parser.member_attributes)
+	p.pending << AttributePlacement.trailing
+	p.pending << Entry{Parser.initializer}
+	return TypeMode.normal
 }
 
 fn (mut p Parser) field_declaration(marker Marker, owner Kind) Dispatch {
@@ -101,7 +110,7 @@ fn (mut p Parser) field_declaration(marker Marker, owner Kind) Dispatch {
 	}
 	form := p.member_form(owner)
 	if form == .embedded {
-		return p.embedded(marker)
+		return p.typed_member(Node{marker, .embedded_type})
 	}
 	mut name := p.builder.start()
 	p.bump()
@@ -111,7 +120,7 @@ fn (mut p Parser) field_declaration(marker Marker, owner Kind) Dispatch {
 	}
 	if ended {
 		p.builder.complete(name, .named_type)
-		return p.member_attributes(Node{marker, .embedded_type})
+		return p.wrap(Node{marker, .embedded_type}, AttributePlacement.trailing)
 	}
 	p.builder.complete(name, .declaration_name)
 	if form == .method {
@@ -123,16 +132,12 @@ fn (mut p Parser) field_declaration(marker Marker, owner Kind) Dispatch {
 		p.expect(.identifier)
 		p.builder.complete(name, .declaration_name)
 	}
-	node := Node{marker, .field_declaration}
-	p.pending << node
-	p.pending << AttributePlacement.trailing
-	p.pending << Entry{Parser.initializer}
-	return TypeMode.normal
+	return p.typed_member(Node{marker, .field_declaration})
 }
 
 fn (mut p Parser) member_form(owner Kind) MemberForm {
 	next := p.peek()
-	if next == .dot { return .embedded }
+	if next in [.dot, .assign] { return .embedded }
 	method := owner == .interface_declaration
 	if next == .left_paren && method { return .method }
 	if next != .left_bracket { return .field }
@@ -151,7 +156,8 @@ fn (mut p Parser) member_section() bool {
 	next := p.peek()
 	module_mut := p.word(p.next) == 'module_mut'
 	combined := p.current() == .kw_pub && (next == .kw_mut || module_mut)
-	if next != .colon && !combined {
+	section := combined && p.input.kinds[p.significant_after(p.next)] == .colon
+	if next != .colon && !section {
 		return false
 	}
 	marker := p.open()
@@ -163,10 +169,33 @@ fn (mut p Parser) member_section() bool {
 	return true
 }
 
+fn (mut p Parser) inline_field_access() bool {
+	if p.current() !in [.kw_pub, .kw_mut] { return false }
+	next := p.peek()
+	if next in [.kw_mut, .attribute_start] { return true }
+	if !next.is_word() { return false }
+	after := p.next_on_line(p.next) or { return false }
+	if after == .left_bracket {
+		bracket := p.significant_after(p.next)
+		return p.word(p.next) != 'map' && p.bracket_type_at(bracket)
+	}
+	return match after {
+		.dot, .assign, .attribute_start { false }
+		.eof, .semicolon, .right_brace { false }
+		else { true }
+	}
+}
+
 fn (mut p Parser) member_boundary(owner Kind) bool {
 	current := p.current()
 	if current in [.attribute_start, .kw_type, .kw_module, .kw_const] {
 		return false
+	}
+	if current == .kw_pub {
+		if p.peek() == .attribute_start { return false }
+		mut next := p.TokenCursor
+		next.cursor = p.next
+		return next.declaration_start()
 	}
 	if !current.is_keyword() {
 		return p.declaration_start()

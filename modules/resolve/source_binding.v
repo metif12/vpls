@@ -2,6 +2,9 @@ module resolve
 
 import modules.ast { DeclarationKind }
 import modules.hir {
+	Candidate,
+	CandidateKind,
+	Candidates,
 	Region,
 	Index,
 	ItemId,
@@ -94,6 +97,7 @@ pub fn (b BindingFacts) in_world(world &World) ?SourceBindings {
 pub fn (b BindingFacts) local_at(offset int) ?LocalMatch {
 	site := NameSite.at(b.names.values, offset)?
 	local := b.semantics.local(site.id.symbol)?
+	if local.source.local(local.id).kind == .pattern { return none }
 	return local.at(site.selection)
 }
 
@@ -115,9 +119,14 @@ pub fn (b &SourceBindings) local_type(target DefinitionTarget) ?DefinitionTarget
 	local := source.local(symbol)?
 	kind := local.source.local(local.id).kind
 	if kind in [.type_name, .type_parameter] { return target }
+	value := b.local_receiver(local)?
+	return b.world.nominal_target(value.typ.nominal.owner)
+}
+
+fn (b &SourceBindings) local_receiver(local hir.LocalSource) ?MemberReceiver {
 	body := local.source
 	origin := body.types.get(local.id)?
-	context := TypeContext.from(source.index, body.owner)
+	context := TypeContext.from(b.semantics.index, body.owner)
 	mut binder := BodyBinder{
 		world:     b.world
 		body:      body
@@ -131,8 +140,43 @@ pub fn (b &SourceBindings) local_type(target DefinitionTarget) ?DefinitionTarget
 		binder.target(id) or { continue }
 	}
 	value := binder.local_value(origin)?
-	if value.kind != .instance { return none }
-	return b.world.nominal_target(value.typ.nominal.owner)
+	return if value.kind == .instance { value } else { none }
+}
+
+pub fn (b &SourceBindings) members(offset int, prefix string, limit int) Candidates {
+	empty := Candidates{}
+	site := NameSite.at(b.names.values, offset) or { return empty }
+	local := b.semantics.local(site.id.symbol) or { return empty }
+	receiver := b.local_receiver(local) or { return empty }
+	typ := receiver.typ
+	if typ.shape.dereferenced().head() != .nominal { return empty }
+	w := b.world
+	slot := w.member_scope(typ.nominal.owner) or { return empty }
+	file := w.slots[typ.nominal.owner.file] or { return empty }
+	names := w.scope_names(slot, file) or { return empty }
+	caller := w.slots[local.source.owner.file] or { return empty }
+	base := MemberQuery{
+		module_id: caller.module
+		primary:   .field
+		secondary: .method
+	}
+	start := names.lower_bound(prefix)
+	mut items := []Candidate{}
+	mut previous := ''
+	for i in start .. names.entries.len {
+		if w.control.checkpoint(i) { return empty }
+		name := names.entries[i].name
+		if !name.starts_with(prefix) { break }
+		if name == previous { continue }
+		previous = name
+		query := MemberQuery{ ...base, name: name }
+		found := query.resolve(w, typ.nominal, true) or { continue }
+		if items.len == limit { return Candidates{items, true} }
+		method := found.kind == .method
+		kind := if method { CandidateKind.method } else { .field }
+		items << Candidate{name, kind}
+	}
+	return Candidates{items, false}
 }
 
 pub struct NameQuery {

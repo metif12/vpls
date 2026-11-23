@@ -609,7 +609,7 @@ fn test_completion_and_calls_expand_only_the_requested_function() {
 	snapshot := Project.new(view.revision, modules, none)!
 	first := content.index('use(alpha)')? + 4
 	completion := source.completions(first, 128)!
-	assert completion.candidates[0] == 'alpha'
+	assert completion.candidates[0].name == 'alpha'
 	before := region_entry(source, first)?.value.prepared?
 	assert source.queries.parsed() == none
 	expanded_first := source.region(Span{first, first})!

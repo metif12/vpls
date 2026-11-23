@@ -2,7 +2,7 @@ module lsp
 
 import modules.testkit.tokens { SemanticTokens, TokenDelta }
 import json2
-import modules.analysis { Highlight, HighlightKind }
+import modules.analysis { Highlight, HighlightKind, HighlightModifiers }
 import modules.hir { Span }
 import modules.text { Encoding, Snapshot }
 
@@ -28,8 +28,8 @@ fn test_semantic_legend_negotiates_types_modifiers_and_request_forms() {
 	assert provider.legend.token_types == ['variable', 'keyword']
 	assert provider.legend.token_modifiers == ['readonly']
 	assert options.types[int(HighlightKind.structure)] == -1
-	assert options.declaration == 0
-	assert options.readonly == 1
+	assert options.masks[int(HighlightModifiers.declaration)] == 0
+	assert options.masks[int(HighlightModifiers.readonly)] == 1
 	formats := ['absolute']
 	unsupported := SemanticCapabilities{ ...capabilities, formats: formats }
 	assert unsupported.options()!.provider == none

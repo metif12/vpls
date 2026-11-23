@@ -68,3 +68,52 @@ fn (s DiagnosticSource) append[T](domain string, issues []T, mut items []Diagnos
 		items << Diagnostic{ range: range, code: code, message: message }
 	}
 }
+
+pub struct CodeActionCapabilities {
+	literals ?LiteralCapabilities @[json: 'codeActionLiteralSupport']
+}
+
+struct LiteralCapabilities {
+	kinds ValueSet[string] @[json: 'codeActionKind'; required]
+}
+
+pub struct CodeActionOptions {
+pub:
+	kinds []string = ['quickfix'] @[json: 'codeActionKinds']
+}
+
+fn (c CodeActionCapabilities) options(edits ?WorkspaceEditCapabilities) ?CodeActionOptions {
+	if !edits?.document_changes { return none }
+	values := c.literals?.kinds.value_set?
+	if 'quickfix' !in values { return none }
+	return CodeActionOptions{}
+}
+
+pub struct CodeActionParams {
+pub:
+	text_document DocumentIdentifier @[json: 'textDocument'; required]
+	range         InputRange         @[required]
+	context       CodeActionContext  @[required]
+}
+
+pub struct CodeAction {
+pub:
+	title string
+	kind  string = 'quickfix'
+	edit  WorkspaceEdit
+}
+
+pub struct CodeActionContext {
+	diagnostics []ReportedDiagnostic @[required]
+pub:
+	only ?[]string
+}
+
+struct ReportedDiagnostic {
+	range InputRange @[required]
+}
+
+pub fn (c CodeActionContext) quickfixes() bool {
+	only := c.only or { return true }
+	return '' in only || 'quickfix' in only
+}

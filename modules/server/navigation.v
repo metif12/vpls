@@ -55,6 +55,20 @@ fn (r DefinitionReport) encode(links bool, encoding Encoding) !Payload {
 	return Payload.from([LocationLink{origin, uri, range, selection}])
 }
 
+fn (mut s Session) document_links(request Request) !Payload {
+	params := request.arguments[lsp.DocumentParams]()!
+	view := s.documents.view(params.text_document.uri)!
+	project := s.documents.project(view)!
+	imports := project.import_links(view.id)!
+	mut links := []lsp.DocumentLink{cap: imports.len}
+	for link in imports {
+		span := link.range
+		range := view.text.range(span.start, span.end, s.documents.encoding)!
+		links << lsp.DocumentLink{range, link.target}
+	}
+	return Payload.from(links)
+}
+
 fn (mut s Session) definition(request Request) !Payload {
 	params := request.arguments[PositionParams]()!
 	point := s.position(params)!
@@ -111,4 +125,22 @@ fn (mut s Session) signature_help(request Request) !Payload {
 		return Payload{}
 	}
 	return Payload.from(s.signature_options.report(signature))
+}
+
+fn (mut s Session) inlay_hints(request Request) !Payload {
+	params := request.arguments[lsp.DocumentRangeParams]()!
+	view := s.documents.view(params.text_document.uri)!
+	encoding := s.documents.encoding
+	span := params.range.span(view.text, encoding)!
+	if span.start == span.end { return Payload.from([]lsp.InlayHint{}) }
+	project := s.documents.project(view)!
+	hints := project.parameter_hints(view.id, span)!
+	s.refresh.observe(hint_refresh)
+	mut result := []lsp.InlayHint{cap: hints.len}
+	mut cursor := view.text.cursor(encoding)
+	for hint in hints {
+		position := cursor.advance(hint.offset)!
+		result << lsp.InlayHint{ position: position, label: hint.name + ':' }
+	}
+	return Payload.from(result)
 }

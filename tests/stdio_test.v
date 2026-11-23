@@ -814,8 +814,8 @@ fn test_stdio_workspace_symbol_search_spans_open_documents() {
 fn test_stdio_local_rename_returns_versioned_edits() {
 	mut client := Client.start()
 	defer { client.close() }
-	capabilities := '{"workspace":' +
-		'{"workspaceEdit":{"documentChanges":true}}}'
+	capabilities := '{"textDocument":{"rename":{"prepareSupport":true}},' +
+		'"workspace":{"workspaceEdit":{"documentChanges":true}}}'
 	init := '{"jsonrpc":"2.0","id":1,"method":"initialize",' +
 		'"params":{"capabilities":${capabilities}}}'
 	client.send(init)
@@ -1316,6 +1316,162 @@ fn test_stdio_reference_search_crosses_empty_manifest_without_false_candidates()
 		lsp.Location{uri + '/main.v', usage},
 	]
 	assert json2.decode[[]lsp.Location](result.json_str())! == expected
+	client.call('shutdown', '')!
+	client.send('{"jsonrpc":"2.0","method":"exit"}')
+	assert client.wait()! == 0
+}
+
+fn test_stdio_refreshes_tokens_and_hints_after_dependency_edits() {
+	root := os.join_path(os.temp_dir(), 'vpls-token-refresh-${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	app := 'module main\nfn read(box Box) int { take(1)\n return box.value }'
+	library := root + '/box.v'
+	initial := 'module main\nstruct Box { value int }\nfn take(old int) {}'
+	os.write_file(library, initial)!
+	os.write_file(root + '/main.v', app)!
+	url := urllib.URL{ scheme: 'file', path: root }
+	uri := url.str()
+	refresh_caps := '{"refreshSupport":true}'
+	workspace := '"semanticTokens":${refresh_caps},"inlayHint":${refresh_caps}'
+	options := '"workspace":{${workspace}},' +
+		'"textDocument":{"semanticTokens":{"formats":["relative"],' +
+		'"requests":{"full":true},"tokenTypes":["property"],' +
+		'"tokenModifiers":["mutable"]}}'
+	mut client := Client.start()
+	defer { client.close() }
+	init := '{"rootUri":"${uri}","capabilities":{${options}}}'
+	client.call('initialize', init)!
+	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	document := RepositoryDocument{ uri: uri + '/main.v', content: app }
+	document.open(mut client)!
+	params := '{"textDocument":{"uri":"${document.uri}"}}'
+	before := client.call('textDocument/semanticTokens/full', params)!
+	prior := json2.decode[SemanticTokens](before.json_str())!
+	assert prior.data.len == 5
+	assert prior.data.last() == 0
+	area := Range{Position{1, 0}, Position{2, 17}}
+	query := '{"textDocument":{"uri":"${document.uri}"},' +
+		'"range":${json2.encode(area)}}'
+	first := client.call('textDocument/inlayHint', query)!
+	initial_hints := json2.decode[[]lsp.InlayHint](first.json_str())!
+	assert initial_hints.map(it.label) == ['old:']
+	mutable := initial.replace('value int', 'mut: value int')
+	revised := mutable.replace('old int', 'new int')
+	os.write_file(library, revised)!
+	event := '{"uri":"${uri}/box.v","type":2}'
+	note := '{"jsonrpc":"2.0","method":"workspace/didChangeWatchedFiles",' +
+		'"params":{"changes":[${event}]}}'
+	client.send(note)
+	refresh := client.response()!
+	assert refresh['method']!.str() == 'workspace/semanticTokens/refresh'
+	ack := '{"jsonrpc":"2.0","id":${refresh['id']!.json_str()},"result":null}'
+	client.send(note)
+	hint_refresh := client.response()!
+	assert hint_refresh['method']!.str() == 'workspace/inlayHint/refresh'
+	hint_id := hint_refresh['id']!.json_str()
+	client.send('{"jsonrpc":"2.0","id":${hint_id},"result":null}')
+	client.send(ack)
+	repeated := client.response()!
+	assert repeated['method']!.str() == refresh['method']!.str()
+	client.send(ack)
+	after := client.call('textDocument/semanticTokens/full', params)!
+	current := json2.decode[SemanticTokens](after.json_str())!
+	assert current.data[..4] == prior.data[..4]
+	assert current.data.len == 5
+	assert current.data.last() == 1
+	next := client.call('textDocument/inlayHint', query)!
+	next_hints := json2.decode[[]lsp.InlayHint](next.json_str())!
+	assert next_hints.map(it.label) == ['new:']
+	client.call('shutdown', '')!
+	client.send('{"jsonrpc":"2.0","method":"exit"}')
+	assert client.wait()! == 0
+}
+
+fn test_stdio_import_links_and_argument_hints_follow_the_resolved_module() {
+	root := os.join_path(os.temp_dir(), 'vpls-hints-${os.getpid()}')
+	os.mkdir_all(root + '/lib')!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(root + '/v.mod', "Module { name: 'hints' }")!
+	library := 'module lib\n' +
+		'pub fn pair(left, right int) int { return left + right }'
+	os.write_file(root + '/lib/pair.v', library)!
+	content := 'module main\nimport lib as other\nfn use(right int) {\n' +
+		'/* 😀 */ other.pair(other.pair(1, 2), right)\n' +
+		'unknown(3)\n}'
+	os.write_file(root + '/main.v', content)!
+	url := urllib.URL{ scheme: 'file', path: root }
+	uri := url.str()
+	folder := lsp.WorkspaceFolder{uri, 'hints'}
+	mut client := Client.start()
+	defer { client.close() }
+	client.initialize_workspace([folder], 'utf-16')!
+	doc := RepositoryDocument{ uri: uri + '/main.v', content: content }
+	doc.open(mut client)!
+	params := '{"textDocument":{"uri":"${doc.uri}"}}'
+	response := client.call('textDocument/documentLink', params)!
+	links := json2.decode[[]lsp.DocumentLink](response.json_str())!
+	path := Range{Position{1, 7}, Position{1, 10}}
+	assert links == [lsp.DocumentLink{path, uri + '/lib/pair.v'}]
+	snapshot := Snapshot.new(content)!
+	start := content.index('other.pair(1')?
+	end := content.index(', right')?
+	area := snapshot.range(start, end, .utf16)!
+	query := '{"textDocument":{"uri":"${doc.uri}"},' +
+		'"range":${json2.encode(area)}}'
+	result := client.call('textDocument/inlayHint', query)!
+	hints := json2.decode[[]lsp.InlayHint](result.json_str())!
+	assert hints.map(it.label) == ['left:', 'left:', 'right:']
+	assert hints.all(it.kind == 2 && it.padding_right)
+	points := [start, content.index('1, 2')?, content.index('2),')?]
+	for i, offset in points {
+		assert hints[i].position == snapshot.position(offset, .utf16)!
+	}
+	client.call('shutdown', '')!
+	client.send('{"jsonrpc":"2.0","method":"exit"}')
+	assert client.wait()! == 0
+}
+
+fn test_stdio_quickfix_applies_only_verified_versioned_delimiters() {
+	mut client := Client.start()
+	defer { client.close() }
+	kinds := '{"codeActionKind":{"valueSet":["quickfix"]}}'
+	literals := '"codeActionLiteralSupport":' + kinds
+	caps := '{"textDocument":{"codeAction":{${literals}},"diagnostic":{}},' +
+		'"workspace":{"workspaceEdit":{"documentChanges":true}}}'
+	init := client.call('initialize', '{"capabilities":${caps}}')!
+	options := json2.decode[lsp.InitializeResult](init.json_str())!
+	assert options.capabilities.code_actions?.kinds == ['quickfix']
+	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	mut doc := RepositoryDocument{
+		uri:     'untitled:fix.v'
+		content: 'fn first() { /* 😀 */ println(1 }\nfn next() { mut x := }'
+	}
+	doc.open(mut client)!
+	params := '{"textDocument":{"uri":"${doc.uri}"}}'
+	before := client.call('textDocument/diagnostic', params)!
+	report := json2.decode[lsp.FullDiagnosticReport](before.json_str())!
+	assert report.items.len == 2
+	issue := report.items[0]
+	query := '{"textDocument":{"uri":"${doc.uri}"},' +
+		'"range":${json2.encode(issue.range)},"context":{"diagnostics":[]}}'
+	response := client.call('textDocument/codeAction', query)!
+	actions := json2.decode[[]lsp.CodeAction](response.json_str())!
+	assert actions.len == 1
+	action := actions[0]
+	assert action.kind == 'quickfix'
+	change := action.edit.document_changes[0]
+	assert change.text_document == lsp.EditDocument{doc.uri, 1}
+	input := Snapshot.new(doc.content)!
+	at := doc.content.index('1 }')? + 1
+	insertion := input.range(at, at, .utf16)!
+	assert change.edits == [lsp.TextEdit{insertion, ')'}]
+	doc.change([Edit{insertion, ')'}], mut client)!
+	after := client.call('textDocument/diagnostic', params)!
+	current := json2.decode[lsp.FullDiagnosticReport](after.json_str())!
+	assert current.items == report.items[1..]
+	stale := client.call('textDocument/codeAction', query)!
+	assert (stale as []json2.Any).len == 0
 	client.call('shutdown', '')!
 	client.send('{"jsonrpc":"2.0","method":"exit"}')
 	assert client.wait()! == 0

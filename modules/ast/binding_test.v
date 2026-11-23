@@ -28,27 +28,31 @@ fn initializer_names(tree &syntax.Tree) []string {
 	return names
 }
 
-fn binding_names(node syntax.Element) []string {
+fn binding_names(bindings ast.Bindings) []string {
 	mut names := []string{}
-	for binding in Binding.names(node) {
+	for binding in bindings {
 		names << binding.token.text()
 	}
 	return names
 }
 
 fn test_capture_and_lambda_views_keep_modifier_and_name_boundaries() {
-	content := 'fn f() { cb := fn [mut total, @type] () {}\n' +
-		'call(|mut x, y| x + y) }'
+	captures := 'mut total, @type, atomic count, mut shared data, shared'
+	content := 'fn f() { cb := fn [${captures}] () {}\ncall(|mut x, y| x + y) }'
 	parsed := EntryPoint.file.source(content)!
 	mut names := []string{}
+	mut writable := []string{}
 	for node in parsed.tree.walk() {
 		if node.kind !in [Kind.closure_binding, .lambda_parameter] {
 			continue
 		}
 		binding := Binding.cast(node)?
-		names << binding.token.text()
+		name := binding.token.text()
+		names << name
+		if binding.mutable { writable << name }
 	}
-	assert names == ['total', '@type', 'x', 'y']
+	assert names == ['total', '@type', 'count', 'data', 'shared', 'x', 'y']
+	assert writable == ['total', 'data', 'x']
 }
 
 fn test_initializer_views_reject_missing_operators_and_member_targets() {

@@ -1,6 +1,7 @@
 module hir
 
 import modules.lexer { Identifier }
+import modules.task { Control }
 import modules.sequence { partition_point }
 
 pub struct LocalEntry {
@@ -56,9 +57,21 @@ fn (names LocalNames) group(name string) []ScopedLocal {
 	return tail[..end]
 }
 
-pub struct LocalCompletions {
+pub enum CandidateKind as u8 {
+	variable
+	field
+	method
+}
+
+pub struct Candidate {
 pub:
-	candidates []string
+	name string
+	kind CandidateKind
+}
+
+pub struct Candidates {
+pub:
+	candidates []Candidate
 	incomplete bool
 }
 
@@ -71,7 +84,7 @@ pub:
 	ranges []Span
 }
 
-pub fn LocalRename.new(site LocalSource) !LocalRename {
+pub fn LocalRename.new(site LocalSource, control Control) !LocalRename {
 	body := site.source
 	original := body.original(site.id) or {
 		return error('unresolved capture')
@@ -86,13 +99,8 @@ pub fn LocalRename.new(site LocalSource) !LocalRename {
 		return error('expected an explicit local value binding')
 	}
 	target := LocalSource{body, original}
-	ranges, complete := target.occurrences()!
-	if !complete { return error('unresolved use of the local name') }
-	for slot in 1 .. ranges.len {
-		if ranges[slot].start < ranges[slot - 1].end {
-			return error('overlapping rename occurrences')
-		}
-	}
+	occurrences := target.occurrences(control)!
+	ranges := occurrences.rename_ranges()!
 	rename := LocalRename{original, body, local.name, ranges}
 	rename.unique(body)!
 	return rename

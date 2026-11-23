@@ -1,7 +1,7 @@
 module lsp
 
 import json2
-import modules.analysis { HighlightKind }
+import modules.analysis { HighlightKind, HighlightModifiers }
 import modules.text { Snapshot, Encoding }
 
 const token_types = {
@@ -20,6 +20,14 @@ const token_types = {
 	.comment:                'comment'
 	.string_literal:         'string'
 	.number:                 'number'
+}
+
+const token_modifiers = {
+	HighlightModifiers.declaration: 'declaration'
+	.readonly:                      'readonly'
+	.mutable:                       'mutable'
+	.global:                        'global'
+	.modification:                  'modification'
 }
 
 pub struct SemanticCapabilities {
@@ -50,17 +58,19 @@ pub fn (c SemanticCapabilities) options() !TokenOptions {
 		types << name
 	}
 	mut modifiers := []string{}
-	mut masks := []u32{len: 2}
-	for index, name in ['declaration', 'readonly'] {
-		if name !in c.modifiers {
-			continue
-		}
-		masks[index] = u32(1) << modifiers.len
+	mut masks := []u32{len: 1 << token_modifiers.len}
+	for flag, name in token_modifiers {
+		if name !in c.modifiers { continue }
+		masks[int(flag)] = u32(1) << modifiers.len
 		modifiers << name
+	}
+	for bits in 1 .. masks.len {
+		rest := bits & (bits - 1)
+		masks[bits] = masks[rest] | masks[bits ^ rest]
 	}
 	legend := SemanticLegend{types, modifiers}
 	provider := SemanticProvider{legend, full, ranged}
-	return TokenOptions{mapping, masks[0], masks[1], provider}
+	return TokenOptions{mapping, masks, provider}
 }
 
 struct SemanticRequests {
@@ -99,9 +109,8 @@ pub:
 
 @[noinit]
 pub struct TokenOptions {
-	types       []int
-	declaration u32
-	readonly    u32
+	types []int
+	masks []u32
 pub:
 	provider ?SemanticProvider
 }

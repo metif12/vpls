@@ -64,11 +64,15 @@ fn (q MemberQuery) candidate(world &World, slot int, methods bool) ?MemberSelect
 fn (w &World) member_definition(file FileId, receiver MemberReceiver,
 	reference Reference) ?Definition {
 	caller := w.scope(file)?
-	query := receiver.kind.query(caller.module, reference)?
+	query := receiver.query(caller.module, reference)?
 	typ := receiver.typ
 	if typ.shape.dereferenced().head() != .nominal { return none }
-	mut selected, scope := w.direct_member(typ.nominal, query)?
 	promote := receiver.kind == .instance || reference.kind == .field
+	return query.resolve(w, typ.nominal, promote)
+}
+
+fn (query MemberQuery) resolve(w &World, owner Nominal, promote bool) ?Definition {
+	mut selected, scope := w.direct_member(owner, query)?
 	if promote && selected.rank != .primary {
 		inherited := query.inherited(w, scope)
 		preferred := int(inherited.rank) > int(selected.rank)
@@ -80,15 +84,18 @@ fn (w &World) member_definition(file FileId, receiver MemberReceiver,
 
 fn (w &World) select_member(scope int,
 	query MemberQuery) ?MemberSelection {
-	mut entry := &w.facts.members.scopes[scope]
+	entry := w.facts.members.scopes[scope]
 	file := w.slots[entry.owner.file] or { return none }
 	external := query.role != .layout_field && query.module_id != file.module
-	names := entry.names or {
-		loaded := w.member_names(*entry, file)?
-		entry.names = loaded
-		loaded
-	}
-	return names.select(query, external)
+	return w.scope_names(scope, file)?.select(query, external)
+}
+
+fn (w &World) scope_names(slot int, file FileSlot) ?&MemberNames {
+	mut entry := &w.facts.members.scopes[slot]
+	if names := entry.names { return names }
+	names := w.member_names(*entry, file)?
+	entry.names = names
+	return names
 }
 
 fn (w &World) direct_member(receiver Nominal, query MemberQuery) ?(MemberSelection, int) {

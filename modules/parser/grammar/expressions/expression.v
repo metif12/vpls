@@ -59,6 +59,7 @@ fn (expr Expression) resume(mut p Parser) Dispatch {
 fn Expression.primary_rules() [256]Rule[Marker] {
 	mut rules := [256]Rule[Marker]{}
 	for i in 0 .. rules.len { rules[i] = Parser.atom }
+	rules[int(lexer.Kind.kw_mut)] = Parser.mutable_guard
 	rules[int(lexer.Kind.kw_asm)] = Parser.assembly
 	rules[int(lexer.Kind.left_brace)] = Parser.braced_expression
 	rules[int(lexer.Kind.question)] = Parser.type_value
@@ -109,9 +110,17 @@ fn (mut p Parser) primary(marker Marker, rules ExprRules) Dispatch {
 
 const primary_rules = Expression.primary_rules()
 
+fn (mut p Parser) mutable_guard(marker Marker) Dispatch {
+	if p.peek() != .identifier { return p.atom(marker) }
+	operator := p.significant_after(p.next)
+	if p.input.kinds[operator] != .kw_is { return p.atom(marker) }
+	p.bump()
+	return p.wrap(Node{marker, .guard_binding}, Expression{ power: .prefix })
+}
+
 fn (mut p Parser) atom(marker Marker) Dispatch {
 	kind := match p.current() {
-		.identifier, .kw_shared { syntax.Kind.name }
+		.identifier, .kw_shared, .kw_module { syntax.Kind.name }
 		.number, .character, .raw_string { syntax.Kind.literal }
 		.kw_true, .kw_false, .kw_none, .kw_nil { syntax.Kind.literal }
 		.left_bracket { syntax.Kind.array_initializer }
@@ -161,6 +170,9 @@ fn (tail ExpressionTail) resume(mut p Parser) Dispatch {
 		first := p.significant_after(p.cursor)
 		next := p.significant_after(first)
 		continued = p.input.kinds[next] == .colon
+	}
+	if p.line_break && current == .kw_or && p.peek() == .assign {
+		return p.emit(left)
 	}
 	if rules.has(.line_sensitive) && p.line_break && !continued {
 		return p.emit(left)
@@ -217,7 +229,7 @@ fn (mut p Parser) postfix(expr Expression, left Completed) Dispatch {
 		return p.emit(left)
 	}
 	if kind == .left_brace {
-		if expr.rules.has(.control_head) && !p.constructor_head() {
+		if expr.rules.has(.control_head) && !p.constructor_head(p.cursor) {
 			return p.emit(left)
 		}
 		previous := p.builder.kind(left)

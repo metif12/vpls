@@ -166,3 +166,28 @@ fn test_completion_filters_escaped_and_unescaped_prefixes() {
 		assert report.items[0].filter_text.starts_with(prefix)
 	}
 }
+
+fn test_member_completion_uses_receiver_visibility_and_replaces_full_name() {
+	mut client := Client.initialize('{}')!
+	library := 'pub struct Entry { hidden int\npub: field int }\n' +
+		'pub fn (e Entry) find() int { return e.field }'
+	content := 'import lib\nfn f(value lib.Entry, rows []lib.Entry) {\n' +
+		'value.\n}\nfn other(value lib.Entry) { value.fiWrong }'
+	id := client.store.open('untitled:completion', 1, content)!
+	lib := client.store.set_disk('untitled:lib', library)!
+	client.modules([Module[FileId]{'lib', [lib]}, Module[FileId]{'app', [id]}])
+	snapshot := client.store.view(id)!.text
+	for site in ['value.', 'value.fi'] {
+		start := content.index(site)? + 'value.'.len
+		offset := content.index(site)? + site.len
+		point := snapshot.position(offset, .utf16)!
+		report := completion_at(mut client, json2.encode(point))!
+		assert report.items.map(it.label) == ['field', 'find']
+		assert report.items[0].kind == ?int(5)
+		assert report.items[1].kind == ?int(2)
+		edit := report.items[0].text_edit
+		assert edit.range.start == snapshot.position(start, .utf16)!
+		end := if start == offset { start } else { start + 'fiWrong'.len }
+		assert edit.range.end == snapshot.position(end, .utf16)!
+	}
+}

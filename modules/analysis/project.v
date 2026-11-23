@@ -3,9 +3,9 @@ module analysis
 import modules.project { Module }
 import modules.resolve { World }
 import modules.vfs { FileId }
-import modules.hir { Span, SymbolId, DefinitionLink }
+import modules.hir { Span, SymbolId, DefinitionLink, Occurrence }
 import modules.lexer { Identifier }
-import modules.ast { Function }
+import modules.ast { Imports }
 
 @[heap; noinit]
 pub struct Project {
@@ -22,6 +22,26 @@ pub fn (p &Project) source(file FileId) ?Source {
 	source := p.world.input[Source](file)?
 	view := source.view.at_revision(p.revision)
 	return Source{ ...source, view: view }
+}
+
+pub struct ImportLink {
+pub:
+	range  Span
+	target string
+}
+
+pub fn (p &Project) import_links(file FileId) ![]ImportLink {
+	source := p.source(file) or { return error('missing source') }
+	root := source.queries.syntax.tree.root()
+	mut links := []ImportLink{}
+	for path in Imports.from(root) {
+		p.world.control.check()!
+		id := p.world.import_file(file, path.name) or { continue }
+		target := p.source(id) or { continue }
+		range := Span{path.start, path.end}
+		links << ImportLink{range, target.view.uri}
+	}
+	return links
 }
 
 fn (p &Project) source_bytes() uint {
@@ -87,42 +107,16 @@ pub fn Project.new(revision u64, modules []Module[Source], previous ?&Project) !
 	}
 }
 
-pub fn (mut p Project) highlights[T](file FileId, range Span, mut output T) ! {
-	input := p.source(file) or { return error('missing source') }
-	snapshot := input.view.text
-	if range.start < 0 || range.end > snapshot.content.len {
-		return error('highlight range outside source')
-	}
-	if range.start > range.end {
-		return error('reversed highlight range')
-	}
-	if range.start == range.end {
-		return
-	}
-	root := input.region(range, p.world.control)!
-	source := input.bind(root, p.world)!
-	mut walk := root.walk()
-	walk.skip_before(range.start)
-	mut query := HighlightQuery{ project: p, source: source }
-	control := p.world.control
-	for step := 0; ; step++ {
-		if control.checkpoint(step) {
-			return error('request cancelled')
-		}
-		token := walk.seek(.token) or { break }
-		if token.start >= range.end { break }
-		if token.end <= range.start { continue }
-		highlight := query.highlight(token)
-		if highlight.kind != .none { output.write(highlight)! }
-	}
-}
-
 pub fn (mut p Project) hover(file FileId, offset int) ?Hover {
 	link := p.definition(file, offset)?
 	symbol := link.target.symbol
 	target := p.source(symbol.owner.file)?
 	if symbol.kind == .local {
-		return target.local(offset, p.world.control)?.hover()
+		position := Span{offset, offset}
+		bound := target.bind(position, p.world) or { return none }
+		local := bound.semantics.local(symbol)?
+		resolved := Resolved{hir.LocalMatch{local, link}, target.view.text}
+		return resolved.hover()
 	}
 	presentation := target.index().presentation(symbol)?
 	return Hover{Description{target.view.text, presentation}, link.source}
@@ -204,7 +198,7 @@ pub fn (mut p Project) declaration_references(symbol SymbolId) References {
 	entries := if reuse {
 		memo.found.items.filter(it.file !in ids)
 	} else {
-		[]Reference{}
+		[]Occurrence{}
 	}
 	spelling := item.names[symbol.slot] or { return References{} }
 	name := if word := Identifier.new(spelling) { word.name } else { '' }
@@ -226,50 +220,4 @@ pub fn (mut p Project) declaration_references(symbol SymbolId) References {
 	}
 	p.occurrences = ReferenceMemo{ symbol: symbol, found: found }
 	return found
-}
-
-@[noinit]
-pub struct Signature {
-	Description
-pub:
-	parameters []Span
-	active     int
-}
-
-pub fn (mut p Project) signature(site CallSite) ?Signature {
-	input := p.source(site.view.id)?
-	if voidptr(input.view.text) != voidptr(site.view.text) {
-		return none
-	}
-	link := p.definition(site.view.id, site.offset)?
-	symbol := link.target.symbol
-	source := p.source(symbol.owner.file) or { return none }
-	if symbol.kind != .declaration { return none }
-	item := source.index().item(symbol.owner)?
-	if item.kind !in [.function_declaration, .interface_method] {
-		return none
-	}
-	origin := source.index().origin(symbol.owner)?
-	declaration := origin.range.exact(source.queries.syntax.tree, item.kind)?
-	function := Function.cast(declaration)?
-	presentation := source.index().presentation(symbol)?
-	description := Description{source.view.text, presentation}
-	base := origin.signature.start
-	mut parameters := []Span{}
-	for parameter in function.parameters() {
-		mut names := ast.Children.new[ast.Name](parameter.syntax)
-		start := parameters.len
-		for name in names {
-			parameters << Span{name.start - base, name.end - base}
-		}
-		if parameters.len - start > 1 {
-			continue
-		}
-		parameters.trim(start)
-		node := parameter.syntax
-		end := node.trimmed_end()
-		parameters << Span{node.start - base, end - base}
-	}
-	active := int_min(site.argument, parameters.len - 1)
-	return Signature{description, parameters, active}
 }

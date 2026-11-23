@@ -154,6 +154,7 @@ fn test_deep_anonymous_members_use_task_storage() {
 fn test_member_newlines_defaults_and_unexpected_tokens() {
 	valid := [
 		'struct Data { a int b int }',
+		'struct Data { pub mut value int }',
 		'struct Data { a [2]int\n b []int\n c fn()\n d int }',
 		'struct Data { a int =\n 1 +\n 2\r b int\r\n}',
 		'interface Job { run() !\n next() }',
@@ -164,7 +165,6 @@ fn test_member_newlines_defaults_and_unexpected_tokens() {
 	}
 	invalid := [
 		'struct Data { a int\n = 1 }',
-		'struct Data { pub mut value int }',
 		'struct Data { ) ] , : }',
 		'enum Value { first = }',
 		'interface Job { run() {} }',
@@ -219,4 +219,21 @@ fn test_reference_embeddings_use_type_grammar_and_recover_at_members() {
 	mut children := recovered.tree.root().children()
 	assert children.next()?.kind == .struct_declaration
 	assert children.next()?.kind == .function_declaration
+}
+
+fn test_field_access_defaults_and_named_variant_syntax() {
+	source := 'struct Child { Base = Base{}\n pub []int\n' +
+		' pub mut values []int }\n' +
+		'@[meta.Route(method: .get)]\n' +
+		'type Opt[T] = Empty | Some(T)\n' +
+		'fn f(module string) { if ok && (mut value is Opt[int].Some) {} }'
+	parsed := EntryPoint.file.source(source)!
+	assert parsed.diagnostics.len == 0
+	shape := Shape.new(parsed.tree, [.field_declaration, .sum_variant])
+	fields := ['pub []int', 'pub mut values []int']
+	assert shape.texts[.field_declaration] == fields
+	assert shape.texts[.sum_variant] == ['Empty', 'Some(T)']
+	for broken in ['type Opt = Some()', 'type Opt = Some(int, int)'] {
+		assert EntryPoint.file.source(broken)!.diagnostics.len > 0
+	}
 }

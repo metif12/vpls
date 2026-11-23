@@ -157,6 +157,14 @@ pub fn World.new[T](modules []Module[T], previous ?&World) !&World {
 	return world
 }
 
+pub fn (w &World) import_file(file FileId, path string) ?FileId {
+	caller := w.slots[file] or { return none }
+	target := w.modules[caller.module].imports[path] or { return none }
+	group := w.modules[target]
+	if group.start == group.end { return none }
+	return w.ids[group.start]
+}
+
 pub fn (w &World) qualified(file FileId, alias string, name string) Resolution {
 	scope := w.scope(file) or { return incomplete_scope }
 	if !scope.index.surface.imports_complete { return incomplete_scope }

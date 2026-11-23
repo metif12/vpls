@@ -12,10 +12,11 @@ fn test_completion_negotiates_optional_variable_kind_and_provider() {
 	}
 	for encoded, supported in cases {
 		options := json2.decode[CompletionCapabilities](encoded)!
-		assert (options.kind() != none) == supported
+		assert (options.kind(.variable) != none) == supported
 	}
 	provider := ClientCapabilities{}.negotiate().completion
-	assert json2.encode(provider) == '{"resolveProvider":false}'
+	assert !provider.resolve_provider
+	assert provider.triggers == ['.']
 }
 
 fn test_completion_validates_trigger_context() {

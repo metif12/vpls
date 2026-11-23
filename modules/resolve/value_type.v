@@ -19,6 +19,8 @@ import modules.ast { DeclarationKind }
 
 enum NominalKind as u8 {
 	aggregate
+	sum_type
+	variant
 	alias
 	enumeration
 	interface_type
@@ -34,6 +36,7 @@ fn NominalKind.from(declaration DeclarationKind) ?NominalKind {
 		.structure, .union_type { NominalKind.aggregate }
 		.type_alias { NominalKind.alias }
 		.enumeration { NominalKind.enumeration }
+		.sum_type { NominalKind.sum_type }
 		.interface_type { NominalKind.interface_type }
 		else { return none }
 	}
@@ -45,26 +48,32 @@ enum ReceiverKind as u8 {
 	callable
 }
 
-fn (receiver ReceiverKind) query(caller int, ref Reference) ?MemberQuery {
-	instance := receiver == .instance
-	if !instance && receiver != .type_name { return none }
-	value := if instance { DeclarationKind.field } else { .enum_member }
+@[noinit]
+struct MemberReceiver {
+	typ  ValueType    @[required]
+	kind ReceiverKind @[required]
+}
+
+fn (r MemberReceiver) query(caller int, ref Reference) ?MemberQuery {
+	instance := r.kind == .instance
+	if !instance && r.kind != .type_name { return none }
+	value := match true {
+		instance { DeclarationKind.field }
+		r.typ.nominal.kind == .sum_type { DeclarationKind.variant }
+		else { DeclarationKind.enum_member }
+	}
 	call := if instance { DeclarationKind.method } else { .function }
 	labels := ref.kind in [.field, .layout_field]
 	if instance && labels { return none }
+	if ref.kind == .type_name && value != .variant { return none }
 	primary, secondary := match ref.kind {
-		.value { value, call }
+		.value, .write { value, call }
+		.type_name { value, value }
 		.callee { call, value }
 		.field, .layout_field { DeclarationKind.field, DeclarationKind.field }
 		else { return none }
 	}
 	return MemberQuery{caller, ref.name, ref.kind, primary, secondary, .absent}
-}
-
-@[noinit]
-struct MemberReceiver {
-	typ  ValueType    @[required]
-	kind ReceiverKind @[required]
 }
 
 @[noinit]
@@ -90,6 +99,19 @@ struct ValueType {
 
 fn (t ValueType) project(use ValueUse) ?ValueType {
 	return ValueType{t.nominal, t.shape.project(use)?}
+}
+
+fn (w &World) variant_value(owner ItemId) ?MemberReceiver {
+	index := w.scope(owner.file)?.index
+	item := index.item(owner)?
+	payload := item.modifiers.has(.payload)
+	nominal := if payload {
+		Nominal{owner, .variant}
+	} else {
+		Nominal{index.id(item.parent), .sum_type}
+	}
+	kind := if payload { ReceiverKind.callable } else { .instance }
+	return MemberReceiver{ValueType{nominal, hir.nominal_shape}, kind}
 }
 
 struct TypeFact {
@@ -190,7 +212,9 @@ pub fn (w &World) declared_type_target(target DefinitionTarget) ?DefinitionTarge
 	item := file.index.item(symbol.owner)?
 	if NominalKind.owner(item.kind) != none { return target }
 	match item.kind {
-		.enum_variant { return w.enum_type(file.index, symbol.owner) }
+		.enum_variant, .sum_variant {
+			return w.nominal_target(file.index.id(item.parent))
+		}
 		.foreign_struct, .foreign_union { return target }
 		.function_declaration, .foreign_function { return none }
 		.interface_method { return none }
@@ -204,15 +228,4 @@ fn (w &World) nominal_target(owner ItemId) ?DefinitionTarget {
 	file := w.scope(owner.file)?
 	symbol := file.index.declaration(owner, 0)?
 	return file.index.definition(symbol)
-}
-
-fn (w &World) enum_type(index &Index, owner ItemId) ?DefinitionTarget {
-	mut current := owner
-	mut item := index.item(current)?
-	for item.kind != .enum_declaration {
-		slot := item.parent
-		item = &index.surface.items[slot] or { return none }
-		current = index.id(slot)
-	}
-	return w.nominal_target(current)
 }

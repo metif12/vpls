@@ -54,7 +54,7 @@ fn (mut l BodyLowering) branch(node Element, scope ScopeId) {
 	end := l.locals.len
 	if failure := children.node() {
 		negative := l.scope(scope, .inherit)
-		l.locals << Local{'err', negative, l.references.len, .implicit}
+		l.locals << Local{'err', negative, l.references.len, .implicit, false}
 		recovery := BodyFrame.region(failure, negative)
 		l.work.frames << recovery
 	}
@@ -75,7 +75,7 @@ fn (mut l BodyLowering) handler(node Element, scope ScopeId) ?Element {
 	operand := children.node()?
 	block := children.seek(.block)?
 	inner := l.scope(scope, .inherit)
-	l.locals << Local{'err', inner, l.references.len, .implicit}
+	l.locals << Local{'err', inner, l.references.len, .implicit, false}
 	handler := BodyFrame.region(block, inner)
 	l.work.frames << handler
 	return operand
@@ -107,7 +107,7 @@ fn (mut l BodyLowering) capture_list(node Element,
 		if Identifier.unescape(spelling) == '_' { continue }
 		id := l.path_part(token, parent, .capture, none)
 		name := l.references[id.index].name
-		l.locals << Local{name, scope, id.index + 1, .capture}
+		l.locals << Local{name, scope, id.index + 1, .capture, binding.mutable}
 	}
 }
 
@@ -115,10 +115,23 @@ fn (mut l BodyLowering) lambda(node Element, parent ScopeId) {
 	mut children := node.children()
 	parameters := children.seek(.lambda_parameters) or { return }
 	scope := l.scope(parent, .inherit)
-	l.bindings(parameters, .parameter, scope)
+	l.bindings(Binding.names(parameters), .parameter, scope)
 	body := children.node() or { return }
 	frame := BodyFrame.region(body, scope)
 	l.work.frames << frame
+}
+
+fn (mut l BodyLowering) match_arm(node Element, parent ScopeId) {
+	scope := l.scope(parent, .inherit)
+	arm := ast.VariantPattern.cast(node) or {
+		l.children(node, scope, .value)
+		return
+	}
+	l.work.frames << BodyFrame.region(arm.block, scope)
+	constructor := l.value(arm.callee, parent, .callee) or { return }
+	first := l.locals.len
+	l.binding(arm.binding, .pattern, scope)
+	l.local_types(first, l.locals.len, l.project(constructor, .payload))
 }
 
 fn (mut l BodyLowering) select_arm(node Element, parent ScopeId) {
@@ -223,8 +236,17 @@ fn (mut l BodyLowering) sql_region(node Element, scope ScopeId) {
 
 fn (mut l BodyLowering) reference(node Element, scope ScopeId,
 	kind ReferenceKind) {
-	path := NamePath.cast(node) or { return }
-	l.path(path, scope, kind)
+	if path := NamePath.cast(node) {
+		l.path(path, scope, kind)
+		return
+	}
+	mut children := node.children()
+	head := NominalHead.cast(children.node() or { return }) or { return }
+	mut id := l.nominal(head, scope)
+	for token in children {
+		if !token.is_significant_token() || !token.token.is_word() { continue }
+		id = l.path_part(token, scope, kind, ValueOrigin{ reference: id })
+	}
 }
 
 fn (mut l BodyLowering) path(path NamePath, scope ScopeId,
@@ -298,7 +320,7 @@ fn (mut l BodyLowering) nominal(head NominalHead, scope ScopeId) ReferenceId {
 fn (mut l BodyLowering) type_declaration(node Element, parent ScopeId) {
 	l.declarations(node, .type_name, parent, none)
 	boundary := match node.kind {
-		.type_declaration { ScopeBoundary.inherit }
+		.type_declaration, .sum_declaration { ScopeBoundary.inherit }
 		else { ScopeBoundary.isolated }
 	}
 	scope := l.scope(parent, boundary)
@@ -327,7 +349,7 @@ fn (mut l BodyLowering) parameters(node Element, scope ScopeId) {
 			continue
 		}
 		span := Span{token.start, token.end}
-		origin := LocalOrigin{span, span}
+		origin := LocalOrigin{span, span, false}
 		name := token.borrowed_text()
 		l.declare(name, origin, .type_parameter, scope)
 	}

@@ -42,7 +42,15 @@ fn test_failed_initialize_can_be_retried() {
 	store := &Store{}
 	mut session_workspace := &protocol.Workspace{ store: store }
 	mut session := Session.new(store, session_workspace)
-	for params in ['{}', '{"capabilities":null}', '{"capabilities":[]}'] {
+	invalid_root := '{"rootUri":"untitled:root","capabilities":' +
+		'{"workspace":{"inlayHint":{"refreshSupport":true}}}}'
+	invalid := [
+		invalid_root,
+		'{}',
+		'{"capabilities":null}',
+		'{"capabilities":[]}',
+	]
+	for params in invalid {
 		text := '{"jsonrpc":"2.0","id":7,"method":"initialize",' +
 			'"params":${params}}'
 		message := Codec{}.decode(text)!
@@ -56,6 +64,7 @@ fn test_failed_initialize_can_be_retried() {
 	request := Request{Id(i32(1)), 'initialize', params}
 	response := session.handle(request) as Response
 	assert response.outcome is Payload
+	assert session.refresh.len == 0
 }
 
 fn test_requests_follow_state_and_notifications_are_silent() {

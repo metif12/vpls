@@ -7,8 +7,8 @@ fn test_rename_provider_requires_versioned_document_changes() {
 	encoded := '{"workspace":{"workspaceEdit":{"documentChanges":true}}}'
 	client := json2.decode[ClientCapabilities](encoded)!
 	options := client.negotiate().rename?
-	assert options.prepare_provider
-	assert json2.encode(options) == '{"prepareProvider":true}'
+	assert !options.prepare_provider
+	assert json2.encode(options) == '{"prepareProvider":false}'
 	params := '{"textDocument":{"uri":"untitled:rename"},' +
 		'"position":{"line":0,"character":1},"newName":"value"}'
 	decoded := json2.decode[RenameParams](params, strict: true)!

@@ -1,7 +1,8 @@
 module lsp
 
 import json2
-import modules.rpc { Integer }
+import modules.rpc { Integer, Fault }
+import modules.hir { Span }
 import modules.text { Edit, Encoding, Snapshot }
 
 pub struct InputPosition {
@@ -36,6 +37,14 @@ pub fn (r InputRange) range() !text.Range {
 	return text.Range{start, end}
 }
 
+pub fn (r InputRange) span(snapshot &Snapshot, encoding Encoding) !Span {
+	fault := Fault{.invalid_params, 'invalid document range'}
+	range := r.range() or { return fault }
+	start := snapshot.offset(range.start, encoding) or { return fault }
+	end := snapshot.offset(range.end, encoding) or { return fault }
+	return Span{start, end}
+}
+
 pub struct DocumentIdentifier {
 pub:
 	uri string @[required]
@@ -66,6 +75,12 @@ pub:
 pub struct DocumentParams {
 pub:
 	text_document DocumentIdentifier @[json: 'textDocument'; required]
+}
+
+pub struct DocumentRangeParams {
+pub:
+	text_document DocumentIdentifier @[json: 'textDocument'; required]
+	range         InputRange         @[required]
 }
 
 pub struct VersionedParams {

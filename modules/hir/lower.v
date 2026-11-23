@@ -23,6 +23,12 @@ fn SurfaceNode.of(kind Kind) SurfaceNode {
 	return if DeclarationKind.from(kind) != none { .item } else { .container }
 }
 
+const public_member_owners = [
+	Kind.enum_declaration,
+	.interface_declaration,
+	.sum_declaration,
+]!
+
 struct Scope {
 	parent int
 mut:
@@ -99,15 +105,21 @@ fn (mut l Lowering) collect(node Element, mut scope Scope) ?Scope {
 	role := SurfaceNode.of(node.kind)
 	if role == .pruned { return none }
 	if role == .section {
-		scope.flags.clear(.exported)
+		scope.flags.clear(.exported | .mutable)
 		scope.flags |= Modifiers.read(node)
 		owner := l.items[scope.parent] or { Item{} }
-		if owner.kind in [.enum_declaration, .interface_declaration] {
+		if owner.kind in public_member_owners {
 			scope.flags.set(.exported)
 		}
 		return none
 	}
-	mut flags := scope.flags | Modifiers.read(node)
+	modifiers := Modifiers.read(node)
+	mut flags := scope.flags
+	access := modifiers.has(.exported) || modifiers.has(.mutable)
+	if node.kind == .field_declaration && access {
+		flags.clear(.exported | .mutable)
+	}
+	flags |= modifiers
 	if node.kind in [.comptime_if, .comptime_for, .comptime_expression] {
 		flags.set(.conditional)
 	}
@@ -133,18 +145,16 @@ fn (mut l Lowering) collect(node Element, mut scope Scope) ?Scope {
 		parent:          if parent < 0 { -1 } else { parent + l.start }
 		modifiers:       flags
 	}
-	nominal := node.kind in [.enum_declaration, .interface_declaration]
-	child_flags := if nominal {
-		Modifiers.scoped | .exported
-	} else {
-		Modifiers.scoped
-	}
 	slot := l.origins.len
 	l.items << item
 	l.origins << origin
 	walk := node.children()
 	if node.kind == .comptime_for {
 		return Scope{ parent: parent, flags: flags, walk: walk }
+	}
+	mut child_flags := Modifiers.scoped
+	if node.kind in public_member_owners {
+		child_flags.set(.exported)
 	}
 	return Scope{ parent: slot, flags: child_flags, walk: walk }
 }

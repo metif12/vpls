@@ -7,12 +7,6 @@ import json2
 
 pub type TokenParams = DocumentParams
 
-pub struct TokenRangeParams {
-pub:
-	text_document DocumentIdentifier @[json: 'textDocument'; required]
-	range         InputRange         @[required]
-}
-
 pub struct TokenDeltaParams {
 pub:
 	text_document      DocumentIdentifier @[json: 'textDocument'; required]

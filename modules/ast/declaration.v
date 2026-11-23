@@ -14,6 +14,8 @@ pub enum DeclarationKind as u8 {
 	enum_member
 	constant
 	global
+	sum_type
+	variant
 }
 
 pub fn DeclarationKind.of(node Element) ?DeclarationKind {
@@ -42,6 +44,8 @@ fn DeclarationKind.syntax_kinds() [256]?DeclarationKind {
 	kinds[u8(Kind.interface_declaration)] = DeclarationKind.interface_type
 	kinds[u8(Kind.type_declaration)] = DeclarationKind.type_alias
 	kinds[u8(Kind.field_declaration)] = DeclarationKind.field
+	kinds[u8(Kind.sum_declaration)] = DeclarationKind.sum_type
+	kinds[u8(Kind.sum_variant)] = DeclarationKind.variant
 	kinds[u8(Kind.enum_variant)] = DeclarationKind.enum_member
 	kinds[u8(Kind.const_declaration)] = DeclarationKind.constant
 	kinds[u8(Kind.global_binding)] = DeclarationKind.global

@@ -1,8 +1,8 @@
 module server
 
-import modules.analysis { RenameTarget }
-import modules.lexer { Identifier, Kind }
-import modules.lsp { CompletionItem, CompletionList, PositionParams, TextEdit }
+import modules.analysis { RenameTarget, MemberSelector }
+import modules.lexer { Identifier }
+import modules.lsp { PositionParams, TextEdit }
 import modules.rpc { Fault, Payload, Request }
 
 fn (mut s Session) rename_target(params PositionParams) !RenameTarget {
@@ -66,18 +66,46 @@ fn (mut s Session) completion(request Request) !Payload {
 
 	source := point.Source
 	control := s.documents.files.Control
-	found := source.completions(point.offset, 128, control)!
-	range := source.range(found.range, s.documents.encoding)!
-	input := source.view.text.content
-	escaped := found.range.start < input.len && input[found.range.start] == `@`
-	mut items := []CompletionItem{cap: found.candidates.len}
-	for name in found.candidates {
-		keyword := Kind.word(name).is_keyword()
-		spelling := if keyword || escaped { '@${name}' } else { name }
-		label := if keyword { spelling } else { name }
-		filter := if escaped { spelling } else { name }
-		edit := TextEdit{range, label}
-		items << CompletionItem{label, s.completion_kind, name, filter, edit}
+	found := if selector := MemberSelector.at(source, point.offset, control) {
+		project := s.documents.project(point.view)!
+		selector.complete(project, 128)!
+	} else {
+		source.completions(point.offset, 128, control)!
 	}
-	return Payload.from(CompletionList{found.incomplete, items})
+	range := source.range(found.range, s.documents.encoding)!
+	offset := found.range.start
+	input := source.view.text.content
+	escaped := offset < input.len && input[offset] == `@`
+	report := s.completion_options.report(found, range, escaped)
+	return Payload.from(report)
+}
+
+fn (mut s Session) code_actions(request Request) !Payload {
+	params := request.arguments[lsp.CodeActionParams]()!
+	mut actions := []lsp.CodeAction{}
+	if !s.quick_fixes || !params.context.quickfixes() {
+		return Payload.from(actions)
+	}
+	view := s.documents.view(params.text_document.uri)!
+	version := view.version or { return Payload.from(actions) }
+	encoding := s.documents.encoding
+	span := params.range.span(view.text, encoding)!
+	file := s.documents.files.parse(view, .file)!
+	fixes := file.closing_delimiters(span, s.documents.files.Control)!
+	if fixes.len == 0 { return Payload.from(actions) }
+	mut edits := []TextEdit{cap: fixes.len}
+	for fix in fixes {
+		selection := view.text.range(fix.at, fix.at, encoding)!
+		edits << TextEdit{selection, fix.byte.ascii_str()}
+	}
+	doc := lsp.EditDocument{view.uri, version}
+	change := lsp.TextDocumentEdit{doc, edits}
+	edit := lsp.WorkspaceEdit{[change]}
+	title := if fixes.len == 1 {
+		"Insert '${edits[0].new_text}'"
+	} else {
+		'Insert missing closing delimiters'
+	}
+	actions << lsp.CodeAction{ title: title, edit: edit }
+	return Payload.from(actions)
 }

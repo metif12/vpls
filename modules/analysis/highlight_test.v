@@ -234,3 +234,84 @@ fn test_whole_single_function_queries_preserve_semantics_across_trivia_edits() {
 	references := bound.semantics.fragments[0].references
 	assert references.sites == expected.sites
 }
+
+fn test_mutable_bindings_fields_and_writes_have_independent_modifiers() {
+	content := 'module main\n__global total int\n' +
+		'struct Box { mut: value int\n pub label int }\n' +
+		'fn (mut box Box) fill(mut input int) { mut count := total\n' +
+		'count++\nbox.value = count\ninput = box.label\n' +
+		'cb := fn [count] () { read(count) }\nuse(mut input)\n' +
+		'mut list := [count]\nlist[0] = input\n' +
+		'for key, mut item in list { item = key } }'
+	model := semantic.LocalModel.new(content)!
+	range := Span{0, content.len}
+	found := tokens.highlights(model.project, model.id, range)!
+	mut by_start := map[int]HighlightModifiers{}
+	for token in found {
+		by_start[token.range.start] = token.modifiers
+	}
+	declared := HighlightModifiers.declaration
+	mutable := HighlightModifiers.mutable
+	write := mutable | .modification
+	expected := {
+		'total int':  declared | .global
+		'total\n':    HighlightModifiers.global
+		'value int':  declared | mutable
+		'label int':  declared
+		'count :=':   declared | mutable
+		'count++':    write
+		'box.value':  mutable
+		'value =':    write
+		'input =':    write
+		'label\n':    HighlightModifiers.zero()
+		'count) }':   HighlightModifiers.zero()
+		'input)\n':   write
+		'list[0]':    mutable
+		'item = key': write
+	}
+	for site, flags in expected {
+		pos := content.index(site)?
+		assert pos in by_start, site
+		assert by_start[pos] == flags, site
+	}
+}
+
+fn test_highlights_match_full_syntax_across_outline_boundaries() {
+	fields := '// 文档\nmodule main\nstruct Cell { mut: value int }\n' +
+		'fn read(c Cell) int { return c.value }\n' +
+		'fn write(mut c Cell) { c.value = read(c) }'
+	conditional := '__global (\nx int\ny int\n)\n' +
+		'$if linux { fn first() { mut n := y\nn++ } }\n' +
+		'fn second() { use(x) }'
+	variants := 'type State = Empty | Value(int)\nfn get(s State) {\n' +
+		'match s { State.Value(n) { println(n) } else {} } }'
+	sources := [
+		fields,
+		conditional,
+		variants,
+		'fn first() { mut x := }\nfn next() { println(2) }',
+		'fn first(){ a := fn () int { return 1 }\nprintln(a()) }',
+	]
+	for content in sources {
+		check_outline_highlights(content)!
+	}
+}
+
+fn check_outline_highlights(content string) ! {
+	mut store := &Store{}
+	id := store.open('untitled:outline', 1, content)!
+	view := store.view(id)!
+	mut bounded := Files.new(store)
+	bounded.budget(0)
+	mut projects := Projects.new(bounded)
+	actual := projects.project(view)!
+	mut full := Files.new(store)
+	full.parse(view, .file)!
+	mut reference := Projects.new(full)
+	expected := reference.project(view)!
+	for range in [Span{0, content.len}, Span{3, content.len - 2}] {
+		whole := tokens.highlights(expected, id, range)!
+		assert whole.len > 0
+		assert tokens.highlights(actual, id, range)! == whole
+	}
+}

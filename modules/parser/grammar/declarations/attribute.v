@@ -71,6 +71,7 @@ fn (mut p Parser) attribute_item(args bool) Dispatch {
 		return p.wrap(node, Expression{})
 	}
 	p.bump()
+	if !args { p.type_qualification() }
 	if p.take(.colon) { return p.wrap(node, Expression{}) }
 	if p.current() != .left_paren { return p.complete(marker, kind) }
 	p.pending << node

@@ -14,43 +14,89 @@ const binding_kinds = [
 @[noinit]
 pub struct Binding {
 pub:
-	token Element @[required]
+	token   Element @[required]
+	mutable bool
 }
 
 pub fn Binding.cast(node Element) ?Binding {
 	mut name := node
 	if node.kind == .guard_binding { name = node.lookup(.name)? }
 	if name.kind !in binding_kinds { return none }
-	mut last := name
+	mut word := name
+	mut mutable := false
+	mut complete := false
 	for token in name.children() {
 		if !token.is_significant_token() { continue }
-		valid := match token.token {
-			.kw_mut { last.kind != .token }
-			.kw_shared, .kw_atomic { last.token in [.eof, .kw_mut] }
-			.identifier { last.token != .identifier }
-			else { false }
+		if complete { return none }
+		first := word.kind != .token
+		if first && !mutable && token.token == .kw_mut {
+			mutable = true
+			continue
 		}
-		if !valid { return none }
-		last = token
+		word = token
+		complete = !first || word.token !in [.kw_shared, .kw_atomic]
 	}
-	return if last.token == .identifier { Binding{last} } else { none }
+	if !word.token.is_binding_name() { return none }
+	return Binding{word, mutable || node.kind == .guard_binding}
 }
 
-pub fn Binding.names(node Element) Children[Binding] {
+pub struct Bindings {
+mut:
+	walk    Walk
+	mutable bool
+}
+
+pub fn Binding.names(node Element) Bindings {
 	walk := match node.kind {
 		.expression_list, .guard_bindings, .lambda_parameters {
 			node.children()
 		}
 		else { Walk.single(node) }
 	}
-	return Children[Binding]{walk}
+	return Bindings{ walk: walk }
+}
+
+pub fn (mut b Bindings) next() ?Binding {
+	for {
+		child := b.walk.next()?
+		if child.token == .kw_mut { b.mutable = true }
+		if child.kind == .token { continue }
+		mutable := b.mutable
+		b.mutable = false
+		binding := Binding.cast(child) or { continue }
+		return Binding{binding.token, mutable || binding.mutable}
+	}
+	return none
+}
+
+@[noinit]
+pub struct VariantPattern {
+pub:
+	callee  Element
+	binding Binding
+	block   Element
+}
+
+pub fn VariantPattern.cast(branch Element) ?VariantPattern {
+	list := branch.lookup(.match_patterns)?
+	pattern := list.children().only_node()?
+	call := pattern.lookup(.call_expression)?
+	mut children := call.children()
+	callee := children.node()?
+	if callee.kind != .member_expression { return none }
+	arg := children.only_node()?
+	mutable := arg.kind == .argument && arg.after(.kw_mut) != none
+	name := if mutable { arg.children().only_node()? } else { arg }
+	binding := Binding.cast(name)?
+	payload := Binding{binding.token, mutable}
+	return VariantPattern{callee, payload, branch.lookup(.block)?}
 }
 
 @[noinit]
 pub struct Initializer {
 pub:
-	names  Element @[required]
-	values Walk    @[required]
+	names  Bindings @[required]
+	values Walk     @[required]
 }
 
 pub fn Initializer.cast(node Element) ?Initializer {
@@ -65,11 +111,15 @@ pub fn Initializer.cast(node Element) ?Initializer {
 	if operator.token != expected {
 		return none
 	}
-	return Initializer{names, values}
+	mut bindings := Binding.names(names)
+	bindings.mutable = node.after(.kw_mut) != none
+	return Initializer{bindings, values}
 }
 
 pub fn (i Initializer) value() ?Element {
-	Binding.names(i.names).only()?
+	mut names := i.names
+	names.next()?
+	if names.next() != none { return none }
 	mut node := i.values.only_node()?
 	for node.kind == .expression_list {
 		node = node.children().only_node()?
@@ -91,7 +141,8 @@ pub fn (initializer Initializer) receive() ?Binding {
 	if channel.kind in [.missing, .error] {
 		return none
 	}
-	return Binding.cast(initializer.names)
+	mut names := initializer.names
+	return names.next()
 }
 
 @[noinit]
@@ -185,7 +236,7 @@ pub fn NamePath.cast(node Element) ?NamePath {
 		if root.kind != .token { root = token }
 		word = !word
 	}
-	if word || root.token != .identifier { return none }
+	if word || !root.token.is_binding_name() { return none }
 	return NamePath{root, members}
 }
 

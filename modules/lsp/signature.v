@@ -1,8 +1,15 @@
 module lsp
 
-import modules.analysis { Signature }
-import modules.hir { Span }
-import modules.text { Encoding }
+import modules.analysis { ParameterList, Signature }
+import modules.text { Encoding, Position }
+
+pub struct InlayHint {
+pub:
+	position      Position
+	label         string
+	kind          int  = 2
+	padding_right bool = true @[json: 'paddingRight']
+}
 
 pub struct SignatureCapabilities {
 pub:
@@ -75,7 +82,7 @@ pub fn (o SignatureOptions) report(help Signature) SignatureHelp {
 	return SignatureHelp{[signature], 0, active}
 }
 
-fn (o SignatureOptions) parameters(signature string, spans []Span) []ParameterInformation {
+fn (o SignatureOptions) parameters(signature string, spans ParameterList) []ParameterInformation {
 	if !o.offsets {
 		mut names := []ParameterInformation{cap: spans.len}
 		for span in spans {

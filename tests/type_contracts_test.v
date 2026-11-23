@@ -91,9 +91,9 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 fn test_project_sources_and_membership_have_distinct_types() {
 	header := [
 		'module main',
-		'import modules.analysis { Project, Source, Reference, Symbol }',
+		'import modules.analysis { Project, Source, Symbol }',
 		'import modules.project { Membership, Module }',
-		'import modules.hir { Registry }',
+		'import modules.hir { Registry, Occurrence }',
 		'import modules.vfs { FileId, Store, View }',
 		'fn contract(source Source, view View,',
 		'mut registry Registry, mut store Store) ! {',
@@ -108,7 +108,7 @@ fn test_project_sources_and_membership_have_distinct_types() {
 		'_ = p.type_definition(view.id, 0)',
 		'refs := p.references(view.id, 0)',
 		'mut editable := refs.items.clone()',
-		'editable << Reference{}',
+		'editable << Occurrence{}',
 		'mut cache := analysis.Files.new(&vfs.Store{})',
 		'outline := cache.symbols(view)!',
 		'mut symbols := outline.items.clone()',
@@ -127,7 +127,7 @@ fn test_project_sources_and_membership_have_distinct_types() {
 
 	raw := '_ = Project.new(0, [Module[FileId]{"app", [view.id]}], none)!'
 	ref_alias := references + 'mut items := refs.items\n' +
-		'items[0] = Reference{}'
+		'items[0] = Occurrence{}'
 	outline_alias := outline + 'mut items := outline.items\n' +
 		'items[0] = Symbol{}'
 	cache := 'p := Project.new(0, []Module[Source]{}, none)!\n' +
@@ -138,7 +138,7 @@ fn test_project_sources_and_membership_have_distinct_types() {
 		'_ = Membership.load(mut store, ...m)!'
 	cases := [
 		Contract{valid, ''},
-		Contract{references + 'refs.items[0] = Reference{}', 'immutable'},
+		Contract{references + 'refs.items[0] = Occurrence{}', 'immutable'},
 		Contract{ref_alias, 'clone'},
 		Contract{outline + 'outline.items[0] = Symbol{}', 'immutable'},
 		Contract{outline_alias, 'clone'},

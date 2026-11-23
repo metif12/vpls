@@ -12,7 +12,7 @@ fn completion_case(marked string, expected []string) !Completions {
 		panic('missing completion source')
 	}
 	found := source.completions(offset, 128)!
-	assert found.candidates == expected, marked
+	assert found.candidates.map(it.name) == expected, marked
 	assert !found.incomplete
 	assert model.file.text.content == content
 	return found
@@ -113,7 +113,7 @@ fn test_completion_bounds_results_and_rejects_invalid_positions() {
 	offset := model.file.text.content.index(') }')?
 	limited := source.completions(offset, 1)!
 	assert limited.candidates.len == 1
-	assert limited.candidates[0] == 'alpha'
+	assert limited.candidates[0].name == 'alpha'
 	assert limited.incomplete
 	exact := source.completions(offset, 2)!
 	assert exact.candidates.len == 2
@@ -134,7 +134,7 @@ fn test_cancelled_completion_rejects_warm_source_facts() {
 	source := model.project.source(model.id)?
 	offset := content.index('va)')? + 2
 	before := source.completions(offset, 128)!
-	assert before.candidates[0] == 'value'
+	assert before.candidates[0].name == 'value'
 	mut token := &Cancellation{}
 	token.cancel()
 	source.completions(offset, 128, token: token) or {

@@ -154,7 +154,15 @@ fn (mut p Parser) type_name(marker Marker, mode TypeMode) Dispatch {
 	}
 	generic := p.builder.precede(left)
 	p.bump()
+	p.pending << Entry{Parser.generic_member}
 	return Sequence{ marker: generic, kind: .generic_type }
+}
+
+fn (mut p Parser) generic_member() Dispatch {
+	if p.current() != .dot || p.line_break { return p.advance() }
+	marker := p.builder.precede(p.completed())
+	p.type_qualification()
+	return p.complete(marker, .qualified_type)
 }
 
 fn (p &Parser) type_head() Kind {

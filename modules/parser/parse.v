@@ -2,7 +2,7 @@ module parser
 
 import modules.task { Control }
 import modules.lexer { Lexed, TokenBuffer }
-import modules.syntax { Builder, Marker, Tree }
+import modules.syntax { Builder, Element, Marker, Tree }
 import modules.text
 
 struct Node {
@@ -65,6 +65,14 @@ pub:
 pub fn (p &Parse) overlaps(start int, end int) bool {
 	return p.lexical.any(it.start <= end && it.end >= start)
 		|| p.diagnostics.any(it.start <= end && it.end >= start)
+}
+
+pub fn (p &Parse) declaration_in(decl Element) ?Element {
+	if p.lexical.len + p.diagnostics.len > 0 { return none }
+	tree := p.tree.in_source(decl.tree.source, decl.start) or { return none }
+	child := tree.root().children().only_node()?
+	if child.start != decl.start || child.end != decl.end { return none }
+	return if child.kind == decl.kind { child } else { none }
 }
 
 pub struct ParseBuffer {

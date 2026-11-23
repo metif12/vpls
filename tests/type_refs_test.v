@@ -27,7 +27,7 @@ fn test_signature_type_references_follow_edits_and_keep_old_sources() {
 	store.change(uri, 2, [Edit{ text: changed }], .utf16)!
 	updated := semantic.file(.file, store.view(id)!.text)!
 	after := registry.revise(updated.syntax.tree)
-	assert before.same_declarations(after)
+	assert !before.same_declarations(after)
 	functions = Children.new[Function](updated.syntax.tree.root())
 	parameters = functions.next()?.parameters()
 	new_type := parameters.next()?.typ()?

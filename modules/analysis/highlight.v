@@ -91,7 +91,7 @@ mut:
 }
 
 pub fn (p &Project) highlights[T](file FileId, range Span, mut output T) ! {
-	mut query := p.regions(file, range)!
+	mut query := p.regions(file, range, .names)!
 	for {
 		node := query.next() or { return p.world.control.check() }
 		if node.kind != .token {

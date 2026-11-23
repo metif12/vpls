@@ -8,6 +8,8 @@ import modules.syntax { Element, Kind, Walk }
 
 type BodyStep = BodyFrame | LocalDeclaration
 
+type FrameRole = MatchPatterns | ReferenceKind
+
 struct LocalOrigin {
 	selection Span
 	signature Span
@@ -23,7 +25,7 @@ struct LocalDeclaration {
 
 struct BodyFrame {
 	scope ScopeId
-	role  ReferenceKind
+	role  FrameRole = ReferenceKind.value
 mut:
 	walk Walk
 }
@@ -36,15 +38,15 @@ fn BodyFrame.region(node Element, scope ScopeId) BodyFrame {
 	return BodyFrame{ scope: scope, walk: walk }
 }
 
-struct BodyWork {
-	control Control
+pub struct BodyBuffer {
 mut:
+	control     Control
 	names       Pool
 	frames      []BodyStep
 	value_steps []ValueStep
 }
 
-fn (mut w BodyWork) reverse_frames(first int) {
+fn (mut w BodyBuffer) reverse_frames(first int) {
 	mut left, mut right := first, w.frames.len - 1
 	for left < right {
 		w.frames[left], w.frames[right] = w.frames[right], w.frames[left]
@@ -56,7 +58,8 @@ fn (mut w BodyWork) reverse_frames(first int) {
 struct BodyLowering {
 	BodyDetails
 mut:
-	work &BodyWork
+	work      &BodyBuffer
+	functions SparseMap[int, Element]
 }
 
 fn (mut l BodyLowering) declarations(node Element,
@@ -122,17 +125,23 @@ fn (mut l BodyLowering) binding(binding Binding,
 }
 
 fn (mut l BodyLowering) visit(node Element, frame BodyFrame) {
+	input := frame.role
+	if input is MatchPatterns {
+		l.match_arm(node, frame.scope, input.subject)
+		return
+	}
+	role := input as ReferenceKind
 	rule := body_rules[int(node.kind)]
 	if rule is ScopedRule {
-		lower := rule as ScopedRule
-		lower(mut l, node, frame.scope)
+		action := rule as ScopedRule
+		action(mut l, node, frame.scope)
 		return
 	}
 	action := rule as BodyTraversal
 	match action {
 		.ignore {}
-		.children { l.children(node, frame.scope, frame.role) }
-		.value { l.value(node, frame.scope, frame.role) }
+		.children { l.children(node, frame.scope, role) }
+		.value { l.value(node, frame.scope, role: role, needed: false) }
 		.type_name { l.reference(node, frame.scope, .type_name) }
 	}
 }
@@ -196,8 +205,18 @@ fn (mut l BodyLowering) run() {
 fn (mut l BodyLowering) assignment(node Element, scope ScopeId) {
 	mut children := node.children()
 	left := children.node() or { return }
-	l.work.frames << BodyFrame{ scope: scope, walk: children }
-	l.work.frames << BodyFrame{scope, .write, Walk.single(left)}
+	write := BodyFrame{scope, ReferenceKind.write, Walk.single(left)}
+	right := children.only_node() or {
+		l.work.frames << write
+		return
+	}
+	token := ast.Selector.implicit(right) or {
+		l.work.frames << BodyFrame{ scope: scope, walk: children }
+		l.work.frames << write
+		return
+	}
+	origin := l.value(left, scope, role: .write) or { return }
+	l.implicit(token, scope, origin)
 }
 
 fn (mut l BodyLowering) argument(node Element, scope ScopeId) {
@@ -218,7 +237,7 @@ fn (mut l BodyLowering) initializer(node Element, scope ScopeId) {
 	l.work.frames << binding
 	value := if kind == .variable { initializer.value() } else { none }
 	origin := if expression := value {
-		l.value(expression, scope, .value)
+		l.value(expression, scope)
 	} else {
 		l.work.frames << BodyFrame{ scope: scope, walk: initializer.values }
 		none
@@ -278,7 +297,6 @@ const nested_body_kinds = [
 	.type_expression,
 	.channel_expression,
 	.typeof_type,
-	.return_statement,
 	.defer_statement,
 	.assert_statement,
 	.unsafe_expression,
@@ -288,13 +306,11 @@ const nested_body_kinds = [
 	.range_expression,
 	.cast_expression,
 	.type_test_expression,
-	.match_expression,
 	.match_body,
 	.match_pattern,
 	.match_patterns,
 	.expression_statement,
 	.expression_list,
-	.binary_expression,
 	.map_expression,
 	.slice_expression,
 	.string_expression,
@@ -337,7 +353,9 @@ fn BodyTraversal.rules() [256]BodyRule {
 	rules[int(Kind.comptime_block)] = ScopedRule(BodyLowering.scoped)
 	rules[int(Kind.block)] = ScopedRule(BodyLowering.scoped)
 	rules[int(Kind.for_statement)] = ScopedRule(BodyLowering.scoped)
-	rules[int(Kind.match_branch)] = ScopedRule(BodyLowering.match_arm)
+	rules[int(Kind.match_expression)] = ScopedRule(BodyLowering.match_subject)
+	rules[int(Kind.return_statement)] = ScopedRule(BodyLowering.return_value)
+	rules[int(Kind.binary_expression)] = ScopedRule(BodyLowering.binary)
 	rules[int(Kind.sql_statement)] = ScopedRule(BodyLowering.sql_region)
 	rules[int(Kind.sql_clause)] = ScopedRule(BodyLowering.sql_region)
 	rules[int(Kind.select_branch)] = ScopedRule(BodyLowering.select_arm)

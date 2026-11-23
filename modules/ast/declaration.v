@@ -93,6 +93,14 @@ pub fn Parameter.cast(node Element) ?Parameter {
 	return Parameter{node}
 }
 
+pub fn (p Parameter) arity() int {
+	mut names := 0
+	for child in p.syntax.children() {
+		names += int(child.kind == .parameter_name)
+	}
+	return int_max(1, names)
+}
+
 pub fn (p Parameter) typ() ?TypeRef {
 	return Children.new[TypeRef](p.syntax).first()
 }

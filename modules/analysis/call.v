@@ -1,8 +1,9 @@
 module analysis
 
 import modules.ast { Call, Function, Invocation }
-import modules.hir { Item, Span, SymbolId }
+import modules.hir { Inlay, Item, Span, SymbolId }
 import modules.task { Control }
+import modules.resolve { TypeLabels }
 import modules.syntax { Element }
 import modules.vfs { FileId, View }
 
@@ -93,12 +94,6 @@ pub fn (mut p Project) signature(site CallSite) ?Signature {
 	return Signature{description, parameters, active}
 }
 
-pub struct ParameterHint {
-pub:
-	offset int
-	name   string
-}
-
 type ParameterCache = map[&Item]ParameterList
 
 fn (mut cache ParameterCache) for_call(call Invocation, region &BoundRange) ?ParameterList {
@@ -114,15 +109,16 @@ fn (mut cache ParameterCache) for_call(call Invocation, region &BoundRange) ?Par
 	return slots
 }
 
-struct ArgumentHints {
+struct InlayHints {
 mut:
 	parameters ParameterCache
-	items      []ParameterHint
+	types      TypeLabels
+	items      []Inlay
 }
 
-pub fn (p &Project) parameter_hints(file FileId, range Span) ![]ParameterHint {
-	mut hints := ArgumentHints{}
-	mut query := p.regions(file, range)!
+pub fn (p &Project) inlay_hints(file FileId, range Span) ![]Inlay {
+	mut hints := InlayHints{}
+	mut query := p.regions(file, range, .local_types)!
 	for {
 		node := query.next() or { break }
 		if node.kind == .token { continue }
@@ -134,9 +130,10 @@ pub fn (p &Project) parameter_hints(file FileId, range Span) ![]ParameterHint {
 	return hints.items
 }
 
-fn (mut h ArgumentHints) region(region &BoundRange) ! {
+fn (mut h InlayHints) region(region &BoundRange) ! {
 	control := region.project.world.control
 	range := region.range
+	h.types.collect(&region.source, range, mut h.items)!
 	mut walk := region.root.walk()
 	for step := 0; ; step++ {
 		if control.checkpoint(step) { return error('request cancelled') }
@@ -148,17 +145,14 @@ fn (mut h ArgumentHints) region(region &BoundRange) ! {
 	control.check()!
 }
 
-fn (mut h ArgumentHints) collect(call Invocation, params ParameterList, range Span) {
-	mut slot := 0
-	for child in call.arguments {
-		if child.start >= range.end || slot >= params.len { break }
-		if child.kind == .field_initializer { break }
-		slot += int(child.token == .comma)
-		if child.kind == .token { continue }
+fn (mut h InlayHints) collect(call Invocation, params ParameterList, range Span) {
+	for arg in ast.PositionalArguments.from(call.arguments) {
+		child := arg.value
+		if child.start >= range.end || arg.slot >= params.len { break }
 		if child.start < range.start { continue }
 		if child.kind in [.error, .missing] { continue }
-		param := params[slot]
+		param := params[arg.slot]
 		if !param.labels(child) { continue }
-		h.items << ParameterHint{child.start, param.name}
+		h.items << Inlay{child.start, param.name, .parameter}
 	}
 }

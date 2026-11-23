@@ -40,11 +40,12 @@ struct Lowering {
 	previous ?&Surface
 	start    int
 mut:
-	scopes  []Scope
-	items   []Item
-	origins []Origin
-	spans   []Span
-	labels  []string
+	templates TypeTemplates
+	scopes    []Scope
+	items     []Item
+	origins   []Origin
+	spans     []Span
+	labels    []string
 }
 
 fn (mut l Lowering) walk(root Scope) {
@@ -137,7 +138,7 @@ fn (mut l Lowering) collect(node Element, mut scope Scope) ?Scope {
 	start, end := node.documentation()
 	docs := Span{start, end}
 	origin := Origin{sites, names.len, range, Span.signature(node), docs}
-	facts := ItemFacts.read(node, flags, method, parameters)
+	facts := l.templates.facts(node, flags, method, parameters)
 	item := Item{
 		SharedItemFacts: facts
 		kind:            node.kind

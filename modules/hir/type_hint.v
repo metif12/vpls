@@ -2,17 +2,77 @@ module hir
 
 import modules.ast { Children, Function, NominalHead, StaticMethod }
 import modules.lexer { Identifier }
-import modules.syntax { Element }
+import strings
+import modules.syntax { Element, Walk }
 
 @[noinit]
-pub struct TypeHint {
+pub struct TypeName {
 pub:
 	name      string @[required]
 	qualifier string
 	shape     TypeShape = nominal_shape
 }
 
-pub fn TypeHint.named(spelling string) ?TypeHint {
+pub struct TypeHint {
+	TypeName
+pub:
+	arguments &TypeArguments = no_arguments
+}
+
+pub struct TypeArgument {
+	TypeName
+pub:
+	arity int
+}
+
+pub struct TypeArguments {
+pub:
+	terms []TypeArgument
+	arity int
+}
+
+const no_arguments = &TypeArguments{}
+
+struct ArgumentList {
+	parent int
+	walk   Walk
+}
+
+struct TypeBuilder {
+mut:
+	terms []TypeArgument
+	lists []ArgumentList
+}
+
+fn TypeArguments.read(arguments Walk) ?TypeArguments {
+	mut builder := TypeBuilder{}
+	arity := builder.group(arguments)?
+	for i := 0; i < builder.lists.len; i++ {
+		list := builder.lists[i]
+		count := builder.group(list.walk)?
+		head := builder.terms[list.parent].TypeName
+		builder.terms[list.parent] = TypeArgument{head, count}
+	}
+	return TypeArguments{builder.terms, arity}
+}
+
+fn (mut b TypeBuilder) group(arguments Walk) ?int {
+	start := b.terms.len
+	mut walk := arguments
+	for {
+		node := walk.node() or { break }
+		typ := ShapedType.argument(node)?
+		name := TypeName.from(typ)?
+		slot := b.terms.len
+		b.terms << TypeArgument{name, 0}
+		children := typ.head.arguments or { continue }
+		b.lists << ArgumentList{slot, children}
+	}
+	if start == b.terms.len { return none }
+	return b.terms.len - start
+}
+
+pub fn TypeName.named(spelling string) ?TypeName {
 	name := Identifier.unescape(spelling)
 	if name.starts_with('$') {
 		return none
@@ -26,37 +86,84 @@ pub fn TypeHint.named(spelling string) ?TypeHint {
 	if member.len == 0 || member.contains('.') {
 		return none
 	}
-	return TypeHint{ name: member, qualifier: qualifier }
+	return TypeName{ name: member, qualifier: qualifier }
 }
 
-fn TypeHint.lower(node Element) ?&TypeHint {
+struct TypeTemplates {
+mut:
+	names map[string]&TypeHint
+}
+
+fn (mut t TypeTemplates) declaration(node Element) ?&TypeHint {
 	match node.kind {
 		.field_declaration, .function_declaration, .sum_variant {}
 		.interface_method, .type_declaration, .embedded_type {}
 		else { return none }
 	}
 	inner := Children.new[ast.TypeRef](node).only()?
-	typ := ShapedType.lower(inner, .nominal)?
+	hint := t.template(inner)?
 	restricted := node.kind in [.type_declaration, .embedded_type]
-	generic := typ.head.arguments != none
-	if restricted && (generic || TypeLayer.fallible in typ.shape.layers) {
-		return none
+	if !restricted { return hint }
+	if hint.arguments.arity != 0 { return none }
+	if TypeLayer.fallible in hint.shape.layers.items { return none }
+	return hint
+}
+
+fn (mut t TypeTemplates) template(typ ast.TypeRef) ?&TypeHint {
+	node := typ.syntax
+	if node.kind != .named_type {
+		value := TypeHint.from(ShapedType.lower(typ, .nominal)?)?
+		if value.qualifier == '' && is_builtin_type(value.name) { return none }
+		return &value
 	}
-	hint := TypeHint.from(typ)?
-	if hint.qualifier == '' && is_builtin_type(hint.name) {
-		return none
-	}
-	return &hint
+	mut tokens := node.children()
+	word := tokens.token()?
+	if !word.token.is_word() { return none }
+	name := Identifier.unescape(word.borrowed_text())
+	if is_builtin_type(name) { return none }
+	if known := t.names[name] { return known }
+	owned := name.clone()
+	value := &TypeHint{ TypeName: TypeName{ name: owned } }
+	t.names[owned] = value
+	return value
 }
 
 fn TypeHint.from(typ ShapedType) ?TypeHint {
+	name := TypeName.from(typ)?
+	walk := typ.head.arguments or { return TypeHint{ TypeName: name } }
+	args := TypeArguments.read(walk)?
+	return TypeHint{name, &args}
+}
+
+pub fn (a TypeHint) == (b TypeHint) bool {
+	if a.TypeName != b.TypeName { return false }
+	if voidptr(a.arguments) == voidptr(b.arguments) { return true }
+	return *a.arguments == *b.arguments
+}
+
+fn TypeName.from(typ ShapedType) ?TypeName {
 	head := typ.head
 	root := Identifier.unescape(head.path.root.text())
 	parts := head.path.members
-	if parts.len == 0 { return TypeHint{ name: root, shape: typ.shape } }
+	if parts.len == 0 { return TypeName{ name: root, shape: typ.shape } }
 	if parts.len != 1 { return none }
 	name := Identifier.unescape(parts[0].text())
-	return TypeHint{name, root, typ.shape}
+	return TypeName{name, root, typ.shape}
+}
+
+fn (mut t TypeTemplates) formals(node Element) []?&TypeHint {
+	callable := Function.cast(node) or { return [] }
+	mut slots := []?&TypeHint{}
+	mut end := 0
+	for group in callable.parameters() {
+		start := end
+		end += group.arity()
+		typ := group.typ() or { continue }
+		hint := t.template(typ) or { continue }
+		for slots.len < start { slots << none }
+		for slots.len < end { slots << hint }
+	}
+	return slots
 }
 
 pub fn is_builtin_type(name string) bool {
@@ -78,6 +185,16 @@ pub enum TypeLayer as u8 {
 	map
 	optional
 	fallible
+}
+
+fn (layer TypeLayer) prefix() ?string {
+	return match layer {
+		.reference { '&' }
+		.array { '[]' }
+		.optional { '?' }
+		.fallible { '!' }
+		else { return none }
+	}
 }
 
 fn TypeLayer.peel(node ast.TypeRef, mut layers []TypeLayer) ?ast.TypeRef {
@@ -107,9 +224,13 @@ fn TypeLayer.peel(node ast.TypeRef, mut layers []TypeLayer) ?ast.TypeRef {
 	return inner
 }
 
+struct TypeLayers {
+	items []TypeLayer
+}
+
 @[noinit]
 pub struct TypeShape {
-	layers     []TypeLayer @[required]
+	layers     &TypeLayers @[required]
 	cursor     int
 	references int
 }
@@ -118,7 +239,7 @@ pub fn (s TypeShape) head() TypeLayer {
 	if s.references > 0 {
 		return .reference
 	}
-	return s.layers[s.cursor] or { TypeLayer.nominal }
+	return s.layers.items[s.cursor] or { TypeLayer.nominal }
 }
 
 fn (s TypeShape) inner() TypeShape {
@@ -166,7 +287,54 @@ pub fn (s TypeShape) project(use ValueUse) ?TypeShape {
 	return if valid { s.inner() } else { none }
 }
 
-pub const nominal_shape = TypeShape{ layers: []TypeLayer{} }
+pub fn (s TypeShape) label(name string) ?string {
+	if s.head() == .nominal { return name }
+	mut text := strings.new_builder(name.len)
+	mut shape := s
+	for shape.head() != .nominal {
+		text.write_string(shape.head().prefix()?)
+		shape = shape.inner()
+	}
+	text.write_string(name)
+	return text.str()
+}
+
+pub fn (s TypeShape) strip(prefix TypeShape) ?TypeShape {
+	mut pattern := prefix
+	mut actual := s
+	for pattern.head() != .nominal {
+		layer := pattern.head()
+		if layer != actual.head() { return none }
+		if layer in [.map, .fixed_array] { return none }
+		pattern = pattern.inner()
+		actual = actual.inner()
+	}
+	return actual
+}
+
+pub fn (outer TypeShape) wrapping(inner TypeShape) TypeShape {
+	if outer.head() == .nominal { return inner }
+	if inner.head() == .nominal { return outer }
+	mut layers := outer.layers.items[outer.cursor..].clone()
+	for _ in 0 .. inner.references { layers << TypeLayer.reference }
+	layers << inner.layers.items[inner.cursor..]
+	storage := &TypeLayers{layers}
+	return TypeShape{ layers: storage, references: outer.references }
+}
+
+pub const nominal_shape = TypeShape{ layers: &TypeLayers{} }
+
+fn TypeShape.from(layers []TypeLayer) TypeShape {
+	if layers.len == 0 { return nominal_shape }
+	return TypeShape{ layers: &TypeLayers{layers} }
+}
+
+pub fn (s TypeShape) == (other TypeShape) bool {
+	if s.cursor != other.cursor { return false }
+	if s.references != other.references { return false }
+	if voidptr(s.layers) == voidptr(other.layers) { return true }
+	return s.layers.items == other.layers.items
+}
 
 struct ShapedType {
 	head  NominalHead
@@ -183,7 +351,24 @@ fn ShapedType.lower(typ ast.TypeRef, outer TypeLayer) ?ShapedType {
 		node = TypeLayer.peel(node, mut layers) or { break }
 	}
 	head := NominalHead.cast(node.syntax)?
-	return ShapedType{head, TypeShape{ layers: layers }}
+	return ShapedType{head, TypeShape.from(layers)}
+}
+
+fn ShapedType.argument(argument Element) ?ShapedType {
+	mut node := argument
+	mut shape := nominal_shape
+	for node.kind == .prefix_expression {
+		mut parts := node.children()
+		if parts.token()?.token != .ampersand { return none }
+		shape = shape.project(.address)?
+		node = parts.only_node()?
+	}
+	if typ := ast.TypeRef.cast(node) {
+		inner := ShapedType.lower(typ, .nominal)?
+		return ShapedType{inner.head, shape.wrapping(inner.shape)}
+	}
+	head := NominalHead.cast(node)?
+	return ShapedType{head, shape}
 }
 
 pub enum MethodKind as u8 {
@@ -202,7 +387,7 @@ pub:
 fn MethodHint.lower(node Element, direct ?StaticMethod) ?&MethodHint {
 	if method := direct {
 		name := Identifier.unescape(method.owner.text())
-		receiver := TypeHint{ name: name }
+		receiver := TypeHint{ TypeName: TypeName{ name: name } }
 		return &MethodHint{receiver, .static_function}
 	}
 	function := Function.cast(node)?

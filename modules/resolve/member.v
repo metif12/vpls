@@ -1,8 +1,7 @@
 module resolve
 
 import modules.ast { DeclarationKind }
-import modules.hir { Reference, ReferenceKind }
-import modules.vfs { FileId }
+import modules.hir { Candidate, Candidates, CandidateKind, ReferenceKind }
 
 enum MemberRank as u8 {
 	absent
@@ -61,25 +60,109 @@ fn (q MemberQuery) candidate(world &World, slot int, methods bool) ?MemberSelect
 	return found
 }
 
-fn (w &World) member_definition(file FileId, receiver MemberReceiver,
-	reference Reference) ?Definition {
-	caller := w.scope(file)?
-	query := receiver.query(caller.module, reference)?
-	typ := receiver.typ
-	if typ.shape.dereferenced().head() != .nominal { return none }
-	promote := receiver.kind == .instance || reference.kind == .field
-	return query.resolve(w, typ.nominal, promote)
+@[noinit]
+pub struct MemberLookup {
+	world     &World
+	owner     Nominal
+	arguments ?&Substitution
+	base      MemberQuery
+	promote   bool
 }
 
-fn (query MemberQuery) resolve(w &World, owner Nominal, promote bool) ?Definition {
-	mut selected, scope := w.direct_member(owner, query)?
-	if promote && selected.rank != .primary {
+fn MemberLookup.from(r MemberReceiver, w &World,
+	caller int, role ReferenceKind) ?MemberLookup {
+	typ := match r {
+		ValueType { r }
+		TypeReceiver { r.ValueType }
+		else { return none }
+	}
+	if typ.shape.dereferenced().head() != .nominal { return none }
+	owner := typ.nominal()?
+	if role == .implicit_member && owner.kind != .enumeration { return none }
+	instance := r is ValueType
+	value := match true {
+		instance { DeclarationKind.field }
+		owner.kind == .sum_type { DeclarationKind.variant }
+		else { DeclarationKind.enum_member }
+	}
+	call := if instance { DeclarationKind.method } else { .function }
+	if role == .type_name && value != .variant { return none }
+	if instance && role in [.field, .layout_field] { return none }
+	primary, secondary := match role {
+		.value, .write { value, call }
+		.type_name, .implicit_member { value, value }
+		.callee { call, value }
+		.field, .layout_field { DeclarationKind.field, DeclarationKind.field }
+		else { return none }
+	}
+	base := MemberQuery{caller, '', role, primary, secondary, .absent}
+	promote := instance || role == .field
+	return MemberLookup{w, owner, typ.arguments, base, promote}
+}
+
+pub fn (w &World) member_at(source &hir.Region, offset int) ?MemberLookup {
+	w.source_scope(source)?
+	point := hir.Span{offset, offset}
+	body := source.enclosing(point)?
+	site := body.reference_sites.at(offset)?
+	context := TypeContext.from(source.index, body.owner)
+	mut binder := BodyBinder{
+		world:     w
+		body:      body
+		context:   context
+		receivers: []?MemberReceiver{len: body.inputs, init: none}
+	}
+	for id in body.uses() {
+		if w.control.checkpoint(id.index) { return none }
+		if id == site.id { return binder.member(id, body.reference(id)) }
+		if body.reference(id).input == 0 { continue }
+		binder.target(id) or { continue }
+	}
+	return none
+}
+
+fn (m &MemberLookup) named(name string) ?Definition {
+	w := m.world
+	query := MemberQuery{ ...m.base, name: name }
+	mut selected, scope := w.direct_member(m.owner, query)?
+	if m.promote && selected.rank != .primary {
 		inherited := query.inherited(w, scope)
 		preferred := int(inherited.rank) > int(selected.rank)
 		selected = if preferred { inherited } else { selected }
 	}
 	definition := selected.definition?
 	return *definition
+}
+
+pub fn (m &MemberLookup) candidates(prefix string, limit int) ?Candidates {
+	w := m.world
+	slot := w.member_scope(m.owner.owner)?
+	file := w.slots[m.owner.owner.file] or { return none }
+	names := w.scope_names(slot, file)?
+	start := names.lower_bound(prefix)
+	mut items := []Candidate{}
+	mut previous := ''
+	for i in start .. names.entries.len {
+		if w.control.checkpoint(i) { return none }
+		name := names.entries[i].name
+		if !name.starts_with(prefix) { break }
+		if name == previous { continue }
+		previous = name
+		found := m.named(name) or { continue }
+		if items.len == limit { return Candidates{items, true} }
+		items << found.candidate(name)
+	}
+	return Candidates{items, false}
+}
+
+fn (d Definition) candidate(name string) Candidate {
+	kind := match d.kind {
+		.method { CandidateKind.method }
+		.enum_member, .variant { CandidateKind.enum_member }
+		.function { CandidateKind.function }
+		else { CandidateKind.field }
+	}
+	return Candidate{name, kind}
 }
 
 fn (w &World) select_member(scope int,
@@ -108,7 +191,7 @@ fn (w &World) direct_member(receiver Nominal, query MemberQuery) ?(MemberSelecti
 		selected = if preferred { candidate } else { selected }
 		owner := nominal.alias_owner() or { break }
 		typ := w.alias_type(owner)?
-		nominal = typ.nominal
+		nominal = typ.nominal()?
 		if typ.shape.dereferenced().head() != .nominal { break }
 		scope = w.member_scope(nominal.owner)?
 	}

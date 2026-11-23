@@ -49,7 +49,8 @@ fn (mut names MemberNames) method(world &World, owner ItemId, receiver ItemId) {
 	item := index.item(owner) or { return }
 	hint := item.method or { return }
 	context := TypeContext.from(index, owner) or { return }
-	declared_type := world.resolve_type(context, hint.receiver) or { return }
+	receiver_type := hint.receiver.TypeName
+	declared_type := world.resolve_type(context, receiver_type) or { return }
 	if declared_type.id.owner != receiver { return }
 	mut flags := item.modifiers
 	if hint.kind == .parameterized {
@@ -288,9 +289,10 @@ fn (w &World) embedding_group(scope MemberScope) ?&Embedding {
 }
 
 fn (world &World) embedding(owner ItemId, parent NominalKind) ?EmbeddedScope {
-	mut typ := world.value_type(owner)?
-	source := world.register_scope(typ.nominal.owner)?
-	direct_interface := typ.nominal.kind == .interface_type
+	mut typ := world.value_type(owner, none)?
+	mut nominal := typ.nominal()?
+	source := world.register_scope(nominal.owner)?
+	direct_interface := nominal.kind == .interface_type
 	if parent == .interface_type {
 		valid := direct_interface && typ.shape.head() == .nominal
 		return if valid { EmbeddedScope{source, source} } else { none }
@@ -300,13 +302,14 @@ fn (world &World) embedding(owner ItemId, parent NominalKind) ?EmbeddedScope {
 	}
 	mut shape := typ.shape.dereferenced()
 	for shape.head() == .nominal {
-		alias := typ.nominal.alias_owner() or { break }
+		alias := nominal.alias_owner() or { break }
 		typ = world.alias_type(alias)?
+		nominal = typ.nominal()?
 		shape = typ.shape.dereferenced()
 	}
-	supported := typ.nominal.kind == .aggregate || direct_interface
+	supported := nominal.kind == .aggregate || direct_interface
 	if !supported || shape.head() != .nominal {
 		return none
 	}
-	return EmbeddedScope{source, world.register_scope(typ.nominal.owner)?}
+	return EmbeddedScope{source, world.register_scope(nominal.owner)?}
 }

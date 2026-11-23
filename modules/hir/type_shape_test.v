@@ -25,7 +25,7 @@ fn test_type_shapes_preserve_layers_and_reject_unknown_heads() {
 			continue
 		}
 		mut actual := []string{}
-		for layer in shaped.shape.layers {
+		for layer in shaped.shape.layers.items {
 			actual << layer.str()
 		}
 		assert actual.join(',') == expected, content
@@ -34,7 +34,7 @@ fn test_type_shapes_preserve_layers_and_reject_unknown_heads() {
 
 fn test_shape_projections_are_immutable_and_validate_each_layer() {
 	layers := [TypeLayer.optional, .array, .reference, .map, .fallible]
-	shape := TypeShape{ layers: layers }
+	shape := TypeShape.from(layers)
 	assert shape.project(.index) == none
 	assert shape.project(.result) == none
 	sequence := shape.project(.option)?
@@ -54,7 +54,7 @@ fn test_shape_projections_are_immutable_and_validate_each_layer() {
 	assert address.project(.index)? == address.project(.dereference)?
 	assert address.project(.checked_index)? == address.project(.index)?
 	assert sequence.project(.address)?.project(.index)? == pointer
-	assert shape.layers == layers
+	assert shape.layers.items == layers
 	assert shape.cursor == 0
 }
 
@@ -80,7 +80,7 @@ fn test_alias_hints_keep_shape_and_reject_unresolved_representations() {
 			continue
 		}
 		mut layers := []string{}
-		for layer in hint.shape.layers {
+		for layer in hint.shape.layers.items {
 			layers << layer.str()
 		}
 		assert layers.join(',') == expected, form

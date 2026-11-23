@@ -134,13 +134,13 @@ fn (mut s Session) inlay_hints(request Request) !Payload {
 	span := params.range.span(view.text, encoding)!
 	if span.start == span.end { return Payload.from([]lsp.InlayHint{}) }
 	project := s.documents.project(view)!
-	hints := project.parameter_hints(view.id, span)!
+	hints := project.inlay_hints(view.id, span)!
 	s.refresh.observe(hint_refresh)
 	mut result := []lsp.InlayHint{cap: hints.len}
 	mut cursor := view.text.cursor(encoding)
 	for hint in hints {
 		position := cursor.advance(hint.offset)!
-		result << lsp.InlayHint{ position: position, label: hint.name + ':' }
+		result << lsp.InlayHint.from(position, hint)
 	}
 	return Payload.from(result)
 }

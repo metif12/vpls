@@ -138,13 +138,14 @@ pub fn (mut p Project) definition(file FileId, offset int) ?DefinitionLink {
 pub fn (mut p Project) type_definition(file FileId,
 	offset int) ?DefinitionLink {
 	link := p.definition(file, offset)?
-	target := if link.target.symbol.kind == .local {
-		source := p.source(file)?
-		bound := source.bind(Span{offset, offset}, p.world) or { return none }
-		bound.local_type(link.target)?
-	} else {
-		p.world.declared_type_target(link.target)?
+	destination := p.world.type_destination(link.target)?
+	if destination is hir.DefinitionTarget {
+		return DefinitionLink{link.source, destination}
 	}
+	source := p.source(file)?
+	bound := source.bind(Span{offset, offset}, p.world) or { return none }
+	origin := destination as resolve.BodyType
+	target := origin.at(&bound, link)?
 	return DefinitionLink{link.source, target}
 }
 

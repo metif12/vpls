@@ -249,7 +249,7 @@ fn test_resolved_import_retargeting_invalidates_module_inputs() {
 	types := world.type_snapshot(app)
 	assert types.len == 1
 	owner := types[0].owner
-	assert world.alias_type(owner)?.nominal.owner.file == left
+	assert world.alias_type(owner)?.nominal()?.owner.file == left
 	fs.aliases['/app/dep'] = '/app/right'
 	second_modules := config.inventory(fs, '/app')!
 	second_input := Discovery{ fs: fs, config: config, roots: search }
@@ -263,7 +263,7 @@ fn test_resolved_import_retargeting_invalidates_module_inputs() {
 	assert actual == expected
 	assert (actual as Definition).id.owner.file == right
 	assert revised.type_snapshot(app) != types
-	assert revised.alias_type(owner)?.nominal.owner.file == right
+	assert revised.alias_type(owner)?.nominal()?.owner.file == right
 	assert world.qualified(app, 'dep', 'Item') == original
 	reused := revised.refresh([]&hir.Index{})!
 	assert reused.modules.data == revised.modules.data
@@ -706,7 +706,7 @@ fn (w &World) type_snapshot(id FileId) []TypeResult {
 	mut results := []TypeResult{}
 	for slot in 0 .. file.index.surface.items.len {
 		owner := file.index.id(slot)
-		typ := w.value_type(owner) or { continue }
+		typ := w.value_type(owner, none) or { continue }
 		results << TypeResult{owner, typ}
 	}
 	results.sort(a.owner < b.owner)
@@ -724,11 +724,11 @@ fn test_type_queries_evaluate_only_requested_declarations() {
 	world := World.new([Module[&hir.Index]{'app', [index]}], none)!
 	assert world.facts.types.len == 0
 	owner := index.id(64)
-	first := world.value_type(owner)?
+	first := world.value_type(owner, none)?
 	assert world.facts.types.len == 1
-	assert world.value_type(owner)? == first
+	assert world.value_type(owner, none)? == first
 	assert world.facts.types.len == 1
-	assert world.value_type(index.id(128))? == first
+	assert world.value_type(index.id(128), none)? == first
 	assert world.facts.types.len == 2
 }
 
@@ -765,7 +765,7 @@ fn test_retired_alias_cannot_poison_the_current_ordinal() {
 	current := registry.revise(EntryPoint.file.source(replaced)!.tree)
 	world := World.new([Module[&Index]{'app', [current]}], none)!
 	assert world.alias_type(first.id(1)) == none
-	assert world.alias_type(current.id(1))?.nominal.owner == current.id(0)
+	assert world.alias_type(current.id(1))?.nominal()?.owner == current.id(0)
 }
 
 fn test_new_embedding_inherits_an_invalid_already_loaded_target() {

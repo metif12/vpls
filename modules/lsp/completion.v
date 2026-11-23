@@ -14,7 +14,9 @@ pub:
 pub fn (c CompletionCapabilities) kind(kind CandidateKind) ?int {
 	value := match kind {
 		.method { 2 }
+		.function { 3 }
 		.field { 5 }
+		.enum_member { 20 }
 		.variable { 6 }
 	}
 	kinds := c.item_kind or { return value }

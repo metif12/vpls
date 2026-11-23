@@ -144,27 +144,42 @@ struct BoundRange {
 	range   Span
 }
 
+struct RegionBuffers {
+mut:
+	bodies   hir.BodyBuffer
+	bindings resolve.BindingBuffer
+}
+
 struct RangeQuery {
 	project &Project
 	input   Source
 	range   Span
-	split   bool
 mut:
-	walk Walk
-	slot int
-	step int
+	buffers ?&RegionBuffers
+	walk    Walk
+	slot    int
+	step    int
 }
 
-fn (p &Project) regions(file FileId, range Span) !RangeQuery {
+fn (p &Project) regions(file FileId, range Span, detail resolve.BindingDetail) !RangeQuery {
 	input := p.source(file) or { return error('missing source') }
 	root := input.select_region(range)!
 	outline := input.queries.syntax
 	length := uint(input.view.text.content.len)
 	large := length > input.queries.parsing.limit && root.kind == .root
 	original := voidptr(root.tree) == voidptr(outline.tree)
-	split := large && original && outline.entry == .declarations
-	walk := if split { root.walk() } else { Walk.single(root) }
-	return RangeQuery{p, input, range, split, walk, 0, 0}
+	mut query := RangeQuery{
+		project: p
+		input:   input
+		range:   range
+		walk:    Walk.single(root)
+	}
+	if large && original && outline.entry == .declarations {
+		bindings := resolve.BindingBuffer{ detail: detail }
+		query.buffers = &RegionBuffers{ bindings: bindings }
+		query.walk = root.walk()
+	}
+	return query
 }
 
 fn (mut q RangeQuery) next() ?Element {
@@ -176,7 +191,8 @@ fn (mut q RangeQuery) next() ?Element {
 		if control.checkpoint(q.step) { return none }
 		q.step++
 		node := q.walk.overlapping(q.range.start, q.range.end, control)?
-		if !q.split || node.kind in [.token, .unparsed_body] { return node }
+		if q.buffers == none { return node }
+		if node.kind in [.token, .unparsed_body] { return node }
 		for q.slot < origins.len {
 			if origins[q.slot].range.end > node.start { break }
 			q.slot++
@@ -194,15 +210,17 @@ fn (mut q RangeQuery) bind(node Element) !BoundRange {
 	world := q.project.world
 	input := q.input
 	root := input.expand(node, world.control)!
-	source := if q.split && root.kind != .root {
-		region := input.index().lower(root, control: world.control)!
-		world.bind_source(&region)!
+	portion := Span{int_max(node.start, q.range.start), q.range.end}
+	if q.buffers != none && root.kind == .root {
+		q.walk.skip_children(input.queries.syntax.tree.root())
+		q.buffers = none
+	}
+	source := if mut buffers := q.buffers {
+		index := input.index()
+		region := buffers.bodies.lower(index, root, control: world.control)!
+		buffers.bindings.bind(world, &region)!
 	} else {
 		input.bind(root, world)!
 	}
-	if q.split && root.kind == .root {
-		q.walk.skip_children(input.queries.syntax.tree.root())
-	}
-	portion := Span{int_max(node.start, q.range.start), q.range.end}
 	return BoundRange{q.project, source, root, portion}
 }

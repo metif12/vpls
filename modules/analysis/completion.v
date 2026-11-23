@@ -1,8 +1,10 @@
 module analysis
 
+import modules.ast { Selector }
 import modules.task { Control }
 import modules.hir { Body, Region, Span, Candidates }
 import modules.syntax { Element }
+import modules.vfs { View }
 
 pub struct Completions {
 	Candidates
@@ -11,9 +13,9 @@ pub:
 }
 
 pub struct MemberSelector {
-	source   Source
-	receiver int
-	prefix   string
+	view   View
+	member int
+	prefix string
 pub:
 	range Span
 }
@@ -35,23 +37,28 @@ pub fn MemberSelector.at(source Source, offset int, control Control) ?MemberSele
 		node := walk.enclosing(dot, dot) or { return none }
 		if opaque_syntax(node.kind) { return none }
 		walk = node.children()
-		if node.kind != .member_expression { continue }
-		mut parts := walk
-		receiver := parts.node() or { continue }
-		separator := parts.token() or { continue }
-		if separator.start != dot || receiver.kind != .name { continue }
-		mut tokens := receiver.children()
-		name := tokens.token() or { return none }
+		selector := Selector.cast(node) or { continue }
+		if selector.dot != dot { continue }
 		site := CompletionSite.at(root, offset) or { return none }
-		return MemberSelector{source, name.start, site.prefix, site.range}
+		member := selector.site.start
+		return MemberSelector{source.view, member, site.prefix, site.range}
 	}
 	return none
 }
 
 pub fn (s MemberSelector) complete(project &Project, limit int) !Completions {
-	point := Span{s.receiver, s.receiver}
-	bound := s.source.bind(point, project.world)!
-	members := bound.members(s.receiver, s.prefix, limit)
+	source := project.source(s.view.id) or { return error('missing source') }
+	if voidptr(source.view.text) != voidptr(s.view.text) {
+		return error('completion document has changed')
+	}
+	w := project.world
+	point := Span{s.member, s.member}
+	region, _ := source.prepare(point, w.control)!
+	mut members := Candidates{}
+	if lookup := w.member_at(region, s.member) {
+		members = lookup.candidates(s.prefix, limit) or { Candidates{} }
+	}
+	w.control.check()!
 	return Completions{members, s.range}
 }
 
@@ -66,17 +73,9 @@ fn (s CompletionSite) collect(body &Body, limit int) ?Candidates {
 }
 
 fn (s CompletionSite) enclosing(source &Region) ?&Body {
-	for body in source.bodies {
-		if s.range.start < body.range.start || s.range.end > body.range.end {
-			continue
-		}
-		item := source.index.item(body.owner) or { continue }
-		if item.kind != .function_declaration {
-			continue
-		}
-		return body
-	}
-	return none
+	body := source.enclosing(s.range)?
+	item := source.index.item(body.owner)?
+	return if item.kind == .function_declaration { body } else { none }
 }
 
 fn CompletionSite.at(root Element, offset int) ?CompletionSite {

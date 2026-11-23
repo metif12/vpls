@@ -19,23 +19,20 @@ fn test_name_paths_reject_expressions_and_incomplete_members() {
 	}
 }
 
-fn test_member_access_refines_the_receiver_and_complete_field_token() {
+fn test_selectors_distinguish_receivers_and_completion_sites() {
 	forms := {
-		'call().field':         true
-		'(Row{}).field':        true
-		'input /*中*/ . @type': true
-		'input.':               false
-		'.field':               false
+		'call().field':         'field'
+		'(Row{}).field':        'field'
+		'input /*中*/ . @type': '@type'
+		'input.':               '.'
+		'.field':               'field'
 	}
 	for content, expected in forms {
 		parsed := EntryPoint.expression.source(content)!
 		mut nodes := parsed.tree.root().children()
-		node := nodes.node()?
-		member := MemberAccess.cast(node) or {
-			assert !expected, content
-			continue
-		}
-		assert expected, content
-		assert member.receiver.end <= member.name.start
+		member := Selector.cast(nodes.node()?)?
+		assert (member.receiver == none) == content.starts_with('.')
+		assert (member.name() == none) == content.ends_with('.')
+		assert member.site.text() == expected
 	}
 }

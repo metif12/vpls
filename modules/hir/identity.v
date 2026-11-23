@@ -81,9 +81,17 @@ pub fn (i &Index) owner(region Span) ?ItemId {
 }
 
 pub fn (index &Index) lower(root Element, inputs RegionInputs) !Region {
+	mut buffer := BodyBuffer{}
+	return buffer.lower(index, root, inputs)
+}
+
+pub fn (mut buffer BodyBuffer) lower(index &Index, root Element,
+	inputs RegionInputs) !Region {
 	control := inputs.control
-	work := BodyWork{ control: control }
-	mut lowering := RegionBuilder{ index: index, work: work }
+	buffer.control = control
+	buffer.frames.clear()
+	buffer.value_steps.clear()
+	mut lowering := RegionBuilder{ index: index, work: &buffer }
 	lowering.reuse(root, inputs)
 	mut bodies := []&Body{}
 	mut id := BodyId(0)

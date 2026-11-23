@@ -1476,3 +1476,34 @@ fn test_stdio_quickfix_applies_only_verified_versioned_delimiters() {
 	client.send('{"jsonrpc":"2.0","method":"exit"}')
 	assert client.wait()! == 0
 }
+
+fn test_stdio_expected_enum_completion_and_instantiated_type_hints() {
+	content := 'module main\nenum Tone { blue red }\nstruct Point { x int }\n' +
+		'fn echo[T](v T) T { return v }\n' +
+		'fn paint(t Tone) Tone { return .red }\nfn work(p Point) {\n' +
+		' value := echo(p)\n paint(.bl)\n println(value.x)\n}'
+	mut client := Client.start()
+	defer { client.close() }
+	client.call('initialize', '{"capabilities":{}}')!
+	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	doc := RepositoryDocument{ uri: 'untitled:inference.v', content: content }
+	doc.open(mut client)!
+	args := '{"textDocument":{"uri":"${doc.uri}"}'
+	query := args + ',"position":{"line":7,"character":10}}'
+	response := client.call('textDocument/completion', query)!
+	list := json2.decode[lsp.CompletionList](response.json_str())!
+	assert list.items.map(it.label) == ['blue']
+	item := list.items[0]
+	assert item.kind? == 20
+	assert item.text_edit.range == Range{Position{7, 8}, Position{7, 10}}
+	area := Range{Position{6, 0}, Position{7, 0}}
+	params := args + ',"range":${json2.encode(area)}}'
+	result := client.call('textDocument/inlayHint', params)!
+	hints := json2.decode[[]lsp.InlayHint](result.json_str())!
+	assert hints.map(it.label) == [': Point', 'v:']
+	assert hints.map(it.kind) == [1, 2]
+	assert hints[0].position == Position{6, 6}
+	client.call('shutdown', '')!
+	client.send('{"jsonrpc":"2.0","method":"exit"}')
+	assert client.wait()! == 0
+}

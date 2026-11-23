@@ -3,6 +3,7 @@ module analysis
 import modules.hir { Span }
 import modules.project { Module }
 import modules.task { Cancellation }
+import modules.text { Edit }
 import modules.vfs { FileId, Store }
 
 fn type_project(content string) (&Project, FileId) {
@@ -207,4 +208,110 @@ fn test_cached_names_use_the_current_request_for_deferred_type_lookup() {
 	files.cancel_with(&Cancellation{})
 	snapshot = projects.project(view)!
 	assert snapshot.type_definition(id, point)? == first
+}
+
+fn test_substitutions_keep_callers_variants_and_old_snapshots_distinct() {
+	library := 'pub struct Point { pub: x int }\n' +
+		'pub struct Other { pub: y int }\n' +
+		'pub struct Box[T] { pub: value T }\n' +
+		'pub struct Pair[A, B] { left A\n right B }\n' +
+		'pub type Pick[T] = Some(T) | Empty\n' +
+		'pub fn unbox[T](box Box[T]) T { return box.value }\n' +
+		'pub fn peel[A, B](p Pair[Box[A], Box[B]]) B { return B{} }\n' +
+		'pub fn choose[T](a, b T) T { return a }'
+	content := 'import lib as model\nfn run(b model.Box[model.Point], ' +
+		'pair model.Pair[model.Box[model.Point], model.Box[model.Other]], ' +
+		'p model.Pick[model.Other], choices []model.Pick[model.Point], ' +
+		'a model.Point, z model.Other) {\n' +
+		'first := model.unbox(b)\nuse(first.x)\nuse(b.value.x)\n' +
+		'inner := model.peel(pair)\nuse(inner.y)\n' +
+		'next := model.choose[model.Other](z, z)\nuse(next.y)\n' +
+		'bad := model.choose(a, z)\nuse(bad.x)\n' +
+		'match p { model.Pick.Some(v) { use(v.y) } else {} }\n' +
+		'match choices { model.Pick.Some(u) { use(u.x) } else {} }\n' +
+		'match p { model.Pick[model.Point].Some(w) { use(w.x) } else {} } }'
+	mut store := &Store{}
+	caller := store.open('untitled:generics', 1, content)!
+	lib := store.set_disk('file:///types.v', library)!
+	mut files := Files.new(store)
+	view := store.view(caller)!
+	app := Module[Source]{'app', [files.source(view)!]}
+	dep := Module[Source]{'lib', [files.source(store.view(lib)!)!]}
+	mut before := Project.new(view.revision, [app, dep], none)!
+	expected := {
+		'first.x': 'Point {'
+		'value.x': 'Point {'
+		'inner.y': 'Other {'
+		'next.y':  'Other {'
+		'v.y':     'Other {'
+	}
+	for query, name in expected {
+		link := before.type_definition(caller, content.index(query)?)?
+		assert link.target.symbol.owner.file == lib
+		assert link.target.selection.start == library.index(name)?
+	}
+	for query in ['bad.x', 'w.x', 'u.x'] {
+		point := content.index(query)? + query.last_index('.')? + 1
+		assert before.definition(caller, point) == none
+	}
+	point := content.index('inner.y')?
+	revised := library.replace('Box[A], Box[B]', 'Box[B], Box[A]')
+	store.set_disk('file:///types.v', revised)!
+	input := files.source(store.view(lib)!)!
+	mut after := before.refresh(input.view.revision, [input])!
+	current := after.type_definition(caller, point)?.target.selection
+	previous := before.type_definition(caller, point)?.target.selection
+	assert current.start == revised.index('Point {')?
+	assert previous.start == library.index('Other {')?
+	input_source := before.source(caller)?
+	member := point + 'inner.'.len
+	selector := MemberSelector.at(input_source, member, files.Control)?
+	assert selector.complete(before, 8)!.candidates.map(it.name) == ['y']
+	assert selector.complete(after, 8)!.candidates.map(it.name) == ['x']
+	store.change(view.uri, 2, [Edit{ text: content + '\n' }], .utf16)!
+	edited := files.source(store.view(caller)!)!
+	latest := after.refresh(edited.view.revision, [edited])!
+	if _ := selector.complete(latest, 8) {
+		assert false
+	} else {
+		assert err.msg() == 'completion document has changed'
+	}
+}
+
+fn test_enum_shorthand_uses_the_nearest_verified_context() {
+	content := 'enum Tone { red blue }\nenum Light { red green }\n' +
+		'struct Brush { tone ?Tone }\nfn blend[T](a T, b T) T { return a }\n' +
+		'fn maybe(t ?Tone) !Tone { return .blue }\n' +
+		'fn paint(mut t Tone, light Light) Tone {\n' +
+		't = .blue\n brush := Brush{tone: .red}\n' +
+		'mut local := Light.red\n local = .green\n maybe(.blue) or {}\n' +
+		'if light == .green { blend(t, .red) }\n' +
+		'match light { .red, .green {} else {} }\n' +
+		'f := fn () ?Light { return .green }\n' +
+		'use(.blue)\nreturn .red }\n' +
+		'fn unknown(t ?Tone) { match t { .blue {} else {} } }'
+	mut snapshot, id := type_project(content)
+	expected := {
+		'.blue\n brush': 'blue }'
+		'.red}\n':       'red blue'
+		'.blue }':       'blue }'
+		'.green\n':      'green }'
+		'.blue) or':     'blue }'
+		'.green {':      'green }'
+		'.red) }':       'red blue'
+		'.red,':         'red green'
+		'.green {}':     'green }'
+		'.green }\n':    'green }'
+		'.red }':        'red blue'
+	}
+	for spelling, declaration in expected {
+		point := content.index(spelling)? + 1
+		link := snapshot.definition(id, point) or { panic(spelling) }
+		selection := link.target.selection
+		assert selection.start == content.index(declaration)?, spelling
+	}
+	for marker in ['use(.blue)', '.blue {}'] {
+		point := content.index(marker)? + marker.index('.')? + 1
+		assert snapshot.definition(id, point) == none
+	}
 }

@@ -25,14 +25,50 @@ pub fn (c Invocation) name() ?Element {
 		mut children := node.children()
 		node = children.node()?
 	}
-	if member := MemberAccess.cast(node) {
-		return member.name
+	if member := Selector.cast(node) {
+		if member.receiver == none { return none }
+		return member.name()
 	}
 	if node.kind != .name {
 		return none
 	}
 	mut tokens := node.children()
 	return tokens.token()
+}
+
+pub struct PositionalArguments {
+mut:
+	walk Walk
+	slot int
+}
+
+pub fn PositionalArguments.from(children Walk) PositionalArguments {
+	return PositionalArguments{ walk: children }
+}
+
+pub fn (args PositionalArguments) contextual() bool {
+	mut rest := args
+	for {
+		arg := rest.next() or { return false }
+		if Selector.implicit(arg.value) != none { return true }
+	}
+	return false
+}
+
+pub struct Argument {
+pub:
+	slot  int
+	value Element
+}
+
+pub fn (mut args PositionalArguments) next() ?Argument {
+	for {
+		child := args.walk.next()?
+		if child.kind == .field_initializer { return none }
+		if child.token == .comma { args.slot++ }
+		if child.kind != .token { return Argument{args.slot, child} }
+	}
+	return none
 }
 
 @[noinit]

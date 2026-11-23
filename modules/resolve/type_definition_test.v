@@ -66,19 +66,19 @@ fn test_external_type_navigation_uses_declarations_without_external_bodies() {
 		'Box)':   'Box {'
 		'item\n': 'Item {}'
 		'red\n':  'Color {'
-		'x }':    'Box {'
 	}
 	for query, declaration in expected {
 		point := content.index(query)?
 		link := bindings.definition_at(point)?
-		typ := if link.target.symbol.kind == .local {
-			bindings.local_type(link.target)?
-		} else {
-			world.declared_type_target(link.target)?
-		}
+		destination := world.type_destination(link.target)?
+		typ := destination as hir.DefinitionTarget
 		assert typ.symbol.owner.file == index.file
 		assert typ.selection.start == library.index(declaration)?
 	}
+	link := bindings.definition_at(content.last_index('x }')?)?
+	local := bindings.local_type(link.target)?
+	assert local.symbol.owner.file == index.file
+	assert local.selection.start == library.index('Box {')?
 }
 
 fn test_type_definition_evaluates_deep_local_dependency_chains() {

@@ -34,6 +34,14 @@ pub fn (s &Region) region() ?Span {
 	return s.index.surface.origins[int(s.id) - 1].range
 }
 
+pub fn (s &Region) enclosing(range Span) ?&Body {
+	for body in s.bodies {
+		if range.start < body.range.start { continue }
+		if range.end <= body.range.end { return body }
+	}
+	return none
+}
+
 pub fn (s &Region) local(symbol SymbolId) ?LocalSource {
 	if symbol.kind != .local {
 		return none
@@ -83,7 +91,7 @@ fn (mut w RegionWalk) declaration(kind syntax.Kind, range Span) ?Element {
 struct RegionBuilder {
 	index &Index @[required]
 mut:
-	work      BodyWork
+	work      &BodyBuffer
 	input     ?&BodyOrigin
 	previous  []&Body
 	fragments []TypeFragment
@@ -139,7 +147,7 @@ fn (mut s RegionBuilder) collect(node Element, owner ItemId) ?&Body {
 	root := root_scope
 	count := region.walk().count(.identifiers, s.work.control)
 	mut l := BodyLowering{
-		work:       &s.work
+		work:       s.work
 		references: []Reference{cap: count}
 	}
 	l.reference_sites.spans = []Span{cap: count}

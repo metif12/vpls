@@ -18,10 +18,12 @@ fn (w &World) alias_type(owner ItemId) ?ValueType {
 		fact.alias = .checking
 		trail << fact
 		value := fact.value or { break }
-		next := value.nominal.alias_owner() or {
+		head := value.head
+		if head !is Nominal || head.kind != .alias {
 			fact.alias = .valid
 			break
 		}
+		next := (head as Nominal).owner
 		fact = w.type_fact(next) or { break }
 	}
 	state := if w.control.checkpoint(0) {
@@ -38,45 +40,54 @@ fn (w &World) alias_type(owner ItemId) ?ValueType {
 fn (w &World) representation(value ValueType) ?ValueType {
 	mut typ := value
 	for typ.shape.head() == .nominal {
-		owner := typ.nominal.alias_owner() or { break }
+		nominal := typ.nominal() or { break }
+		owner := nominal.alias_owner() or { break }
 		typ = w.alias_type(owner)?
 	}
 	return typ
 }
 
 fn (w &World) project(receiver MemberReceiver, use ValueUse) ?MemberReceiver {
-	typ := receiver.typ
-	if typ.nominal.kind == .variant {
-		owner := typ.nominal.owner
-		if use == .payload {
-			return MemberReceiver{w.value_type(owner)?, .instance}
-		}
-		if use != .call { return none }
-		index := w.scope(owner.file)?.index
-		parent := index.item(owner)?.parent
-		nominal := Nominal{index.id(parent), .sum_type}
-		return MemberReceiver{ValueType{nominal, hir.nominal_shape}, .instance}
+	if receiver is ValueType {
+		typ := w.project_type(receiver, use)?
+		return MemberReceiver(typ)
 	}
-	if receiver.kind == .instance {
-		projected := w.project_type(typ, use)?
-		return MemberReceiver{projected, .instance}
+	if receiver is VariantConstructor {
+		return MemberReceiver(w.variant_projection(receiver, use)?)
 	}
 	if use in [.application, .specialize] { return receiver }
-	if receiver.kind == .callable && use != .call { return none }
-	if receiver.kind == .type_name && use !in [.typed, .construct] {
-		return none
+	if receiver is Callable {
+		if use != .call { return none }
+		typ := w.value_type(receiver.owner, receiver.arguments)?
+		return MemberReceiver(typ)
 	}
-	if use == .construct {
-		base := w.representation(typ)?
-		if base.shape.head() == .nominal && base.nominal.kind != .aggregate {
-			return none
-		}
+	if use !in [.typed, .construct] { return none }
+	typ := (receiver as TypeReceiver).ValueType
+	if use == .construct && !w.constructible(typ) { return none }
+	return MemberReceiver(typ)
+}
+
+fn (w &World) constructible(typ ValueType) bool {
+	base := w.representation(typ) or { return false }
+	if base.shape.head() != .nominal { return true }
+	nominal := base.nominal() or { return false }
+	return nominal.kind == .aggregate
+}
+
+fn (w &World) variant_projection(value VariantConstructor, use ValueUse) ?ValueType {
+	if use == .payload {
+		return w.value_type(value.owner, value.arguments)
 	}
-	return MemberReceiver{typ, .instance}
+	if use != .call { return none }
+	index := w.scope(value.owner.file)?.index
+	parent := index.item(value.owner)?.parent
+	nominal := Nominal{index.id(parent), .sum_type}
+	return ValueType{nominal, hir.nominal_shape, value.arguments}
 }
 
 fn (w &World) project_type(value ValueType, use ValueUse) ?ValueType {
-	if value.nominal.kind != .alias || use == .address {
+	nominal := value.nominal() or { return value.project(use) }
+	if nominal.kind != .alias || use == .address {
 		return value.project(use)
 	}
 	typ := w.representation(value)?

@@ -179,7 +179,9 @@ fn test_utf16_type_name_repairs_preserve_old_links() {
 	offset := store.view(id)!.text.offset(position, .utf16)!
 	current := updated.bind_source(after)!.definition_at(offset)?
 	assert current.target.symbol.owner == after.index.id(0)
-	assert current.target.symbol == original.target.symbol
+	assert updated.definition(original.target.symbol) == none
+	assert current.target.selection.start == fixed.index('Item')?
+	assert original.target.selection.start == content.index('Item')?
 	assert current.source.start != original.source.start
 	assert bound.definition_at(point)? == original
 }

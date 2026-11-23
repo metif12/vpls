@@ -63,23 +63,26 @@ pub:
 	imported   ?&Import
 	typ        ?&TypeHint
 	method     ?&MethodHint
+	formals    []?&TypeHint
 	parameters ?&TypeParameters = ?&TypeParameters(empty_parameters)
 }
 
-fn ItemFacts.read(node Element, flags Modifiers, direct ?StaticMethod,
+fn (mut t TypeTemplates) facts(node Element, flags Modifiers, direct ?StaticMethod,
 	parameters ?&TypeParameters) &ItemFacts {
 	imported := Import.lower(node, flags)
-	typ := TypeHint.lower(node)
+	typ := t.declaration(node)
 	method := if flags.has(.method) {
 		MethodHint.lower(node, direct)
 	} else {
 		none
 	}
+	formals := t.formals(node)
 	plain := imported == none && typ == none && method == none
-	if plain && parameters == ?&TypeParameters(empty_parameters) {
+	generics := parameters != ?&TypeParameters(empty_parameters)
+	if plain && !generics && formals.len == 0 {
 		return empty_facts
 	}
-	return &ItemFacts{imported, typ, method, parameters}
+	return &ItemFacts{imported, typ, method, formals, parameters}
 }
 
 pub struct Span {

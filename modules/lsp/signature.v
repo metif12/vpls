@@ -1,5 +1,6 @@
 module lsp
 
+import modules.hir { Inlay }
 import modules.analysis { ParameterList, Signature }
 import modules.text { Encoding, Position }
 
@@ -9,6 +10,13 @@ pub:
 	label         string
 	kind          int  = 2
 	padding_right bool = true @[json: 'paddingRight']
+}
+
+pub fn InlayHint.from(position Position, hint Inlay) InlayHint {
+	parameter := hint.kind == .parameter
+	label := if parameter { hint.label + ':' } else { ': ' + hint.label }
+	kind := if parameter { 2 } else { 1 }
+	return InlayHint{position, label, kind, parameter}
 }
 
 pub struct SignatureCapabilities {

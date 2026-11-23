@@ -88,6 +88,10 @@ pub:
 	input int
 }
 
+pub fn (r Reference) unqualified() bool {
+	return r.receiver < 0 && r.kind != .implicit_member
+}
+
 pub fn (r Reference) operand(body &Body) ?ValueOrigin {
 	return body.operands[r.receiver] or { none }
 }
@@ -101,6 +105,7 @@ pub enum ReferenceKind as u8 {
 	capture
 	field
 	layout_field
+	implicit_member
 }
 
 pub fn (k ReferenceKind) occurrence() OccurrenceKind {
@@ -130,6 +135,10 @@ pub fn (m &SparseMap[K, V]) get(id K) ?V {
 	return if entry.id == id { entry.value } else { none }
 }
 
+fn (m &SparseMap[K, V]) cost() uint {
+	return uint(m.entries.cap) * sizeof(SparseEntry[K, V])
+}
+
 struct BodyDetails {
 mut:
 	scopes      LexicalScopes
@@ -138,7 +147,11 @@ mut:
 	annotations SparseMap[ReferenceId, TypeShape]
 	signatures  SparseMap[LocalId, Span]
 	captures    SparseMap[LocalId, LocalId]
+	actuals     SparseMap[ReferenceId, Span]
+	evidence    []ArgumentSource
 pub:
+	applications    SparseMap[ReferenceId, TypeArguments]
+	expectations    SparseMap[ReferenceId, ExpectedType]
 	local_sites     SiteRanges[LocalId]
 	reference_sites SiteRanges[ReferenceId]
 	inputs          int
@@ -160,6 +173,11 @@ pub fn (b &Body) cache_cost() uint {
 	mut bytes := uint(b.locals.cap) * sizeof(Local)
 	bytes += uint(b.references.cap) * sizeof(Reference)
 	bytes += uint(b.operands.cap) * sizeof(ValueOrigin)
+	bytes += uint(b.evidence.cap) * sizeof(ArgumentSource)
+	bytes += b.actuals.cost() + b.expectations.cost() + b.applications.cost()
+	for entry in b.applications.entries {
+		bytes += uint(entry.value.terms.cap) * sizeof(TypeArgument)
+	}
 	return bytes + b.local_sites.cost() + b.reference_sites.cost()
 }
 
@@ -209,7 +227,7 @@ pub fn (body &Body) original(id LocalId) ?LocalId {
 
 pub fn (body &Body) resolve(id ReferenceId) ?LocalId {
 	reference := body.reference(id)
-	if reference.receiver >= 0 {
+	if !reference.unqualified() {
 		return none
 	}
 	first := body.visible(id, reference.name)?
@@ -291,6 +309,11 @@ pub fn (body &Body) completions(id ReferenceId, prefix string, limit int) Candid
 		candidates << Candidate{name, .variable}
 	}
 	return Candidates{candidates, false}
+}
+
+pub fn (b &Body) call_arguments(id ReferenceId) []ArgumentSource {
+	range := b.actuals.get(id) or { return [] }
+	return b.evidence[range.start..range.end]
 }
 
 pub fn (b &Body) annotation(id ReferenceId) TypeShape {

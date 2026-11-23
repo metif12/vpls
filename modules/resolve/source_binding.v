@@ -2,9 +2,6 @@ module resolve
 
 import modules.ast { DeclarationKind }
 import modules.hir {
-	Candidate,
-	CandidateKind,
-	Candidates,
 	Region,
 	Index,
 	ItemId,
@@ -15,7 +12,7 @@ import modules.hir {
 	DefinitionTarget,
 	SymbolReference,
 }
-import modules.sequence { deduplicate }
+import modules.sequence { deduplicate, partition_point }
 
 @[noinit]
 pub struct TypeContext {
@@ -74,16 +71,30 @@ fn BindingSites.order(mut group []NameSite[SymbolReference]) {
 	}
 }
 
+struct TypedLocal {
+	body &hir.Body
+	id   hir.LocalId
+	typ  ValueType
+}
+
+fn (v TypedLocal) before(site hir.LocalSource) bool {
+	owner := site.source.owner
+	if v.body.owner != owner { return v.body.owner < owner }
+	return v.id < site.id
+}
+
 @[noinit]
 pub struct BindingFacts {
 	declarations &DeclarationKey
+	inferred     []TypedLocal
 pub:
 	names     BindingSites
 	semantics &Region @[required]
 }
 
 pub fn (b BindingFacts) cache_cost() uint {
-	return uint(b.names.values.cap) * sizeof(NameSite[SymbolReference])
+	names := uint(b.names.values.cap) * sizeof(NameSite[SymbolReference])
+	return names + uint(b.inferred.cap) * sizeof(TypedLocal)
 }
 
 pub fn (b BindingFacts) in_world(world &World) ?SourceBindings {
@@ -114,69 +125,17 @@ pub fn (b &SourceBindings) definition_at(offset int) ?DefinitionLink {
 }
 
 pub fn (b &SourceBindings) local_type(target DefinitionTarget) ?DefinitionTarget {
+	if b.world.control.checkpoint(0) { return none }
 	symbol := target.symbol
 	source := b.semantics
 	local := source.local(symbol)?
 	kind := local.source.local(local.id).kind
 	if kind in [.type_name, .type_parameter] { return target }
-	value := b.local_receiver(local)?
-	return b.world.nominal_target(value.typ.nominal.owner)
-}
-
-fn (b &SourceBindings) local_receiver(local hir.LocalSource) ?MemberReceiver {
-	body := local.source
-	origin := body.types.get(local.id)?
-	context := TypeContext.from(b.semantics.index, body.owner)
-	mut binder := BodyBinder{
-		world:     b.world
-		body:      body
-		context:   context
-		receivers: []?MemberReceiver{len: body.inputs, init: none}
-	}
-	for id in body.uses() {
-		if id.index > origin.reference.index { break }
-		if b.world.control.checkpoint(id.index) { return none }
-		if body.reference(id).input == 0 { continue }
-		binder.target(id) or { continue }
-	}
-	value := binder.local_value(origin)?
-	return if value.kind == .instance { value } else { none }
-}
-
-pub fn (b &SourceBindings) members(offset int, prefix string, limit int) Candidates {
-	empty := Candidates{}
-	site := NameSite.at(b.names.values, offset) or { return empty }
-	local := b.semantics.local(site.id.symbol) or { return empty }
-	receiver := b.local_receiver(local) or { return empty }
-	typ := receiver.typ
-	if typ.shape.dereferenced().head() != .nominal { return empty }
-	w := b.world
-	slot := w.member_scope(typ.nominal.owner) or { return empty }
-	file := w.slots[typ.nominal.owner.file] or { return empty }
-	names := w.scope_names(slot, file) or { return empty }
-	caller := w.slots[local.source.owner.file] or { return empty }
-	base := MemberQuery{
-		module_id: caller.module
-		primary:   .field
-		secondary: .method
-	}
-	start := names.lower_bound(prefix)
-	mut items := []Candidate{}
-	mut previous := ''
-	for i in start .. names.entries.len {
-		if w.control.checkpoint(i) { return empty }
-		name := names.entries[i].name
-		if !name.starts_with(prefix) { break }
-		if name == previous { continue }
-		previous = name
-		query := MemberQuery{ ...base, name: name }
-		found := query.resolve(w, typ.nominal, true) or { continue }
-		if items.len == limit { return Candidates{items, true} }
-		method := found.kind == .method
-		kind := if method { CandidateKind.method } else { .field }
-		items << Candidate{name, kind}
-	}
-	return Candidates{items, false}
+	slot := partition_point(b.inferred, local, TypedLocal.before)
+	entry := b.inferred[slot] or { return none }
+	if entry.body.owner != local.source.owner { return none }
+	if entry.id != local.id { return none }
+	return b.world.nominal_target(entry.typ.nominal()?.owner)
 }
 
 pub struct NameQuery {
@@ -186,6 +145,11 @@ pub:
 }
 
 pub fn (q NameQuery) candidates(w &World) !BindingSites {
+	mut scratch := BindingBuffer{}
+	return q.bind(w, mut scratch)!.names
+}
+
+fn (q NameQuery) bind(w &World, mut scratch BindingBuffer) !BindingFacts {
 	source := q.source
 	control := w.control
 	w.source_scope(source) or {
@@ -199,12 +163,15 @@ pub fn (q NameQuery) candidates(w &World) !BindingSites {
 		if q.name != '' { continue }
 		count += body.locals.len + body.references.len
 	}
+	if inputs > scratch.receivers.len {
+		scratch.receivers = []?MemberReceiver{len: inputs, init: none}
+	}
 	mut binder := SourceBinder{
-		world:     w
-		source:    source
-		name:      q.name
-		sites:     []hir.NameSite[hir.SymbolReference]{cap: count}
-		receivers: []?MemberReceiver{len: inputs, init: none}
+		BindingBuffer: scratch
+		world:         w
+		source:        source
+		name:          q.name
+		sites:         []hir.NameSite[hir.SymbolReference]{cap: count}
 	}
 	mut first, mut limit := 0, 0
 	for slot in start .. end {
@@ -223,29 +190,46 @@ pub fn (q NameQuery) candidates(w &World) !BindingSites {
 		BindingSites.order(mut binder.sites[first..])
 		deduplicate(mut binder.sites)
 	}
-	return BindingSites{binder.sites}
+	return BindingFacts{
+		declarations: w.facts.declarations
+		semantics:    source
+		names:        BindingSites{binder.sites}
+		inferred:     binder.inferred
+	}
 }
 
 pub fn (w &World) bind_source(source &Region) !SourceBindings {
+	mut buffer := BindingBuffer{}
+	return buffer.bind(w, source)
+}
+
+pub enum BindingDetail as u8 {
+	names
+	local_types
+}
+
+pub struct BindingBuffer {
+pub:
+	detail BindingDetail = .local_types
+mut:
+	receivers []?MemberReceiver
+}
+
+pub fn (mut buffer BindingBuffer) bind(w &World, source &Region) !SourceBindings {
 	query := NameQuery{ source: source }
-	names := query.candidates(w)!
-	facts := BindingFacts{
-		declarations: w.facts.declarations
-		semantics:    source
-		names:        names
-	}
-	return SourceBindings{facts, w}
+	return SourceBindings{query.bind(w, mut buffer)!, w}
 }
 
 struct SourceBinder {
+	BindingBuffer
 	name   string
 	world  &World
 	source &Region
 mut:
-	receivers []?MemberReceiver
-	body      int
-	fragment  int
-	sites     []hir.NameSite[hir.SymbolReference]
+	inferred []TypedLocal
+	body     int
+	fragment int
+	sites    []hir.NameSite[hir.SymbolReference]
 }
 
 fn (mut b SourceBinder) collect(slot int) {

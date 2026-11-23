@@ -58,6 +58,8 @@ fn (names LocalNames) group(name string) []ScopedLocal {
 }
 
 pub enum CandidateKind as u8 {
+	function
+	enum_member
 	variable
 	field
 	method
@@ -127,7 +129,7 @@ pub fn (r &LocalRename) check(name Identifier) ! {
 	r.unique(changed)!
 	for id in body.uses() {
 		reference := body.reference(id)
-		if reference.receiver >= 0 {
+		if !reference.unqualified() {
 			continue
 		}
 		before := r.body.visible(id, reference.name)

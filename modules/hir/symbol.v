@@ -102,7 +102,7 @@ pub fn (site LocalSource) occurrences(control Control) !LocalOccurrences {
 			return error('request cancelled')
 		}
 		use := body.reference(id)
-		if use.receiver >= 0 || use.name != name { continue }
+		if !use.unqualified() || use.name != name { continue }
 		selection := body.reference_sites.selection(id) or { continue }
 		resolved := body.resolve(id) or {
 			incomplete = true
@@ -131,6 +131,18 @@ pub fn (m LocalMatch) presentation() Presentation {
 		prefix:    local.kind.label()
 		signature: signature
 	}
+}
+
+pub enum InlayKind as u8 {
+	type_name
+	parameter
+}
+
+pub struct Inlay {
+pub:
+	offset int
+	label  string
+	kind   InlayKind
 }
 
 @[noinit]

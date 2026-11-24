@@ -6,7 +6,8 @@ import modules.parser { EntryPoint }
 fn type_refs(source string) TypeRefs {
 	parsed := EntryPoint.type_expression.source(source) or { panic(err) }
 	mut roots := Children.new[ast.TypeRef](parsed.tree.root())
-	return TypeRefs.lower(roots.next() or { panic('no type root: ${source}') })
+	root := roots.next() or { panic('no type root: ${source}') }
+	return TypeRefs.lower(root)
 }
 
 fn test_type_references_keep_names_and_skip_shape_only_syntax() {

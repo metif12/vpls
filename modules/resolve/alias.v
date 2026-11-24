@@ -19,7 +19,8 @@ fn (w &World) alias_type(owner ItemId) ?ValueType {
 		trail << fact
 		value := fact.value or { break }
 		head := value.head
-		if head !is Nominal || head.kind != .alias {
+		alias := head is Nominal && (head as Nominal).kind == .alias
+		if !alias {
 			fact.alias = .valid
 			break
 		}
@@ -61,8 +62,9 @@ fn (w &World) project(receiver MemberReceiver, use ValueUse) ?MemberReceiver {
 		typ := w.value_type(receiver.owner, receiver.arguments)?
 		return MemberReceiver(typ)
 	}
-	if use !in [.typed, .construct] { return none }
 	typ := (receiver as TypeReceiver).ValueType
+	if use == .call && typ.head is string { return MemberReceiver(typ) }
+	if use !in [.typed, .construct] { return none }
 	if use == .construct && !w.constructible(typ) { return none }
 	return MemberReceiver(typ)
 }

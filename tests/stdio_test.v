@@ -1481,7 +1481,7 @@ fn test_stdio_expected_enum_completion_and_instantiated_type_hints() {
 	content := 'module main\nenum Tone { blue red }\nstruct Point { x int }\n' +
 		'fn echo[T](v T) T { return v }\n' +
 		'fn paint(t Tone) Tone { return .red }\nfn work(p Point) {\n' +
-		' value := echo(p)\n paint(.bl)\n println(value.x)\n}'
+		' value := echo(echo(p))\n paint(.bl)\n println(value.x)\n}'
 	mut client := Client.start()
 	defer { client.close() }
 	client.call('initialize', '{"capabilities":{}}')!
@@ -1500,8 +1500,8 @@ fn test_stdio_expected_enum_completion_and_instantiated_type_hints() {
 	params := args + ',"range":${json2.encode(area)}}'
 	result := client.call('textDocument/inlayHint', params)!
 	hints := json2.decode[[]lsp.InlayHint](result.json_str())!
-	assert hints.map(it.label) == [': Point', 'v:']
-	assert hints.map(it.kind) == [1, 2]
+	assert hints.map(it.label) == [': Point', 'v:', 'v:']
+	assert hints.map(it.kind) == [1, 2, 2]
 	assert hints[0].position == Position{6, 6}
 	client.call('shutdown', '')!
 	client.send('{"jsonrpc":"2.0","method":"exit"}')

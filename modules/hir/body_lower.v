@@ -156,35 +156,11 @@ fn (mut l BodyLowering) scoped(node Element, parent ScopeId) {
 	l.children(node, l.scope(parent, .inherit), .value)
 }
 
-fn (mut l BodyLowering) build(region Element, owner ItemId) ?&Body {
-	frame := BodyFrame.region(region, root_scope)
-	l.work.frames << frame
-	l.run()
-	if l.work.control.checkpoint(0) {
-		return none
-	}
-
-	mut body := &Body{
-		BodyDetails: l.BodyDetails
-		owner:       owner
-		range:       Span{region.start, region.end}
-		names:       LocalNames.from(l.locals)
-	}
-	for id in body.declarations() {
-		capture := body.local(id).capture_reference() or { continue }
-		bound := body.resolve(capture) or { continue }
-		original := body.original(bound) or { continue }
-		body.captures.append(id, original)
-	}
-	return body
-}
-
-fn (mut l BodyLowering) run() {
+fn (mut l BodyLowering) run(region Element) bool {
+	l.work.frames << BodyFrame.region(region, root_scope)
 	mut steps := 0
 	for l.work.frames.len > 0 {
-		if l.work.control.checkpoint(steps) {
-			return
-		}
+		if l.work.control.checkpoint(steps) { return false }
 		steps++
 		last := l.work.frames.len - 1
 		mut step := &l.work.frames[last]
@@ -200,6 +176,7 @@ fn (mut l BodyLowering) run() {
 		}
 		l.visit(node, *frame)
 	}
+	return !l.work.control.checkpoint(0)
 }
 
 fn (mut l BodyLowering) assignment(node Element, scope ScopeId) {

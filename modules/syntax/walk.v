@@ -189,9 +189,14 @@ pub fn (mut w Walk) node() ?Element {
 }
 
 pub fn (w Walk) only_node() ?Element {
+	mut found := ?Element(none)
 	mut walk := w
-	node := walk.node()?
-	return if walk.node() == none { node } else { none }
+	for node in walk {
+		if node.kind == .token { continue }
+		if found != none { return none }
+		found = node
+	}
+	return found
 }
 
 pub fn (mut w Walk) token() ?Element {

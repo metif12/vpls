@@ -141,6 +141,7 @@ fn (mut l Lowering) collect(node Element, mut scope Scope) ?Scope {
 	facts := l.templates.facts(node, flags, method, parameters)
 	item := Item{
 		SharedItemFacts: facts
+		typ:             l.templates.declaration(node)
 		kind:            node.kind
 		names:           names
 		parent:          if parent < 0 { -1 } else { parent + l.start }
@@ -177,6 +178,8 @@ fn (mut l Lowering) names(node Element, method ?StaticMethod) ([]string, []Span,
 			l.spans << Span{name.start, name.end}
 		}
 	}
-	parameters := TypeParameters.lower(node, mut l.spans)
+	declarations := l.spans.len
+	parameters := l.templates.parameters(node, mut l.spans)
+	if parameters == none { l.spans.trim(declarations) }
 	return l.labels[first..], l.spans[start..], parameters
 }

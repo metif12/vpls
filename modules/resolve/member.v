@@ -9,6 +9,26 @@ enum MemberRank as u8 {
 	primary
 }
 
+struct BoundDefinition {
+	Definition
+	arguments ?&Substitution
+}
+
+struct MemberSelection {
+	rank   MemberRank
+	fit    TypeMatch
+	member ?BoundDefinition
+}
+
+fn (a MemberSelection) merge(b MemberSelection) MemberSelection {
+	if a.rank != b.rank { return if int(a.rank) > int(b.rank) { a } else { b } }
+	if a.fit != b.fit { return if int(a.fit) > int(b.fit) { a } else { b } }
+	left := a.member or { return a }
+	right := b.member or { return b }
+	if left.id == right.id { return a }
+	return MemberSelection{ rank: a.rank, fit: a.fit }
+}
+
 struct MemberQuery {
 	module_id int
 	name      string
@@ -16,6 +36,7 @@ struct MemberQuery {
 	primary   DeclarationKind
 	secondary DeclarationKind
 	rank      MemberRank
+	arguments ?&Substitution
 }
 
 fn (q MemberQuery) priority(kind DeclarationKind) MemberRank {
@@ -30,7 +51,7 @@ fn (q MemberQuery) inherited(world &World, root int) MemberSelection {
 	if owner.invalid { return MemberSelection{ rank: .primary } }
 	for rank in [MemberRank.primary, .secondary]! {
 		if rank == .secondary && q.primary == q.secondary { break }
-		query := MemberQuery{ ...q, rank: rank }
+		query := MemberQuery{ ...q, rank: rank, arguments: none }
 		selected := query.search(world, root, owner)
 		if selected.rank != .absent { return selected }
 	}
@@ -62,21 +83,22 @@ fn (q MemberQuery) candidate(world &World, slot int, methods bool) ?MemberSelect
 
 @[noinit]
 pub struct MemberLookup {
-	world     &World
-	owner     Nominal
-	arguments ?&Substitution
-	base      MemberQuery
-	promote   bool
+	world   &World
+	owner   Nominal
+	base    MemberQuery
+	promote bool
 }
 
 fn MemberLookup.from(r MemberReceiver, w &World,
 	caller int, role ReferenceKind) ?MemberLookup {
-	typ := match r {
+	mut typ := match r {
 		ValueType { r }
 		TypeReceiver { r.ValueType }
 		else { return none }
 	}
 	if typ.shape.dereferenced().head() != .nominal { return none }
+	head := typ.head
+	if head is TypeParameter { typ = w.bound(head)? }
 	owner := typ.nominal()?
 	if role == .implicit_member && owner.kind != .enumeration { return none }
 	instance := r is ValueType
@@ -95,9 +117,10 @@ fn MemberLookup.from(r MemberReceiver, w &World,
 		.field, .layout_field { DeclarationKind.field, DeclarationKind.field }
 		else { return none }
 	}
-	base := MemberQuery{caller, '', role, primary, secondary, .absent}
+	args := typ.arguments
+	base := MemberQuery{caller, '', role, primary, secondary, .absent, args}
 	promote := instance || role == .field
-	return MemberLookup{w, owner, typ.arguments, base, promote}
+	return MemberLookup{w, owner, base, promote}
 }
 
 pub fn (w &World) member_at(source &hir.Region, offset int) ?MemberLookup {
@@ -121,7 +144,7 @@ pub fn (w &World) member_at(source &hir.Region, offset int) ?MemberLookup {
 	return none
 }
 
-fn (m &MemberLookup) named(name string) ?Definition {
+fn (m &MemberLookup) named(name string) ?BoundDefinition {
 	w := m.world
 	query := MemberQuery{ ...m.base, name: name }
 	mut selected, scope := w.direct_member(m.owner, query)?
@@ -130,8 +153,7 @@ fn (m &MemberLookup) named(name string) ?Definition {
 		preferred := int(inherited.rank) > int(selected.rank)
 		selected = if preferred { inherited } else { selected }
 	}
-	definition := selected.definition?
-	return *definition
+	return selected.member
 }
 
 pub fn (m &MemberLookup) candidates(prefix string, limit int) ?Candidates {
@@ -170,7 +192,7 @@ fn (w &World) select_member(scope int,
 	entry := w.facts.members.scopes[scope]
 	file := w.slots[entry.owner.file] or { return none }
 	external := query.role != .layout_field && query.module_id != file.module
-	return w.scope_names(scope, file)?.select(query, external)
+	return w.scope_names(scope, file)?.select(query, external, w)
 }
 
 fn (w &World) scope_names(slot int, file FileSlot) ?&MemberNames {
@@ -183,10 +205,11 @@ fn (w &World) scope_names(slot int, file FileSlot) ?&MemberNames {
 
 fn (w &World) direct_member(receiver Nominal, query MemberQuery) ?(MemberSelection, int) {
 	mut nominal := receiver
+	mut active := query
 	mut selected := MemberSelection{}
 	mut scope := w.member_scope(nominal.owner)?
 	for {
-		candidate := w.select_member(scope, query)?
+		candidate := w.select_member(scope, active)?
 		preferred := int(candidate.rank) > int(selected.rank)
 		selected = if preferred { candidate } else { selected }
 		owner := nominal.alias_owner() or { break }
@@ -194,6 +217,7 @@ fn (w &World) direct_member(receiver Nominal, query MemberQuery) ?(MemberSelecti
 		nominal = typ.nominal()?
 		if typ.shape.dereferenced().head() != .nominal { break }
 		scope = w.member_scope(nominal.owner)?
+		active = MemberQuery{ ...query, arguments: typ.arguments }
 	}
 	fields := query.role in [.field, .layout_field]
 	if fields && nominal.kind != .aggregate {

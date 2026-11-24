@@ -704,14 +704,14 @@ fn test_callable_copies_and_captures_keep_return_types() {
 	}
 }
 
-fn test_ambiguous_conditional_and_parameterized_methods_remain_unknown() {
+fn test_method_resolution_filters_conditional_ambiguous_and_specialized_receivers() {
 	library := 'pub struct Row { pub: number int }\n' +
 		'pub struct Store {}\npub struct Box[T] {}\n' +
 		'pub fn (s Store) read() Row {}\n' +
 		'pub fn (s Store) read() Row {}\n' +
 		'@[if debug]\npub fn (s Store) gated() Row {}\n' +
 		'pub fn (s Box[int]) specialized() Row {}\n' +
-		'pub fn (s Box[T]) generic() Row {}\n' +
+		'pub fn (s Box[[]T]) generic() Row {}\n' +
 		'pub fn (s []Store) container() Row {}'
 	forms := [
 		'store.read()',

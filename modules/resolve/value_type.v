@@ -72,13 +72,33 @@ fn (n Nominal) alias_owner() ?ItemId {
 	return if n.kind == .alias { n.owner } else { none }
 }
 
-type TypeHead = Nominal | string
+struct TypeParameter {
+	owner ItemId
+	slot  int
+}
+
+type TypeHead = Nominal | TypeParameter | string
 
 @[noinit]
 struct ValueType {
 	head      TypeHead  @[required]
 	shape     TypeShape @[required]
 	arguments ?&Substitution
+}
+
+fn ValueType.literal(literal hir.Literal) ValueType {
+	name := match literal {
+		.integer { 'int' }
+		.floating { 'f64' }
+		.boolean { 'bool' }
+		.text { 'string' }
+		.rune_value { 'rune' }
+		.c_string { 'u8' }
+	}
+	if literal == .c_string {
+		return ValueType{ head: name, shape: hir.reference_shape }
+	}
+	return ValueType{ head: name, shape: hir.nominal_shape }
 }
 
 fn (t ValueType) nominal() ?Nominal {
@@ -184,6 +204,10 @@ pub fn (mut labels TypeLabels) collect(source &SourceBindings,
 fn (mut labels TypeLabels) head(typ ValueType, source &SourceBindings) ?string {
 	head := typ.head
 	if head is string { return typ.shape.label(head) }
+	if head is TypeParameter {
+		params := source.semantics.index.item(head.owner)?.parameters?
+		return typ.shape.label(params.names[head.slot])
+	}
 	nominal := head as Nominal
 	index := source.world.scope(nominal.owner.file)?.index
 	item := index.item(nominal.owner)?
@@ -271,7 +295,8 @@ pub enum BodyType {
 pub fn (kind BodyType) at(bound &SourceBindings, link DefinitionLink) ?DefinitionTarget {
 	if kind == .local { return bound.local_type(link.target) }
 	lookup := bound.world.member_at(bound.semantics, link.source.start)?
-	typ := bound.world.value_type(link.target.symbol.owner, lookup.arguments?)?
+	owner := link.target.symbol.owner
+	typ := bound.world.value_type(owner, lookup.base.arguments?)?
 	return bound.world.nominal_target(typ.nominal()?.owner)
 }
 

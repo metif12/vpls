@@ -20,7 +20,8 @@ api.Item{value: 1}
 	sites := semantic.reference_sites(body)
 	for site in sites {
 		receiver := body.reference(site.id).operand(body) or { continue }
-		inputs := sites.filter(it.id == receiver.reference)
+		root := receiver.reference() or { continue }
+		inputs := sites.filter(it.id == root)
 		assert inputs.len == 1
 		assert inputs[0].selection.start < site.selection.start
 	}
@@ -105,7 +106,7 @@ fn test_body_scopes_and_qualified_references_keep_distinct_origins() {
 		'x',
 	]
 	receiver := body.references[7].operand(body)?
-	assert body.reference(receiver.reference).name == 'x'
+	assert body.reference(receiver.reference()?).name == 'x'
 	assert body.references[8].kind == .type_name
 	assert body.references.map(it.name) == names
 	for site in semantic.reference_sites(source) {
@@ -352,8 +353,8 @@ fn test_local_type_edges_keep_signature_origins_separate() {
 	mut names := []string{}
 	for id in body.declarations() {
 		origin := body.types.get(id) or { continue }
-		assert body.local(id).visible > origin.reference.index
-		assert body.reference(origin.reference).name == 'Record'
+		assert body.local(id).visible > origin.reference()?.index
+		assert body.reference(origin.reference()?).name == 'Record'
 		names << body.local(id).name
 	}
 	assert names == ['self', 'input', 'array', 'local']
@@ -387,7 +388,7 @@ fn test_expression_origins_preserve_projections_and_trivia_independence() {
 		origin := body.types.get(id) or { continue }
 		projections := body.projections[origin.start..origin.end]
 		uses[body.local(id).name] = projections
-		assert body.local(id).visible > origin.reference.index
+		assert body.local(id).visible > origin.reference()?.index
 	}
 	annotation := [ValueUse.typed]
 	copy := []ValueUse{}

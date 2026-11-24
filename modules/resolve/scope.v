@@ -58,21 +58,6 @@ pub const ambiguous_name = Resolution(Unresolved.ambiguous)
 
 pub const incomplete_scope = Resolution(Unresolved.incomplete)
 
-struct MemberSelection {
-	definition ?&Definition
-	rank       MemberRank
-}
-
-fn (s MemberSelection) merge(other MemberSelection) MemberSelection {
-	if s.rank != other.rank {
-		return if int(s.rank) > int(other.rank) { s } else { other }
-	}
-	left := s.definition or { return s }
-	right := other.definition or { return other }
-	definition := if left.id == right.id { s.definition } else { none }
-	return MemberSelection{definition, s.rank}
-}
-
 struct MethodCandidate {
 	name  string
 	owner ItemId

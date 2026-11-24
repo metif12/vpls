@@ -106,6 +106,21 @@ pub fn (p Parameter) typ() ?TypeRef {
 }
 
 @[noinit]
+pub struct GenericParameter {
+pub:
+	name  Element
+	bound ?TypeRef
+}
+
+pub fn GenericParameter.cast(node Element) ?GenericParameter {
+	if node.kind != .generic_parameter { return none }
+	mut children := node.children()
+	name := children.token()?
+	if name.token != .identifier { return none }
+	return GenericParameter{name, Children.new[TypeRef](node).only()}
+}
+
+@[noinit]
 pub struct StaticMethod {
 pub:
 	owner Element @[required]

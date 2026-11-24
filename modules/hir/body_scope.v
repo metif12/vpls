@@ -149,7 +149,8 @@ fn (mut l BodyLowering) match_arm(node Element, parent ScopeId, subject ?ValueOr
 	constructor := l.value(arm.callee, parent, role: .callee) or { return }
 	if value := subject {
 		l.require_value(value)
-		l.expectations.append(constructor.reference, MatchedValue{value})
+		id := constructor.reference() or { return }
+		l.expectations.append(id, MatchedValue{value})
 	}
 	first := l.locals.len
 	l.binding(arm.binding, .pattern, scope)
@@ -312,7 +313,7 @@ fn (mut l BodyLowering) reference(node Element, scope ScopeId,
 	mut id := l.nominal(head, scope)
 	for token in children {
 		if !token.is_significant_token() || !token.token.is_word() { continue }
-		id = l.path_part(token, scope, kind, ValueOrigin{ reference: id })
+		id = l.path_part(token, scope, kind, ValueOrigin{ root: id })
 	}
 }
 
@@ -320,7 +321,7 @@ fn (mut l BodyLowering) path(path NamePath, scope ScopeId,
 	kind ReferenceKind) ReferenceId {
 	mut receiver := l.path_part(path.root, scope, kind, none)
 	for name in path.members {
-		origin := ValueOrigin{ reference: receiver }
+		origin := ValueOrigin{ root: receiver }
 		receiver = l.path_part(name, scope, kind, origin)
 	}
 	return receiver
@@ -345,7 +346,8 @@ fn (mut l BodyLowering) path_part(token Element, scope ScopeId,
 }
 
 fn (mut l BodyLowering) require_value(origin ValueOrigin) {
-	index := origin.reference.index
+	id := origin.reference() or { return }
+	index := id.index
 	reference := l.references[index]
 	if reference.input != 0 { return }
 	l.inputs++
@@ -371,7 +373,7 @@ fn (mut l BodyLowering) builtin(node Element, scope ScopeId) {
 	name := tokens.token() or { return }
 	valid := name.token.is_word()
 	if valid && tokens.token() == none {
-		origin := ValueOrigin{ reference: receiver }
+		origin := ValueOrigin{ root: receiver }
 		l.path_part(name, scope, .layout_field, origin)
 	}
 }
@@ -411,17 +413,13 @@ fn (mut l BodyLowering) type_value(typ ShapedType,
 	reference := l.path(typ.head.path, scope, .signature_type)
 	if args := typ.head.arguments { l.specialize(reference, args) }
 	l.annotations.append(reference, typ.shape)
-	return l.project(ValueOrigin{ reference: reference }, .typed)
+	return l.project(ValueOrigin{ root: reference }, .typed)
 }
 
 fn (mut l BodyLowering) parameters(node Element, scope ScopeId) {
 	list := node.lookup(.generic_parameters) or { return }
-	mut tokens := list.children()
-	for {
-		token := tokens.token() or { break }
-		if token.token != .identifier {
-			continue
-		}
+	for parameter in Children.new[ast.GenericParameter](list) {
+		token := parameter.name
 		span := Span{token.start, token.end}
 		origin := LocalOrigin{span, span, false}
 		name := token.borrowed_text()

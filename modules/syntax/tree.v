@@ -94,7 +94,7 @@ pub enum Kind as u8 {
 	interface_method
 	declaration_name
 	generic_parameters
-	type_constraint
+	generic_parameter
 	declaration_parameters
 	receiver
 	block

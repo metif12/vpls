@@ -16,13 +16,15 @@ import modules.sequence { deduplicate, partition_point }
 
 @[noinit]
 pub struct TypeContext {
+	slot    int
 	nearest int
 pub:
 	index &Index
 }
 
 pub fn TypeContext.from(index &Index, owner ItemId) ?TypeContext {
-	mut slot := index.slot(owner)?
+	first := index.slot(owner)?
+	mut slot := first
 	mut nearest := -1
 	for slot >= 0 {
 		item := index.surface.items[slot]
@@ -30,7 +32,11 @@ pub fn TypeContext.from(index &Index, owner ItemId) ?TypeContext {
 		if nearest < 0 && parameters.names.len > 0 { nearest = slot }
 		slot = item.parent
 	}
-	return TypeContext{nearest, index}
+	return TypeContext{first, nearest, index}
+}
+
+fn (c TypeContext) item() &hir.Item {
+	return &c.index.surface.items[c.slot]
 }
 
 fn (c TypeContext) parameter(name string) ?SymbolId {
@@ -135,6 +141,11 @@ pub fn (b &SourceBindings) local_type(target DefinitionTarget) ?DefinitionTarget
 	entry := b.inferred[slot] or { return none }
 	if entry.body.owner != local.source.owner { return none }
 	if entry.id != local.id { return none }
+	head := entry.typ.head
+	if head is TypeParameter {
+		index := b.world.scope(head.owner.file)?.index
+		return index.definition(index.parameter(head.owner, head.slot)?)
+	}
 	return b.world.nominal_target(entry.typ.nominal()?.owner)
 }
 

@@ -36,19 +36,14 @@ pub fn (m TypeModel) verify(refs TypeRefs) int {
 pub fn TypeModel.tree(tree &Tree) (int, int) {
 	mut roots := 0
 	mut names := 0
-	mut stack := [tree.root().children()]
-	for stack.len > 0 {
-		mut walk := stack.pop()
-		node := walk.next() or { continue }
-		stack << walk
-		if node.kind == .token { continue }
-		if typ := ast.TypeRef.cast(node) {
-			model := TypeModel{typ.syntax}
-			names += model.verify(TypeRefs.lower(typ))
-			roots++
-			continue
-		}
-		stack << node.children()
+	mut walk := tree.walk()
+	for {
+		node := walk.node() or { break }
+		typ := ast.TypeRef.cast(node) or { continue }
+		walk.skip_children(node)
+		model := TypeModel{typ.syntax}
+		names += model.verify(TypeRefs.lower(typ))
+		roots++
 	}
 	return roots, names
 }

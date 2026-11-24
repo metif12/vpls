@@ -49,6 +49,8 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 	valid := [
 		'_ = body.local(local)',
 		'_ = reference.index',
+		'_ = hir.ValueRoot(reference)',
+		'_ = hir.ValueRoot(hir.Literal.integer)',
 		'_ = body.resolve(reference)',
 		'_ = bound.names.len()',
 		'_ = bound.names',
@@ -75,7 +77,7 @@ fn test_body_handles_and_semantic_inputs_are_not_interchangeable() {
 		Contract{'_ = NamePath{}', 'must be initialized'},
 		Contract{'_ = NominalHead{}', 'must be initialized'},
 		Contract{'_ = ValueOrigin{}', 'must be initialized'},
-		Contract{'_ = ValueOrigin{reference: local}', 'ReferenceId'},
+		Contract{'_ = ValueOrigin{root: local}', 'ValueRoot'},
 		Contract{'_ = NameSite[LocalId]{id: local}', 'must be initialized'},
 		Contract{'_ = Selector{}', 'must be initialized'},
 		Contract{'_ = body.annotation(local)', 'ReferenceId'},

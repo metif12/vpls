@@ -112,23 +112,9 @@ fn (mut b RegionBuilder) reuse(root Element, inputs &RegionInputs) {
 	}
 }
 
-fn (mut s RegionBuilder) append(owner ItemId, refs TypeRefs) {
-	if refs.sites.len == 0 {
-		return
-	}
-	s.fragments << TypeFragment{owner, refs}
-}
-
 fn (mut s RegionBuilder) collect(node Element, owner ItemId) ?&Body {
-	function := Function.cast(node)
-	if callable := function {
-		s.append(owner, TypeRefs.lower(callable))
-	} else {
-		types := node.lookup(.implements_clause) or { node }
-		for typ in ast.Children.new[ast.TypeRef](types) {
-			s.append(owner, TypeRefs.lower(typ))
-		}
-	}
+	refs := TypeRefs.lower(DeclarationHeader{node})
+	if refs.sites.len > 0 { s.fragments << TypeFragment{owner, refs} }
 	if s.previous.len > 0 {
 		if cached := Body.at(s.previous, owner) { return cached }
 	}
@@ -151,9 +137,10 @@ fn (mut s RegionBuilder) collect(node Element, owner ItemId) ?&Body {
 		references: []Reference{cap: count}
 	}
 	l.reference_sites.spans = []Span{cap: count}
-	if callable := function {
+	if callable := Function.cast(node) {
 		l.parameters(node, root)
 		l.arguments(callable, root, root)
 	}
-	return l.build(region, owner)
+	if !l.run(region) { return none }
+	return Body.from(l.BodyDetails, owner, Span{region.start, region.end})
 }

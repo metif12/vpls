@@ -1,6 +1,12 @@
 module hir
 
-import modules.ast { ImportPath, StaticMethod, DeclarationKind }
+import modules.ast {
+	Children,
+	GenericParameter,
+	ImportPath,
+	StaticMethod,
+	DeclarationKind
+}
 import modules.lexer { Identifier }
 import modules.syntax { Element, Kind, Tree }
 import modules.sequence { partition_point }
@@ -13,6 +19,7 @@ pub enum Modifiers as u8 {
 	conditional
 	method
 	scoped
+	parameterized
 }
 
 fn Modifiers.read(node Element) Modifiers {
@@ -38,6 +45,7 @@ type SharedItemFacts = &ItemFacts
 pub struct Item {
 	SharedItemFacts = empty_facts
 pub:
+	typ       ?&TypeHint
 	kind      Kind
 	names     []string
 	parent    int = -1
@@ -47,6 +55,7 @@ pub:
 pub fn (a Item) == (b Item) bool {
 	if a.kind != b.kind || a.parent != b.parent { return false }
 	if a.modifiers != b.modifiers || a.names != b.names { return false }
+	if a.typ != b.typ { return false }
 	left, right := a.SharedItemFacts, b.SharedItemFacts
 	return voidptr(left) == voidptr(right) || *left == *right
 }
@@ -61,28 +70,28 @@ const empty_facts = &ItemFacts{}
 struct ItemFacts {
 pub:
 	imported   ?&Import
-	typ        ?&TypeHint
 	method     ?&MethodHint
 	formals    []?&TypeHint
+	choices    ?&TypeArguments
 	parameters ?&TypeParameters = ?&TypeParameters(empty_parameters)
 }
 
 fn (mut t TypeTemplates) facts(node Element, flags Modifiers, direct ?StaticMethod,
 	parameters ?&TypeParameters) &ItemFacts {
 	imported := Import.lower(node, flags)
-	typ := t.declaration(node)
 	method := if flags.has(.method) {
 		MethodHint.lower(node, direct)
 	} else {
 		none
 	}
 	formals := t.formals(node)
-	plain := imported == none && typ == none && method == none
+	choices := TypeArguments.alternatives(node)
+	plain := imported == none && method == none
 	generics := parameters != ?&TypeParameters(empty_parameters)
-	if plain && !generics && formals.len == 0 {
+	if plain && !generics && formals.len == 0 && choices == none {
 		return empty_facts
 	}
-	return &ItemFacts{imported, typ, method, formals, parameters}
+	return &ItemFacts{imported, method, formals, choices, parameters}
 }
 
 pub struct Span {
@@ -219,38 +228,33 @@ pub fn (s &Surface) revise(before &Tree, after &Tree) Surface {
 @[heap; noinit]
 pub struct TypeParameters {
 pub:
-	names []string
+	names  []string
+	bounds []?&TypeHint
 }
 
-fn TypeParameters.lower(node Element, mut origins []Span) ?&TypeParameters {
-	list := node.lookup(.generic_parameters) or {
-		return empty_parameters
-	}
-	mut children := list.walk()
-	for child in children {
-		if child.kind in [.missing, .error] {
-			return none
-		}
+fn (mut t TypeTemplates) parameters(node Element, mut origins []Span) ?&TypeParameters {
+	list := node.lookup(.generic_parameters) or { return empty_parameters }
+	for child in list.walk() {
+		if child.kind in [.missing, .error] { return none }
 	}
 	mut names := []string{}
-	start := origins.len
 	mut declared := map[string]bool{}
-	children = list.children()
-	for child in children {
-		if child.kind != .token || child.token != .identifier {
-			continue
-		}
-		name := Identifier.unescape(child.text())
-		if name == '_' || is_builtin_type(name) || name in declared {
-			origins.trim(start)
-			return none
-		}
+	mut bounds := []?&TypeHint{}
+	for parameter in Children.new[GenericParameter](list) {
+		word := parameter.name
+		name := Identifier.unescape(word.text())
+		if name == '_' || name in declared { return none }
+		if is_builtin_type(name) { return none }
 		declared[name] = true
+		slot := names.len
 		names << name
-		origins << Span{child.start, child.end}
+		origins << Span{word.start, word.end}
+		bound := parameter.bound or { continue }
+		for bounds.len < slot { bounds << none }
+		bounds << t.template(bound)?
 	}
 	if names.len == 0 { return empty_parameters }
-	return &TypeParameters{names}
+	return &TypeParameters{names, bounds}
 }
 
 const empty_parameters = &TypeParameters{}

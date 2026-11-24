@@ -40,18 +40,25 @@ fn (mut b BodyBinder) collect(mut out SourceBinder) {
 }
 
 fn (b &BodyBinder) value(origin ValueOrigin) ?MemberReceiver {
-	slot := b.body.reference(origin.reference).input
+	root := origin.root
+	if root is hir.Literal { return MemberReceiver(ValueType.literal(root)) }
+	slot := b.body.reference(root as ReferenceId).input
 	return b.receivers[slot - 1]
 }
 
 fn (mut b BodyBinder) target(id ReferenceId) ?SymbolId {
 	reference := b.body.reference(id)
+	slot := reference.input - 1
+	if reference.kind == .computed {
+		if slot >= 0 { b.receivers[slot] = b.compute(b.body.actuals.get(id)?) }
+		return none
+	}
 	if reference.unqualified() { return b.unqualified(id, reference) }
 	lookup := b.member(id, reference) or {
 		return b.imported(id, reference.operand(b.body)?, reference)
 	}
 	member := lookup.named(reference.name)?
-	return b.definition(id, member, lookup.arguments)
+	return b.bind(id, member)
 }
 
 fn (b &BodyBinder) member(id ReferenceId, ref Reference) ?MemberLookup {
@@ -118,6 +125,12 @@ fn (mut b BodyBinder) unqualified(id ReferenceId,
 	if reference.input == 0 {
 		return visible
 	}
+	if target.kind == .parameter {
+		head := TypeParameter{target.owner, target.slot}
+		typ := ValueType{ head: head, shape: body.annotation(id) }
+		b.receivers[reference.input - 1] = TypeReceiver{typ}
+		return visible
+	}
 	origin := body.types.get(original) or { return visible }
 	projected := b.projected(origin) or { return visible }
 	if projected is TypeReceiver { return visible }
@@ -152,8 +165,9 @@ fn (b &BodyBinder) projected(origin ValueOrigin) ?MemberReceiver {
 	return projected
 }
 
-fn (b &BodyBinder) instance(origin ValueOrigin) ?ValueType {
-	value := b.projected(origin)?
+fn (b &BodyBinder) instance(source hir.ArgumentSource) ?ValueType {
+	if source !is ValueOrigin { return none }
+	value := b.projected(source)?
 	if value is ValueType { return value }
 	return none
 }
@@ -175,14 +189,15 @@ fn (b &BodyBinder) locals(mut out SourceBinder) {
 fn (mut b BodyBinder) imported(id ReferenceId, receiver hir.ValueOrigin,
 	reference Reference) ?SymbolId {
 	body := b.body
-	root := body.reference(receiver.reference)
+	id_root := receiver.reference()?
+	root := body.reference(id_root)
 	if !receiver.plain() || root.operand(body) != none {
 		return none
 	}
 	if reference.kind in [.field, .layout_field] {
 		return none
 	}
-	if body.visible(receiver.reference, root.name) != none {
+	if body.visible(id_root, root.name) != none {
 		return none
 	}
 	context := b.context?
@@ -204,14 +219,20 @@ fn (mut b BodyBinder) module_target(id ReferenceId,
 	}
 	context := b.context?
 	name := reference.name
-	if symbol := context.parameter(name) {
-		return symbol
-	}
+	if symbol := context.parameter(name) { return symbol }
 	if name == '_' {
 		return none
 	}
 	is_type := reference.kind in [.type_name, .signature_type]
-	if is_type && hir.is_builtin_type(name) {
+	numeric := reference.kind == .callee && hir.numeric_kind(name) != .other
+	if numeric {
+		formula := b.body.actuals.get(id)?
+		inputs := b.body.arguments(formula.range)
+		if inputs.len != 1 { return none }
+		arg := inputs[0]
+		if arg is hir.ArgumentKind && arg == .contextual { return none }
+	}
+	if numeric || (is_type && hir.is_builtin_type(name)) {
 		if reference.input == 0 { return none }
 		typ := ValueType{ head: name, shape: b.body.annotation(id) }
 		b.receivers[reference.input - 1] = MemberReceiver(TypeReceiver{typ})
@@ -228,39 +249,34 @@ fn (mut b BodyBinder) declaration(id ReferenceId, found Resolution,
 	if kind in [.type_name, .signature_type] && !definition.is_type() {
 		return none
 	}
-	return b.definition(id, definition, none)
+	return b.bind(id, BoundDefinition{definition, none})
 }
 
-fn (mut b BodyBinder) definition(id ReferenceId,
-	definition Definition, inherited ?&Substitution) ?SymbolId {
+fn (mut b BodyBinder) bind(id ReferenceId, target BoundDefinition) SymbolId {
 	slot := b.body.reference(id).input
-	if slot > 0 {
-		b.receivers[slot - 1] = b.receiver(id, definition, inherited)
-	}
-	return definition.id
+	if slot > 0 { b.receivers[slot - 1] = b.receiver(id, target) }
+	return target.id
 }
 
-fn (b &BodyBinder) receiver(id ReferenceId, definition Definition,
-	inherited ?&Substitution) ?MemberReceiver {
-	owner := definition.id.owner
-	if definition.kind == .variant { return b.variant(id, owner, inherited) }
-	callable := definition.kind in [.function, .method]
-	if !callable && !definition.is_type() {
-		typ := b.world.value_type(owner, inherited)?
-		return MemberReceiver(typ)
+fn (b &BodyBinder) receiver(id ReferenceId, target BoundDefinition) ?MemberReceiver {
+	owner := target.id.owner
+	args := target.arguments
+	if target.kind == .variant { return b.variant(id, owner, args) }
+	if target.kind in [.function, .method] {
+		return b.callable(id, owner, args)
 	}
-	mut args := inherited
-	if actual := b.body.applications.get(id) {
-		env := b.type_environment(id)?
-		types := env.arguments(actual)
-		args = b.world.substitution(owner, types)?
-	} else if callable && inherited == none {
-		args = b.inferred(id, owner)
+	if !target.is_type() {
+		return MemberReceiver(b.world.value_type(owner, args)?)
 	}
-	if callable { return MemberReceiver(Callable{owner, args}) }
 	shape := b.body.annotation(id)
-	typ := ValueType{Nominal.from(definition)?, shape, args}
-	return MemberReceiver(TypeReceiver{typ})
+	head := Nominal.from(target.Definition)?
+	typ := ValueType{head, shape, args}
+	actual := b.body.applications.get(id) or {
+		return MemberReceiver(TypeReceiver{typ})
+	}
+	env := b.type_environment(id)?
+	applied := env.apply(typ, env.arguments(actual))?
+	return MemberReceiver(TypeReceiver{applied})
 }
 
 fn (b &BodyBinder) type_environment(id ReferenceId) ?TypeEnvironment {

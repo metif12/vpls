@@ -89,7 +89,8 @@ pub:
 }
 
 pub fn (r Reference) unqualified() bool {
-	return r.receiver < 0 && r.kind != .implicit_member
+	if r.receiver >= 0 { return false }
+	return r.kind !in [.implicit_member, .computed]
 }
 
 pub fn (r Reference) operand(body &Body) ?ValueOrigin {
@@ -98,6 +99,7 @@ pub fn (r Reference) operand(body &Body) ?ValueOrigin {
 
 pub enum ReferenceKind as u8 {
 	value
+	computed
 	write
 	callee
 	type_name
@@ -147,9 +149,9 @@ mut:
 	annotations SparseMap[ReferenceId, TypeShape]
 	signatures  SparseMap[LocalId, Span]
 	captures    SparseMap[LocalId, LocalId]
-	actuals     SparseMap[ReferenceId, Span]
 	evidence    []ArgumentSource
 pub:
+	actuals         SparseMap[ReferenceId, Formula]
 	applications    SparseMap[ReferenceId, TypeArguments]
 	expectations    SparseMap[ReferenceId, ExpectedType]
 	local_sites     SiteRanges[LocalId]
@@ -167,6 +169,22 @@ pub struct Body {
 pub:
 	owner ItemId
 	range Span
+}
+
+fn Body.from(details BodyDetails, owner ItemId, range Span) &Body {
+	mut body := &Body{
+		BodyDetails: details
+		owner:       owner
+		range:       range
+		names:       LocalNames.from(details.locals)
+	}
+	for id in body.declarations() {
+		capture := body.local(id).capture_reference() or { continue }
+		bound := body.resolve(capture) or { continue }
+		original := body.original(bound) or { continue }
+		body.captures.append(id, original)
+	}
+	return body
 }
 
 pub fn (b &Body) cache_cost() uint {
@@ -311,8 +329,7 @@ pub fn (body &Body) completions(id ReferenceId, prefix string, limit int) Candid
 	return Candidates{candidates, false}
 }
 
-pub fn (b &Body) call_arguments(id ReferenceId) []ArgumentSource {
-	range := b.actuals.get(id) or { return [] }
+pub fn (b &Body) arguments(range Span) []ArgumentSource {
 	return b.evidence[range.start..range.end]
 }
 

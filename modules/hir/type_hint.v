@@ -44,6 +44,13 @@ mut:
 	lists []ArgumentList
 }
 
+fn TypeArguments.alternatives(node Element) ?&TypeArguments {
+	if node.kind != .type_declaration { return none }
+	sum := node.lookup(.sum_type)?
+	choices := TypeArguments.read(sum.children())?
+	return &choices
+}
+
 fn TypeArguments.read(arguments Walk) ?TypeArguments {
 	mut builder := TypeBuilder{}
 	arity := builder.group(arguments)?
@@ -91,7 +98,7 @@ pub fn TypeName.named(spelling string) ?TypeName {
 
 struct TypeTemplates {
 mut:
-	names map[string]&TypeHint
+	hints map[string]&TypeHint
 }
 
 fn (mut t TypeTemplates) declaration(node Element) ?&TypeHint {
@@ -110,22 +117,12 @@ fn (mut t TypeTemplates) declaration(node Element) ?&TypeHint {
 }
 
 fn (mut t TypeTemplates) template(typ ast.TypeRef) ?&TypeHint {
-	node := typ.syntax
-	if node.kind != .named_type {
-		value := TypeHint.from(ShapedType.lower(typ, .nominal)?)?
-		if value.qualifier == '' && is_builtin_type(value.name) { return none }
-		return &value
-	}
-	mut tokens := node.children()
-	word := tokens.token()?
-	if !word.token.is_word() { return none }
-	name := Identifier.unescape(word.borrowed_text())
-	if is_builtin_type(name) { return none }
-	if known := t.names[name] { return known }
-	owned := name.clone()
-	value := &TypeHint{ TypeName: TypeName{ name: owned } }
-	t.names[owned] = value
-	return value
+	key := typ.syntax.borrowed_text()
+	if known := t.hints[key] { return known }
+	shaped := ShapedType.lower(typ, .nominal)?
+	hint := TypeHint.from(shaped)?
+	t.hints[key] = &hint
+	return &hint
 }
 
 fn TypeHint.from(typ ShapedType) ?TypeHint {
@@ -166,14 +163,26 @@ fn (mut t TypeTemplates) formals(node Element) []?&TypeHint {
 	return slots
 }
 
+pub enum NumericKind as u8 {
+	other
+	integer
+	float
+}
+
+pub fn numeric_kind(name string) NumericKind {
+	return match name {
+		'int', 'i8', 'i16', 'i32', 'i64', 'isize' { NumericKind.integer }
+		'uint', 'u8', 'u16', 'u32', 'u64', 'usize' { NumericKind.integer }
+		'f32', 'f64' { NumericKind.float }
+		else { NumericKind.other }
+	}
+}
+
 pub fn is_builtin_type(name string) bool {
 	return match name {
 		'bool', 'byte', 'char', 'rune', 'string' { true }
-		'int', 'i8', 'i16', 'i32', 'i64', 'isize' { true }
-		'uint', 'u8', 'u16', 'u32', 'u64', 'usize' { true }
-		'f32', 'f64', 'void', 'nil', 'none' { true }
-		'voidptr', 'charptr', 'byteptr' { true }
-		else { false }
+		'void', 'nil', 'none', 'voidptr', 'charptr', 'byteptr' { true }
+		else { numeric_kind(name) != .other }
 	}
 }
 
@@ -299,17 +308,24 @@ pub fn (s TypeShape) label(name string) ?string {
 	return text.str()
 }
 
-pub fn (s TypeShape) strip(prefix TypeShape) ?TypeShape {
+pub struct ShapeMatch {
+pub:
+	remainder TypeShape
+	known     bool
+}
+
+pub fn (s TypeShape) strip(prefix TypeShape) ?ShapeMatch {
 	mut pattern := prefix
 	mut actual := s
+	mut known := true
 	for pattern.head() != .nominal {
 		layer := pattern.head()
 		if layer != actual.head() { return none }
-		if layer in [.map, .fixed_array] { return none }
+		known = known && layer !in [.map, .fixed_array]
 		pattern = pattern.inner()
 		actual = actual.inner()
 	}
-	return actual
+	return ShapeMatch{actual, known}
 }
 
 pub fn (outer TypeShape) wrapping(inner TypeShape) TypeShape {
@@ -323,6 +339,10 @@ pub fn (outer TypeShape) wrapping(inner TypeShape) TypeShape {
 }
 
 pub const nominal_shape = TypeShape{ layers: &TypeLayers{} }
+
+pub const array_shape = TypeShape{ layers: &TypeLayers{[TypeLayer.array]} }
+
+pub const reference_shape = TypeShape{ ...nominal_shape, references: 1 }
 
 fn TypeShape.from(layers []TypeLayer) TypeShape {
 	if layers.len == 0 { return nominal_shape }

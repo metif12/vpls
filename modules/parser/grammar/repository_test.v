@@ -12,10 +12,10 @@ fn test_repository_grammar_keeps_constraints_and_member_roles() {
 	parsed := model.check()!
 	assert parsed.diagnostics.len == 0
 	expected := {
-		Kind.type_constraint: ['Numeric', 'pkg.Named']
-		.field_declaration:   ['data [4]f32', 'label string']
-		.embedded_type:       ['Duo[int, string]']
-		.interface_method:    ['call[T](value T) T']
+		Kind.generic_parameter: ['T Numeric', 'U pkg.Named', 'T']
+		.field_declaration:     ['data [4]f32', 'label string']
+		.embedded_type:         ['Duo[int, string]']
+		.interface_method:      ['call[T](value T) T']
 	}
 	shape := Shape.new(parsed.tree, expected.keys())
 	for kind, texts in expected {

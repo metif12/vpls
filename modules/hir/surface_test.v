@@ -220,7 +220,7 @@ fn test_surface_separates_positions_bodies_and_declaration_facts() {
 	assert before.items[1].names == ['size']
 	assert before.origins[0].signature == Span{0, 15}
 	assert before.origins[1].signature == before.origins[1].range
-	assert before.items == lower('fn f(x string) int {}\nconst size = 2').items
+	assert before.items != lower('fn f(x string) int {}\nconst size = 2').items
 	assert before.items == lower('fn f(x int) int {}\nconst size = 3').items
 }
 
@@ -684,7 +684,7 @@ fn test_declaration_strings_do_not_retain_input_text() {
 	assert method.modifiers.has(.method)
 }
 
-fn test_nominal_hints_do_not_retain_builtin_type_facts() {
+fn test_signature_templates_preserve_builtin_shapes_and_qualified_names() {
 	content := 'struct Box { raw int\nsequence []string\n' +
 		'borrowed api.int\nmember Row }\nfn count() int {}'
 	surface := lower(content)
@@ -695,9 +695,10 @@ fn test_nominal_hints_do_not_retain_builtin_type_facts() {
 		names << item.names[0]
 		hints << *hint
 	}
-	assert names == ['borrowed', 'member']
-	assert hints.map(it.name) == ['int', 'Row']
-	assert hints.map(it.qualifier) == ['api', '']
+	assert names == ['raw', 'sequence', 'borrowed', 'member', 'count']
+	assert hints.map(it.name) == ['int', 'string', 'int', 'Row', 'int']
+	assert hints.map(it.qualifier) == ['', '', 'api', '', '']
+	assert hints[1].shape.head() == .array
 }
 
 fn test_declaration_layout_checks_nested_facts_and_updates_documentation() {

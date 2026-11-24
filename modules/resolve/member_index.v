@@ -54,7 +54,7 @@ fn (mut names MemberNames) method(world &World, owner ItemId, receiver ItemId) {
 	if declared_type.id.owner != receiver { return }
 	mut flags := item.modifiers
 	if hint.kind == .parameterized {
-		flags.set(.conditional)
+		flags.set(.parameterized)
 	}
 	kind := if hint.kind == .static_function {
 		DeclarationKind.function
@@ -74,27 +74,48 @@ fn (s &MemberNames) lower_bound(name string) int {
 	return partition_point(s.entries, name, before)
 }
 
-fn (s &MemberNames) select(query MemberQuery, external bool) MemberSelection {
-	if !s.complete {
-		return MemberSelection{ rank: .primary }
+struct ReceiverMatch {
+	rank     TypeMatch = .exact
+	bindings ?&Substitution
+}
+
+fn (entry &NamedDefinition) receiver_match(w &World,
+	arguments ?&Substitution) ?ReceiverMatch {
+	if entry.kind in [.field, .variant] {
+		return ReceiverMatch{ bindings: arguments }
 	}
-	mut found := ?&Definition(none)
-	mut best := MemberRank.absent
+	if !entry.modifiers.has(.parameterized) { return ReceiverMatch{} }
+	actual := arguments?
+	owner := entry.id.owner
+	env := w.type_scope(owner, none, .receiver)?
+	item := env.context.item()
+	params := item.parameters?
+	mut inference := CallInference.start(env, params, none)
+	template := item.method?.receiver
+	rank := inference.match_arguments(template.arguments, actual.types)
+	if rank == .mismatch { return none }
+	if rank == .unknown { return ReceiverMatch{ rank: rank } }
+	checked := env.substitute(inference.bindings, params)?
+	return ReceiverMatch{rank, checked}
+}
+
+fn (s &MemberNames) select(query MemberQuery, external bool, w &World) MemberSelection {
+	if !s.complete { return MemberSelection{ rank: .primary } }
+	mut selected := MemberSelection{}
 	start := s.lower_bound(query.name)
 	for slot in start .. s.entries.len {
 		entry := &s.entries[slot]
 		if entry.name != query.name { break }
 		rank := query.priority(entry.kind)
-		if rank == .absent || int(rank) < int(best) {
-			continue
-		}
+		if rank == .absent || int(rank) < int(selected.rank) { continue }
+		fit := entry.receiver_match(w, query.arguments) or { continue }
 		visible := !external || entry.modifiers.has(.exported)
-		unconditional := !entry.modifiers.has(.conditional)
-		unique := rank != best && visible && unconditional
-		found = if unique { ?&Definition(&entry.Definition) } else { none }
-		best = rank
+		active := !entry.modifiers.has(.conditional) && fit.rank != .unknown
+		member := BoundDefinition{entry.Definition, fit.bindings}
+		found := if visible && active { ?BoundDefinition(member) } else { none }
+		selected = selected.merge(MemberSelection{rank, fit.rank, found})
 	}
-	return MemberSelection{found, best}
+	return selected
 }
 
 @[heap]

@@ -1,7 +1,7 @@
 module hir
 
 import modules.ast { Name, StaticMethod }
-import modules.syntax { Element }
+import modules.syntax { Element, Tree }
 
 pub struct TypeReference {
 pub:
@@ -17,19 +17,32 @@ pub:
 	sites []NameSite[string]
 }
 
-pub type TypeSource = ast.Function | ast.TypeRef
+@[noinit]
+struct DeclarationHeader {
+	syntax Element
+}
+
+pub type TypeSource = DeclarationHeader | ast.Function | ast.TypeRef
+
+pub fn (index &Index) signature_types(owner ItemId, tree &Tree) ?TypeRefs {
+	slot := index.slot(owner)?
+	span := index.surface.origins[slot].range
+	node := span.exact(tree, index.surface.items[slot].kind)?
+	return TypeRefs.lower(DeclarationHeader{node})
+}
 
 pub fn TypeRefs.lower(view TypeSource) TypeRefs {
+	root := view.syntax
 	mut refs := TypeSites{}
-	if method := StaticMethod.cast(view.syntax) {
+	if method := StaticMethod.cast(root) {
 		refs.append(method.owner)
 	}
-	mut nodes := view.syntax.walk()
+	mut nodes := root.walk()
+	if view !is ast.TypeRef { nodes.next() }
 	for {
 		node := nodes.next() or { break }
-		if !refs.visit(node) {
-			nodes.skip_children(node)
-		}
+		if refs.visit(node) { continue }
+		nodes.skip_children(node)
 	}
 	return TypeRefs{refs}
 }
@@ -44,16 +57,16 @@ fn (mut r TypeSites) append(node Element) {
 }
 
 fn (mut r TypeSites) visit(node Element) bool {
-	match node.kind {
-		.named_type, .qualified_type {
-			r.append(node)
-			return false
-		}
-		.struct_type, .union_type, .typeof_type { return false }
-		.receiver, .parameter { return true }
-		.declaration_parameters, .parameter_list { return true }
-		.missing, .error { return true }
-		else {}
+	if node.kind in [.named_type, .qualified_type] {
+		r.append(node)
+		return false
 	}
-	return ast.TypeRef.cast(node) != none || ast.Function.cast(node) != none
+	return match node.kind {
+		.struct_type, .union_type, .typeof_type { false }
+		.receiver, .parameter, .implements_clause { true }
+		.generic_parameter, .generic_parameters { true }
+		.declaration_parameters, .parameter_list { true }
+		.missing, .error { true }
+		else { ast.TypeRef.cast(node) != none }
+	}
 }

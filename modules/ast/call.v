@@ -62,13 +62,24 @@ pub:
 }
 
 pub fn (mut args PositionalArguments) next() ?Argument {
-	for {
-		child := args.walk.next()?
-		if child.kind == .field_initializer { return none }
+	mut start := args.walk
+	mut child := args.walk.next()?
+	for child.kind == .token {
 		if child.token == .comma { args.slot++ }
-		if child.kind != .token { return Argument{args.slot, child} }
+		start = args.walk
+		child = args.walk.next()?
 	}
-	return none
+	if child.kind == .field_initializer {
+		args.walk = start
+		return none
+	}
+	return Argument{args.slot, child}
+}
+
+pub fn (args PositionalArguments) named() ?Walk {
+	mut tail := args.walk
+	if tail.node()?.kind != .field_initializer { return none }
+	return args.walk
 }
 
 @[noinit]

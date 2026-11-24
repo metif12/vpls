@@ -11,7 +11,6 @@ import modules.hir {
 	ItemId,
 	NameSite,
 	TypeReference,
-	TypeRefs,
 	LocalRename,
 }
 import modules.syntax { Element }
@@ -19,7 +18,6 @@ import modules.text { Encoding, Range }
 import modules.vfs { View }
 import strings
 import modules.resolve { World, SourceBindings }
-import modules.ast { Function }
 
 type RegionTarget = Span | syntax.Element
 
@@ -172,20 +170,19 @@ fn (source Source) project_cost() uint {
 }
 
 fn (s Source) header(owner ItemId, point Span) ?TypeReference {
-	origin := s.index().origin(owner)?
+	index := s.index()
+	origin := index.origin(owner)?
 	if !origin.signature.contains(point) { return none }
 	mut queries := s.queries
 	mut query := queries.query(BodyId(owner.ordinal))
 	types := query.value.types or {
-		node := origin.range.declaration(s.queries.syntax.tree)
-		function := Function.cast(node)?
-		refs := TypeRefs.lower(function)
+		refs := index.signature_types(owner, queries.syntax.tree)?
 		query.value.types = refs
 		query.changed()
 		refs
 	}
 	site := NameSite.at(types.sites, point.start)?
-	return TypeReference{s.index(), owner, site.selection, site.id}
+	return TypeReference{index, owner, site.selection, site.id}
 }
 
 fn (source Source) prepare(selection RegionTarget, control Control) !(&Region, &RegionEntry) {

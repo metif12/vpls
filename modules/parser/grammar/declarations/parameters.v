@@ -51,9 +51,10 @@ fn (mut p Parser) generic_parameter() Dispatch {
 		p.lifetime()
 		return p.advance()
 	}
+	parameter := Node{p.builder.start(), .generic_parameter}
 	p.expect(.identifier)
-	if p.line_break || !p.type_start() { return p.advance() }
-	return p.wrap(Node{p.builder.start(), .type_constraint}, TypeMode.normal)
+	if p.line_break || !p.type_start() { return parameter.resume(mut p) }
+	return p.wrap(parameter, TypeMode.normal)
 }
 
 fn (mut p Parser) type_parameter() Dispatch {

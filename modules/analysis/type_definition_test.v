@@ -106,7 +106,6 @@ fn test_type_definition_does_not_guess_unknown_or_callable_types() {
 		'make()',
 		'number,',
 		'unknown,',
-		'generic,',
 		'cb)',
 		'x)',
 		'missing()',
@@ -114,6 +113,9 @@ fn test_type_definition_does_not_guess_unknown_or_callable_types() {
 	for query in queries {
 		assert snapshot.type_definition(id, content.last_index(query)?) == none
 	}
+	point := content.last_index('generic,')?
+	parameter := snapshot.type_definition(id, point)?.target.selection
+	assert parameter.start == content.index('T]')?
 	assert snapshot.type_definition(id, -1) == none
 	assert snapshot.type_definition(id, content.len) == none
 }
@@ -314,4 +316,155 @@ fn test_enum_shorthand_uses_the_nearest_verified_context() {
 		point := content.index(marker)? + marker.index('.')? + 1
 		assert snapshot.definition(id, point) == none
 	}
+}
+
+fn test_call_evidence_and_receiver_patterns_produce_concrete_types() {
+	content := [
+		'struct Point { x int }',
+		'struct Box[T] { value T }',
+		'fn origin() Point { return Point{} }',
+		'fn id[T](x T) T { return x }',
+		'fn (b Box[R]) get() R { return b.value }',
+		'fn (b Box[[]R]) pick[U](v U) U { return v }',
+		'fn (b Box[Point]) single() Point { return b.value }',
+		'type Number = int | f64',
+		'fn (b Box[R]) numeric[R Number]() R { return b.value }',
+		'fn run(box Box[[]Point], rows []Point) {',
+		'callee := id(origin())',
+		'field := id(callee.x)',
+		'element := id(box.get()[0])',
+		'nested := box.pick(id(rows[0]))',
+		'explicit := box.pick[string]("text")',
+		'list := id([origin(), rows[0]])',
+		'total := id(field + callee.x)',
+		'small := id(u8(7))',
+		'named := id(u8(value: 7))',
+		'extra := id(u8(7, value: 8))',
+		'negative := id(-1.5)',
+		'valid := Box[int]{}.numeric()',
+		'mixed := id([origin(), 1])',
+		'unsupported := id(callee + callee)',
+		'}',
+	].join('\n')
+	project, file := type_project(content)
+	hints := project.inlay_hints(file, Span{0, content.len})!
+	mut labels := map[int]string{}
+	for hint in hints {
+		if hint.kind == .type_name { labels[hint.offset] = hint.label }
+	}
+	expected := {
+		'callee':   'Point'
+		'field':    'int'
+		'element':  'Point'
+		'nested':   'Point'
+		'explicit': 'string'
+		'list':     '[]Point'
+		'total':    'int'
+		'small':    'u8'
+		'negative': 'f64'
+		'valid':    'int'
+	}
+	for name, typ in expected {
+		offset := content.index(name + ' :=')? + name.len
+		assert labels[offset] == typ, name
+	}
+	source := project.source(file)?
+	member := content.index('box.pick')? + 'box.'.len
+	selector := MemberSelector.at(source, member, project.world.control)?
+	source_box := content.index('return b.value')? + 'return b.'.len
+	field := project.definition(file, source_box)?.target.selection
+	assert field.start == content.index('value T')?
+	names := selector.complete(project, 8)!.candidates.map(it.name)
+	assert names == ['get', 'pick', 'value']
+	for name in ['mixed', 'unsupported', 'named', 'extra'] {
+		offset := content.index(name + ' :=')? + name.len
+		assert offset !in labels, name
+	}
+}
+
+fn test_promoted_methods_and_partially_known_receivers() {
+	content := [
+		'struct Result { value int }',
+		'struct Base {}',
+		'fn (base Base) result() Result { return Result{} }',
+		'struct Box[T] { Base }',
+		'struct Pair[A, B] {}',
+		'fn (p Pair[T, U]) pick() Result { return Result{} }',
+		'fn (p Pair[map[string]int, string]) pick() Base { return Base{} }',
+		'fn run(box Box[int], a Pair[map[int]int, int],',
+		'b Pair[map[int]int, string]) {',
+		'x := box.result()\nuse(x.value)',
+		'y := a.pick()\nuse(y.value)',
+		'z := b.pick()\nuse(z.value)',
+		'}',
+	].join('\n')
+	project, file := type_project(content)
+	target := content.index('value int')?
+	for name in ['x.value', 'y.value'] {
+		point := content.index(name)? + 2
+		assert project.definition(file, point)?.target.selection.start == target
+	}
+	unknown := content.index('z.value')? + 2
+	assert project.definition(file, unknown) == none
+}
+
+fn test_constraints_follow_the_dependency_snapshot() {
+	library := [
+		'pub struct Point { pub: x int }',
+		'pub struct Other { pub: name string }',
+		'pub type Choice = Point | int',
+		'pub interface Named { x int }',
+		'pub struct Chosen[T Choice] { pub: entry T }',
+		'pub struct Child { Point }',
+		'pub fn base[T Point](v T) T { return v }',
+		'pub fn choose[T Choice](v T) T { return v }',
+		'pub fn named[T Named](v T) T { use(v.x)\nreturn v }',
+	].join('\n')
+	content := [
+		'import lib',
+		'fn run(p lib.Point, other lib.Other) {',
+		'a := lib.choose(p)\nuse(a.x)',
+		'b := lib.named[lib.Point](p)\nuse(b.x)',
+		'c := lib.choose[lib.Other](other)\nuse(c.name)',
+		'd := lib.named(other)\nuse(d.name)',
+		'e := lib.Chosen[lib.Point]{}.entry\nuse(e.x)',
+		'f := lib.Chosen[lib.Other]{}.entry\nuse(f.name)',
+		'g := lib.base(lib.Child{})\nuse(g.x)',
+		'}',
+	].join('\n')
+	mut store := &Store{}
+	caller := store.open('untitled:bounds', 1, content)!
+	lib := store.set_disk('file:///bound.v', library)!
+	mut files := Files.new(store)
+	view := store.view(caller)!
+	app := Module[Source]{'app', [files.source(view)!]}
+	dep := Module[Source]{'lib', [files.source(store.view(lib)!)!]}
+	before := Project.new(view.revision, [app, dep], none)!
+	constraints := {
+		'Chosen[T Choice]': 'Choice ='
+		'named[T Named]':   'Named {'
+	}
+	for marker, declaration in constraints {
+		at := library.index(marker)? + marker.index(' ')? + 1
+		bound := before.definition(lib, at)?.target.selection
+		assert bound.start == library.index(declaration)?
+	}
+	offset := library.index('use(v.x)')? + 'use(v.'.len
+	contract := before.definition(lib, offset)?.target.selection
+	assert contract.start == library.last_index('x int')?
+	revised := library.replace('= Point |', '= Other |')
+	updated := revised.replace('Named { x int', 'Named { name string')
+	store.set_disk('file:///bound.v', updated)!
+	source := files.source(store.view(lib)!)!
+	after := before.refresh(source.view.revision, [source])!
+	for name in ['a.x', 'b.x', 'c.name', 'd.name', 'e.x', 'f.name'] {
+		point := content.index(name)? + 2
+		accepts_point := name.ends_with('.x')
+		assert (before.definition(caller, point) != none) == accepts_point
+		assert (after.definition(caller, point) != none) != accepts_point
+	}
+	embedded := content.index('g.x')? + 2
+	assert before.definition(caller, embedded)?.target.symbol.owner.file == lib
+	assert after.definition(caller, embedded)?.target.symbol.owner.file == lib
+	assert before.definition(lib, offset)?.target.selection == contract
 }

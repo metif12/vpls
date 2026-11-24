@@ -546,7 +546,7 @@ fn test_type_results_survive_equal_outputs_and_change_with_nominal_targets() {
 	source := registry.source(parsed.tree)!
 	world := World.new([Module[&hir.Index]{'app', [source.index]}], none)!
 	before := world.type_snapshot(FileId(1))
-	text := content.replace('unrelated() int', 'unrelated() string')
+	text := content.replace('int {}', 'int { return 1 }')
 	updated := registry.source(EntryPoint.file.source(text)!.tree)!
 	revised := world.refresh([updated.index])!
 	assert source.index.same_declarations(updated.index)
@@ -564,7 +564,7 @@ fn test_module_dependencies_follow_modeled_declaration_changes() {
 	source := registry.source(before.tree)!
 	world := World.new([Module[&hir.Index]{'app', [source.index]}], none)!
 	read := world.facts.declarations
-	parsed := EntryPoint.file.source("fn first() string { return 'x' }")!
+	parsed := EntryPoint.file.source('fn first() int { return 2 }')!
 	changed := registry.source(parsed.tree)!
 	revised := world.refresh([changed.index])!
 	assert voidptr(read) == voidptr(revised.facts.declarations)
@@ -607,15 +607,19 @@ fn test_member_recomputation_keeps_old_definitions_valid() {
 	revised := world.refresh([updated.index])!
 	after := revised.facts.members
 	before_slot := world.member_scope(owner)?
-	after_slot := revised.member_scope(owner)?
+	assert revised.member_scope(owner) == none
+	after_slot := revised.member_scope(updated.index.id(0))?
 	assert before.scopes[before_slot].names == none
-	query := MemberQuery{0, 'value', .field, .field, .field, .absent}
+	query := MemberQuery{0, 'value', .field, .field, .field, .absent, none}
 	world.select_member(before_slot, query)?
 	revised.select_member(after_slot, query)?
 	old := before.scopes[before_slot].names?.entries
 	current := after.scopes[after_slot].names?.entries
-	assert current == old
-	assert current.data == old.data
+	assert current[0].name == old[0].name
+	old_field := old[0].id.owner
+	new_field := current[0].id.owner
+	assert world.value_type(old_field, none)?.head == TypeHead('int')
+	assert revised.value_type(new_field, none)?.head == TypeHead('string')
 	renamed := changed.replace('value string', 'other string')
 	replaced_parse := EntryPoint.file.source(renamed)!
 	replaced := registry.source(replaced_parse.tree)!
@@ -642,7 +646,7 @@ fn test_member_recomputation_includes_embedding_targets() {
 	current_owner := (revised.lookup(FileId(1), 'Box') as Definition).id.owner
 	after_slot := revised.member_scope(current_owner)?
 	assert before.scopes[before_slot].names == none
-	query := MemberQuery{0, 'Pick', .field, .field, .field, .absent}
+	query := MemberQuery{0, 'Pick', .field, .field, .field, .absent, none}
 	world.select_member(before_slot, query)?
 	revised.select_member(after_slot, query)?
 	old := before.scopes[before_slot].names?.entries
@@ -802,11 +806,11 @@ fn test_member_lookup_only_materializes_the_selected_receiver() {
 	members := world.facts.members
 	assert members.scopes[first].names == none
 	assert members.scopes[second].names == none
-	query := MemberQuery{0, 'pick', .callee, .method, .field, .absent}
-	left := world.select_member(first, query)?.definition?
+	query := MemberQuery{0, 'pick', .callee, .method, .field, .absent, none}
+	left := world.select_member(first, query)?.member?
 	assert members.scopes[first].names != none
 	assert members.scopes[second].names == none
-	right := world.select_member(second, query)?.definition?
+	right := world.select_member(second, query)?.member?
 	assert left.id != right.id
 }
 

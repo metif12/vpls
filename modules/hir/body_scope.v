@@ -429,19 +429,21 @@ fn (mut l BodyLowering) parameters(node Element, scope ScopeId) {
 
 fn (mut l BodyLowering) arguments(function Function,
 	signature ScopeId, scope ScopeId) {
+	receiver := function.receiver()
+	parameters := function.parameters()
 	mut types := []?ValueOrigin{}
-	if receiver := function.receiver() {
-		types << l.parameter_type(receiver, signature)
+	if parameter := receiver {
+		types << l.parameter_type(parameter, signature)
 	}
-	for parameter in function.parameters() {
+	for parameter in parameters {
 		types << l.parameter_type(parameter, signature)
 	}
 	mut index := 0
-	if receiver := function.receiver() {
-		l.declarations(receiver.syntax, .receiver, scope, types[index])
+	if parameter := receiver {
+		l.declarations(parameter.syntax, .receiver, scope, types[index])
 		index++
 	}
-	for parameter in function.parameters() {
+	for parameter in parameters {
 		l.declarations(parameter.syntax, .parameter, scope, types[index])
 		index++
 	}

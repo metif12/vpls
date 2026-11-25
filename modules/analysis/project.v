@@ -1,9 +1,16 @@
 module analysis
 
 import modules.project { Module }
-import modules.resolve { World }
+import modules.resolve { HierarchyType, World }
 import modules.vfs { FileId }
-import modules.hir { Span, SymbolId, DefinitionLink, Occurrence }
+import modules.hir {
+	DefinitionLink,
+	DefinitionTarget,
+	ItemId,
+	Occurrence,
+	Span,
+	SymbolId,
+}
 import modules.lexer { Identifier }
 import modules.ast { Imports }
 
@@ -122,7 +129,7 @@ pub fn (mut p Project) hover(file FileId, offset int) ?Hover {
 	return Hover{Description{target.view.text, presentation}, link.source}
 }
 
-pub fn (mut p Project) definition(file FileId, offset int) ?DefinitionLink {
+pub fn (p &Project) definition(file FileId, offset int) ?DefinitionLink {
 	if p.world.control.checkpoint(0) { return none }
 	input := p.source(file) or { return none }
 	point := Span{offset, offset}
@@ -135,7 +142,7 @@ pub fn (mut p Project) definition(file FileId, offset int) ?DefinitionLink {
 	return source.definition_at(offset)
 }
 
-pub fn (mut p Project) type_definition(file FileId,
+pub fn (p &Project) type_definition(file FileId,
 	offset int) ?DefinitionLink {
 	link := p.definition(file, offset)?
 	destination := p.world.type_destination(link.target)?
@@ -147,6 +154,61 @@ pub fn (mut p Project) type_definition(file FileId,
 	origin := destination as resolve.BodyType
 	target := origin.at(&bound, link)?
 	return DefinitionLink{link.source, target}
+}
+
+@[noinit]
+pub struct ImplementationQuery {
+	owner  ItemId
+	method ?ItemId
+pub:
+	source Span
+}
+
+pub fn (p &Project) implementation_at(file FileId, offset int) ?ImplementationQuery {
+	link := p.definition(file, offset)?
+	symbol := link.target.symbol
+	if symbol.kind != .declaration { return none }
+	index := p.source(symbol.owner.file)?.index()
+	item := index.item(symbol.owner)?
+	if item.kind == .interface_declaration {
+		return ImplementationQuery{symbol.owner, none, link.source}
+	}
+	if item.kind != .interface_method || item.parent < 0 { return none }
+	return ImplementationQuery{index.id(item.parent), symbol.owner, link.source}
+}
+
+pub fn (p &Project) implementations(query ImplementationQuery) ![]ItemId {
+	p.world.control.check()!
+	root := p.world.hierarchy_type(query.owner) or { return [] }
+	return root.implementations(query.method)
+}
+
+pub struct Destination {
+pub:
+	source Source
+	target DefinitionTarget
+}
+
+pub fn (p &Project) declaration(owner ItemId) ?Destination {
+	source := p.source(owner.file)?
+	target := source.index().declaration_target(owner)?
+	return Destination{source, target}
+}
+
+pub struct TypeDeclaration {
+	HierarchyType
+	Destination
+}
+
+pub fn (p &Project) type_declaration(owner ItemId) ?TypeDeclaration {
+	typ := p.world.hierarchy_type(owner)?
+	return TypeDeclaration{typ, p.declaration(owner)?}
+}
+
+pub fn (p &Project) hierarchy_type(file FileId, offset int) ?TypeDeclaration {
+	symbol := p.type_definition(file, offset)?.target.symbol
+	if symbol.kind != .declaration { return none }
+	return p.type_declaration(symbol.owner)
 }
 
 fn (p &Project) reference_changes(sources []Source) ?ReferenceMemo {

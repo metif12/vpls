@@ -156,8 +156,8 @@ fn (b &BodyBinder) callable(id ReferenceId, owner ItemId,
 	item := index.item(owner)?
 	params := item.parameters?
 	explicit := b.body.applications.get(id)
-	if params.names.len == 0 && receiver == none && explicit == none {
-		return MemberReceiver(Callable{owner, none})
+	if params.names.len == 0 && explicit == none {
+		return MemberReceiver(Callable{owner, receiver})
 	}
 	context := TypeContext.from(index, owner)?
 	env := TypeEnvironment{ world: b.world, context: context }
@@ -180,7 +180,8 @@ fn (b &BodyBinder) infer_actuals(id ReferenceId, item &hir.Item,
 	formula := b.body.actuals.get(id) or { return }
 	sources := b.body.arguments(formula.range)
 	for slot, entry in item.formals {
-		formal := entry or { continue }
+		if entry.passing == .variadic { continue }
+		formal := entry.typ or { continue }
 		if !inference.mentions(formal) { continue }
 		source := sources[slot] or { return none }
 		if source is hir.ArgumentKind && source == .contextual { continue }

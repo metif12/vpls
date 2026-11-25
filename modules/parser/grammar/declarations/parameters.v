@@ -67,8 +67,8 @@ fn (mut p Parser) type_parameter() Dispatch {
 	if modifier {
 		p.bump()
 	}
-	array_name := p.current() == .identifier && p.peek() == .left_bracket
-	if array_name && p.type_head() == .named_type && p.bracket_type_at(p.next) {
+	named := p.current() == .identifier && p.type_head(p.cursor) == .named_type
+	if named && p.peek() == .left_bracket && p.type_operand_at(p.next) {
 		binding := p.open()
 		candidate := p.builder.complete(binding, .named_type)
 		p.result = candidate

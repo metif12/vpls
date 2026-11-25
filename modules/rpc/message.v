@@ -65,7 +65,7 @@ pub fn (p Payload) to_json() string {
 	}
 }
 
-pub struct ArrayOutput[T] {
+pub struct ArrayOutput {
 pub mut:
 	buffer strings.Builder
 mut:
@@ -74,26 +74,26 @@ mut:
 
 const output_chunk_bytes = 64 * 1024
 
-pub fn (mut a ArrayOutput[T]) reserve(count int) {
+pub fn (mut a ArrayOutput) reserve[T](count int) {
 	width := int(sizeof(T))
 	capacity := int_min(count, output_chunk_bytes / width) * width
 	a.buffer.ensure_cap(capacity)
 }
 
-pub fn (mut a ArrayOutput[T]) write(item T) {
+pub fn (mut a ArrayOutput) write[T](item T) {
 	separator := if a.buffer.len == 0 { `[` } else { `,` }
 	a.buffer.write_u8(separator)
 	a.encode(item)
 }
 
-pub fn (mut a ArrayOutput[T]) encode(item T) {
+pub fn (mut a ArrayOutput) encode[T](item T) {
 	if a.buffer.len >= output_chunk_bytes {
 		a.chunks << a.buffer.str()
 	}
 	json2.encode_append(item, mut a.buffer)
 }
 
-pub fn (mut a ArrayOutput[T]) finish() Payload {
+pub fn (mut a ArrayOutput) finish() Payload {
 	if a.buffer.len == 0 { return Payload{'[]'} }
 	a.buffer.write_u8(`]`)
 	tail := a.buffer.str()

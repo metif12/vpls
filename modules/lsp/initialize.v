@@ -73,6 +73,7 @@ pub:
 	completion      CompletionCapabilities
 	definition      DefinitionCapabilities
 	type_definition DefinitionCapabilities @[json: 'typeDefinition']
+	implementation  DefinitionCapabilities
 	hover           HoverCapabilities
 	signature_help  SignatureCapabilities @[json: 'signatureHelp']
 	semantic_tokens ?SemanticCapabilities @[json: 'semanticTokens']
@@ -122,6 +123,8 @@ pub:
 	hover               bool = true         @[json: 'hoverProvider']
 	definition          bool = true         @[json: 'definitionProvider']
 	type_definition     bool = true         @[json: 'typeDefinitionProvider']
+	implementation      bool = true         @[json: 'implementationProvider']
+	type_hierarchy      bool = true         @[json: 'typeHierarchyProvider']
 	inlay_hints         bool = true         @[json: 'inlayHintProvider']
 	document_links      DocumentLinkOptions @[json: 'documentLinkProvider']
 	references          bool = true         @[json: 'referencesProvider']

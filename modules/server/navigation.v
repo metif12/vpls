@@ -1,10 +1,17 @@
 module server
 
 import modules.hir { DefinitionLink }
-import modules.analysis { Project, Source }
-import modules.lsp { Location, LocationLink, MarkupContent, PositionParams }
-import modules.rpc { Fault, Payload, Request }
-import modules.text { Encoding }
+import modules.analysis { Destination, Project, Source }
+import modules.lsp {
+	HierarchyItem,
+	Location,
+	LocationLink,
+	MarkupContent,
+	PositionParams,
+}
+import modules.rpc { ArrayOutput, Fault, Payload, Request }
+import modules.text { Encoding, Range }
+import modules.resolve { HierarchyDirection }
 import modules.vfs { FileId }
 
 struct ProjectPosition {
@@ -13,16 +20,10 @@ struct ProjectPosition {
 	offset  int
 }
 
-fn (p ProjectPosition) report(source Source, link DefinitionLink) !DefinitionReport {
-	target := p.project.source(link.target.symbol.owner.file) or {
-		return error('missing target document')
-	}
-	return DefinitionReport{source, target, link}
-}
-
 struct DocumentPosition {
 	Source
-	offset int
+	offset   int
+	encoding Encoding
 }
 
 fn (p DocumentPosition) resolve(mut d Documents) !ProjectPosition {
@@ -32,27 +33,23 @@ fn (p DocumentPosition) resolve(mut d Documents) !ProjectPosition {
 
 fn (mut s Session) position[T](params T) !DocumentPosition {
 	view := s.documents.view(params.text_document.uri)!
-	offset := params.position.offset(view.text, s.documents.encoding) or {
+	encoding := s.documents.encoding
+	offset := params.position.offset(view.text, encoding) or {
 		return Fault{.invalid_params, err.msg()}
 	}
 	source := s.documents.files.source(view)!
-	return DocumentPosition{source, offset}
+	return DocumentPosition{source, offset, encoding}
 }
 
-struct DefinitionReport {
-	origin Source
-	target Source
-	link   DefinitionLink
-}
-
-fn (r DefinitionReport) encode(links bool, encoding Encoding) !Payload {
-	link := r.link
-	selection := r.target.range(link.target.selection, encoding)!
-	uri := r.target.view.uri
-	if !links { return Payload.from([Location{uri, selection}]) }
-	origin := r.origin.range(link.source, encoding)!
-	range := r.target.range(link.target.range, encoding)!
-	return Payload.from([LocationLink{origin, uri, range, selection}])
+fn (p DocumentPosition) location(link DefinitionLink, source Source, links bool) !Payload {
+	hit := Destination{source, link.target}
+	if !links {
+		location := Location.from(hit, p.encoding)!
+		return Payload.from([location]!)
+	}
+	origin := p.Source.range(link.source, p.encoding)!
+	location := LocationLink.from(hit, origin, p.encoding)!
+	return Payload.from([location]!)
 }
 
 fn (mut s Session) document_links(request Request) !Payload {
@@ -72,28 +69,83 @@ fn (mut s Session) document_links(request Request) !Payload {
 fn (mut s Session) definition(request Request) !Payload {
 	params := request.arguments[PositionParams]()!
 	point := s.position(params)!
-	encoding := s.documents.encoding
-	if local := point.Source.local(point.offset, s.documents.files.Control) {
-		report := DefinitionReport{point.Source, point.Source, local.link}
-		return report.encode(s.definition_links, encoding)
+	mut links := s.definition_links
+	source := point.Source
+	control := s.documents.files.Control
+	mut lookup := Project.definition
+	if request.method == 'textDocument/typeDefinition' {
+		lookup = Project.type_definition
+		links = s.type_definition_links
+	} else if local := source.local(point.offset, control) {
+		return point.location(local.link, source, links)
 	}
-	query := point.resolve(mut s.documents)!
-	project := query.project
-	link := project.definition(query.file, query.offset) or { return Payload{} }
-	report := query.report(point.Source, link)!
-	return report.encode(s.definition_links, encoding)
+	at := point.resolve(mut s.documents)!
+	link := lookup(at.project, at.file, at.offset) or { return Payload{} }
+	owner := link.target.symbol.owner.file
+	target := at.project.source(owner) or { return error('missing target') }
+	return point.location(link, target, links)
 }
 
-fn (mut s Session) type_definition(request Request) !Payload {
+fn (mut s Session) implementations(request Request) !Payload {
 	params := request.arguments[PositionParams]()!
 	point := s.position(params)!
-	query := point.resolve(mut s.documents)!
-	project := query.project
-	link := project.type_definition(query.file, query.offset) or {
+	base := s.documents.project(point.view)!
+	query := base.implementation_at(point.view.id, point.offset) or {
+		return Payload.from([]Location{})
+	}
+	project := s.documents.workspace_project(point.view, base)!
+	encoding := point.encoding
+	mut origin := ?Range(none)
+	if s.implementation_links {
+		origin = point.Source.range(query.source, encoding)!
+	}
+	mut out := ArrayOutput{}
+	for id in project.implementations(query)! {
+		s.documents.files.check()!
+		hit := project.declaration(id) or { continue }
+		start := origin or {
+			out.write(Location.from(hit, encoding)!)
+			continue
+		}
+		out.write(LocationLink.from(hit, start, encoding)!)
+	}
+	return out.finish()
+}
+
+fn (mut s Session) prepare_hierarchy(request Request) !Payload {
+	params := request.arguments[PositionParams]()!
+	point := s.position(params)!
+	project := s.documents.project(point.view)!
+	typ := project.hierarchy_type(point.view.id, point.offset) or {
 		return Payload{}
 	}
-	report := query.report(point.Source, link)!
-	return report.encode(s.type_definition_links, s.documents.encoding)
+	item := HierarchyItem.from(typ, point.encoding, point.view.uri)!
+	return Payload.from([item])
+}
+
+fn (mut s Session) hierarchy(request Request) !Payload {
+	params := request.arguments[lsp.HierarchyParams]()!
+	item := params.validated() or {
+		return Fault{.invalid_params, err.msg()}
+	}
+	anchor := item.data
+	view := s.documents.view(anchor)!
+	base := s.documents.project(view)!
+	project := s.documents.workspace_project(view, base)!
+	uri := s.documents.uri(item.uri)!
+	id := s.documents.store.id(uri) or { return Payload{} }
+	source := project.source(id) or { return Payload{} }
+	encoding := s.documents.encoding
+	root := item.resolve(project, source, encoding) or { return Payload{} }
+	supers := request.method == 'typeHierarchy/supertypes'
+	direction := if supers { HierarchyDirection.supertypes } else { .subtypes }
+	mut items := ArrayOutput{}
+	for owner in root.related(direction)! {
+		s.documents.files.check()!
+		decl := project.type_declaration(owner) or { continue }
+		items.write(HierarchyItem.from(decl, encoding, anchor)!)
+	}
+	return items.finish()
 }
 
 fn (mut s Session) hover(request Request) !Payload {
@@ -107,7 +159,7 @@ fn (mut s Session) hover(request Request) !Payload {
 		query.project.hover(query.file, query.offset) or { return Payload{} }
 	}
 	source := point.Source
-	range := source.range(hover.range, s.documents.encoding)!
+	range := source.range(hover.range, point.encoding)!
 	contents := MarkupContent.new(s.hover_format, hover.signature(),
 		hover.documentation())
 	return Payload.from(lsp.Hover{contents, range})

@@ -70,6 +70,16 @@ fn (m ProjectModel) reference(file FileId, link DefinitionLink) {
 	assert local.items[start].range == link.source
 }
 
+pub fn single_file(content string) !(&Project, FileId) {
+	mut store := &Store{}
+	id := store.open('untitled:fixture', 1, content)!
+	view := store.view(id)!
+	mut files := Files.new(store)
+	source := files.source(view)!
+	inputs := [Module[Source]{'app', [source]}]
+	return Project.new(view.revision, inputs, none)!, id
+}
+
 pub fn file(entry EntryPoint, snapshot &Snapshot, control Control) !File {
 	mut store := &Store{}
 	id := store.open('untitled:fixture', 1, snapshot.content)!
@@ -106,20 +116,5 @@ pub fn discover(input project.Discovery, roots ...string) !Workspace {
 }
 
 pub fn capture(input project.Discovery, uris []string) !Workspace {
-	mut modules := []Module[&CapturedFile]{}
-	mut positions := map[string]int{}
-	mut inputs := []Module[&CapturedFile]{}
-	for workspace in input.discover(uris)! {
-		inputs << workspace.modules
-	}
-	for item in inputs {
-		name := item.path.identity()
-		if slot := positions[name] {
-			assert modules[slot] == item
-			continue
-		}
-		positions[name] = modules.len
-		modules << item
-	}
-	return Workspace{modules}
+	return Workspace.combine(input.discover(uris)!)
 }

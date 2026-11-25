@@ -150,15 +150,36 @@ mut:
 	bindings resolve.BindingBuffer
 }
 
+struct SyntaxWindow {
+	range   Span
+	control Control
+	kind    ?syntax.Kind
+mut:
+	walk Walk
+	step int
+}
+
+fn (mut w SyntaxWindow) next() ?Element {
+	for {
+		if w.control.checkpoint(w.step) { return none }
+		w.step++
+		node := w.walk.next()?
+		if node.start >= w.range.end { return none }
+		before := node.end <= w.range.start
+		if before { w.walk.skip_children(node) }
+		kind := w.kind or { node.kind }
+		if !before && kind == node.kind { return node }
+	}
+	return none
+}
+
 struct RangeQuery {
+	SyntaxWindow
 	project &Project
 	input   Source
-	range   Span
 mut:
 	buffers ?&RegionBuffers
-	walk    Walk
 	slot    int
-	step    int
 }
 
 fn (p &Project) regions(file FileId, range Span, detail resolve.BindingDetail) !RangeQuery {
@@ -168,29 +189,23 @@ fn (p &Project) regions(file FileId, range Span, detail resolve.BindingDetail) !
 	length := uint(input.view.text.content.len)
 	large := length > input.queries.parsing.limit && root.kind == .root
 	original := voidptr(root.tree) == voidptr(outline.tree)
-	mut query := RangeQuery{
-		project: p
-		input:   input
-		range:   range
-		walk:    Walk.single(root)
-	}
+	mut walk := Walk.single(root)
+	mut buffers := ?&RegionBuffers(none)
 	if large && original && outline.entry == .declarations {
 		bindings := resolve.BindingBuffer{ detail: detail }
-		query.buffers = &RegionBuffers{ bindings: bindings }
-		query.walk = root.walk()
+		buffers = &RegionBuffers{ bindings: bindings }
+		walk = root.walk()
 	}
-	return query
+	window := SyntaxWindow{range, p.world.control, none, walk, 0}
+	return RangeQuery{window, p, input, buffers, 0}
 }
 
 fn (mut q RangeQuery) next() ?Element {
 	if q.range.start == q.range.end { return none }
 	surface := &q.input.index().surface
 	origins := surface.origins
-	control := q.project.world.control
 	for {
-		if control.checkpoint(q.step) { return none }
-		q.step++
-		node := q.walk.overlapping(q.range.start, q.range.end, control)?
+		node := q.SyntaxWindow.next()?
 		if q.buffers == none { return node }
 		if node.kind in [.token, .unparsed_body] { return node }
 		for q.slot < origins.len {

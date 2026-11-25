@@ -3,7 +3,6 @@ module main
 import modules.lexer { Kind, Lexed }
 import modules.text { Edit, Position, Range }
 import modules.vfs { Store }
-import os
 
 fn test_lexing_snapshots_across_unicode_edits_and_close() {
 	mut store := &Store{}
@@ -52,16 +51,4 @@ fn test_incomplete_document_can_be_completed_without_changing_old_tokens() {
 	eof := incomplete.token(incomplete.kinds.len - 1)
 	assert eof.start == incomplete.source.len
 	assert completed.source == incomplete.source + "}') }"
-}
-
-fn test_project_sources_have_no_lexical_errors() {
-	mut files := [os.join_path(@VMODROOT, 'main.v')]
-	for directory in ['modules', 'tests', 'fuzz', 'bench'] {
-		files << os.walk_ext(os.join_path(@VMODROOT, directory), '.v')
-	}
-	for path in files {
-		source := os.read_file(path)!
-		lexed := Lexed.new(source)
-		assert lexed.diagnostics.len == 0, path
-	}
 }

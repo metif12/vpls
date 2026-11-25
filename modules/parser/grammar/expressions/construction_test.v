@@ -79,6 +79,28 @@ fn test_constructor_and_control_head_boundaries() {
 	}
 }
 
+fn test_control_heads_distinguish_positional_values_from_blocks() {
+	nested := 'Box[Pair]{Pair{a, b}}'
+	cases := {
+		'if value != Pair{a, b} {}':         ['Pair{a, b}']
+		'if ${nested}.ready {}':             [nested, 'Pair{a, b}']
+		'if Box{a} !in items {}':            ['Box{a}']
+		'if Box{a}[0] == b {}':              ['Box{a}']
+		'if v != Empty{}\n && ready {}':     ['Empty{}']
+		'match x{.a{v} .b{w}}':              []string{}
+		'match x { (Box{v}) { w } }':        ['Box{v}']
+		'call(if ready { v })':              []string{}
+		'match x { .a { v }\n .b { w } }':   []string{}
+		'if rlock state { state.ready } {}': []string{}
+	}
+	for source, expected in cases {
+		parsed := EntryPoint.expression.source(source)!
+		assert parsed.diagnostics.len == 0, source
+		shape := Shape.new(parsed.tree, [.struct_expression])
+		assert shape.texts[.struct_expression] == expected, source
+	}
+}
+
 fn test_bracket_application_keeps_syntactic_ambiguity() {
 	for source in ['f[T](x)', 'callbacks[index](x)', 'Box[T]{value: x}'] {
 		parsed := EntryPoint.expression.source(source)!

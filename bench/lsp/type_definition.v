@@ -1,6 +1,7 @@
 module main
 
 import modules.analysis { Project, Source }
+import modules.testkit.semantic
 import modules.project { Module }
 import modules.vfs { Store }
 import strings
@@ -10,6 +11,7 @@ fn (b Benchmark) run_type_definitions() ! {
 		b.type_definition_size(size)!
 		b.type_definition_chain(size)!
 		b.external_type_definition(size)!
+		b.interface_lookup(size)!
 	}
 }
 
@@ -21,13 +23,7 @@ fn (b Benchmark) type_definition_size(size int) ! {
 	}
 	text.write_string('use(local${size - 1})\n}')
 	content := text.str()
-	mut store := &Store{}
-	id := store.open('untitled:type-bench', 1, content)!
-	view := store.view(id)!
-	mut registry := analysis.Files.new(store)
-	source := registry.source(view)!
-	inputs := [Module[Source]{'app', [source]}]
-	snapshot := Project.new(view.revision, inputs, none)!
+	snapshot, id := semantic.single_file(content)!
 	points := {
 		'type':      content.index('Row') or { panic('Row') }
 		'parameter': content.index('input Row') or { panic('input') }
@@ -105,13 +101,7 @@ fn (b Benchmark) type_definition_chain(size int) ! {
 	name := 'local${size - 1}'
 	lines << 'use(${name}) }'
 	content := lines.join('\n')
-	mut store := &Store{}
-	id := store.open('untitled:type-chain', 1, content)!
-	mut files := analysis.Files.new(store)
-	view := store.view(id)!
-	source := files.source(view)!
-	inputs := [Module[Source]{'app', [source]}]
-	snapshot := Project.new(view.revision, inputs, none)!
+	snapshot, id := semantic.single_file(content)!
 	point := content.last_index(name) or { panic('missing local') }
 	expected := content.index('Row') or { panic('missing type') }
 	mut sampling := Sampling{ batch: b }
@@ -124,4 +114,27 @@ fn (b Benchmark) type_definition_chain(size int) ! {
 	}
 	sampling.report('type-definition/${size}/local-chain')
 	println('type-definition/${size}/local-chain checksum=${checksum}')
+}
+
+fn (b Benchmark) interface_lookup(size int) ! {
+	mut text := strings.new_builder(size * 32)
+	text.write_string('interface Reader { read() int }\n')
+	for slot in 0 .. size {
+		text.write_string('struct Other${slot} { label string }\n')
+	}
+	expected := text.len + 'struct '.len
+	text.write_string('struct Value {}\nfn (v Value) read() int { return 1 }')
+	snapshot, id := semantic.single_file(text.str())!
+	point := 'interface '.len
+	label := 'implementation/${size}/indexed'
+	mut sampling := Sampling{ batch: b }
+	for sampling.next() {
+		query := snapshot.implementation_at(id, point) or { panic(label) }
+		targets := snapshot.implementations(query)!
+		if targets.len != 1 { return error('expected one implementation') }
+		hit := snapshot.declaration(targets[0]) or { return error(label) }
+		offset := hit.target.selection.start
+		if offset != expected { return error('wrong target') }
+	}
+	sampling.report(label)
 }

@@ -8,6 +8,23 @@ pub:
 	modules []Module[&CapturedFile] @[required]
 }
 
+type ModuleCatalog = map[string]Module[&CapturedFile]
+
+pub fn Workspace.combine(groups []Workspace) !Workspace {
+	mut modules := ModuleCatalog{}
+	for group in groups { modules.include(group)! }
+	return Workspace{modules.values()}
+}
+
+fn (mut c ModuleCatalog) include(group Workspace) ! {
+	for input in group.modules {
+		path := input.path.identity()
+		previous := c[path] or { input }
+		if previous != input { return error('conflicting module: ${path}') }
+		c[path] = input
+	}
+}
+
 pub fn Workspace.install(mut store Store, workspaces ...Workspace) ! {
 	mut contents := DiskChanges{}
 	for workspace in workspaces {

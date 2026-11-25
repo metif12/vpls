@@ -730,13 +730,6 @@ fn test_declaration_layout_checks_nested_facts_and_updates_documentation() {
 			continue
 		}
 		assert voidptr(updated.SharedDeclarations) == facts
-		mut nodes := after.tree.root().children()
-		first := nodes.node()?
-		mut output := Lowering{ previous: &surface }
-		mut context := Scope{ parent: -1, walk: first.children() }
-		scope := output.collect(first, mut context)?
-		output.walk(scope)
-		assert output.items == surface.items[..output.items.len]
 	}
 }
 

@@ -128,7 +128,7 @@ fn (mut p Parser) type_prefix(node Node, mode TypeMode) Dispatch {
 }
 
 fn (mut p Parser) type_name(marker Marker, mode TypeMode) Dispatch {
-	kind := p.type_head()
+	kind := p.type_head(p.cursor)
 	if kind in [.channel_type, .thread_type] {
 		return p.type_prefix(Node{marker, kind}, mode)
 	}
@@ -163,15 +163,6 @@ fn (mut p Parser) generic_member() Dispatch {
 	marker := p.builder.precede(p.completed())
 	p.type_qualification()
 	return p.complete(marker, .qualified_type)
-}
-
-fn (p &Parser) type_head() Kind {
-	return match p.word(p.cursor) {
-		'map' { Kind.map_type }
-		'chan' { Kind.channel_type }
-		'thread' { Kind.thread_type }
-		else { Kind.named_type }
-	}
 }
 
 fn (mut p Parser) type_qualification() {

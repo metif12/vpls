@@ -36,6 +36,30 @@ fn test_builtin_type_and_value_forms() {
 	assert Shape.new(parsed.tree, []).kinds == expected
 }
 
+fn test_contextual_shared_in_type_or_value_positions() {
+	cases := {
+		'owners[shared]':           Kind.name
+		'owners[shared & mask]':    .binary_expression
+		'owners[shared[index](x)]': .call_expression
+		'sizeof(shared.field)':     .member_expression
+		'sizeof(shared())':         .call_expression
+		'sizeof(&[1])':             .array_literal
+		'sizeof(&[]int{len: 1})':   .prefix_expression
+		'slots[&[1]]':              .index_expression
+		'sizeof([1])':              .array_literal
+		'read[shared []Item](x)':   .modified_type
+		'sizeof(shared Item)':      .modified_type
+	}
+	for source, kind in cases {
+		parsed := EntryPoint.expression.source(source)!
+		assert parsed.diagnostics.len == 0, source
+		kinds := Shape.new(parsed.tree, []).kinds
+		assert kind in kinds, source
+		modified := kinds.contains(.modified_type)
+		assert modified == (kind == .modified_type), source
+	}
+}
+
 fn test_builtin_recovery_preserves_following_function() {
 	prefixes := ['dump(', 'sizeof[', 'sizeof([]', '__offsetof(Item,']
 	for prefix in prefixes {

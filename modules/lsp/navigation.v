@@ -1,6 +1,7 @@
 module lsp
 
-import modules.text { Range }
+import modules.analysis { Destination }
+import modules.text { Encoding, Range }
 import modules.hir { OccurrenceKind }
 
 pub struct PositionParams {
@@ -20,12 +21,23 @@ pub:
 	range Range
 }
 
+pub fn Location.from(hit Destination, encoding Encoding) !Location {
+	selection := hit.source.range(hit.target.selection, encoding)!
+	return Location{hit.source.view.uri, selection}
+}
+
 pub struct LocationLink {
 pub:
 	origin_selection_range Range  @[json: 'originSelectionRange']
 	target_uri             string @[json: 'targetUri']
 	target_range           Range  @[json: 'targetRange']
 	target_selection_range Range  @[json: 'targetSelectionRange']
+}
+
+pub fn LocationLink.from(hit Destination, origin Range, encoding Encoding) !LocationLink {
+	selected := Location.from(hit, encoding)!
+	range := hit.source.range(hit.target.range, encoding)!
+	return LocationLink{origin, selected.uri, range, selected.range}
 }
 
 pub struct DocumentLinkOptions {

@@ -68,6 +68,10 @@ fn Nominal.from(definition Definition) ?Nominal {
 	return Nominal{definition.id.owner, kind}
 }
 
+fn (n Nominal) value() ValueType {
+	return ValueType{ head: n, shape: hir.nominal_shape }
+}
+
 fn (n Nominal) alias_owner() ?ItemId {
 	return if n.kind == .alias { n.owner } else { none }
 }
@@ -125,7 +129,7 @@ fn (w &World) type_fact(owner ItemId) ?&TypeFact {
 	if known := facts.types[item] { return known }
 	value := if item.kind == .enum_variant {
 		nominal := Nominal{index.id(item.parent), .enumeration}
-		?ValueType(ValueType{ head: nominal, shape: hir.nominal_shape })
+		?ValueType(nominal.value())
 	} else {
 		w.declared_type(index, owner, item.typ?, none)
 	}
@@ -326,8 +330,7 @@ pub fn (w &World) type_destination(target DefinitionTarget) ?TypeDestination {
 	return TypeDestination(w.nominal_target(typ.nominal()?.owner)?)
 }
 
-fn (w &World) nominal_target(owner ItemId) ?DefinitionTarget {
+pub fn (w &World) nominal_target(owner ItemId) ?DefinitionTarget {
 	file := w.scope(owner.file)?
-	symbol := file.index.declaration(owner, 0)?
-	return file.index.definition(symbol)
+	return file.index.declaration_target(owner)
 }

@@ -50,6 +50,7 @@ const mutations = [
 	Mutation{Campaign.semantic_tokens, .all},
 	Mutation{Campaign.signature_help, .all},
 	Mutation{Campaign.type_definitions, .all},
+	Mutation{Campaign.interface_implementations, .all},
 	Mutation{Campaign.external_type_definitions, .all},
 	Mutation{Campaign.workspace_symbols, .all},
 	Mutation{Campaign.local_rename, .all},

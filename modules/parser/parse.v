@@ -62,13 +62,17 @@ pub:
 	diagnostics []Diagnostic
 }
 
+fn (p &Parse) clean() bool {
+	return p.lexical.len == 0 && p.diagnostics.len == 0
+}
+
 pub fn (p &Parse) overlaps(start int, end int) bool {
 	return p.lexical.any(it.start <= end && it.end >= start)
 		|| p.diagnostics.any(it.start <= end && it.end >= start)
 }
 
 pub fn (p &Parse) declaration_in(decl Element) ?Element {
-	if p.lexical.len + p.diagnostics.len > 0 { return none }
+	if !p.clean() { return none }
 	tree := p.tree.in_source(decl.tree.source, decl.start) or { return none }
 	child := tree.root().children().only_node()?
 	if child.start != decl.start || child.end != decl.end { return none }
@@ -100,7 +104,7 @@ pub fn (mut b ParseBuffer) source(source string, entry EntryPoint,
 	control Control) !&Parse {
 	b.parser.entry = entry
 	defer {
-		b.parser.input = lexer.empty_input
+		b.parser.TokenCursor = TokenCursor{ input: lexer.empty_input }
 		b.budget(b.limit)
 	}
 	return b.tokens.with_tokens[&Parse, Parser](source, control, mut b.parser)
@@ -117,11 +121,11 @@ pub fn (mut b ParseBuffer) revise(previous &Parse, source string,
 	if previous.entry !in [.file, .declarations] {
 		return b.source(source, previous.entry, control)
 	}
-	mut p := Reparse{previous, control, &b}
-	if aligned := p.align_prefix(source, change) {
+	mut p := Reparse{previous, source, change, control, &b}
+	if aligned := p.align_prefix() {
 		return b.revise(aligned, source, control)
 	}
-	tree := p.reparse(source, change) or {
+	tree := p.reparse() or {
 		return b.source(source, previous.entry, control)
 	}
 	control.check()!
@@ -142,16 +146,14 @@ mut:
 }
 
 fn (w &Parser) capacity() uint {
-	return uint(w.diagnostics.cap) * uint(sizeof(w.diagnostics[0])) +
-		w.builder.capacity() +
-		uint(w.pending.cap) * sizeof(Dispatch)
+	tasks := uint(w.pending.cap) * sizeof(Dispatch)
+	issues := uint(w.diagnostics.cap) * sizeof(Diagnostic)
+	return w.builder.capacity() + tasks + issues
 }
 
 fn (mut p Parser) reset(input &Lexed) {
-	p.input = input
+	p.TokenCursor = TokenCursor{ input: input }
 	p.result = none
-	p.cursor = 0
-	p.next = 0
 	p.line_break = false
 	p.builder.reset()
 	capacity := if p.entry == .declarations { 0 } else { input.kinds.len * 2 }
@@ -218,19 +220,16 @@ fn (mut p Parser) bump() {
 
 fn (mut p Parser) trivia() {
 	p.line_break = false
-	if p.cursor >= p.input.kinds.len {
-		return
-	}
 	source := p.input.source
-	mut token := p.input.token(p.cursor)
-	for token.kind.is_trivia() {
+	for p.cursor < p.input.kinds.len {
+		if !p.current().is_trivia() { return }
+		token := p.input.token(p.cursor)
 		gap := source.substr_unsafe(token.start, token.end)
 		scan := token.kind == .whitespace && !p.line_break
 		p.line_break = p.line_break || (scan && gap.contains_any('\r\n'))
 		width := token.end - token.start
 		p.builder.token(token.kind, width)
 		p.cursor++
-		token = p.input.token(p.cursor)
 	}
 }
 

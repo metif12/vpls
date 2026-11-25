@@ -23,7 +23,7 @@ fn (mut p Parser) array_item() Dispatch {
 fn (mut p Parser) array_suffix(node Node) Dispatch {
 	mut typed := p.type_start() && p.current() !in [.bang, .left_paren]
 	if p.current() == .left_bracket {
-		typed = p.bracket_type_at(p.cursor)
+		typed = p.type_operand_at(p.cursor)
 	}
 	if p.current() in [.ampersand, .logical_and] {
 		previous := p.input.token(p.cursor - 1)
@@ -36,7 +36,7 @@ fn (mut p Parser) array_suffix(node Node) Dispatch {
 }
 
 fn (mut p Parser) type_value(marker Marker) Dispatch {
-	kind := match p.type_head() {
+	kind := match p.type_head(p.cursor) {
 		.map_type { Kind.map_expression }
 		.channel_type { Kind.channel_expression }
 		else { Kind.type_expression }
@@ -109,20 +109,6 @@ fn (mut p Parser) entry_value(node Node) Dispatch {
 	}
 	p.bump()
 	return p.wrap(Node{node.marker, .map_entry}, field_expr)
-}
-
-fn (mut p Parser) definite_type() bool {
-	match p.current() {
-		.question, .kw_fn, .caret, .kw_shared, .kw_atomic { return true }
-		.ampersand, .logical_and {
-			index := p.significant_after(p.cursor)
-			head := p.input.kinds[index]
-			return head in [.kw_fn, .left_bracket, .question]
-		}
-		.left_bracket { return p.bracket_type_at(p.cursor) }
-		.identifier { return p.type_head() != .named_type }
-		else { return false }
-	}
 }
 
 fn (mut p Parser) anonymous_value(marker Marker) Dispatch {

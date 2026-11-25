@@ -1,6 +1,6 @@
 module parser
 
-import modules.task { Control }
+import modules.task
 import modules.lexer { Lexed }
 
 fn test_outline_fallback_preserves_lookahead_before_local_declarations() {
@@ -118,6 +118,7 @@ fn test_reparse_matches_cold_trees_and_preserves_old_snapshots() {
 		base.replace('x + 1', 'x /* } */ + 1'),
 		base.replace('x + 1', 'x +'),
 		base.replace('x + 1', 'x /*'),
+		base.replace('x + 1', '"unterminated'),
 		base.replace('x + 1', 'x }\nfn injected() {'),
 		base.replace('first', 'renamed'),
 		base.replace(' int {', ' !int {'),
@@ -137,42 +138,17 @@ fn test_reparse_matches_cold_trees_and_preserves_old_snapshots() {
 	}
 }
 
-fn test_reparse_uses_complete_function_and_leading_trivia_boundaries() {
-	base := 'fn first() int { return 1 }\nfn second() {}'
-	before := EntryPoint.file.source(base)!
-	mut buffer := ParseBuffer{}
-	mut revision := Reparse{before, Control{}, &buffer}
-	forms := [
-		'\n' + base,
-		'// 中😀\n' + base,
-		base.replace('return 1', 'return 1000'),
-	]
-	for source in forms {
-		change := Change.between(base, source)
-		tree := revision.reparse(source, change)?
-		cold := EntryPoint.file.source(source)!
-		assert tree.root().same_syntax((cold.tree).root())
-	}
-	broken := base.replace('return 1', 'return "unterminated')
-	assert revision.reparse(broken, Change.between(base, broken)) == none
-}
-
 fn test_reparse_shifts_unrelated_diagnostics_and_nested_function_contexts() {
 	mut revisions := ParseBuffer{}
 	base := 'fn earlier() { \x01 }\n' +
 		'$if linux {\nfn f(x int) int { return x }\n}\nfn broken( {\x01'
 	before := EntryPoint.file.source(base)!
-	mut buffer := ParseBuffer{}
-	mut revision := Reparse{before, Control{}, &buffer}
 	assert before.diagnostics.len > 0
 	assert before.lexical.len == 2
 	forms := ['// doc\n' + base, base.replace('return x', 'return x + 123')]
 	for source in forms {
-		change := Change.between(base, source)
-		tree := revision.reparse(source, change)?
 		updated := revisions.revise(before, source)!
 		cold := EntryPoint.file.source(source)!
-		assert tree.root().same_syntax((cold.tree).root())
 		assert (updated.tree).root().same_syntax((cold.tree).root())
 		assert updated.lexical == cold.lexical
 		assert updated.diagnostics == cold.diagnostics
@@ -183,13 +159,9 @@ fn test_leading_reparse_rejects_declarations_and_lexical_errors() {
 	mut revisions := ParseBuffer{}
 	base := 'fn first() {}\nfn second() {}\n'
 	before := EntryPoint.file.source(base)!
-	mut buffer := ParseBuffer{}
-	mut revision := Reparse{before, Control{}, &buffer}
 	prefixes := ['const added = 1\n', '/* unterminated', '\x01\n']
 	for prefix in prefixes {
 		source := prefix + base
-		change := Change.between(base, source)
-		assert revision.reparse(source, change) == none
 		updated := revisions.revise(before, source)!
 		cold := EntryPoint.file.source(source)!
 		assert (updated.tree).root().same_syntax((cold.tree).root())
@@ -217,10 +189,6 @@ fn test_leading_edits_cannot_extend_comments_into_reused_declarations() {
 	}
 	for source, original in cases {
 		before := EntryPoint.file.source(original)!
-		mut buffer := ParseBuffer{}
-		mut revision := Reparse{before, Control{}, &buffer}
-		change := Change.between(original, source)
-		assert revision.reparse(source, change) == none
 		updated := revisions.revise(before, source)!
 		cold := EntryPoint.file.source(source)!
 		assert (updated.tree).root().same_syntax((cold.tree).root())
@@ -244,10 +212,10 @@ fn assert_entry_revisions(entry EntryPoint, sources []string) {
 }
 
 fn test_reparse_tail_validates_a_stable_declaration_before_replacement() {
-	base := 'module app\nfn first() {}\nfn last() {}\n'
+	prefix := []string{len: 48, init: 'struct Item${index} {}\n'}.join('')
+	base := prefix + 'fn barrier() {}\nfn first() {}\nfn last() {}\n'
 	parsed := EntryPoint.file.source(base)!
 	mut buffer := ParseBuffer{}
-	mut revision := Reparse{parsed, Control{}, &buffer}
 	forms := [
 		base + '\nfn added() {}\n',
 		base.replace('fn last() {}', 'struct Last { value int }'),
@@ -256,14 +224,39 @@ fn test_reparse_tail_validates_a_stable_declaration_before_replacement() {
 		base + 'const value = fn () int { return 1 }\n',
 	]
 	for source in forms {
-		change := Change.between(base, source)
-		tree := revision.reparse_tail(source, change) or { panic(source) }
+		updated := buffer.revise(parsed, source)!
+		tree := updated.tree
 		cold := EntryPoint.file.source(source)!
-		assert tree.root().same_syntax((cold.tree).root())
+		assert tree.root().same_syntax(cold.tree.root())
+		_, shared := tree.changed_children(parsed.tree)
+		assert shared >= prefix.len, source
 		assert parsed.tree.source == base
 	}
 	broken := base + 'fn incomplete( '
-	assert revision.reparse_tail(broken, Change.between(base, broken)) == none
+	cold := EntryPoint.file.source(broken)!
+	assert buffer.revise(parsed, broken)!.diagnostics == cold.diagnostics
+}
+
+fn test_body_edit_across_declarations_keeps_the_preceding_function_shared() {
+	types := []string{len: 64, init: 'struct Item${index} {}'}.join('\n')
+	body := ' println(1)\n'.repeat(1000)
+	prefix := types + '\nfn work() {\n' + body + '}\n'
+	header := 'fn probe() {\n'
+	left := prefix + header + ' println(1)\n}\nfn barrier() {}\n'
+	right := prefix + header + ' println(2)\n}\nfn extra() {}\n'
+	for entry in [EntryPoint.file, .declarations] {
+		mut buffer := ParseBuffer{}
+		before := buffer.source(left, entry)!
+		updated := buffer.revise(before, right)!
+		cold := entry.source(right)!
+		assert updated.tree.root().same_syntax(cold.tree.root())
+		assert updated.diagnostics == cold.diagnostics
+		_, offset := updated.tree.changed_children(before.tree)
+		assert offset == prefix.len, entry.str()
+		reverted := buffer.revise(updated, left)!
+		assert reverted.tree.root().same_syntax(before.tree.root())
+		assert before.tree.source == left
+	}
 }
 
 fn test_disjoint_prefix_and_tail_edits_preserve_diagnostics_and_old_trees() {

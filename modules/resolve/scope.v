@@ -1,8 +1,7 @@
 module resolve
 
 import modules.ast { DeclarationKind }
-import modules.hir { SymbolId, Index, ItemId, Modifiers }
-import modules.sequence { partition_point }
+import modules.hir { SymbolId, Index, Item, ItemId, Modifiers }
 import modules.lexer { Identifier }
 
 pub struct Definition {
@@ -58,26 +57,6 @@ pub const ambiguous_name = Resolution(Unresolved.ambiguous)
 
 pub const incomplete_scope = Resolution(Unresolved.incomplete)
 
-struct MethodCandidate {
-	name  string
-	owner ItemId
-}
-
-type MethodCandidates = []MethodCandidate
-
-fn (methods MethodCandidates) named(name string) []MethodCandidate {
-	before := fn (entry MethodCandidate, key string) bool {
-		return entry.name < key
-	}
-	start := partition_point(methods, name, before)
-	mut end := start
-	for end < methods.len {
-		if methods[end].name != name { break }
-		end++
-	}
-	return methods[start..end]
-}
-
 struct ScopeEntry {
 	Definition
 	next int
@@ -85,7 +64,7 @@ struct ScopeEntry {
 
 struct Scope {
 mut:
-	methods  MethodCandidates
+	methods  map[string][]ItemId
 	heads    map[string]int
 	entries  []ScopeEntry
 	complete bool = true
@@ -94,11 +73,12 @@ mut:
 fn (mut s Scope) include(index &Index) {
 	for slot, item in index.surface.items {
 		if item.modifiers.has(.scoped) { continue }
-		if hint := item.method {
-			receiver := hint.receiver.name
-			s.methods << MethodCandidate{receiver, index.id(slot)}
-		}
 		Definition.collect(mut s, index, slot)
+		hint := item.method or { continue }
+		receiver := hint.receiver.name
+		mut methods := s.methods[receiver] or { []ItemId{} }
+		methods << index.id(slot)
+		s.methods[receiver] = methods
 	}
 }
 
@@ -121,4 +101,23 @@ fn (s &Scope) resolve(name string, external bool) Resolution {
 		result = result.merge(entry.Definition)
 	}
 	return result
+}
+
+fn (s &Scope) receiver_methods(item &Item) []ItemId {
+	if item.names.len != 1 { return [] }
+	name := Identifier.unescape(item.names[0])
+	return s.methods[name] or { []ItemId{} }
+}
+
+fn (s &Scope) declared_type(index &Index, slot int) ?Nominal {
+	item := &index.surface.items[slot]
+	kind := NominalKind.owner(item.kind)?
+	if item.parent >= 0 || item.names.len != 1 { return none }
+	if item.modifiers.has(.incomplete) { return none }
+	if item.parameters?.names.len != 0 { return none }
+	name := Identifier.unescape(item.names[0])
+	decl := s.resolve(name, false)
+	owner := index.id(slot)
+	if decl !is Definition || decl.id.owner != owner { return none }
+	return Nominal{owner, kind}
 }

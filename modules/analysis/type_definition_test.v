@@ -1,21 +1,11 @@
 module analysis
 
+import modules.testkit.semantic
 import modules.hir { Span }
 import modules.project { Module }
 import modules.task { Cancellation }
 import modules.text { Edit }
 import modules.vfs { FileId, Store }
-
-fn type_project(content string) (&Project, FileId) {
-	mut store := &Store{}
-	id := store.open('untitled:types', 1, content) or { panic(err) }
-	view := store.view(id) or { panic(err) }
-	mut registry := analysis.Files.new(store)
-	source := registry.source(view) or { panic(err) }
-	inputs := [Module[Source]{'app', [source]}]
-	snapshot := Project.new(view.revision, inputs, none) or { panic(err) }
-	return snapshot, id
-}
 
 fn test_local_alias_chains_preserve_value_projections_and_namespace_boundaries() {
 	header := 'struct Row {}\nstruct Box { item Row }\n' +
@@ -31,7 +21,7 @@ fn test_local_alias_chains_preserve_value_projections_and_namespace_boundaries()
 	for statements, known in cases {
 		content := header + 'fn f(input Row, rows []Row) {\n' +
 			statements + '\nuse(value) }'
-		snapshot, id := type_project(content)
+		snapshot, id := semantic.single_file(content)!
 		point := content.last_index('value')?
 		link := snapshot.type_definition(id, point)
 		assert (link != none) == known, statements
@@ -47,7 +37,7 @@ fn test_type_definition_preserves_aliases_and_projects_local_values() {
 		'copied := input\nx := rows[0]\ny := table["key"]\n' +
 		'z := make()\nuse(copied, x, y, z)\n' +
 		'cb := fn [z] () { use(z) }\n}'
-	snapshot, id := type_project(content)
+	snapshot, id := semantic.single_file(content)!
 	expected := {
 		'input &':   'Row {}'
 		'rows []':   'Row {}'
@@ -77,7 +67,7 @@ fn test_type_definition_handles_members_enum_and_generic_type_names() {
 		'struct Box { Base }\ninterface Reader { item Row }\n' +
 		'enum Color { red }\nfn f[T](b Box, r Reader, c Color) {\n' +
 		'b.child\nr.item\nColor.red\nuse(c)\n}'
-	snapshot, id := type_project(content)
+	snapshot, id := semantic.single_file(content)!
 	expected := {
 		'child Row': 'Row {}'
 		'child\n':   'Row {}'
@@ -100,7 +90,7 @@ fn test_type_definition_does_not_guess_unknown_or_callable_types() {
 		'fn f[T](number int, unknown Missing, generic T) {\n' +
 		'cb := make\nuse(number, unknown, generic, cb)\n' +
 		'x := missing()\nuse(x)\nmake()\n}'
-	snapshot, id := type_project(content)
+	snapshot, id := semantic.single_file(content)!
 	queries := [
 		'make() Row',
 		'make()',
@@ -128,7 +118,7 @@ fn test_type_definition_projects_guards_calls_and_container_aliases() {
 		'd := c[0]\ne := opt?\n' +
 		'if value := maybe() { use(value) }\n' +
 		'use(a, b, c, d, e) }'
-	snapshot, id := type_project(content)
+	snapshot, id := semantic.single_file(content)!
 	expected := {
 		'a,':     'Row {}'
 		'b,':     'Row {}'
@@ -149,7 +139,7 @@ fn test_type_definition_respects_shadowing_ambiguity_and_recovery() {
 	content := 'struct Row {}\nfn f(row Row) {\n' +
 		'use(row)\n{ row := 1\nuse(row) }\n' +
 		'cb := fn () { use(row) }\nuse(row)\n}'
-	snapshot, id := type_project(content)
+	snapshot, id := semantic.single_file(content)!
 	first := content.index('use(row)')? + 4
 	last := content.last_index('use(row)')? + 4
 	assert snapshot.type_definition(id, first) != none
@@ -159,17 +149,17 @@ fn test_type_definition_respects_shadowing_ambiguity_and_recovery() {
 	closure := content.index('fn () { use(row)')? + 'fn () { use('.len
 	assert snapshot.type_definition(id, closure) == none
 	ambiguous := 'struct Row {}\nstruct Row {}\nfn f(x Row) { use(x) }'
-	duplicate, duplicate_id := type_project(ambiguous)
+	duplicate, duplicate_id := semantic.single_file(ambiguous)!
 	assert duplicate.type_definition(duplicate_id,
 		ambiguous.last_index('x)')?) == none
 	incomplete := 'struct Row {}\nfn f(x Row) { use(x'
-	recovered, recovered_id := type_project(incomplete)
+	recovered, recovered_id := semantic.single_file(incomplete)!
 	assert recovered.type_definition(recovered_id, incomplete.len - 1) != none
 }
 
 fn test_navigation_at_declaration_names_does_not_bind_following_bodies() {
 	content := 'struct Row {}\nfn make(x Row) Row { return x }'
-	project, file := type_project(content)
+	project, file := semantic.single_file(content)!
 	source := project.source(file)?
 	row := content.index('Row')?
 	function := content.index('make')?
@@ -292,7 +282,7 @@ fn test_enum_shorthand_uses_the_nearest_verified_context() {
 		'f := fn () ?Light { return .green }\n' +
 		'use(.blue)\nreturn .red }\n' +
 		'fn unknown(t ?Tone) { match t { .blue {} else {} } }'
-	mut snapshot, id := type_project(content)
+	mut snapshot, id := semantic.single_file(content)!
 	expected := {
 		'.blue\n brush': 'blue }'
 		'.red}\n':       'red blue'
@@ -346,7 +336,7 @@ fn test_call_evidence_and_receiver_patterns_produce_concrete_types() {
 		'unsupported := id(callee + callee)',
 		'}',
 	].join('\n')
-	project, file := type_project(content)
+	project, file := semantic.single_file(content)!
 	hints := project.inlay_hints(file, Span{0, content.len})!
 	mut labels := map[int]string{}
 	for hint in hints {
@@ -398,7 +388,7 @@ fn test_promoted_methods_and_partially_known_receivers() {
 		'z := b.pick()\nuse(z.value)',
 		'}',
 	].join('\n')
-	project, file := type_project(content)
+	project, file := semantic.single_file(content)!
 	target := content.index('value int')?
 	for name in ['x.value', 'y.value'] {
 		point := content.index(name)? + 2
@@ -467,4 +457,142 @@ fn test_constraints_follow_the_dependency_snapshot() {
 	assert before.definition(caller, embedded)?.target.symbol.owner.file == lib
 	assert after.definition(caller, embedded)?.target.symbol.owner.file == lib
 	assert before.definition(lib, offset)?.target.selection == contract
+}
+
+fn test_interface_constraints_verify_inherited_signatures() {
+	source := [
+		'interface Reader { read(int) string }',
+		'interface Device { Reader\n label string\nmut:\n reset() }',
+		'struct Port { label string }',
+		'fn (p Port) read(n int) string { return p.label }',
+		'fn (mut p Port) reset() {}',
+		'struct Wrapped { Port }',
+		'struct Wrong { Port }',
+		'fn (w Wrong) read(n i64) string { return "" }',
+		'struct NoValue { Port }',
+		'fn (x NoValue) read(n int) {}',
+		'struct Changes { Port }',
+		'fn (mut c Changes) read(n int) string { return "" }',
+		'fn use[T Device](d T) T { return d }',
+		'fn read_one[T Reader](r T) T { return r }',
+		'fn forward[T Device](d T) { via := read_one(d) }',
+		'fn test(p Port, w Wrapped, x Wrong, v NoValue, c Changes) {',
+		'valid := use(p)',
+		'nested := use(w)',
+		'param := use(x)',
+		'absent := use(v)',
+		'receiver := use(c)',
+		'}',
+	].join('\n')
+	project, file := semantic.single_file(source)!
+	hints := project.inlay_hints(file, Span{0, source.len})!
+	mut labels := map[int]string{}
+	for hint in hints {
+		if hint.kind == .type_name { labels[hint.offset] = hint.label }
+	}
+	expected := {
+		'valid':  'Port'
+		'nested': 'Wrapped'
+		'via':    'T'
+	}
+	for name, label in expected {
+		end := source.index(name + ' :=')? + name.len
+		assert labels[end] == label, name
+	}
+	for name in ['param', 'absent', 'receiver'] {
+		end := source.index(name + ' :=')? + name.len
+		assert end !in labels, name
+	}
+}
+
+fn (q ImplementationQuery) offsets(snapshot &Project) ![]int {
+	mut offsets := []int{}
+	for id in snapshot.implementations(q)! {
+		hit := snapshot.declaration(id) or { return error('stale target') }
+		offsets << hit.target.selection.start
+	}
+	return offsets
+}
+
+fn test_interface_signatures_preserve_modes_arity_and_type_arguments() {
+	content := [
+		'struct Point { value int }',
+		'interface Source[T] { read() T }',
+		'interface Action { apply(mut rows []int, n int) ! }',
+		'struct Good {}',
+		'fn (g Good) read() Point { return Point{} }',
+		'fn (g Good) apply(mut rows []int, n int) ! {}',
+		'struct ByValue { Good }',
+		'fn (v ByValue) apply(rows []int, n int) ! {}',
+		'struct Optional { Good }',
+		'fn (v Optional) apply(mut rows []int, n int) ? {}',
+		'struct Extra { Good }',
+		'fn (v Extra) apply(mut rows []int, n int, cb fn()) ! {}',
+		'struct Wrong {}',
+		'fn (v Wrong) read() string { return "" }',
+		'fn limited[T Source[Point]](v T) T { return v }',
+		'fn run(s Source[Point], good Good, wrong Wrong) {',
+		'first := s.read()\nuse(first.value)',
+		'second := limited(good).read()\nuse(second.value)',
+		'bad := limited(wrong).read()\nuse(bad.value)',
+		'}',
+	].join('\n')
+	project, file := semantic.single_file(content)!
+	method := content.index('apply(mut')?
+	query := project.implementation_at(file, method)?
+	implementations := query.offsets(project)!
+	expected := content.index('fn (g Good) apply')? + 'fn (g Good) '.len
+	assert implementations == [expected]
+	for use in ['first.value', 'second.value'] {
+		member := content.index(use)? + use.index('.')? + 1
+		link := project.definition(file, member)?
+		assert link.target.selection.start == content.index('value int')?
+	}
+	bad := content.index('bad.value')? + 'bad.'.len
+	assert project.definition(file, bad) == none
+}
+
+fn test_grouped_interface_fields_and_promoted_interface_methods() {
+	content := [
+		'interface Reader { read() int }',
+		'interface PairReader { Reader\n left, right int }',
+		'struct Proxy { Reader }',
+		'struct Pair { left, right int }',
+		'fn (p Pair) read() int { return p.left }',
+		'struct Partial { left int }',
+		'fn (p Partial) read() int { return p.left }',
+	].join('\n')
+	snapshot, file := semantic.single_file(content)!
+	root := snapshot.implementation_at(file, content.index('PairReader')?)?
+	pairs := root.offsets(snapshot)!
+	assert pairs == [content.index('Pair {')?]
+	method := snapshot.implementation_at(file, content.index('read()')?)?
+	targets := method.offsets(snapshot)!
+	signature := 'read() int {'
+	expected := [content.index(signature)?, content.last_index(signature)?]
+	assert targets == expected
+}
+
+fn test_interface_relationships_follow_snapshot_and_signature_edits() {
+	api := 'interface Lens { focus() int }'
+	source := 'struct Camera {}\nfn (c Camera) focus() int { return 1 }'
+	mut store := &Store{}
+	declaration := store.open('untitled:api', 1, api)!
+	concrete := store.open('untitled:camera', 1, source)!
+	mut files := Files.new(store)
+	view := store.view(declaration)!
+	inputs := [files.source(view)!, files.source(store.view(concrete)!)!]
+	before := Project.new(view.revision, [Module[Source]{'app', inputs}], none)!
+	point := api.index('Lens')?
+	old := before.hierarchy_type(declaration, point)?
+	camera := before.hierarchy_type(concrete, source.index('Camera')?)?
+	assert old.related(.subtypes)! == [camera.target.symbol.owner]
+	updated := source.replace('(c Camera)', '(mut c Camera)')
+	store.change('untitled:camera', 2, [Edit{ text: updated }], .utf16)!
+	current := files.source(store.view(concrete)!)!
+	after := before.refresh(current.view.revision, [current])!
+	query := before.implementation_at(declaration, point)?
+	assert query.offsets(after)!.len == 0
+	assert old.related(.subtypes)! == [camera.target.symbol.owner]
+	assert query.offsets(before)!.len == 1
 }

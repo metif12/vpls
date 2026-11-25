@@ -20,7 +20,7 @@ fn (mut s Session) folding_ranges(request Request) !Payload {
 	params := request.arguments[FoldingRangeParams]()!
 	file := s.analysis(params.text_document.uri)!
 	limit := s.fold_options.limit
-	mut output := ArrayOutput[FoldingRange]{}
+	mut output := ArrayOutput{}
 	if limit == 0 { return output.finish() }
 	mut count := 0
 	mut pending := FoldingRange{}

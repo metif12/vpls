@@ -2,7 +2,7 @@ module analysis
 
 import modules.testkit.tokens as tokenkit
 import modules.testkit.semantic
-import modules.task { Control }
+import modules.task { Cancellation, Control }
 import modules.project {
 	BuildConfig,
 	CapturedFile,
@@ -164,6 +164,33 @@ fn test_captured_project_reuses_declarations_and_validates_source_identity() {
 	assert current.source(id)?.index().surface.items[0].names == ['Other']
 	assert before.source(id)?.view.uri == uri
 	assert before.definition(id, offset)? == expected
+}
+
+fn test_cached_catalog_uses_current_request_and_original_discovery_revision() {
+	mut store := &Store{}
+	mut files := Files.new(store)
+	mut projects := Projects.new(files)
+	uri := 'file:///app/api.v'
+	content := 'interface Reader { read() int }'
+	id := store.open(uri, 1, content)!
+	base := projects.project(store.view(id)!)!
+	file := &CapturedFile{ uri: uri }
+	module_input := Module[&CapturedFile]{'app', [file]}
+	workspace := Workspace{[module_input]}
+	projects.catalog_project([workspace], base, 7)!
+	mut token := &Cancellation{}
+	files.cancel_with(token)
+	cached := projects.workspace(id, 7)?
+	query := cached.implementation_at(id, content.index('Reader')?)?
+	token.cancel()
+	if _ := cached.implementations(query) {
+		assert false, 'ignored request cancellation'
+	}
+	files.cancel_with(none)
+	assert projects.workspace(id, 8) == none
+	store.open('file:///new/caller.v', 1, 'module caller')!
+	projects.workspace_snapshots()!
+	assert projects.workspace(id, 7) == none
 }
 
 fn test_project_links_pair_text_indices_and_module_inputs() {

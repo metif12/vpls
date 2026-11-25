@@ -134,10 +134,13 @@ fn (mut h InlayHints) region(region &BoundRange) ! {
 	control := region.project.world.control
 	range := region.range
 	h.types.collect(&region.source, range, mut h.items)!
-	mut walk := region.root.walk()
-	for step := 0; ; step++ {
-		if control.checkpoint(step) { return error('request cancelled') }
-		node := walk.overlapping(range.start, range.end, control) or { break }
+	mut calls := SyntaxWindow{
+		range:   range
+		control: control
+		kind:    .call_expression
+		walk:    region.root.walk()
+	}
+	for node in calls {
 		call := Invocation.cast(node) or { continue }
 		params := h.parameters.for_call(call, region) or { continue }
 		h.collect(call, params, range)

@@ -1,6 +1,6 @@
 module hir
 
-import modules.ast { Children, Function, NominalHead, StaticMethod }
+import modules.ast { Children, Function, NominalHead, Passing, StaticMethod }
 import modules.lexer { Identifier }
 import strings
 import modules.syntax { Element, Walk }
@@ -148,17 +148,37 @@ fn TypeName.from(typ ShapedType) ?TypeName {
 	return TypeName{name, root, typ.shape}
 }
 
-fn (mut t TypeTemplates) formals(node Element) []?&TypeHint {
+pub enum ReturnForm as u8 {
+	unverified
+	procedure
+	typed
+	fallible_void
+	optional_void
+}
+
+fn ReturnForm.from(node Element) ReturnForm {
+	view := Children.new[ast.TypeRef](node).only() or { return .procedure }
+	result := view.syntax
+	if result.kind !in [.result_type, .option_type] { return .typed }
+	if Children.new[ast.TypeRef](result).first() != none { return .typed }
+	if result.kind == .result_type { return .fallible_void }
+	return .optional_void
+}
+
+pub struct Formal {
+pub:
+	typ     ?&TypeHint
+	passing Passing
+}
+
+fn (mut t TypeTemplates) formals(node Element) []Formal {
 	callable := Function.cast(node) or { return [] }
-	mut slots := []?&TypeHint{}
-	mut end := 0
-	for group in callable.parameters() {
-		start := end
-		end += group.arity()
-		typ := group.typ() or { continue }
-		hint := t.template(typ) or { continue }
-		for slots.len < start { slots << none }
-		for slots.len < end { slots << hint }
+	mut slots := []Formal{}
+	for parameter in callable.parameters() {
+		group := parameter.group()
+		typ := if view := group.typ { t.template(view) } else { none }
+		formal := Formal{typ, group.passing}
+		for _ in 0 .. group.arity { slots << formal }
 	}
 	return slots
 }
@@ -402,17 +422,19 @@ pub struct MethodHint {
 pub:
 	receiver TypeHint   @[required]
 	kind     MethodKind @[required]
+	passing  Passing
 }
 
 fn MethodHint.lower(node Element, direct ?StaticMethod) ?&MethodHint {
 	if method := direct {
 		name := Identifier.unescape(method.owner.text())
 		receiver := TypeHint{ TypeName: TypeName{ name: name } }
-		return &MethodHint{receiver, .static_function}
+		return &MethodHint{receiver, .static_function, .value}
 	}
 	function := Function.cast(node)?
 	receiver := function.receiver()?
-	typ := ShapedType.lower(receiver.typ()?, .nominal)?
+	group := receiver.group()
+	typ := ShapedType.lower(group.typ?, .nominal)?
 	if typ.shape.dereferenced().head() != .nominal {
 		return none
 	}
@@ -421,5 +443,5 @@ fn MethodHint.lower(node Element, direct ?StaticMethod) ?&MethodHint {
 	} else {
 		MethodKind.parameterized
 	}
-	return &MethodHint{TypeHint.from(typ)?, kind}
+	return &MethodHint{TypeHint.from(typ)?, kind, group.passing}
 }

@@ -17,16 +17,9 @@ fn (mut p Parser) builtin_expression(marker Marker) Dispatch {
 	if current == .kw_offsetof {
 		return p.then(TypeMode.normal, marker, Parser.offset_field)
 	}
-	unambiguous := p.current() in [
-		.left_bracket,
-		.question,
-		.kw_fn,
-		.kw_shared,
-		.kw_atomic,
-	]
-	container := p.current() == .identifier && p.type_head() != .named_type
 	node := Node{marker, .builtin_expression}
-	if current in [.kw_sizeof, .kw_isreftype] && (unambiguous || container) {
+	accepts_type := current in [.kw_sizeof, .kw_isreftype]
+	if accepts_type && p.definite_type(p.cursor) {
 		return p.then(TypeMode.normal, node, Parser.delimiter_end)
 	}
 	return p.then(Expression{}, node, Parser.delimiter_end)

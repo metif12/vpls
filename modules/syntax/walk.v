@@ -149,17 +149,6 @@ pub fn (mut w Walk) skip_before(offset int) {
 	}
 }
 
-pub fn (mut w Walk) overlapping(start int, end int, control Control) ?Element {
-	for skipped := 0; ; skipped++ {
-		node := w.next()?
-		if node.start >= end { return none }
-		if node.end > start { return node }
-		if control.checkpoint(skipped) { return none }
-		w.skip_children(node)
-	}
-	return none
-}
-
 pub fn (mut w Walk) enclosing(start int, end int) ?Element {
 	for {
 		node := w.next()?
@@ -172,62 +161,58 @@ pub fn (mut w Walk) enclosing(start int, end int) ?Element {
 	return none
 }
 
-pub fn (mut w Walk) seek(kind Kind) ?Element {
-	mut node := w.next()?
-	for node.kind != kind {
-		node = w.next()?
+enum ElementClass as u8 {
+	any
+	node
+	significant
+}
+
+type ElementFilter = ElementClass | Kind
+
+@[inline]
+fn (f ElementFilter) accepts(entry NativeEntry) bool {
+	if f is Kind { return f == entry.kind }
+	return match f as ElementClass {
+		.any { true }
+		.node { entry.kind != .token }
+		.significant { entry.kind == .token && !entry.token.is_trivia() }
 	}
-	return node
+}
+
+pub fn (mut w Walk) seek(kind Kind) ?Element {
+	return w.read(kind)
 }
 
 pub fn (mut w Walk) node() ?Element {
-	mut node := w.next()?
-	for node.kind == .token {
-		node = w.next()?
-	}
-	return node
+	return w.read(ElementClass.node)
 }
 
 pub fn (w Walk) only_node() ?Element {
-	mut found := ?Element(none)
 	mut walk := w
-	for node in walk {
-		if node.kind == .token { continue }
-		if found != none { return none }
-		found = node
-	}
-	return found
+	node := walk.node()?
+	return if walk.node() == none { node } else { none }
 }
 
 pub fn (mut w Walk) token() ?Element {
-	for {
-		node := w.next()?
-		if node.is_significant_token() { return node }
-	}
+	return w.read(ElementClass.significant)
 }
 
 pub fn (mut w Walk) next() ?Element {
-	if w.index >= w.end {
-		return none
+	return w.read(ElementClass.any)
+}
+
+@[inline]
+fn (mut w Walk) read(filter ElementFilter) ?Element {
+	for w.index < w.end {
+		slot, start := w.index, w.offset
+		entry := w.tree.entry(slot)
+		end := start + entry.width
+		leaf := entry.kind in [.token, .unparsed_body]
+		if !w.deep || leaf { w.offset = end }
+		limit := slot + entry.next
+		w.index = if w.deep { slot + 1 } else { limit }
+		if !filter.accepts(entry) { continue }
+		return Element{slot, limit, w.tree, entry.kind, entry.token, start, end}
 	}
-	entry := w.tree.entry(w.index)
-	element := Element{
-		tree:  w.tree
-		index: w.index
-		limit: w.index + entry.next
-		kind:  entry.kind
-		token: entry.token
-		start: w.offset
-		end:   w.offset + entry.width
-	}
-	if !w.deep {
-		w.index += entry.next
-		w.offset = element.end
-		return element
-	}
-	w.index++
-	if element.kind in [.token, .unparsed_body] {
-		w.offset = element.end
-	}
-	return element
+	return none
 }

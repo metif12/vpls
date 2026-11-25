@@ -43,7 +43,9 @@ fn (mut p Parser) index_start(marker Marker) Dispatch {
 	if p.current() == .range {
 		return p.index_end(marker)
 	}
-	if p.definite_type() {
+	reference := p.current() in [.ampersand, .logical_and]
+	operand := if reference { p.significant_after(p.cursor) } else { p.cursor }
+	if p.definite_type(operand) {
 		return p.then(TypeMode.normal, marker, Parser.index_type)
 	}
 	return p.then(Expression{}, marker, Parser.index_end)

@@ -81,12 +81,18 @@ fn (m &ProjectMemo) cache_cost() uint {
 	return m.query.value.weight
 }
 
+struct CatalogRevision {
+	inventory u64
+	documents u64
+}
+
 @[heap; noinit]
 pub struct Projects {
 	files &Files
 mut:
 	scope      &DependencyScope = &DependencyScope{}
 	workspaces []ProjectQuery
+	catalog    ?CatalogRevision
 	projects   map[FileId]&CacheEntry[ProjectMemo]
 	active     FileId              = FileId(-1)
 	cache      &Cache[ProjectMemo] = &Cache[ProjectMemo]{}
@@ -277,18 +283,53 @@ pub fn (mut d Projects) read(workspaces []Workspace,
 	mut queries := []ProjectQuery{cap: workspaces.len}
 	mut snapshots := []&Project{cap: workspaces.len}
 	for workspace in workspaces {
-		d.files.seed(workspace)!
-		inputs := workspace.inputs(d.files.store)!
-		mut query := d.cached_workspace(inputs) or {
-			d.assemble(inputs, previous)!
-		}
-		snapshots << query.refresh(mut d.files, false)!
+		query := d.capture(workspace, previous)!
+		snapshots << query.value
 		queries << query
 	}
 	d.files.check()!
 	d.workspaces = queries
+	d.catalog = none
 	d.files.pin(d.owned_inputs())
 	return snapshots
+}
+
+fn (mut d Projects) capture(workspace Workspace, previous &Project) !ProjectQuery {
+	d.files.seed(workspace)!
+	inputs := workspace.inputs(d.files.store)!
+	mut query := d.cached_workspace(inputs) or { d.assemble(inputs, previous)! }
+	query.refresh(mut d.files, false)!
+	return query
+}
+
+pub fn (mut d Projects) workspace(file FileId, inventory u64) ?&Project {
+	if d.workspaces.len != 1 { return none }
+	mut query := &d.workspaces[0]
+	revision := d.files.store.changes(0).revision
+	if d.catalog? != CatalogRevision{inventory, revision} { return none }
+	if !query.value.world.contains(file) { return none }
+	return query.refresh(mut d.files, false) or { none }
+}
+
+pub fn (mut d Projects) catalog_project(groups []Workspace, base &Project,
+	inventory u64) !&Project {
+	workspace := Workspace.combine(groups)!
+	if workspace.modules.len == 0 { return base }
+	Workspace.install(mut d.files.store, workspace)!
+	query := d.capture(workspace, base)!
+	d.files.check()!
+	snapshot := query.value
+	retained := snapshot.source_bytes() + snapshot.weight
+	if retained <= d.files.parsing.limit {
+		d.workspaces = [query]
+		d.catalog = CatalogRevision{inventory, query.verified_at}
+	} else {
+		if d.workspaces.len == 0 { return snapshot }
+		d.workspaces = []
+		d.catalog = none
+	}
+	d.files.pin(d.owned_inputs())
+	return snapshot
 }
 
 fn (d &Projects) cached_workspace(inputs ModuleInputs) ?ProjectQuery {

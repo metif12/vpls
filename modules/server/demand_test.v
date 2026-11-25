@@ -85,6 +85,19 @@ fn test_catalog_keeps_unimported_symbols_without_semantic_sources() {
 	assert builtin.len == 1
 }
 
+fn test_implementation_of_concrete_type_skips_unimported_modules() {
+	fixture := DemandFixture.new()!
+	defer { os.rmdir_all(fixture.root) or { panic(err) } }
+	mut session := fixture.session()!
+	view := session.documents.view(fixture.uri)!
+	point := view.text.position(fixture.main.index('Item')?, .utf16)!
+	method := protocol.DocumentMethod{ name: 'implementation' }
+	reply := method.at(mut session, fixture.uri, point)
+	assert (reply.outcome as Payload).to_json() == '[]'
+	other := 'file://' + fixture.root + '/other/item.v'
+	assert session.documents.store.id(other) == none
+}
+
 fn test_completion_keeps_semantic_projects_and_needs_no_local_world() {
 	mut store := &Store{}
 	root := store.set_disk('untitled:first', 'fn first() {}')!
@@ -769,7 +782,7 @@ fn test_local_queries_do_not_load_dependencies_and_semantic_queries_upgrade() {
 	assert query.site.occurrences(documents.files.Control)!.items.len == 2
 	completion := source.completions(point + 1, 128, documents.files.Control)!
 	assert completion.candidates.len == 1
-	imported := DocumentPosition{source, fixture.main.index('Item')?}
+	imported := DocumentPosition{source, fixture.main.index('Item')?, .utf16}
 	resolved := imported.resolve(mut documents)!
 	assert resolved.project.definition(id, imported.offset) != none
 	assert provider.reads.resolved == [fixture.uri]
@@ -798,7 +811,7 @@ fn test_untitled_document_resolves_builtin_without_inventing_a_directory() {
 	view := documents.store.view(id)!
 	point := content.index('unbuffer_stdout')?
 	input := documents.files.source(view)!
-	position := DocumentPosition{input, point}
+	position := DocumentPosition{input, point, .utf16}
 	query := position.resolve(mut documents)!
 	link := query.project.definition(id, point)?
 	source := query.project.source(link.target.symbol.owner.file)?
@@ -864,7 +877,7 @@ fn test_rootless_references_include_virtual_documents() {
 	view := documents.store.view(id)!
 	point := content.index('unbuffer_stdout')?
 	input := documents.files.source(view)!
-	position := DocumentPosition{input, point}
+	position := DocumentPosition{input, point, .utf16}
 	query := position.resolve(mut documents)!
 	origin_range := view.text.position(point, .utf16)!
 	end := view.text.position(point + 'unbuffer_stdout'.len, .utf16)!

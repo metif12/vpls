@@ -3,6 +3,7 @@ module hir
 import modules.syntax { Tree, Element }
 import modules.ast { DeclarationKind }
 import modules.vfs { FileId }
+import modules.task { Control }
 
 @[heap; noinit]
 pub struct DeclarationFile {
@@ -49,6 +50,30 @@ pub fn (i &Index) slot(id ItemId) ?int {
 pub fn (i &Index) item(id ItemId) ?&Item {
 	slot := i.slot(id)?
 	return &i.surface.items[slot]
+}
+
+pub struct ItemChildren {
+	items   []Item
+	parent  int
+	control Control
+mut:
+	cursor int
+}
+
+pub fn (i &Index) children(parent int, control Control) ItemChildren {
+	return ItemChildren{i.surface.items, parent, control, parent + 1}
+}
+
+pub fn (mut c ItemChildren) next() ?int {
+	for c.cursor < c.items.len {
+		slot := c.cursor
+		if c.control.checkpoint(slot) { return none }
+		parent := c.items[slot].parent
+		if parent < c.parent { return none }
+		c.cursor++
+		if parent == c.parent { return slot }
+	}
+	return none
 }
 
 pub fn (i &Index) origin(id ItemId) ?&Origin {
@@ -156,6 +181,10 @@ pub fn (i &Index) declaration_at(owner ItemId, point Span) ?DefinitionLink {
 		return DefinitionLink{selection, target}
 	}
 	return none
+}
+
+pub fn (i &Index) declaration_target(owner ItemId) ?DefinitionTarget {
+	return i.definition(SymbolId{.declaration, 0, owner})
 }
 
 pub fn (i &Index) definition(symbol SymbolId) ?DefinitionTarget {

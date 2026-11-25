@@ -30,18 +30,39 @@ const public_member_owners = [
 ]!
 
 struct Scope {
-	parent int
 mut:
-	flags Modifiers
-	walk  Walk
+	parent int
+	flags  Modifiers
+	walk   Walk
+}
+
+fn (mut s Scope) enter(node Element, role SurfaceNode, items []Item) ?Scope {
+	if role == .pruned { return none }
+	if role == .section {
+		s.flags.clear(.exported | .mutable)
+		s.flags |= Modifiers.read(node)
+		if s.parent < 0 { return none }
+		kind := items[s.parent].kind
+		if kind in public_member_owners { s.flags.set(.exported) }
+		return none
+	}
+	mut flags := s.flags
+	kind := node.kind
+	if kind in [.comptime_if, .comptime_for, .comptime_expression] {
+		flags.set(.conditional)
+	}
+	match kind {
+		.struct_type, .union_type { flags.set(.scoped) }
+		.global_declaration { flags |= Modifiers.read(node) }
+		else {}
+	}
+	return Scope{s.parent, flags, node.children()}
 }
 
 struct Lowering {
-	previous ?&Surface
-	start    int
+	start int
 mut:
 	templates TypeTemplates
-	scopes    []Scope
 	items     []Item
 	origins   []Origin
 	spans     []Span
@@ -49,88 +70,39 @@ mut:
 }
 
 fn (mut l Lowering) walk(root Scope) {
-	l.scopes << root
-	for l.scopes.len > 0 {
-		last := l.scopes.len - 1
-		node := l.scopes[last].walk.node() or {
-			l.scopes.delete_last()
-			continue
-		}
-		next := l.collect(node, mut l.scopes[last])
-		l.scopes << next or { continue }
+	mut scopes := []Scope{}
+	scopes << root
+	for scopes.len > 0 {
+		last := scopes.len - 1
+		child := scopes[last].walk.node()
+		if child == none { scopes.delete_last() }
+		node := child or { continue }
+		role := SurfaceNode.of(node.kind)
+		mut next := scopes[last].enter(node, role, l.items) or { continue }
+		if role == .item { l.declare(node, mut next) }
+		scopes << next
 	}
 }
 
-fn (mut l Lowering) finish() Surface {
-	if previous := l.previous {
-		if l.items == previous.items[l.start..] {
-			return Surface{previous.SharedDeclarations, l.locations()}
-		}
-		mut items := []Item{cap: l.start + l.items.len}
-		items << previous.items[..l.start]
-		items << l.items
-		l.items = items
-	}
-	mut imports := []&Import{}
-	mut complete := true
-	mut names := 0
-	mut total := 0
-	for item in l.items {
-		total += item.names.len
-		flags := item.modifiers
-		if flags.has(.scoped) || flags.has(.method) { continue }
-		names += item.names.len
-		if item.kind != .import_declaration { continue }
-		imported := item.imported or {
-			complete = false
-			continue
-		}
-		imports << imported
-		complete = complete && imported.complete
-	}
-	declarations := &Declarations{l.items, total, names, complete, imports}
-	return Surface{SharedDeclarations(declarations), l.locations()}
+fn (l &Lowering) revised[T](before []T, suffix []T) []T {
+	tail := before[l.start..]
+	if tail == suffix { return before }
+	if l.start == 0 { return suffix }
+	mut result := []T{cap: l.start + suffix.len}
+	result << before[..l.start]
+	result << suffix
+	return result
 }
 
-fn (l &Lowering) locations() []Origin {
-	previous := l.previous or { return l.origins }
-	if previous.origins[l.start..] == l.origins { return previous.origins }
-	if l.start == 0 { return l.origins }
-	mut origins := []Origin{cap: l.start + l.origins.len}
-	origins << previous.origins[..l.start]
-	origins << l.origins
-	return origins
-}
-
-fn (mut l Lowering) collect(node Element, mut scope Scope) ?Scope {
-	role := SurfaceNode.of(node.kind)
-	if role == .pruned { return none }
-	if role == .section {
-		scope.flags.clear(.exported | .mutable)
-		scope.flags |= Modifiers.read(node)
-		owner := l.items[scope.parent] or { Item{} }
-		if owner.kind in public_member_owners {
-			scope.flags.set(.exported)
-		}
-		return none
-	}
-	modifiers := Modifiers.read(node)
+fn (mut l Lowering) declare(node Element, mut scope Scope) {
 	mut flags := scope.flags
+	parent := scope.parent
+	modifiers := Modifiers.read(node)
 	access := modifiers.has(.exported) || modifiers.has(.mutable)
 	if node.kind == .field_declaration && access {
 		flags.clear(.exported | .mutable)
 	}
 	flags |= modifiers
-	if node.kind in [.comptime_if, .comptime_for, .comptime_expression] {
-		flags.set(.conditional)
-	}
-	if node.kind in [.struct_type, .union_type] {
-		flags.set(.scoped)
-	}
-	parent := scope.parent
-	if role == .container {
-		return Scope{ parent: parent, flags: flags, walk: node.children() }
-	}
 	method := StaticMethod.cast(node)
 	if method != none { flags.set(.method) }
 	names, sites, parameters := l.names(node, method)
@@ -150,15 +122,13 @@ fn (mut l Lowering) collect(node Element, mut scope Scope) ?Scope {
 	slot := l.origins.len
 	l.items << item
 	l.origins << origin
-	walk := node.children()
 	if node.kind == .comptime_for {
-		return Scope{ parent: parent, flags: flags, walk: walk }
+		scope.flags = flags
+		return
 	}
-	mut child_flags := Modifiers.scoped
-	if node.kind in public_member_owners {
-		child_flags.set(.exported)
-	}
-	return Scope{ parent: slot, flags: child_flags, walk: walk }
+	scope.parent = slot
+	scope.flags = .scoped
+	if node.kind in public_member_owners { scope.flags.set(.exported) }
 }
 
 fn (mut l Lowering) names(node Element, method ?StaticMethod) ([]string, []Span, ?&TypeParameters) {

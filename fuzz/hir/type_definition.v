@@ -1,6 +1,7 @@
 module main
 
 import modules.analysis { Project, Source }
+import modules.testkit.semantic
 import modules.project { Module }
 import modules.vfs { Store }
 import rand
@@ -40,13 +41,7 @@ fn Campaign.type_definitions() ! {
 		content += 'local${slot})' + newline
 	}
 	content += '}'
-	mut store := &Store{}
-	id := store.open('untitled:type-model', 1, content)!
-	view := store.view(id)!
-	mut registry := analysis.Files.new(store)
-	source := registry.source(view)!
-	inputs := [Module[analysis.Source]{'app', [source]}]
-	snapshot := Project.new(view.revision, inputs, none)!
+	snapshot, id := semantic.single_file(content)!
 	for point, target in expected {
 		link := snapshot.type_definition(id, point) or { panic(content) }
 		assert link.source.start == point, content
@@ -60,13 +55,7 @@ fn Campaign.type_definitions() ! {
 }
 
 fn Campaign.type_definition_mutation(content string) ! {
-	mut store := &Store{}
-	id := store.open('untitled:type-mutated', 1, content)!
-	view := store.view(id)!
-	mut registry := analysis.Files.new(store)
-	source := registry.source(view)!
-	inputs := [Module[analysis.Source]{'app', [source]}]
-	snapshot := Project.new(view.revision, inputs, none)!
+	snapshot, id := semantic.single_file(content)!
 	for offset in 0 .. content.len {
 		link := snapshot.type_definition(id, offset) or { continue }
 		assert link.source.start <= offset
@@ -105,8 +94,8 @@ fn Campaign.external_type_definitions() ! {
 	dependency := store.view(lib)!
 	external := lib_registry.source(dependency)!
 	inputs := [
-		Module[analysis.Source]{'app', [source]},
-		Module[analysis.Source]{'lib', [external]},
+		Module[Source]{'app', [source]},
+		Module[Source]{'lib', [external]},
 	]
 	before := Project.new(view.revision, inputs, none)!
 	shift := '// 中😀\n'.repeat(rand.intn(4)! + 1)
@@ -115,8 +104,8 @@ fn Campaign.external_type_definitions() ! {
 	updated := lib_registry.source(current)!
 	unchanged := app_registry.source(store.view(app)!)!
 	after_inputs := [
-		Module[analysis.Source]{'app', [unchanged]},
-		Module[analysis.Source]{'lib', [updated]},
+		Module[Source]{'app', [unchanged]},
+		Module[Source]{'lib', [updated]},
 	]
 	after := Project.new(current.revision, after_inputs, before)!
 	cold := Project.new(current.revision, after_inputs, none)!
@@ -132,4 +121,27 @@ fn Campaign.external_type_definitions() ! {
 		old_link := before.type_definition(app, point) or { panic(content) }
 		assert old_link == old
 	}
+}
+
+fn Campaign.interface_implementations() ! {
+	results := ['int', 'string', '!int', '[]u8']
+	required := results[rand.intn(results.len)!]
+	count := 1 + rand.intn(12)!
+	mut content := 'interface Reader { read() ${required} }\n'
+	mut expected := []int{}
+	for slot in 0 .. count {
+		typ := results[rand.intn(results.len)!]
+		if typ == required { expected << content.len + 'struct '.len }
+		name := 'Impl${slot}'
+		content += 'struct ${name} {}\nfn (v ${name}) read() ${typ} {}\n'
+	}
+	snapshot, id := semantic.single_file(content)!
+	point := 'interface '.len
+	query := snapshot.implementation_at(id, point) or { panic(content) }
+	mut found := []int{}
+	for target in snapshot.implementations(query)! {
+		hit := snapshot.declaration(target) or { panic(content) }
+		found << hit.target.selection.start
+	}
+	assert found == expected, content
 }

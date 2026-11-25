@@ -92,7 +92,9 @@ fn (b &BodyBinder) formal(slot hir.ArgumentSlot) ?ValueType {
 	if callee !is Callable { return none }
 	index := b.world.scope(callee.owner.file)?.index
 	item := index.item(callee.owner)?
-	hint := item.formals[slot.index] or { return none }
+	formal := item.formals[slot.index] or { return none }
+	if formal.passing == .variadic { return none }
+	hint := formal.typ?
 	return b.world.declared_type(index, callee.owner, hint, callee.arguments)
 }
 

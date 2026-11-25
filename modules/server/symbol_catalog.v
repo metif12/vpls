@@ -8,7 +8,7 @@ import modules.storage { CacheEntry }
 import modules.lsp { Location, SymbolInformation }
 import modules.lexer { Pattern, SourceFilter, NameFragments }
 import modules.text { Position, Range }
-import modules.project { SourceRoot }
+import modules.project { SourceInputs, SourceRoot }
 import os
 
 struct IndexedSymbol {
@@ -62,8 +62,7 @@ fn (s &SymbolMemo) name(slot int) string {
 	return s.names.substr_unsafe(start, s.rows[slot].name_end)
 }
 
-fn (s &SymbolMemo) search(query &Pattern,
-	mut items ArrayOutput[SymbolInformation]) ! {
+fn (s &SymbolMemo) search(query &Pattern, mut items ArrayOutput) ! {
 	for slot, row in s.rows {
 		name := s.name(slot)
 		if !query.contains(name) {
@@ -171,5 +170,23 @@ fn (c &SymbolCatalog) matching(query &NameFragments, control Control) ![]string 
 		if filter.may_contain(query) { uris << row.uri }
 	}
 	control.check()!
+	return uris
+}
+
+fn (c &SymbolCatalog) project_roots(anchor string, inputs &SourceInputs) ![]string {
+	mut uris := [anchor]
+	mut previous := ''
+	for slot, entry in c.sources {
+		if inputs.control.checkpoint(slot) { return error('request cancelled') }
+		slash := entry.uri.last_index_u8(`/`)
+		if slash < 0 { continue }
+		directory := entry.uri.substr_unsafe(0, slash)
+		if directory == previous { continue }
+		previous = directory
+		uris << entry.uri
+	}
+	for uri, _ in inputs.overlays {
+		if c.roots.any(it.contains(uri)) { uris << uri }
+	}
 	return uris
 }

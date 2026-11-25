@@ -91,11 +91,11 @@ fn (mut p Parser) primary(marker Marker, rules ExprRules) Dispatch {
 	if p.word(p.cursor) == 'sql' && p.peek() == .identifier {
 		return p.sql_start(marker)
 	}
-	if rules.has(.pattern) && p.definite_type() {
+	if rules.has(.pattern) && p.definite_type(p.cursor) {
 		return p.wrap(Node{marker, .type_expression}, TypeMode.normal)
 	}
 	if p.current() == .identifier {
-		container := p.type_head()
+		container := p.type_head(p.cursor)
 		mapping := container == .map_type && p.peek() == .left_bracket
 		channel := container == .channel_type && p.peek() != .left_paren
 		if mapping || channel {
@@ -180,11 +180,7 @@ fn (tail ExpressionTail) resume(mut p Parser) Dispatch {
 	if rules.has(.stop_in) && current == .kw_in {
 		return p.emit(left)
 	}
-	mut operator := current
-	if current == .bang {
-		next := p.input.kinds[p.cursor + 1]
-		operator = if next in [.kw_in, .kw_is] { next } else { current }
-	}
+	operator := p.operator(p.cursor)
 	binding := Binding.infix(operator) or { return p.postfix(expr, left) }
 	if u8(binding.left) < u8(expr.power) {
 		return p.emit(left)
@@ -229,11 +225,12 @@ fn (mut p Parser) postfix(expr Expression, left Completed) Dispatch {
 		return p.emit(left)
 	}
 	if kind == .left_brace {
-		if expr.rules.has(.control_head) && !p.constructor_head(p.cursor) {
-			return p.emit(left)
-		}
+		if expr.rules.has(.pattern) { return p.emit(left) }
 		previous := p.builder.kind(left)
 		if previous !in [.name, .member_expression, .bracket_application] {
+			return p.emit(left)
+		}
+		if expr.rules.has(.control_head) && !p.constructor_head(p.cursor) {
 			return p.emit(left)
 		}
 		node := Node{p.builder.precede(left), .struct_expression}

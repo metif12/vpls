@@ -43,7 +43,7 @@ fn (mut s SymbolSearch) write(row Symbol) ! {
 	detail.append(mut s.data)
 }
 
-fn (mut s SymbolSearch) summary(uri string, mut items ArrayOutput[SymbolInformation]) ! {
+fn (mut s SymbolSearch) summary(uri string, mut items ArrayOutput) ! {
 	query := &s.query
 	mut catalog := &s.documents.symbols
 	if cached := catalog.cached(uri, query) {
@@ -108,7 +108,7 @@ fn (mut s Session) workspace_symbols(request Request) !Payload {
 	uris.sort()
 	deduplicate(mut uris)
 	encoding := s.documents.encoding
-	mut items := ArrayOutput[SymbolInformation]{}
+	mut items := ArrayOutput{}
 	for uri in uris {
 		s.documents.files.check()!
 		view := opened[uri] or {

@@ -18,6 +18,12 @@ mut:
 	embedding ?&Embedding
 }
 
+fn (s MemberScope) parents() ?[]EmbeddedScope {
+	group := s.embedding or { return []EmbeddedScope{} }
+	if group.invalid { return none }
+	return group.edges
+}
+
 struct MemberNames {
 mut:
 	entries  []NamedDefinition
@@ -34,13 +40,6 @@ fn (mut names MemberNames) embedded(kind NominalKind, index &Index, slot int) {
 	id := index.declaration(index.id(slot), 0) or { return }
 	decl := Definition{id, .field, item.modifiers | .exported}
 	names.append(item.names[0], decl)
-}
-
-fn (mut names MemberNames) add_methods(w &World, candidates []MethodCandidate, receiver ItemId) ? {
-	for i, candidate in candidates {
-		if w.control.checkpoint(i) { return none }
-		names.method(w, candidate.owner, receiver)
-	}
 }
 
 fn (mut names MemberNames) method(world &World, owner ItemId, receiver ItemId) {
@@ -81,7 +80,8 @@ struct ReceiverMatch {
 
 fn (entry &NamedDefinition) receiver_match(w &World,
 	arguments ?&Substitution) ?ReceiverMatch {
-	if entry.kind in [.field, .variant] {
+	interface_method := entry.kind == .method && entry.modifiers.has(.scoped)
+	if interface_method || entry.kind in [.field, .variant] {
 		return ReceiverMatch{ bindings: arguments }
 	}
 	if !entry.modifiers.has(.parameterized) { return ReceiverMatch{} }
@@ -146,14 +146,15 @@ fn (mut m MemberIndex) validate_embeddings(first int) {
 	}
 }
 
-fn (mut m MemberIndex) promoted(root int, methods bool, owner &Embedding,
-	control Control) ?[]int {
+fn (mut m MemberIndex) promoted(root int, methods bool, control Control) ?[]int {
 	mode := int(methods)
 	plan := m.plans[mode]
 	if plan.root == root { return plan.slots }
+	edges := m.scopes[root].parents()?
+	if edges.len == 0 { return []int{} }
 	interfaces := methods || m.scopes[root].kind == .interface_type
 	mut seen := []MemberVisit{len: m.scopes.len}
-	mut pending := owner.edges.clone()
+	mut pending := edges.clone()
 	mut slots := []int{}
 	for step := 0; pending.len > 0; step++ {
 		if control.checkpoint(step) { return none }
@@ -242,11 +243,8 @@ fn (w &World) member_names(scope MemberScope, file FileSlot) ?&MemberNames {
 	index := w.inputs.index(file.input)
 	slot := index.slot(scope.owner)?
 	mut names := &MemberNames{}
-	for i in slot + 1 .. index.surface.items.len {
-		if w.control.checkpoint(i) { return none }
-		item := index.surface.items[i]
-		if item.parent < slot { break }
-		if item.parent != slot { continue }
+	for i in index.children(slot, w.control) {
+		item := &index.surface.items[i]
 		if NominalKind.owner(item.kind) != none { continue }
 		if item.kind == .embedded_type {
 			names.embedded(scope.kind, index, i)
@@ -254,10 +252,10 @@ fn (w &World) member_names(scope MemberScope, file FileSlot) ?&MemberNames {
 		}
 		Definition.collect(mut names, index, i)
 	}
-	methods := w.symbols(file.module).methods
-	for spelling in index.surface.items[slot].names {
-		name := Identifier.unescape(spelling)
-		names.add_methods(w, methods.named(name), scope.owner)?
+	receiver := &index.surface.items[slot]
+	for i, method in w.symbols(file.module).receiver_methods(receiver) {
+		if w.control.checkpoint(i) { return none }
+		names.method(w, method, scope.owner)
 	}
 	if w.control.checkpoint(0) { return none }
 	names.entries.sort(a.name < b.name)
@@ -291,11 +289,8 @@ fn (w &World) embedding_group(scope MemberScope) ?&Embedding {
 	index := file.index
 	parent := index.slot(scope.owner)?
 	mut edges := []EmbeddedScope{}
-	for i in parent + 1 .. index.surface.items.len {
-		if w.control.checkpoint(i) { return none }
-		item := index.surface.items[i]
-		if item.parent < parent { break }
-		if item.parent != parent { continue }
+	for i in index.children(parent, w.control) {
+		item := &index.surface.items[i]
 		if item.kind != .embedded_type { continue }
 		if item.names.len != 1 || item.modifiers.has(.conditional) {
 			return &Embedding{ invalid: true }

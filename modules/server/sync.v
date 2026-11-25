@@ -168,6 +168,22 @@ fn (mut d Documents) project(initial View) !&Project {
 	}
 }
 
+fn (mut d Documents) workspace_project(view View, base &Project) !&Project {
+	if d.symbols.roots.len == 0 { return base }
+	inventory := d.symbols.revision
+	if known := d.projects.workspace(view.id, inventory) {
+		d.check_project(known)!
+		return known
+	}
+	inputs := d.files.inputs()
+	uris := d.symbols.project_roots(view.uri, inputs)!
+	groups := d.workspace_source.resolve(uris, inputs)!
+	snapshot := d.projects.catalog_project(groups, base, inventory)!
+	d.references = none
+	d.check_project(snapshot)!
+	return snapshot
+}
+
 fn (d &Documents) check_project(snapshot &Project) ! {
 	for id, _ in d.lost {
 		if snapshot.source(id) == none {

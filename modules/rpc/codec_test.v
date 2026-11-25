@@ -461,7 +461,7 @@ fn test_envelope_checks_string_markers_at_each_word_boundary() {
 fn test_array_output_owns_completed_fragments_across_reuse() {
 	large := '中'.repeat(26000)
 	values := [large, '', large, 'end']
-	mut output := ArrayOutput[string]{}
+	mut output := ArrayOutput{}
 	for item in values { output.write(item) }
 	first := output.finish()
 	assert output.finish().to_json() == '[]'

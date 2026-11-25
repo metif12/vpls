@@ -610,7 +610,8 @@ fn test_member_recomputation_keeps_old_definitions_valid() {
 	assert revised.member_scope(owner) == none
 	after_slot := revised.member_scope(updated.index.id(0))?
 	assert before.scopes[before_slot].names == none
-	query := MemberQuery{0, 'value', .field, .field, .field, .absent, none}
+	use := MemberUse{.initializer, .field, .field}
+	query := MemberQuery{ MemberUse: use, name: 'value' }
 	world.select_member(before_slot, query)?
 	revised.select_member(after_slot, query)?
 	old := before.scopes[before_slot].names?.entries
@@ -646,7 +647,8 @@ fn test_member_recomputation_includes_embedding_targets() {
 	current_owner := (revised.lookup(FileId(1), 'Box') as Definition).id.owner
 	after_slot := revised.member_scope(current_owner)?
 	assert before.scopes[before_slot].names == none
-	query := MemberQuery{0, 'Pick', .field, .field, .field, .absent, none}
+	use := MemberUse{.initializer, .field, .field}
+	query := MemberQuery{ MemberUse: use, name: 'Pick' }
 	world.select_member(before_slot, query)?
 	revised.select_member(after_slot, query)?
 	old := before.scopes[before_slot].names?.entries
@@ -806,7 +808,8 @@ fn test_member_lookup_only_materializes_the_selected_receiver() {
 	members := world.facts.members
 	assert members.scopes[first].names == none
 	assert members.scopes[second].names == none
-	query := MemberQuery{0, 'pick', .callee, .method, .field, .absent, none}
+	use := MemberUse{.selector, .method, .field}
+	query := MemberQuery{ MemberUse: use, name: 'pick' }
 	left := world.select_member(first, query)?.member?
 	assert members.scopes[first].names != none
 	assert members.scopes[second].names == none

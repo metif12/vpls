@@ -1,5 +1,6 @@
 module ast
 
+import modules.lexer
 import modules.syntax { Element, Kind, Walk }
 
 pub enum DeclarationKind as u8 {
@@ -93,12 +94,44 @@ pub fn Parameter.cast(node Element) ?Parameter {
 	return Parameter{node}
 }
 
-pub fn (p Parameter) arity() int {
+pub enum Passing as u8 {
+	value
+	writable
+	shared_value
+	atomic_value
+	variadic
+}
+
+fn Passing.modifier(token lexer.Kind) Passing {
+	return match token {
+		.kw_mut { Passing.writable }
+		.kw_shared { Passing.shared_value }
+		.kw_atomic { Passing.atomic_value }
+		else { Passing.value }
+	}
+}
+
+pub struct ParameterGroup {
+pub:
+	arity   int
+	passing Passing
+	typ     ?TypeRef
+}
+
+pub fn (p Parameter) group() ParameterGroup {
 	mut names := 0
+	mut passing := Passing.value
+	mut typ := ?TypeRef(none)
 	for child in p.syntax.children() {
 		names += int(child.kind == .parameter_name)
+		if passing == .value { passing = Passing.modifier(child.token) }
+		view := TypeRef.cast(child) or { continue }
+		typ = view
+		if child.kind != .variadic_type { continue }
+		passing = .variadic
+		typ = Children.new[TypeRef](child).only()
 	}
-	return int_max(1, names)
+	return ParameterGroup{int_max(1, names), passing, typ}
 }
 
 pub fn (p Parameter) typ() ?TypeRef {
@@ -176,12 +209,9 @@ pub fn (children Children[T]) first() ?T {
 }
 
 pub fn (children Children[T]) only() ?T {
-	mut found := ?T(none)
-	for view in children {
-		if found != none { return none }
-		found = view
-	}
-	return found
+	mut cursor := children
+	child := cursor.next()?
+	return if cursor.next() == none { child } else { none }
 }
 
 pub fn (mut c Children[T]) next() ?T {

@@ -201,8 +201,10 @@ fn test_unfinished_control_flow_preserves_following_function() {
 
 fn test_deep_control_flow_uses_task_storage() {
 	depth := 10000
-	conditional := 'if ready {'.repeat(depth) + '1' + '}'.repeat(depth)
-	assert EntryPoint.expression.source(conditional)!.diagnostics.len == 0
+	for head in ['if ready {', 'if ready{'] {
+		conditional := head.repeat(depth) + '1' + '}'.repeat(depth)
+		assert EntryPoint.expression.source(conditional)!.diagnostics.len == 0
+	}
 	chain := 'if ready {} else '.repeat(depth) + '{}'
 	assert EntryPoint.expression.source(chain)!.diagnostics.len == 0
 	loops := 'fn run() {' + 'for {'.repeat(depth) + 'break' +

@@ -18,8 +18,10 @@ struct DeclarationKey {}
 struct WorldFacts {
 	declarations &DeclarationKey = &DeclarationKey{}
 mut:
-	types   map[&hir.Item]&TypeFact
-	members &MemberIndex = &MemberIndex{}
+	checking_bounds []hir.ItemId
+	catalog         ?&TypeCatalog
+	types           map[&hir.Item]&TypeFact
+	members         &MemberIndex = &MemberIndex{}
 }
 
 @[heap; noinit]
@@ -210,7 +212,6 @@ fn (w &World) symbols(slot int) &Scope {
 	for input in module_scope.start .. module_scope.end {
 		scope.include(w.inputs.index(input))
 	}
-	scope.methods.sort(a.name < b.name)
 	names.value = scope
 	return scope
 }

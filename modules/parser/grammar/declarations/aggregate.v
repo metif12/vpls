@@ -144,7 +144,7 @@ fn (mut p Parser) member_form(owner Kind) MemberForm {
 	end := p.bracket_end(p.next)
 	after := p.next_on_line(end) or { lexer.Kind.eof }
 	if after == .left_paren && method { return .method }
-	if after == .eof || !p.bracket_type_at(p.next) { return .embedded }
+	if after == .eof || !p.type_operand_at(p.next) { return .embedded }
 	return .field
 }
 
@@ -177,7 +177,7 @@ fn (mut p Parser) inline_field_access() bool {
 	after := p.next_on_line(p.next) or { return false }
 	if after == .left_bracket {
 		bracket := p.significant_after(p.next)
-		return p.word(p.next) != 'map' && p.bracket_type_at(bracket)
+		return p.word(p.next) != 'map' && p.type_operand_at(bracket)
 	}
 	return match after {
 		.dot, .assign, .attribute_start { false }

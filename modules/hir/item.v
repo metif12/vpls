@@ -3,9 +3,10 @@ module hir
 import modules.ast {
 	Children,
 	GenericParameter,
+	Passing,
 	ImportPath,
 	StaticMethod,
-	DeclarationKind
+	DeclarationKind,
 }
 import modules.lexer { Identifier }
 import modules.syntax { Element, Kind, Tree }
@@ -20,6 +21,7 @@ pub enum Modifiers as u8 {
 	method
 	scoped
 	parameterized
+	incomplete
 }
 
 fn Modifiers.read(node Element) Modifiers {
@@ -37,6 +39,9 @@ fn Modifiers.read(node Element) Modifiers {
 		mut walk := child.walk()
 		if walk.seek(.attribute_condition) != none { flags.set(.conditional) }
 	}
+	proof := flags.has(.method) || node.kind == .interface_method
+	checked := proof || node.kind == .interface_declaration
+	if checked && !node.has_complete_header() { flags.set(.incomplete) }
 	return flags
 }
 
@@ -60,6 +65,19 @@ pub fn (a Item) == (b Item) bool {
 	return voidptr(left) == voidptr(right) || *left == *right
 }
 
+pub fn (i &Item) accepts_method_shape(method &Item) bool {
+	if method.modifiers.has(.incomplete) { return false }
+	if i.returns == .unverified || i.returns != method.returns { return false }
+	if i.formals.len != method.formals.len { return false }
+	passing := method.receiver_passing()
+	return passing == .value || passing == i.receiver_passing()
+}
+
+fn (i &Item) receiver_passing() Passing {
+	if receiver := i.method { return receiver.passing }
+	return if i.modifiers.has(.mutable) { Passing.writable } else { .value }
+}
+
 pub fn (i &Item) module_local() bool {
 	return i.parent < 0 && !i.modifiers.has(.exported)
 }
@@ -71,7 +89,8 @@ struct ItemFacts {
 pub:
 	imported   ?&Import
 	method     ?&MethodHint
-	formals    []?&TypeHint
+	formals    []Formal
+	returns    ReturnForm
 	choices    ?&TypeArguments
 	parameters ?&TypeParameters = ?&TypeParameters(empty_parameters)
 }
@@ -86,12 +105,14 @@ fn (mut t TypeTemplates) facts(node Element, flags Modifiers, direct ?StaticMeth
 	}
 	formals := t.formals(node)
 	choices := TypeArguments.alternatives(node)
-	plain := imported == none && method == none
+	contract := method != none || node.kind == .interface_method
+	plain := imported == none && !contract
 	generics := parameters != ?&TypeParameters(empty_parameters)
 	if plain && !generics && formals.len == 0 && choices == none {
 		return empty_facts
 	}
-	return &ItemFacts{imported, method, formals, choices, parameters}
+	returns := if contract { ReturnForm.from(node) } else { .unverified }
+	return &ItemFacts{imported, method, formals, returns, choices, parameters}
 }
 
 pub struct Span {
@@ -177,6 +198,25 @@ pub:
 	imports          []&Import
 }
 
+fn Declarations.from(items []Item) SharedDeclarations {
+	mut imports := []&Import{}
+	mut complete := true
+	mut names := 0
+	mut total := 0
+	for item in items {
+		total += item.names.len
+		flags := item.modifiers
+		if flags.has(.scoped) || flags.has(.method) { continue }
+		names += item.names.len
+		if item.kind != .import_declaration { continue }
+		if item.imported == none { complete = false }
+		imported := item.imported or { continue }
+		imports << imported
+		complete = complete && imported.complete
+	}
+	return &Declarations{items, total, names, complete, imports}
+}
+
 pub type SharedDeclarations = &Declarations
 
 @[noinit]
@@ -213,16 +253,21 @@ pub fn Surface.lower(tree &Tree) Surface {
 	}
 	root := Scope{ parent: -1, walk: element.children() }
 	lowering.walk(root)
-	return lowering.finish()
+	return Surface{Declarations.from(lowering.items), lowering.origins}
 }
 
 pub fn (s &Surface) revise(before &Tree, after &Tree) Surface {
 	walk, end := after.changed_children(before)
 	root := Scope{ parent: -1, walk: walk }
 	start := s.partition(end, false)
-	mut lowering := Lowering{ previous: s, start: start }
+	mut lowering := Lowering{ start: start }
 	lowering.walk(root)
-	return lowering.finish()
+	origins := lowering.revised(s.origins, lowering.origins)
+	items := lowering.revised(s.items, lowering.items)
+	if items.data == s.items.data && items.len == s.items.len {
+		return Surface{s.SharedDeclarations, origins}
+	}
+	return Surface{Declarations.from(items), origins}
 }
 
 @[heap; noinit]

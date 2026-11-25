@@ -1,6 +1,9 @@
 module resolve
 
-import modules.hir { Item }
+import modules.ast { DeclarationKind }
+import modules.hir { TypeHint, ItemId }
+import modules.sequence { sort_unique }
+import modules.lexer { Identifier }
 
 enum BoundCheck {
 	instance
@@ -13,6 +16,10 @@ fn (env TypeEnvironment) substitute(bindings TypeBindings,
 	owner := env.context.index.id(env.context.slot)
 	args := &Substitution{bindings, owner}
 	if params.bounds.len == 0 || env.mode == .template { return args }
+	mut facts := env.world.facts
+	if owner in facts.checking_bounds { return none }
+	facts.checking_bounds << owner
+	defer { facts.checking_bounds.delete_last() }
 	proof := TypeEnvironment{ ...env, substitution: args, mode: .template }
 	for slot, hint in params.bounds {
 		bound := hint or { continue }
@@ -34,23 +41,33 @@ fn (w &World) bound(symbol TypeParameter) ?ValueType {
 
 fn (w &World) satisfies(actual ValueType, expected ValueType) bool {
 	if actual.same(expected) { return true }
+	mut witness := actual
 	parameter := actual.head
 	if parameter is TypeParameter {
 		if actual.shape.head() != .nominal { return false }
 		declared := w.bound(parameter) or { return false }
-		return declared.same(expected)
+		if declared.same(expected) { return true }
+		base := declared.nominal() or { return false }
+		if base.kind != .interface_type { return false }
+		witness = declared
 	}
 	if expected.shape.head() != .nominal { return false }
 	head := expected.nominal() or { return false }
+	if parameter is TypeParameter && head.kind != .interface_type {
+		return false
+	}
 	if head.kind == .aggregate {
 		if expected.arguments != none { return false }
 		return w.embeds(actual, head)
 	}
 	args := expected.arguments
-	check := w.type_scope(head.owner, args, .template) or { return false }
-	choices := check.context.item().choices or {
-		return head.kind == .interface_type && check.fields(actual)
+	if head.kind == .interface_type {
+		contract := w.contract(head.owner, args) or { return false }
+		if contract.members.len == 0 { return true }
+		return contract.implementation(witness, none) != none
 	}
+	check := w.type_scope(head.owner, args, .template) or { return false }
+	choices := check.context.item().choices or { return false }
 	for option in check.arguments(choices) {
 		member := option or { continue }
 		if member.same(actual) { return true }
@@ -58,41 +75,135 @@ fn (w &World) satisfies(actual ValueType, expected ValueType) bool {
 	return false
 }
 
-fn (e TypeEnvironment) fields(actual ValueType) bool {
-	index := e.context.index
-	parent := e.context.slot
-	caller := e.world.scope(index.file) or { return false }
-	lookup := MemberLookup.from(actual, e.world, caller.module, .value)
-	for slot in parent + 1 .. index.surface.items.len {
-		if e.world.control.checkpoint(slot) { return false }
-		item := index.surface.items[slot]
-		if item.parent < parent { break }
-		if item.parent != parent { continue }
-		if item.kind != .field_declaration { return false }
-		if item.modifiers.has(.conditional) { return false }
-		fields := lookup or { return false }
-		if !e.matches_fields(fields, item) { return false }
-	}
-	return true
+struct Requirement {
+	name      string
+	kind      DeclarationKind
+	context   TypeContext
+	arguments ?&Substitution
 }
 
-fn (e TypeEnvironment) matches_fields(lookup MemberLookup, spec &Item) bool {
-	hint := spec.typ or { return false }
-	expected := e.instantiate(hint) or { return false }
-	query := MemberQuery{ ...lookup.base, secondary: .field }
-	fields := MemberLookup{ ...lookup, base: query }
-	for name in spec.names {
-		member := fields.named(name) or { return false }
-		writable := member.modifiers.has(.mutable)
-		if spec.modifiers.has(.mutable) && !writable { return false }
-		owner := member.id.owner
-		args := member.arguments
-		env := e.world.type_scope(owner, args, .template) or { return false }
-		typ := env.context.item().typ or { return false }
-		found := env.instantiate(typ) or { return false }
-		if !expected.same(found) { return false }
+fn (r &Requirement) resolve(w &World, receiver ValueType) ?Definition {
+	owner := receiver.nominal()?
+	use := MemberUse{.contract, r.kind, r.kind}
+	query := MemberQuery{ MemberUse: use, arguments: receiver.arguments }
+	lookup := MemberLookup{w, owner, query, true}
+	member := lookup.named(r.name)?
+	found := w.type_scope(member.id.owner, member.arguments, .template)?
+	return if r.matches(found) { member.Definition } else { none }
+}
+
+fn (r &Requirement) matches(found TypeEnvironment) bool {
+	e := TypeEnvironment{
+		...found
+		context:      r.context
+		substitution: r.arguments
 	}
-	return true
+	spec := r.context.item()
+	item := found.context.item()
+	mutable := spec.modifiers.has(.mutable)
+	if r.kind == .field {
+		if mutable && !item.modifiers.has(.mutable) { return false }
+		return e.same_hint(spec.typ, found, item.typ)
+	}
+	if !spec.accepts_method_shape(item) { return false }
+	params := item.parameters or { return false }
+	if params.names.len > 0 {
+		args := found.substitution or { return false }
+		if args.types.any(it == none) { return false }
+	}
+	for slot, formal in spec.formals {
+		candidate := item.formals[slot]
+		if formal.passing != candidate.passing { return false }
+		if !e.same_hint(formal.typ, found, candidate.typ) { return false }
+	}
+	if spec.returns != .typed { return true }
+	return e.same_hint(spec.typ, found, item.typ)
+}
+
+fn (e TypeEnvironment) same_hint(left ?&TypeHint, other TypeEnvironment,
+	right ?&TypeHint) bool {
+	a := left or { return false }
+	b := right or { return false }
+	expected := e.instantiate(a) or { return false }
+	actual := other.instantiate(b) or { return false }
+	return expected.same(actual)
+}
+
+struct InterfaceContract {
+	world &World
+mut:
+	members []Requirement
+}
+
+fn (w &World) contract(owner ItemId, args ?&Substitution) ?InterfaceContract {
+	e := w.type_scope(owner, args, .template)?
+	root := w.member_scope(owner)?
+	mut contract := InterfaceContract{ world: w }
+	contract.include(e)?
+	mut members := w.facts.members
+	inherited := members.promoted(root, true, w.control)?
+	for slot in inherited {
+		parent := members.scopes[slot].owner
+		env := w.type_scope(parent, none, .template)?
+		contract.include(env)?
+	}
+	return contract
+}
+
+fn (mut c InterfaceContract) include(e TypeEnvironment) ? {
+	index := e.context.index
+	if e.context.item().modifiers.has(.incomplete) { return none }
+	for slot in index.children(e.context.slot, c.world.control) {
+		context := TypeContext{slot, e.context.nearest, index}
+		c.require(context, e.substitution)?
+	}
+	if c.world.control.checkpoint(0) { return none }
+}
+
+fn (mut c InterfaceContract) require(context TypeContext, args ?&Substitution) ? {
+	item := context.item()
+	if item.kind == .embedded_type { return }
+	if item.modifiers.has(.conditional) || item.names.len == 0 { return none }
+	kind := DeclarationKind.from(item.kind)?
+	if kind !in [.field, .method] { return none }
+	if item.parameters?.names.len != 0 { return none }
+	for spelling in item.names {
+		name := Identifier.unescape(spelling)
+		c.members << Requirement{name, kind, context, args}
+	}
+}
+
+fn (c &InterfaceContract) implementation(actual ValueType, method ?ItemId) ?ItemId {
+	if actual.shape.dereferenced().head() != .nominal { return none }
+	mut selected := ?ItemId(none)
+	for slot in 0 .. c.members.len {
+		if c.world.control.checkpoint(slot) { return none }
+		member := &c.members[slot]
+		found := member.resolve(c.world, actual)?
+		required := method or { continue }
+		if !found.modifiers.has(.method) { continue }
+		context := member.context
+		if context.index.id(context.slot) != required { continue }
+		selected = found.id.owner
+	}
+	if method != none { return selected }
+	return actual.nominal()?.owner
+}
+
+fn (c &InterfaceContract) implementations(types &TypeCatalog, method ?ItemId,
+	excluding []InterfaceContract) ![]ItemId {
+	control := c.world.control
+	mut ids := []ItemId{}
+	for slot in types.candidates(c) {
+		control.check()!
+		value := types.concrete[slot].value()
+		matched := c.implementation(value, method) or { continue }
+		if excluding.any(it.implementation(value, none) != none) { continue }
+		ids << matched
+	}
+	sort_unique(mut ids)
+	control.check()!
+	return ids
 }
 
 fn (w &World) embeds(value ValueType, base Nominal) bool {
@@ -101,13 +212,6 @@ fn (w &World) embeds(value ValueType, base Nominal) bool {
 	if head.kind != .aggregate { return false }
 	root := w.member_scope(head.owner) or { return false }
 	mut members := w.facts.members
-	group := members.scopes[root].embedding or { return false }
-	if group.invalid { return false }
-	slots := members.promoted(root, false, group, w.control) or {
-		return false
-	}
-	for slot in slots {
-		if members.scopes[slot].Nominal == base { return true }
-	}
-	return false
+	slots := members.promoted(root, false, w.control) or { return false }
+	return slots.any(members.scopes[it].Nominal == base)
 }

@@ -14,6 +14,16 @@ pub:
 	end   int
 }
 
+pub fn (e Element) has_complete_header() bool {
+	mut index := e.index
+	for index < e.limit {
+		entry := e.tree.entry(index)
+		if entry.kind in [.missing, .error] { return false }
+		index += if entry.kind == .block { entry.next } else { 1 }
+	}
+	return true
+}
+
 pub fn (e Element) is_significant_token() bool {
 	return e.kind == .token && !e.token.is_trivia()
 }

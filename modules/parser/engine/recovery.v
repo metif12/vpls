@@ -9,6 +9,7 @@ mut:
 	input  &Lexed @[required]
 	cursor int
 	next   int
+	braces []int
 }
 
 fn (p &TokenCursor) current() lexer.Kind {
@@ -23,6 +24,13 @@ fn (p &TokenCursor) significant_after(index int) int {
 		kind = p.input.kinds[next]
 	}
 	return next
+}
+
+fn (p &TokenCursor) operator(index int) lexer.Kind {
+	kind := p.input.kinds[index]
+	if kind != .bang { return kind }
+	next := p.input.kinds[index + 1]
+	return if next in [.kw_in, .kw_is] { next } else { kind }
 }
 
 fn (mut p TokenCursor) peek() lexer.Kind {

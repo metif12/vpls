@@ -7,7 +7,19 @@ import strconv
 import time
 import modules.text { EditBuffer, Edit, Position, Range, Snapshot }
 import modules.testkit.tokens { SemanticTokens }
-import modules.lsp { SignatureHelp, WorkspaceEdit }
+import modules.lsp {
+	CodeAction,
+	CompletionList,
+	DocumentLink,
+	FullDiagnosticReport,
+	HierarchyItem,
+	InitializeResult,
+	InlayHint,
+	Location,
+	SignatureHelp,
+	SymbolInformation,
+	WorkspaceEdit,
+}
 
 struct Client {
 mut:
@@ -69,6 +81,13 @@ fn (mut c Client) wait() !int {
 	return c.process.code
 }
 
+fn (mut c Client) shutdown() ! {
+	result := c.call('shutdown', '')!
+	assert result is json2.Null
+	c.send('{"jsonrpc":"2.0","method":"exit"}')
+	assert c.wait()! == 0
+}
+
 fn (mut c Client) close() {
 	if c.process.is_alive() {
 		c.process.signal_kill()
@@ -103,13 +122,24 @@ fn (mut c Client) call(method string, params string) !json2.Any {
 	return response['result'] or { return error(response.str()) }
 }
 
+fn (mut c Client) symbols(query string) ![]SymbolInformation {
+	params := json2.encode(lsp.WorkspaceSymbolParams{query})
+	reply := c.call('workspace/symbol', params)!
+	return json2.decode[[]SymbolInformation](reply.json_str())
+}
+
+fn (mut c Client) document[T](method string, params string) !T {
+	reply := c.call('textDocument/' + method, params)!
+	return json2.decode[T](reply.json_str())
+}
+
 fn (mut client Client) initialize_workspace(folders []lsp.WorkspaceFolder,
 	encoding string) ! {
 	capabilities := '{"general":{"positionEncodings":["${encoding}"]}}'
 	params := '{"capabilities":${capabilities},"rootUri":"file:///absent",' +
 		'"workspaceFolders":${json2.encode(folders)}}'
 	reply := client.call('initialize', params)!
-	result := json2.decode[lsp.InitializeResult](reply.json_str())!
+	result := json2.decode[InitializeResult](reply.json_str())!
 	workspace := result.capabilities.workspace or {
 		return error('missing workspace folders capability')
 	}
@@ -164,10 +194,7 @@ fn (mut client Client) navigation_transcript(method string) ! {
 	assert 'error' in missing, missing.str()
 	fault := missing['error']! as map[string]json2.Any
 	assert fault['code']!.int() == -32602
-	client.send('{"jsonrpc":"2.0","id":3,"method":"shutdown"}')
-	client.response()!
-	client.send('{"jsonrpc":"2.0","method":"exit"}')
-	assert client.wait()! == 0
+	client.shutdown()!
 }
 
 struct RepositoryDocument {
@@ -203,8 +230,7 @@ fn (d RepositoryDocument) references(mut client Client) ! {
 	position := json2.encode(used)
 	params := '{"textDocument":{"uri":${uri}},"position":${position},' +
 		'"context":{"includeDeclaration":true}}'
-	reply := client.call('textDocument/references', params)!
-	locations := json2.decode[[]lsp.Location](reply.json_str())!
+	locations := client.document[[]Location]('references', params)!
 	assert locations.len == 2
 	assert locations.all(it.uri == d.uri)
 	assert locations.map(it.range.start) == [declared, used]
@@ -213,15 +239,14 @@ fn (d RepositoryDocument) references(mut client Client) ! {
 fn (d RepositoryDocument) tokens(mut client Client) ! {
 	uri := json2.encode(d.uri)
 	document := '{"textDocument":{"uri":${uri}}'
-	reply := client.call('textDocument/semanticTokens/full', document + '}')!
-	full := json2.decode[SemanticTokens](reply.json_str())!
+	params := document + '}'
+	full := client.document[SemanticTokens]('semanticTokens/full', params)!
 	assert full.data.len > 0
 	snapshot := Snapshot.new(d.content)!
 	end := snapshot.position(d.content.len, .utf16)!
 	range := Range{Position{}, end}
-	params := document + ',"range":${json2.encode(range)}}'
-	ranged_reply := client.call('textDocument/semanticTokens/range', params)!
-	ranged := json2.decode[SemanticTokens](ranged_reply.json_str())!
+	area := document + ',"range":${json2.encode(range)}}'
+	ranged := client.document[SemanticTokens]('semanticTokens/range', area)!
 	assert ranged.result_id == none
 	assert ranged.data == full.data
 }
@@ -320,9 +345,7 @@ fn (d RepositoryDocument) compare_cold(mut client Client) ! {
 	assert a.data == b.data
 	d.references(mut client)!
 	d.references(mut cold)!
-	cold.call('shutdown', '')!
-	cold.send('{"jsonrpc":"2.0","method":"exit"}')
-	assert cold.wait()! == 0
+	cold.shutdown()!
 }
 
 fn test_stdio_spaced_envelopes_apply_notifications_and_requests() {
@@ -338,19 +361,38 @@ fn test_stdio_spaced_envelopes_apply_notifications_and_requests() {
 		' "params": { "textDocument": ${document} } }'
 	client.send(opened)
 	params := '{ "textDocument": { "uri": "${uri}" } }'
-	initial := client.call('textDocument/documentSymbol', params)!
-	first := json2.decode[[]lsp.SymbolInformation](initial.json_str())!
+	first := client.document[[]SymbolInformation]('documentSymbol', params)!
 	assert first.len == 1 && first[0].name == 'first'
 	changed := '{ "jsonrpc": "2.0",\t "method": "textDocument/didChange",' +
 		' "params": { "textDocument": { "uri": "${uri}", "version": 2 },' +
 		' "contentChanges": [ { "text": "fn second() {}" } ] } }'
 	client.send(changed)
-	updated := client.call('textDocument/documentSymbol', params)!
-	second := json2.decode[[]lsp.SymbolInformation](updated.json_str())!
+	second := client.document[[]SymbolInformation]('documentSymbol', params)!
 	assert second.len == 1 && second[0].name == 'second'
 	client.call('shutdown', '')!
 	client.send('{ "jsonrpc": "2.0", "method": "exit" }')
 	assert client.wait()! == 0
+}
+
+fn test_repository_sources_have_no_syntax_diagnostics() {
+	mut client := Client.start()
+	defer { client.close() }
+	capabilities := '{"textDocument":{"diagnostic":{}}}'
+	client.call('initialize', '{"capabilities":${capabilities}}')!
+	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	mut paths := [os.join_path(@VMODROOT, 'main.v')]
+	for directory in ['modules', 'tests', 'fuzz', 'bench'] {
+		paths << os.walk_ext(os.join_path(@VMODROOT, directory), '.v')
+	}
+	for path in paths {
+		file := urllib.URL{ scheme: 'file', path: path }
+		doc := lsp.DocumentIdentifier{file.str()}
+		request := json2.encode(lsp.DocumentParams{doc})
+		report := client.document[FullDiagnosticReport]('diagnostic', request)!
+		assert report.kind == 'full', path
+		assert report.items.len == 0, '${path}: ${report.items}'
+	}
+	client.shutdown()!
 }
 
 fn test_stdio_complete_repository_query_sequence() {
@@ -394,8 +436,7 @@ fn test_stdio_complete_repository_query_sequence() {
 		document.tokens(mut client)!
 	}
 	for query in ['repository_sequence_probe', 'new', ''] {
-		reply := client.call('workspace/symbol', '{"query":"${query}"}')!
-		rows := json2.decode[[]lsp.SymbolInformation](reply.json_str())!
+		rows := client.symbols(query)!
 		assert rows.len >= documents.len
 	}
 	for mut document in documents {
@@ -406,9 +447,7 @@ fn test_stdio_complete_repository_query_sequence() {
 		client.send('{"jsonrpc":"2.0","method":"textDocument/didClose",' +
 			'"params":{"textDocument":{"uri":${uri}}}}')
 	}
-	client.call('shutdown', '')!
-	client.send('{"jsonrpc":"2.0","method":"exit"}')
-	assert client.wait()! == 0
+	client.shutdown()!
 	assert client.process.stderr_slurp() == ''
 }
 
@@ -436,12 +475,10 @@ fn test_stdio_symlink_overlay_keeps_one_file_identity() {
 	params := '{"textDocument":{"uri":${json2.encode(uri)}},' +
 		'"position":{"line":1,"character":11},' +
 		'"context":{"includeDeclaration":true}}'
-	reply := client.call('textDocument/references', params)!
-	locations := json2.decode[[]lsp.Location](reply.json_str())!
+	locations := client.document[[]Location]('references', params)!
 	assert locations.len == 2
 	assert locations.all(it.uri == canonical)
-	symbols := client.call('workspace/symbol', '{"query":"unsaved"}')!
-	rows := json2.decode[[]lsp.SymbolInformation](symbols.json_str())!
+	rows := client.symbols('unsaved')!
 	assert rows.len == 1
 	assert rows[0].location.uri == canonical
 	reversed := Range{Position{1, 0}, Position{0, 0}}
@@ -463,16 +500,13 @@ fn test_stdio_symlink_overlay_keeps_one_file_identity() {
 	client.send('{"jsonrpc":"2.0","method":"textDocument/didChange",' +
 		'"params":{${restored_identity},"contentChanges":[${replacement}]}}')
 	recovered := client.call('textDocument/references', canonical_params)!
-	assert json2.decode[[]lsp.Location](recovered.json_str())! == locations
+	assert json2.decode[[]Location](recovered.json_str())! == locations
 	client.send('{"jsonrpc":"2.0","method":"textDocument/didClose",' +
 		'"params":{"textDocument":{"uri":${json2.encode(uri)}}}}')
-	restored := client.call('workspace/symbol', '{"query":"disk"}')!
-	disk := json2.decode[[]lsp.SymbolInformation](restored.json_str())!
+	disk := client.symbols('disk')!
 	assert disk.len == 1
 	assert disk[0].location.uri == canonical
-	client.call('shutdown', '')!
-	client.send('{"jsonrpc":"2.0","method":"exit"}')
-	assert client.wait()! == 0
+	client.shutdown()!
 	assert client.process.stderr_slurp() == ''
 }
 
@@ -558,10 +592,7 @@ fn test_stdio_signature_help_edits_close_and_reopen() {
 	restored_json := reopened['result']!.json_str()
 	restored := json2.decode[SignatureHelp](restored_json)!
 	assert restored == initial
-	client.send('{"jsonrpc":"2.0","id":2,"method":"shutdown"}')
-	client.response()!
-	client.send('{"jsonrpc":"2.0","method":"exit"}')
-	assert client.wait()! == 0
+	client.shutdown()!
 	assert client.process.stderr_slurp() == ''
 }
 
@@ -589,10 +620,7 @@ fn test_stdio_document_sync_errors_are_notifications() {
 	assert 'id' !in notification
 	params := notification['params']! as map[string]json2.Any
 	assert params['type']!.int() == 1
-	client.send('{"jsonrpc":"2.0","id":3,"method":"shutdown"}')
-	client.response()!
-	client.send('{"jsonrpc":"2.0","method":"exit"}')
-	assert client.wait()! == 0
+	client.shutdown()!
 }
 
 fn test_exit_without_shutdown_is_unsuccessful() {
@@ -639,10 +667,7 @@ fn test_stdio_hierarchical_symbols_and_edits() {
 	items := second['result']! as []json2.Any
 	updated := items[0] as map[string]json2.Any
 	assert updated['name']! as string == 'fresh'
-	client.send('{"jsonrpc":"2.0","id":3,"method":"shutdown"}')
-	client.response()!
-	client.send('{"jsonrpc":"2.0","method":"exit"}')
-	assert client.wait()! == 0
+	client.shutdown()!
 }
 
 fn test_stdio_diagnostics_full_and_unchanged() {
@@ -679,10 +704,7 @@ fn test_stdio_diagnostics_full_and_unchanged() {
 	unchanged := second['result']! as map[string]json2.Any
 	assert unchanged['kind']! as string == 'unchanged'
 	assert 'items' !in unchanged
-	client.send('{"jsonrpc":"2.0","id":4,"method":"shutdown"}')
-	client.response()!
-	client.send('{"jsonrpc":"2.0","method":"exit"}')
-	assert client.wait()! == 0
+	client.shutdown()!
 	assert client.process.stderr_slurp() == ''
 }
 
@@ -719,10 +741,7 @@ fn test_stdio_selection_ranges_follow_incremental_edits() {
 	fresh := updated[0] as map[string]json2.Any
 	selected := json2.decode[Range](json2.encode(fresh['range']!))!
 	assert selected == Range{Position{0, 7}, Position{0, 14}}
-	client.send('{"jsonrpc":"2.0","id":3,"method":"shutdown"}')
-	client.response()!
-	client.send('{"jsonrpc":"2.0","method":"exit"}')
-	assert client.wait()! == 0
+	client.shutdown()!
 	assert client.process.stderr_slurp() == ''
 }
 
@@ -756,10 +775,7 @@ fn test_stdio_folding_ranges_follow_incremental_edits() {
 	client.send(request)
 	second := client.response()!
 	assert (second['result']! as []json2.Any).len == 0
-	client.send('{"jsonrpc":"2.0","id":3,"method":"shutdown"}')
-	client.response()!
-	client.send('{"jsonrpc":"2.0","method":"exit"}')
-	assert client.wait()! == 0
+	client.shutdown()!
 }
 
 fn test_stdio_navigation_links_follow_edits_and_close() {
@@ -805,10 +821,7 @@ fn test_stdio_workspace_symbol_search_spans_open_documents() {
 	assert remaining.len == 1
 	last := remaining[0] as map[string]json2.Any
 	assert last['name']!.str() == 'Second'
-	client.send('{"jsonrpc":"2.0","id":3,"method":"shutdown"}')
-	client.response()!
-	client.send('{"jsonrpc":"2.0","method":"exit"}')
-	assert client.wait()! == 0
+	client.shutdown()!
 }
 
 fn test_stdio_local_rename_returns_versioned_edits() {
@@ -852,10 +865,7 @@ fn test_stdio_local_rename_returns_versioned_edits() {
 	latest := json2.decode[WorkspaceEdit](updated['result']!.json_str())!
 	assert latest.document_changes[0].text_document.version == 5
 	assert latest.document_changes[0].edits == change.edits
-	client.send('{"jsonrpc":"2.0","id":3,"method":"shutdown"}')
-	client.response()!
-	client.send('{"jsonrpc":"2.0","method":"exit"}')
-	assert client.wait()! == 0
+	client.shutdown()!
 }
 
 fn test_stdio_completion_projects_local_edits() {
@@ -882,15 +892,12 @@ fn test_stdio_completion_projects_local_edits() {
 	client.send(request)
 	response := client.response()!
 	body := json2.encode(response['result']!)
-	report := json2.decode[lsp.CompletionList](body)!
+	report := json2.decode[CompletionList](body)!
 	assert report.items.len == 1
 	assert report.items[0].label == 'value'
 	assert report.items[0].text_edit.range.start.character == 22
 	assert report.items[0].text_edit.range.end.character == 24
-	client.send('{"jsonrpc":"2.0","id":3,"method":"shutdown"}')
-	client.response()!
-	client.send('{"jsonrpc":"2.0","method":"exit"}')
-	assert client.wait()! == 0
+	client.shutdown()!
 }
 
 fn test_stdio_initialization_loads_disk_modules_and_isolates_roots() {
@@ -919,9 +926,7 @@ fn check_stdio_workspace(encoding string) ! {
 	for fixture in fixtures {
 		fixture.verify(mut client)!
 	}
-	client.call('shutdown', '')!
-	client.send('{"jsonrpc":"2.0","method":"exit"}')
-	assert client.wait()! == 0
+	client.shutdown()!
 	assert client.process.stderr_slurp() == ''
 }
 
@@ -954,8 +959,7 @@ fn (f WorkspaceFixture) verify(mut client Client) ! {
 	help := json2.decode[SignatureHelp](signature.json_str())!
 	assert help.signatures[0].label == 'fn target(value ${type_name})'
 	completion := params.replace('"character":8', '"character":13')
-	result := client.call('textDocument/completion', completion)!
-	items := json2.decode[lsp.CompletionList](result.json_str())!.items
+	items := client.document[CompletionList]('completion', completion)!.items
 	assert items.map(it.label) == ['data', 'index']
 	assert items[1].text_edit.range == Range{Position{2, 13}, Position{2, 13}}
 	content := 'module main\nstruct Overlay {}'
@@ -995,9 +999,7 @@ fn test_stdio_root_uri_initialization_retries_after_load_failure() {
 	params := '{"capabilities":{},"rootUri":"file://${root}"}'
 	client.call('initialize', params)!
 	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
-	query := '{"query":""}'
-	result := client.call('workspace/symbol', query)!
-	rows := json2.decode[[]lsp.SymbolInformation](result.json_str())!
+	rows := client.symbols('')!
 	assert rows.map(it.name) == ['Disk']
 	os.write_file(corrupt, 'module main\nstruct Recovered {}')!
 	uri := json2.encode('file://' + corrupt)
@@ -1005,12 +1007,9 @@ fn test_stdio_root_uri_initialization_retries_after_load_failure() {
 	method := 'workspace/didChangeWatchedFiles'
 	client.send('{"jsonrpc":"2.0","method":"${method}",' +
 		'"params":{"changes":[${event}]}}')
-	updated := client.call('workspace/symbol', query)!
-	recovered := json2.decode[[]lsp.SymbolInformation](updated.json_str())!
+	recovered := client.symbols('')!
 	assert recovered.map(it.name) == ['Recovered', 'Disk']
-	client.call('shutdown', '')!
-	client.send('{"jsonrpc":"2.0","method":"exit"}')
-	assert client.wait()! == 0
+	client.shutdown()!
 }
 
 fn test_stdio_imports_are_resolved_in_their_own_module() {
@@ -1044,14 +1043,12 @@ fn test_stdio_imports_are_resolved_in_their_own_module() {
 		if missing {
 			continue
 		}
-		locations := json2.decode[[]lsp.Location](reply.json_str())!
+		locations := json2.decode[[]Location](reply.json_str())!
 		assert locations.len == 1
 		assert locations[0].uri == url.str() + '/${name}/dep/types.v'
 		assert locations[0].range.start == Position{0, 11}
 	}
-	client.call('shutdown', '')!
-	client.send('{"jsonrpc":"2.0","method":"exit"}')
-	assert client.wait()! == 0
+	client.shutdown()!
 	assert client.process.stderr_slurp() == ''
 }
 
@@ -1071,14 +1068,14 @@ fn test_stdio_workspace_includes_unimported_nested_modules() {
 	client.initialize_workspace([folder], 'utf-16')!
 	query := '{"query":"Nested"}'
 	before := client.call('workspace/symbol', query)!
-	symbols := json2.decode[[]lsp.SymbolInformation](before.json_str())!
+	symbols := json2.decode[[]SymbolInformation](before.json_str())!
 	assert symbols.len == 1
 	assert symbols[0].location.uri == 'file://${child}/types.v'
 	uri := 'file://${child}/main.v'
 	params := '{"textDocument":{"uri":"${uri}"},' +
 		'"position":{"line":1,"character":14}}'
 	definition := client.call('textDocument/definition', params)!
-	locations := json2.decode[[]lsp.Location](definition.json_str())!
+	locations := json2.decode[[]Location](definition.json_str())!
 	assert locations.len == 1
 	assert locations[0].uri == symbols[0].location.uri
 	assert locations[0].range == Range{Position{1, 11}, Position{1, 17}}
@@ -1089,7 +1086,7 @@ fn test_stdio_workspace_includes_unimported_nested_modules() {
 	completion := params.replace('"line":1', '"line":2')
 	result := client.call('textDocument/completion',
 		completion.replace('"character":14', '"character":10'))!
-	items := json2.decode[lsp.CompletionList](result.json_str())!.items
+	items := json2.decode[CompletionList](result.json_str())!.items
 	assert items.map(it.label) == ['value']
 	overlay_text := json2.encode('module lib\nfn overlay() {}')
 	changed := '{"jsonrpc":"2.0","method":"textDocument/didChange",' +
@@ -1108,9 +1105,7 @@ fn test_stdio_workspace_includes_unimported_nested_modules() {
 	client.send(opened)
 	restored := client.call('workspace/symbol', query)!
 	assert restored.json_str() == before.json_str()
-	client.call('shutdown', '')!
-	client.send('{"jsonrpc":"2.0","method":"exit"}')
-	assert client.wait()! == 0
+	client.shutdown()!
 	assert client.process.stderr_slurp() == ''
 }
 
@@ -1140,13 +1135,10 @@ fn test_stdio_registers_watcher_and_refreshes_disk_symbols() {
 	note := '{"jsonrpc":"2.0","method":"workspace/didChangeWatchedFiles",' +
 		'"params":{"changes":[{"uri":${file_uri},"type":2}]}}'
 	client.send(note)
-	result := client.call('workspace/symbol', '{"query":"After"}')!
-	rows := json2.decode[[]lsp.SymbolInformation](result.json_str())!
+	rows := client.symbols('After')!
 	assert rows.len == 1
 	assert rows[0].name == 'After'
-	client.call('shutdown', '')!
-	client.send('{"jsonrpc":"2.0","method":"exit"}')
-	assert client.wait()! == 0
+	client.shutdown()!
 }
 
 fn test_stdio_unsaved_file_preserves_references_after_saving_and_closing() {
@@ -1186,18 +1178,17 @@ fn test_stdio_unsaved_file_preserves_references_after_saving_and_closing() {
 	definition := Range{Position{1, 7}, Position{1, 13}}
 	main_range := Range{Position{2, 24}, Position{2, 30}}
 	unsaved_range := Range{Position{2, 36}, Position{2, 42}}
-	target := lsp.Location{'${uri}/left/library.v', definition}
-	expected := [target, lsp.Location{'${uri}/main.v', main_range},
-		lsp.Location{'${uri}/unindexed/unsaved.v', unsaved_range}]
+	target := Location{'${uri}/left/library.v', definition}
+	expected := [target, Location{'${uri}/main.v', main_range},
+		Location{'${uri}/unindexed/unsaved.v', unsaved_range}]
 	params := '{"textDocument":{"uri":"${uri}/unindexed/unsaved.v"},' +
 		'"position":{"line":2,"character":36}}'
 	found := client.call('textDocument/definition', params)!
-	assert json2.decode[[]lsp.Location](found.json_str())! == [target]
+	assert json2.decode[[]Location](found.json_str())! == [target]
 	references := '{"textDocument":{"uri":"${uri}/main.v"},' +
 		'"position":{"line":2,"character":24},' +
 		'"context":{"includeDeclaration":true}}'
-	result := client.call('textDocument/references', references)!
-	locations := json2.decode[[]lsp.Location](result.json_str())!
+	locations := client.document[[]Location]('references', references)!
 	assert locations.len == expected.len
 	assert expected.all(it in locations)
 	assert !os.exists(root + '/unindexed/unsaved.v')
@@ -1216,26 +1207,24 @@ fn test_stdio_unsaved_file_preserves_references_after_saving_and_closing() {
 			'"params":{"textDocument":{"uri":"${uri}/${name}"}}}')
 	}
 	left := client.call('textDocument/references', references)!
-	assert json2.decode[[]lsp.Location](left.json_str())! == expected[..2]
-	right_target := lsp.Location{uri + '/right/library.v', target.range}
+	assert json2.decode[[]Location](left.json_str())! == expected[..2]
+	right_target := Location{uri + '/right/library.v', target.range}
 	right := client.call('textDocument/definition', params)!
-	assert json2.decode[[]lsp.Location](right.json_str())! == [right_target]
+	assert json2.decode[[]Location](right.json_str())! == [right_target]
 	main_query := '{"textDocument":{"uri":"${uri}/main.v"},' +
 		'"position":{"line":2,"character":24}}'
 	restored := client.call('textDocument/definition', main_query)!
-	assert json2.decode[[]lsp.Location](restored.json_str())! == [target]
+	assert json2.decode[[]Location](restored.json_str())! == [target]
 	again := client.call('textDocument/references', references)!
-	assert json2.decode[[]lsp.Location](again.json_str())! == expected[..2]
+	assert json2.decode[[]Location](again.json_str())! == expected[..2]
 	right_query := '{"textDocument":{"uri":"${uri}/unindexed/unsaved.v"},' +
 		'"position":{"line":2,"character":36},' +
 		'"context":{"includeDeclaration":true}}'
 	right_refs := client.call('textDocument/references', right_query)!
 	right_expected := [right_target, expected[2]]
-	right_locations := json2.decode[[]lsp.Location](right_refs.json_str())!
+	right_locations := json2.decode[[]Location](right_refs.json_str())!
 	assert right_locations == right_expected
-	client.call('shutdown', '')!
-	client.send('{"jsonrpc":"2.0","method":"exit"}')
-	assert client.wait()! == 0
+	client.shutdown()!
 	assert client.process.stderr_slurp() == ''
 }
 
@@ -1276,10 +1265,7 @@ fn test_stdio_cancels_large_parse_through_queued_requests() {
 	close := '{"jsonrpc":"2.0","method":"textDocument/didClose",' +
 		'"params":{"textDocument":{"uri":"untitled:cancel-large"}}}'
 	client.send(close)
-	client.send('{"jsonrpc":"2.0","id":102,"method":"shutdown"}')
-	client.response()!
-	client.send('{"jsonrpc":"2.0","method":"exit"}')
-	assert client.wait()! == 0
+	client.shutdown()!
 }
 
 fn test_stdio_reference_search_crosses_empty_manifest_without_false_candidates() {
@@ -1312,13 +1298,11 @@ fn test_stdio_reference_search_crosses_empty_manifest_without_false_candidates()
 	declaration := Range{Position{0, 3}, Position{0, 9}}
 	usage := Range{Position{1, 12}, Position{1, 18}}
 	expected := [
-		lsp.Location{uri + '/main.v', declaration},
-		lsp.Location{uri + '/main.v', usage},
+		Location{uri + '/main.v', declaration},
+		Location{uri + '/main.v', usage},
 	]
-	assert json2.decode[[]lsp.Location](result.json_str())! == expected
-	client.call('shutdown', '')!
-	client.send('{"jsonrpc":"2.0","method":"exit"}')
-	assert client.wait()! == 0
+	assert json2.decode[[]Location](result.json_str())! == expected
+	client.shutdown()!
 }
 
 fn test_stdio_refreshes_tokens_and_hints_after_dependency_edits() {
@@ -1346,15 +1330,13 @@ fn test_stdio_refreshes_tokens_and_hints_after_dependency_edits() {
 	document := RepositoryDocument{ uri: uri + '/main.v', content: app }
 	document.open(mut client)!
 	params := '{"textDocument":{"uri":"${document.uri}"}}'
-	before := client.call('textDocument/semanticTokens/full', params)!
-	prior := json2.decode[SemanticTokens](before.json_str())!
+	prior := client.document[SemanticTokens]('semanticTokens/full', params)!
 	assert prior.data.len == 5
 	assert prior.data.last() == 0
 	area := Range{Position{1, 0}, Position{2, 17}}
 	query := '{"textDocument":{"uri":"${document.uri}"},' +
 		'"range":${json2.encode(area)}}'
-	first := client.call('textDocument/inlayHint', query)!
-	initial_hints := json2.decode[[]lsp.InlayHint](first.json_str())!
+	initial_hints := client.document[[]InlayHint]('inlayHint', query)!
 	assert initial_hints.map(it.label) == ['old:']
 	mutable := initial.replace('value int', 'mut: value int')
 	revised := mutable.replace('old int', 'new int')
@@ -1375,17 +1357,13 @@ fn test_stdio_refreshes_tokens_and_hints_after_dependency_edits() {
 	repeated := client.response()!
 	assert repeated['method']!.str() == refresh['method']!.str()
 	client.send(ack)
-	after := client.call('textDocument/semanticTokens/full', params)!
-	current := json2.decode[SemanticTokens](after.json_str())!
+	current := client.document[SemanticTokens]('semanticTokens/full', params)!
 	assert current.data[..4] == prior.data[..4]
 	assert current.data.len == 5
 	assert current.data.last() == 1
-	next := client.call('textDocument/inlayHint', query)!
-	next_hints := json2.decode[[]lsp.InlayHint](next.json_str())!
+	next_hints := client.document[[]InlayHint]('inlayHint', query)!
 	assert next_hints.map(it.label) == ['new:']
-	client.call('shutdown', '')!
-	client.send('{"jsonrpc":"2.0","method":"exit"}')
-	assert client.wait()! == 0
+	client.shutdown()!
 }
 
 fn test_stdio_import_links_and_argument_hints_follow_the_resolved_module() {
@@ -1409,27 +1387,23 @@ fn test_stdio_import_links_and_argument_hints_follow_the_resolved_module() {
 	doc := RepositoryDocument{ uri: uri + '/main.v', content: content }
 	doc.open(mut client)!
 	params := '{"textDocument":{"uri":"${doc.uri}"}}'
-	response := client.call('textDocument/documentLink', params)!
-	links := json2.decode[[]lsp.DocumentLink](response.json_str())!
+	links := client.document[[]DocumentLink]('documentLink', params)!
 	path := Range{Position{1, 7}, Position{1, 10}}
-	assert links == [lsp.DocumentLink{path, uri + '/lib/pair.v'}]
+	assert links == [DocumentLink{path, uri + '/lib/pair.v'}]
 	snapshot := Snapshot.new(content)!
 	start := content.index('other.pair(1')?
 	end := content.index(', right')?
 	area := snapshot.range(start, end, .utf16)!
 	query := '{"textDocument":{"uri":"${doc.uri}"},' +
 		'"range":${json2.encode(area)}}'
-	result := client.call('textDocument/inlayHint', query)!
-	hints := json2.decode[[]lsp.InlayHint](result.json_str())!
+	hints := client.document[[]InlayHint]('inlayHint', query)!
 	assert hints.map(it.label) == ['left:', 'left:', 'right:']
 	assert hints.all(it.kind == 2 && it.padding_right)
 	points := [start, content.index('1, 2')?, content.index('2),')?]
 	for i, offset in points {
 		assert hints[i].position == snapshot.position(offset, .utf16)!
 	}
-	client.call('shutdown', '')!
-	client.send('{"jsonrpc":"2.0","method":"exit"}')
-	assert client.wait()! == 0
+	client.shutdown()!
 }
 
 fn test_stdio_quickfix_applies_only_verified_versioned_delimiters() {
@@ -1439,8 +1413,9 @@ fn test_stdio_quickfix_applies_only_verified_versioned_delimiters() {
 	literals := '"codeActionLiteralSupport":' + kinds
 	caps := '{"textDocument":{"codeAction":{${literals}},"diagnostic":{}},' +
 		'"workspace":{"workspaceEdit":{"documentChanges":true}}}'
-	init := client.call('initialize', '{"capabilities":${caps}}')!
-	options := json2.decode[lsp.InitializeResult](init.json_str())!
+	capabilities := '{"capabilities":${caps}}'
+	init := client.call('initialize', capabilities)!
+	options := json2.decode[InitializeResult](init.json_str())!
 	assert options.capabilities.code_actions?.kinds == ['quickfix']
 	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
 	mut doc := RepositoryDocument{
@@ -1449,14 +1424,12 @@ fn test_stdio_quickfix_applies_only_verified_versioned_delimiters() {
 	}
 	doc.open(mut client)!
 	params := '{"textDocument":{"uri":"${doc.uri}"}}'
-	before := client.call('textDocument/diagnostic', params)!
-	report := json2.decode[lsp.FullDiagnosticReport](before.json_str())!
+	report := client.document[FullDiagnosticReport]('diagnostic', params)!
 	assert report.items.len == 2
 	issue := report.items[0]
 	query := '{"textDocument":{"uri":"${doc.uri}"},' +
 		'"range":${json2.encode(issue.range)},"context":{"diagnostics":[]}}'
-	response := client.call('textDocument/codeAction', query)!
-	actions := json2.decode[[]lsp.CodeAction](response.json_str())!
+	actions := client.document[[]CodeAction]('codeAction', query)!
 	assert actions.len == 1
 	action := actions[0]
 	assert action.kind == 'quickfix'
@@ -1467,14 +1440,11 @@ fn test_stdio_quickfix_applies_only_verified_versioned_delimiters() {
 	insertion := input.range(at, at, .utf16)!
 	assert change.edits == [lsp.TextEdit{insertion, ')'}]
 	doc.change([Edit{insertion, ')'}], mut client)!
-	after := client.call('textDocument/diagnostic', params)!
-	current := json2.decode[lsp.FullDiagnosticReport](after.json_str())!
+	current := client.document[FullDiagnosticReport]('diagnostic', params)!
 	assert current.items == report.items[1..]
 	stale := client.call('textDocument/codeAction', query)!
 	assert (stale as []json2.Any).len == 0
-	client.call('shutdown', '')!
-	client.send('{"jsonrpc":"2.0","method":"exit"}')
-	assert client.wait()! == 0
+	client.shutdown()!
 }
 
 fn test_stdio_expected_enum_completion_and_instantiated_type_hints() {
@@ -1490,20 +1460,66 @@ fn test_stdio_expected_enum_completion_and_instantiated_type_hints() {
 	doc.open(mut client)!
 	args := '{"textDocument":{"uri":"${doc.uri}"}'
 	query := args + ',"position":{"line":7,"character":10}}'
-	response := client.call('textDocument/completion', query)!
-	list := json2.decode[lsp.CompletionList](response.json_str())!
+	list := client.document[CompletionList]('completion', query)!
 	assert list.items.map(it.label) == ['blue']
 	item := list.items[0]
 	assert item.kind? == 20
 	assert item.text_edit.range == Range{Position{7, 8}, Position{7, 10}}
 	area := Range{Position{6, 0}, Position{7, 0}}
 	params := args + ',"range":${json2.encode(area)}}'
-	result := client.call('textDocument/inlayHint', params)!
-	hints := json2.decode[[]lsp.InlayHint](result.json_str())!
+	hints := client.document[[]InlayHint]('inlayHint', params)!
 	assert hints.map(it.label) == [': Point', 'v:', 'v:']
 	assert hints.map(it.kind) == [1, 2, 2]
 	assert hints[0].position == Position{6, 6}
-	client.call('shutdown', '')!
-	client.send('{"jsonrpc":"2.0","method":"exit"}')
-	assert client.wait()! == 0
+	client.shutdown()!
+}
+
+fn test_stdio_interface_navigation_across_workspace_modules() {
+	root := os.join_path(os.temp_dir(), 'vpls-interfaces-${os.getpid()}')
+	defer { os.rmdir_all(root) or {} }
+	os.mkdir_all(root + '/api')!
+	os.mkdir_all(root + '/impl')!
+	os.write_file(root + '/v.mod', "Module { name: 'relations' }")!
+	spec := 'module api\npub interface Reader { read(int) string }\n' +
+		'pub interface Named { Reader\nlabel string }'
+	concrete := 'module impl\npub struct Entry { label string }\n' +
+		'fn (e Entry) read(n int) string { return e.label }'
+	os.write_file(root + '/api/api.v', spec)!
+	os.write_file(root + '/impl/entry.v', concrete)!
+	url := urllib.URL{ scheme: 'file', path: root }
+	base := url.str()
+	doc := base + '/api/api.v'
+	target := base + '/impl/entry.v'
+	mut client := Client.start()
+	defer { client.close() }
+	client.initialize_repository(base)!
+	query := '{"textDocument":{"uri":"${doc}"},"position":'
+	ranges := [
+		Range{Position{1, 11}, Position{1, 16}},
+		Range{Position{2, 13}, Position{2, 17}},
+	]
+	for i, column in [14, 23] {
+		point := query + '{"line":1,"character":${column}}}'
+		hits := client.document[[]Location]('implementation', point)!
+		assert hits == [Location{target, ranges[i]}]
+	}
+	point := query + '{"line":1,"character":14}}'
+	prepared := client.call('textDocument/prepareTypeHierarchy', point)!
+	mut items := json2.decode[[]HierarchyItem](prepared.json_str())!
+	methods := ['subtypes', 'subtypes', 'supertypes', 'supertypes']
+	names := ['Named', 'Entry', 'Named', 'Reader']
+	for slot, action in methods {
+		assert items.len == 1
+		params := '{"item":${json2.encode(items[0])}}'
+		method := 'typeHierarchy/' + action
+		reply := client.call(method, params)!
+		items = json2.decode[[]HierarchyItem](reply.json_str())!
+		assert items.len == 1 && items[0].name == names[slot]
+	}
+	stale := '{"item":${json2.encode(items[0])}}'
+	document := RepositoryDocument{ uri: doc, content: '\n' + spec }
+	document.open(mut client)!
+	changed := client.call('typeHierarchy/subtypes', stale)!
+	assert changed is json2.Null
+	client.shutdown()!
 }

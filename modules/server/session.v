@@ -75,6 +75,7 @@ mut:
 	fold_options          lsp.FoldingOptions
 	definition_links      bool
 	type_definition_links bool
+	implementation_links  bool
 	hover_format          lsp.MarkupKind
 	token_options         lsp.TokenOptions
 	refresh               RefreshQueue
@@ -129,26 +130,30 @@ fn (mut s Session) execute(request Request) Response {
 type RequestHandler = fn (mut Session, Request) !Payload
 
 const request_handlers = map[string]RequestHandler{
-	'textDocument/diagnostic':          Session.diagnostic
-	'textDocument/documentSymbol':      Session.document_symbols
-	'workspace/symbol':                 Session.workspace_symbols
-	'textDocument/selectionRange':      Session.selection_ranges
-	'textDocument/foldingRange':        Session.folding_ranges
-	'textDocument/semanticTokens/full': Session.token_report
-	token_range_method:                 Session.token_report
-	token_delta_method:                 Session.token_report
-	'textDocument/hover':               Session.hover
-	'textDocument/completion':          Session.completion
-	'textDocument/signatureHelp':       Session.signature_help
-	'textDocument/documentLink':        Session.document_links
-	'textDocument/inlayHint':           Session.inlay_hints
-	'textDocument/definition':          Session.definition
-	'textDocument/typeDefinition':      Session.type_definition
-	'textDocument/references':          Session.references
-	'textDocument/codeAction':          Session.code_actions
-	'textDocument/prepareRename':       Session.prepare_rename
-	'textDocument/rename':              Session.rename
-	'textDocument/documentHighlight':   Session.document_highlights
+	'textDocument/diagnostic':           Session.diagnostic
+	'textDocument/documentSymbol':       Session.document_symbols
+	'workspace/symbol':                  Session.workspace_symbols
+	'textDocument/selectionRange':       Session.selection_ranges
+	'textDocument/foldingRange':         Session.folding_ranges
+	'textDocument/semanticTokens/full':  Session.token_report
+	token_range_method:                  Session.token_report
+	token_delta_method:                  Session.token_report
+	'textDocument/hover':                Session.hover
+	'textDocument/completion':           Session.completion
+	'textDocument/signatureHelp':        Session.signature_help
+	'textDocument/documentLink':         Session.document_links
+	'textDocument/inlayHint':            Session.inlay_hints
+	'textDocument/definition':           Session.definition
+	'textDocument/typeDefinition':       Session.definition
+	'textDocument/implementation':       Session.implementations
+	'textDocument/prepareTypeHierarchy': Session.prepare_hierarchy
+	'typeHierarchy/supertypes':          Session.hierarchy
+	'typeHierarchy/subtypes':            Session.hierarchy
+	'textDocument/references':           Session.references
+	'textDocument/codeAction':           Session.code_actions
+	'textDocument/prepareRename':        Session.prepare_rename
+	'textDocument/rename':               Session.rename
+	'textDocument/documentHighlight':    Session.document_highlights
 }
 
 fn (mut s Session) request(request Request) !Payload {
@@ -205,6 +210,7 @@ fn (mut s Session) configure(params lsp.InitializeParams) !ServerCapabilities {
 	s.symbols.workspace = client.workspace.symbol.options()
 	s.definition_links = document.definition.link_support
 	s.type_definition_links = document.type_definition.link_support
+	s.implementation_links = document.implementation.link_support
 	s.hover_format = lsp.MarkupKind.preferred(document.hover.content_format)
 	s.signature_options = document.signature_help.options()
 	s.documents.encoding = client.encoding()

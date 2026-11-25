@@ -4,7 +4,7 @@ import modules.text { Encoding, Range }
 import modules.rpc { ArrayOutput, Payload }
 import math.bits
 import modules.ast { DeclarationKind }
-import modules.analysis { Symbol }
+import modules.analysis { Project, Source, Symbol, TypeDeclaration }
 import modules.lexer { Pattern }
 import modules.vfs { View }
 
@@ -89,6 +89,61 @@ fn (p SymbolPreference) select(mask u32, first u8) u8 {
 	return first
 }
 
+pub struct HierarchySymbol {
+pub:
+	name string @[required]
+	kind int    @[required]
+	uri  string @[required]
+}
+
+pub struct HierarchyItem {
+	HierarchySymbol
+pub:
+	range     Range @[required]
+	selection Range @[json: 'selectionRange'; required]
+	data      string
+}
+
+pub fn HierarchyItem.from(decl TypeDeclaration, encoding Encoding,
+	document string) !HierarchyItem {
+	target := decl.target
+	source := decl.source
+	code := int(symbol_preferences[int(decl.kind)].preferred)
+	header := HierarchySymbol{decl.name, code, source.view.uri}
+	range := source.range(target.range, encoding)!
+	selection := source.range(target.selection, encoding)!
+	return HierarchyItem{header, range, selection, document}
+}
+
+pub fn (item HierarchyItem) resolve(project &Project, source Source,
+	encoding Encoding) ?TypeDeclaration {
+	view := source.view
+	start := item.selection.start
+	offset := view.text.offset(start, encoding) or { return none }
+	decl := project.hierarchy_type(view.id, offset)?
+	current := HierarchyItem.from(decl, encoding, item.data) or { return none }
+	return if current == item { decl } else { none }
+}
+
+struct InputHierarchyItem {
+	HierarchySymbol
+	range     InputRange @[required]
+	selection InputRange @[json: 'selectionRange'; required]
+	data      ?string
+}
+
+pub struct HierarchyParams {
+	item InputHierarchyItem @[required]
+}
+
+pub fn (params HierarchyParams) validated() !HierarchyItem {
+	item := params.item
+	range := item.range.range()!
+	selection := item.selection.range()!
+	anchor := item.data or { item.uri }
+	return HierarchyItem{item.HierarchySymbol, range, selection, anchor}
+}
+
 pub struct SymbolInformation {
 pub:
 	name           string
@@ -108,8 +163,8 @@ pub:
 pub fn (r &SymbolDocument) encode() !Payload {
 	if r.options.is_empty() { return Payload.from([]SymbolInformation{}) }
 	if r.options.hierarchical { return r.hierarchy() }
-	mut items := ArrayOutput[SymbolInformation]{}
-	items.reserve(r.rows.len)
+	mut items := ArrayOutput{}
+	items.reserve[SymbolInformation](r.rows.len)
 	for row in r.rows {
 		items.write(r.information(row)!)
 	}
@@ -118,7 +173,7 @@ pub fn (r &SymbolDocument) encode() !Payload {
 
 fn (r &SymbolDocument) hierarchy() !Payload {
 	mut tree := DocumentSymbols{}
-	tree.items.reserve(r.rows.len)
+	tree.items.reserve[DocumentSymbol](r.rows.len)
 	for row in r.rows {
 		range := r.view.text.range(row.start, row.end, r.encoding)!
 		start, end := row.selection_start, row.selection_end
@@ -139,7 +194,7 @@ fn (r &SymbolDocument) information(row Symbol) !SymbolInformation {
 	return SymbolInformation{row.name, kind, location, owner}
 }
 
-pub fn (r &SymbolDocument) search(query &Pattern, mut items ArrayOutput[SymbolInformation]) ! {
+pub fn (r &SymbolDocument) search(query &Pattern, mut items ArrayOutput) ! {
 	for row in r.rows {
 		if !query.contains(row.name) { continue }
 		items.write(r.information(row)!)
@@ -157,7 +212,7 @@ pub:
 
 pub struct DocumentSymbols {
 mut:
-	items   ArrayOutput[DocumentSymbol]
+	items   ArrayOutput
 	parents []int
 	count   int
 }

@@ -93,7 +93,6 @@ fn test_completion_rejects_unmodeled_or_nonvalue_contexts() {
 		'fn f(value int) { /* | */ }',
 		'fn f(value int) { // |\n}',
 		"fn f(value int) { use('va|') }",
-		'fn f(value int) { \$if debug { use(|) } }',
 		'fn f(value int) { asm amd64 { | } }',
 		'import va|lue\nfn f(value int) {}',
 		'fn f[T](value T) { use(T|) }',
@@ -102,6 +101,7 @@ fn test_completion_rejects_unmodeled_or_nonvalue_contexts() {
 	for source in sources {
 		completion_case(source, [])!
 	}
+	completion_case('fn f(value int) { \$if debug { use(|) } }', ['value'])!
 	completion_case("fn f(value int) { use('\${va|}') }", ['value'])!
 }
 

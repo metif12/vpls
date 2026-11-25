@@ -94,11 +94,15 @@ fn (mut l BodyLowering) declare(name string, origin LocalOrigin,
 }
 
 fn (mut l BodyLowering) finish(binding LocalDeclaration) {
-	start := l.locals.len
-	l.bindings(binding.names, binding.kind, binding.scope)
-	if typ := binding.typ {
-		l.local_types(start, l.locals.len, typ)
+	mut start := l.locals.len
+	for name in binding.names {
+		if binding.kind == .iterator { start = l.locals.len }
+		l.binding(name, binding.kind, binding.scope)
 	}
+	if start == l.locals.len { return }
+	mut typ := binding.typ or { return }
+	if binding.kind == .iterator { typ = l.project(typ, .iteration) }
+	l.local_types(start, l.locals.len, typ)
 }
 
 fn (mut l BodyLowering) local_types(start int, end int, typ ValueOrigin) {
@@ -179,6 +183,14 @@ fn (mut l BodyLowering) run(region Element) bool {
 	return !l.work.control.checkpoint(0)
 }
 
+fn (mut l BodyLowering) statement(node Element, scope ScopeId) {
+	list := node.lookup(.expression_list) or { node }
+	value := list.children().only_node() or { list }
+	bare := value.kind == .member_expression
+	role := if bare { ReferenceKind.discarded } else { .value }
+	l.children(list, scope, role)
+}
+
 fn (mut l BodyLowering) assignment(node Element, scope ScopeId) {
 	mut children := node.children()
 	left := children.node() or { return }
@@ -204,21 +216,22 @@ fn (mut l BodyLowering) argument(node Element, scope ScopeId) {
 
 fn (mut l BodyLowering) initializer(node Element, scope ScopeId) {
 	initializer := Initializer.cast(node) or { return }
-	kind := if node.kind == .iterator_clause {
-		LocalKind.iterator
-	} else {
-		LocalKind.variable
+	kind := match node.kind {
+		.iterator_clause { LocalKind.iterator }
+		else { LocalKind.variable }
 	}
 	slot := l.work.frames.len
 	binding := LocalDeclaration{scope, initializer.names, kind, none}
 	l.work.frames << binding
-	value := if kind == .variable { initializer.value() } else { none }
-	origin := if expression := value {
-		l.value(expression, scope)
-	} else {
-		l.work.frames << BodyFrame{ scope: scope, walk: initializer.values }
-		none
+	value := match kind {
+		.iterator { initializer.values.only_node() }
+		else { initializer.value() }
 	}
+	expression := value or {
+		l.work.frames << BodyFrame{ scope: scope, walk: initializer.values }
+		return
+	}
+	origin := l.value(expression, scope)
 	l.work.frames[slot] = LocalDeclaration{ ...binding, typ: origin }
 }
 
@@ -286,7 +299,6 @@ const nested_body_kinds = [
 	.match_body,
 	.match_pattern,
 	.match_patterns,
-	.expression_statement,
 	.expression_list,
 	.map_expression,
 	.slice_expression,
@@ -323,6 +335,7 @@ fn BodyTraversal.rules() [256]BodyRule {
 	for kind in nested_body_kinds {
 		rules[int(kind)] = BodyTraversal.children
 	}
+	rules[int(Kind.expression_statement)] = ScopedRule(BodyLowering.statement)
 	rules[int(Kind.named_type)] = BodyTraversal.type_name
 	rules[int(Kind.qualified_type)] = BodyTraversal.type_name
 	rules[int(Kind.comptime_for)] = ScopedRule(BodyLowering.reflection_loop)

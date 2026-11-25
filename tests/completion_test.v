@@ -51,22 +51,25 @@ fn check_completion_encoding(label string, encoding Encoding) ! {
 fn test_completion_limits_refreshes_and_retains_old_results() {
 	mut client := Client.initialize('{}')!
 	mut names := []string{}
-	for index in 0 .. 129 { names << 'item${index:03}' }
-	parameters := names.map(it + ' int').join(', ')
-	content := 'fn f(${parameters}) { use(item) }'
+	for index in 0 .. 130 { names << 'item${index:03}' }
+	parameters := names[1..].map(it + ' int').join(', ')
+	content := 'const item000 = 0\nfn f(${parameters}) { use(item) }'
 	id := client.store.open('untitled:completion', 1, content)!
 	offset := content.last_index('item')? + 4
-	point := '{"line":0,"character":${offset}}'
+	snapshot := client.store.view(id)!.text
+	point := json2.encode(snapshot.position(offset, .utf16)!)
 	first := completion_at(mut client, point)!
 	assert first.items.len == 128
 	assert first.items[0].label == 'item000'
+	assert first.items[0].kind == ?int(21)
 	assert first.is_incomplete
-	changed := content.replace('item000', 'other00')
+	renames := ['item000', 'other00', 'item129', 'last129']
+	changed := content.replace_each(renames)
 	params := '{"textDocument":{"uri":"untitled:completion","version":2},' +
 		'"contentChanges":[{"text":${json2.encode(changed)}}]}'
 	client.notify('textDocument/didChange', params)!
 	latest := completion_at(mut client, point)!
-	assert latest.items.map(it.label) == names[1..]
+	assert latest.items.map(it.label) == names[1..129]
 	assert !latest.is_incomplete
 	assert first.items[0].label == 'item000'
 	assert client.store.view(id)!.text.content == changed
@@ -189,5 +192,65 @@ fn test_member_completion_uses_receiver_visibility_and_replaces_full_name() {
 		assert edit.range.start == snapshot.position(start, .utf16)!
 		end := if start == offset { start } else { start + 'fiWrong'.len }
 		assert edit.range.end == snapshot.position(end, .utf16)!
+	}
+}
+
+fn test_edits_keep_member_identity_across_recovery_and_inference() {
+	library := 'pub struct Item { pub: field int }\n' +
+		'pub struct Row { Item }\npub type Alias = Row\n' +
+		'pub interface Reader { read() Item }\n' +
+		'pub fn (r Row) read() Item { return r.Item }'
+	header := 'import lib as api\nfn marker() {}\n' +
+		'fn f(row api.Alias, rows []api.Row) {\n'
+	cases := {
+		'row./* gap */ |':                          'field'
+		'api. |\nnext := row':                      'Alias'
+		'unknown. |':                               ''
+		'_ = api.Item{ field: |}':                  'row'
+		'marker := 1\nmarker := 2\n_ = mar|':       ''
+		'row.|\nnext := row':                       'field'
+		'row.|.str()':                              'field'
+		'row.\n  fi|eld':                           'field'
+		'row./* gap */fi|eld':                      'field'
+		'for value in rows { value.fi| }':          'field'
+		"m := {'x': row}\nm['x'].fi|":              'field'
+		'v := api.Reader(row)\nv.re|':              'read'
+		'field := row\n_ = api.Item{ fi| }':        'field'
+		'_ = api.Al|':                              'Alias'
+		'mut cb := api.Row.read\ncb = api.Row.re|': 'read'
+		'api := row\napi.fi|':                      'field'
+		'// row.|':                                 ''
+		'row.fi|eld':                               'field'
+	}
+	mut client := Client.start('utf-16')!
+	uri := 'untitled:completion'
+	app := client.store.open(uri, 1, header + '}')!
+	lib := client.store.set_disk('untitled:lib', library)!
+	client.modules([Module[FileId]{'lib', [lib]}, Module[FileId]{'app', [app]}])
+	roles := {
+		'field': 5
+		'read':  2
+		'Alias': 7
+		'row':   6
+	}
+	mut version := 1
+	for marked, name in cases {
+		content := header + marked.replace('|', '') + '\n}'
+		version++
+		params := '{"textDocument":{"uri":"${uri}","version":${version}},' +
+			'"contentChanges":[{"text":${json2.encode(content)}}]}'
+		client.notify('textDocument/didChange', params)!
+		snapshot := client.store.view(app)!.text
+		offset := header.len + marked.index('|')?
+		point := snapshot.position(offset, .utf16)!
+		items := completion_at(mut client, json2.encode(point))!.items
+		if name == '' {
+			assert items.len == 0, marked
+			continue
+		}
+		found := items.filter(it.label == name)
+		assert found.len == 1, marked
+		assert found[0].kind == ?int(roles[name]), marked
+		assert snapshot.content == content
 	}
 }

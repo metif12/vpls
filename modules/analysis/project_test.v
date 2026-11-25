@@ -856,10 +856,11 @@ fn test_trivia_mapping_preserves_incomplete_body_bounds() {
 	store.change(uri, 2, [Edit{ text: updated }], .utf16)!
 	after := projects.project(store.view(id)!)!
 	assert after.definition(id, point)? == expected
-	prepared, _ := after.source(id)?.prepare(Span{point, point}, Control{})!
+	source := after.source(id)?
+	prepared, _ := source.prepare(Span{point, point}, Control{})!
 	assert prepared.bodies[0].range.end == updated.len
-	site := CompletionSite{ range: Span{updated.len, updated.len} }
-	assert site.enclosing(prepared) != none
+	result := source.completions(updated.len, 128)!
+	assert result.candidates.map(it.name) == ['seed', 'value']
 }
 
 fn test_body_input_changes_reuse_equal_declarations_and_positions() {

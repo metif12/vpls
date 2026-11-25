@@ -19,6 +19,7 @@ pub enum ValueUse as u8 {
 	result
 	unwrap
 	checked_index
+	iteration
 }
 
 fn ValueUse.from(node Element) ?ValueUse {
@@ -202,10 +203,14 @@ pub enum Operation as u8 {
 	add
 	arithmetic
 	integral
+	mapping
 }
 
 fn Operation.from(node Element) ?Operation {
 	if node.kind == .array_literal { return Operation.array }
+	if node.kind == .map_expression && node.lookup(.map_type) == none {
+		return Operation.mapping
+	}
 	if node.kind != .binary_expression { return none }
 	mut parts := node.children()
 	return match parts.token()?.token {
@@ -335,15 +340,33 @@ fn (mut l BodyLowering) projection(input Operand, scope ScopeId) ?Operand {
 
 fn (mut l BodyLowering) expression(node Element, scope ScopeId) bool {
 	op := Operation.from(node) or { return false }
+	mut root := node
+	if op == .mapping { root = node.lookup(.construction_body) or { node } }
 	at := l.work.value_steps.len
 	first := l.evidence.len
 	l.work.value_steps << Formula{}
-	for child in node.children() {
+	for child in root.children() {
 		if child.kind == .token { continue }
-		l.evidence << l.argument_source(child, scope)
+		source := if child.kind == .map_entry {
+			l.map_value(child, scope)
+		} else {
+			l.argument_source(child, scope)
+		}
+		l.evidence << source
 	}
+
 	l.work.value_steps[at] = Formula{op, Span{first, l.evidence.len}}
 	return true
+}
+
+fn (mut l BodyLowering) map_value(entry Element, scope ScopeId) ArgumentSource {
+	mut parts := entry.children()
+	key := parts.node() or { return ArgumentKind.unknown }
+	l.work.frames << BodyFrame{ scope: scope, walk: Walk.single(key) }
+	colon := parts.token() or { return ArgumentKind.unknown }
+	if colon.token != .colon { return ArgumentKind.unknown }
+	value := parts.only_node() or { return ArgumentKind.unknown }
+	return l.argument_source(value, scope)
 }
 
 fn (mut l BodyLowering) invocation(call ast.Invocation, scope ScopeId, needed bool) {

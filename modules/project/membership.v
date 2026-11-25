@@ -103,7 +103,7 @@ pub fn (m &Membership) contains_uri(uri string) !bool {
 		return false
 	}
 	directory := os.dir(LocalPath.from_uri(uri)!)
-	return m.modules.any(it.path.identity() == directory)
+	return m.modules.any(it.path.includes(directory))
 }
 
 pub fn Membership.load(mut store Store, workspaces ...Workspace) !Membership {

@@ -2,9 +2,9 @@ module resolve
 
 import modules.ast { DeclarationKind }
 import modules.hir { Index, Item, ItemId }
+import modules.task { Control }
 import modules.lexer { Identifier }
 import modules.sequence { partition_point }
-import modules.task { Control }
 
 struct NamedDefinition {
 	Definition
@@ -24,7 +24,15 @@ fn (s MemberScope) parents() ?[]EmbeddedScope {
 	return group.edges
 }
 
+struct MemberBase {
+	slot      int
+	arguments ?&Substitution
+}
+
 struct MemberNames {
+	module_id int
+	base      ?MemberBase
+	flags     bool
 mut:
 	entries  []NamedDefinition
 	complete bool = true
@@ -73,6 +81,14 @@ fn (s &MemberNames) lower_bound(name string) int {
 	return partition_point(s.entries, name, before)
 }
 
+fn (s &MemberNames) collect(prefix string, mut keys []string) {
+	for i in s.lower_bound(prefix) .. s.entries.len {
+		name := s.entries[i].name
+		if !name.starts_with(prefix) { break }
+		keys << name
+	}
+}
+
 struct ReceiverMatch {
 	rank     TypeMatch = .exact
 	bindings ?&Substitution
@@ -99,21 +115,22 @@ fn (entry &NamedDefinition) receiver_match(w &World,
 	return ReceiverMatch{rank, checked}
 }
 
-fn (s &MemberNames) select(query MemberQuery, external bool, w &World) MemberSelection {
-	if !s.complete { return MemberSelection{ rank: .primary } }
+fn (s &MemberNames) select(query MemberQuery, w &World) MemberSelection {
+	restricted := query.access in [.selector, .initializer]
+	external := restricted && s.module_id != query.module_id
+	if !s.complete { return MemberSelection{ matched: true } }
 	mut selected := MemberSelection{}
 	start := s.lower_bound(query.name)
 	for slot in start .. s.entries.len {
 		entry := &s.entries[slot]
 		if entry.name != query.name { break }
-		rank := query.priority(entry.kind)
-		if rank == .absent || int(rank) < int(selected.rank) { continue }
+		if query.kind != entry.kind { continue }
 		fit := entry.receiver_match(w, query.arguments) or { continue }
 		visible := !external || entry.modifiers.has(.exported)
 		active := !entry.modifiers.has(.conditional) && fit.rank != .unknown
 		member := BoundDefinition{entry.Definition, fit.bindings}
 		found := if visible && active { ?BoundDefinition(member) } else { none }
-		selected = selected.merge(MemberSelection{rank, fit.rank, found})
+		selected = selected.merge(MemberSelection{true, fit.rank, found})
 	}
 	return selected
 }
@@ -123,7 +140,7 @@ struct MemberIndex {
 mut:
 	scopes []MemberScope
 	slots  map[&Item]int
-	plans  [2]MemberPlan
+	plans  [3]MemberPlan
 }
 
 fn (mut m MemberIndex) validate_embeddings(first int) {
@@ -146,13 +163,19 @@ fn (mut m MemberIndex) validate_embeddings(first int) {
 	}
 }
 
-fn (mut m MemberIndex) promoted(root int, methods bool, control Control) ?[]int {
-	mode := int(methods)
-	plan := m.plans[mode]
+enum Promotion {
+	fields
+	methods
+	names
+}
+
+fn (mut m MemberIndex) promoted(root int, mode Promotion,
+	control Control) ?[]int {
+	plan := m.plans[int(mode)]
 	if plan.root == root { return plan.slots }
 	edges := m.scopes[root].parents()?
 	if edges.len == 0 { return []int{} }
-	interfaces := methods || m.scopes[root].kind == .interface_type
+	interfaces := mode != .fields || m.scopes[root].kind == .interface_type
 	mut seen := []MemberVisit{len: m.scopes.len}
 	mut pending := edges.clone()
 	mut slots := []int{}
@@ -165,12 +188,12 @@ fn (mut m MemberIndex) promoted(root int, methods bool, control Control) ?[]int 
 		if target.kind == .interface_type && !interfaces { continue }
 		slots << edge.source
 		source := &m.scopes[edge.source]
-		if methods && source.kind == .alias { continue }
+		if mode == .methods && source.kind == .alias { continue }
 		if seen[edge.target].has(.expanded) { continue }
 		seen[edge.target].set(.expanded)
 		if group := target.embedding { pending << group.edges }
 	}
-	m.plans[mode] = MemberPlan{root, slots}
+	m.plans[int(mode)] = MemberPlan{root, slots}
 	return slots
 }
 
@@ -239,11 +262,20 @@ fn (w &World) register_scope(owner ItemId) ?int {
 	return slot
 }
 
-fn (w &World) member_names(scope MemberScope, file FileSlot) ?&MemberNames {
-	index := w.inputs.index(file.input)
-	slot := index.slot(scope.owner)?
-	mut names := &MemberNames{}
-	for i in index.children(slot, w.control) {
+fn (w &World) scope_names(slot int) ?&MemberNames {
+	mut members := w.facts.members
+	scope := members.scopes[slot]
+	if names := scope.names { return names }
+	file := w.scope(scope.owner.file)?
+	index := file.index
+	owner := index.slot(scope.owner)?
+	receiver := &index.surface.items[owner]
+	mut names := &MemberNames{
+		module_id: file.module
+		base:      w.base_scope(scope.Nominal, file.module)
+		flags:     receiver.modifiers.has(.flag_enum)
+	}
+	for i in index.children(owner, w.control) {
 		item := &index.surface.items[i]
 		if NominalKind.owner(item.kind) != none { continue }
 		if item.kind == .embedded_type {
@@ -252,14 +284,20 @@ fn (w &World) member_names(scope MemberScope, file FileSlot) ?&MemberNames {
 		}
 		Definition.collect(mut names, index, i)
 	}
-	receiver := &index.surface.items[slot]
 	for i, method in w.symbols(file.module).receiver_methods(receiver) {
 		if w.control.checkpoint(i) { return none }
 		names.method(w, method, scope.owner)
 	}
 	if w.control.checkpoint(0) { return none }
 	names.entries.sort(a.name < b.name)
+	members.scopes[slot].names = names
 	return names
+}
+
+fn (w &World) base_scope(nominal Nominal, module_id int) ?MemberBase {
+	typ := w.alias_type(nominal.alias_owner()?)?
+	base := w.member_owner(typ, module_id, true)?
+	return MemberBase{w.member_scope(base.owner)?, typ.arguments}
 }
 
 @[flag]

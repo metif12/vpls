@@ -99,6 +99,7 @@ pub fn (r Reference) operand(body &Body) ?ValueOrigin {
 
 pub enum ReferenceKind as u8 {
 	value
+	discarded
 	computed
 	write
 	callee

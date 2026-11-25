@@ -85,9 +85,9 @@ struct Requirement {
 fn (r &Requirement) resolve(w &World, receiver ValueType) ?Definition {
 	owner := receiver.nominal()?
 	use := MemberUse{.contract, r.kind, r.kind}
-	query := MemberQuery{ MemberUse: use, arguments: receiver.arguments }
-	lookup := MemberLookup{w, owner, query, true}
-	member := lookup.named(r.name)?
+	root := w.member_scope(owner.owner)?
+	lookup := MemberLookup{use, w, root, 0, receiver.arguments, .promoted}
+	member := lookup.named(r.name, false)?
 	found := w.type_scope(member.id.owner, member.arguments, .template)?
 	return if r.matches(found) { member.Definition } else { none }
 }
@@ -141,7 +141,7 @@ fn (w &World) contract(owner ItemId, args ?&Substitution) ?InterfaceContract {
 	mut contract := InterfaceContract{ world: w }
 	contract.include(e)?
 	mut members := w.facts.members
-	inherited := members.promoted(root, true, w.control)?
+	inherited := members.promoted(root, .methods, w.control)?
 	for slot in inherited {
 		parent := members.scopes[slot].owner
 		env := w.type_scope(parent, none, .template)?
@@ -212,6 +212,6 @@ fn (w &World) embeds(value ValueType, base Nominal) bool {
 	if head.kind != .aggregate { return false }
 	root := w.member_scope(head.owner) or { return false }
 	mut members := w.facts.members
-	slots := members.promoted(root, false, w.control) or { return false }
+	slots := members.promoted(root, .fields, w.control) or { return false }
 	return slots.any(members.scopes[it].Nominal == base)
 }

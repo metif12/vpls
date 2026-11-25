@@ -64,18 +64,27 @@ struct ReferenceResult {
 	coverage    ReferenceCoverage @[required]
 }
 
-type ReferenceCoverage = map[string]bool
+struct ReferenceCoverage {
+mut:
+	entries   map[string]bool
+	recursive []project.ModulePath
+}
 
 fn (mut c ReferenceCoverage) include(input Module[&CapturedFile]) {
-	c[input.path.identity()] = true
-	for file in input.files { c[file.uri] = true }
+	path := input.path
+	if path is project.ResolvedModule && path.subdirs.len > 0 {
+		c.recursive << path
+	}
+	c.entries[path.identity()] = true
+	for file in input.files { c.entries[file.uri] = true }
 }
 
 fn (c ReferenceCoverage) affected(uri string) bool {
-	if uri in c { return true }
+	if uri in c.entries { return true }
 	if !uri.starts_with('file:') { return false }
 	path := LocalPath.from_uri(uri) or { return true }
-	return os.dir(path) in c
+	dir := os.dir(path)
+	return dir in c.entries || c.recursive.any(it.includes(dir))
 }
 
 struct ReferenceOptions {
@@ -267,7 +276,7 @@ fn (search ReferenceSearch) collect(mut d Documents,
 	sources := SourceInputs{ ...inputs, captured: captured }
 	loaded := provider.resolve(uris, sources)!
 	mut relevant := []Workspace{}
-	mut coverage := ReferenceCoverage(map[string]bool{})
+	mut coverage := ReferenceCoverage{}
 	for workspace in loaded {
 		for input in workspace.modules { coverage.include(input) }
 		if workspace.modules.any(it.files.any(it.uri == target)) {

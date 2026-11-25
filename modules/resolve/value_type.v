@@ -300,7 +300,7 @@ pub fn (kind BodyType) at(bound &SourceBindings, link DefinitionLink) ?Definitio
 	if kind == .local { return bound.local_type(link.target) }
 	lookup := bound.world.member_at(bound.semantics, link.source.start)?
 	owner := link.target.symbol.owner
-	typ := bound.world.value_type(owner, lookup.base.arguments?)?
+	typ := bound.world.value_type(owner, lookup.arguments?)?
 	return bound.world.nominal_target(typ.nominal()?.owner)
 }
 

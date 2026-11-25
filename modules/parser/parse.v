@@ -62,7 +62,7 @@ pub:
 	diagnostics []Diagnostic
 }
 
-fn (p &Parse) clean() bool {
+pub fn (p &Parse) clean() bool {
 	return p.lexical.len == 0 && p.diagnostics.len == 0
 }
 

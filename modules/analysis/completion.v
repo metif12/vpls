@@ -1,9 +1,17 @@
 module analysis
 
+import strings
 import modules.ast { Selector }
-import modules.task { Control }
-import modules.hir { Body, Region, Span, Candidates }
+import modules.hir { Candidates, Span }
+import modules.lexer { Identifier }
+import modules.resolve {
+	CompletionFilter,
+	CompletionScope,
+	Namespace,
+	ReferenceCursor,
+}
 import modules.syntax { Element }
+import modules.task { Control }
 import modules.vfs { View }
 
 pub struct Completions {
@@ -12,122 +20,203 @@ pub:
 	range Span
 }
 
-pub struct MemberSelector {
-	view   View
-	member int
-	prefix string
-pub:
-	range Span
+enum Hole {
+	value
+	member
+	field
 }
 
-pub fn MemberSelector.at(source Source, offset int, control Control) ?MemberSelector {
-	text := source.view.text.content
-	if offset <= 0 || offset > text.len { return none }
-	mut start := offset
-	for start > 0 {
-		byte := text[start - 1]
-		if !byte.is_alnum() && byte !in [`_`, `@`] { break }
-		start--
-	}
-	if start == 0 || text[start - 1] != `.` { return none }
-	dot := start - 1
-	root := source.region(Span{dot, dot}, control) or { return none }
-	mut walk := root.children()
+type Anchor = Hole | int | resolve.Namespace
+
+struct CursorPath {
+	token Element
+	site  ?Anchor
+}
+
+fn CursorPath.at(root Element, byte int, offset int) ?CursorPath {
+	if byte < root.start { return none }
+	mut walk := root.walk()
+	mut site := ?Anchor(none)
+	mut condition := false
 	for {
-		node := walk.enclosing(dot, dot) or { return none }
+		node := walk.enclosing(byte, byte)?
 		if opaque_syntax(node.kind) { return none }
-		walk = node.children()
-		selector := Selector.cast(node) or { continue }
-		if selector.dot != dot { continue }
-		site := CompletionSite.at(root, offset) or { return none }
-		member := selector.site.start
-		return MemberSelector{source.view, member, site.prefix, site.range}
+		match node.kind {
+			.declaration_name, .parameter_name { return none }
+			.comptime_if { condition = true }
+			.comptime_block { condition = false }
+			.token {
+				if condition { return none }
+				return CursorPath{node, site}
+			}
+			else {}
+		}
+		if anchor := Anchor.at(node, offset) { site = anchor }
 	}
 	return none
 }
 
-pub fn (s MemberSelector) complete(project &Project, limit int) !Completions {
-	source := project.source(s.view.id) or { return error('missing source') }
-	if voidptr(source.view.text) != voidptr(s.view.text) {
-		return error('completion document has changed')
+fn Anchor.at(node Element, at int) ?Anchor {
+	match node.kind {
+		.block, .comptime_block { return Hole.value }
+		.named_type, .qualified_type {
+			mut words := node.children()
+			first := words.token()?
+			dot := words.token() or { return Namespace{ types_only: true } }
+			alias := if at >= dot.end { first.borrowed_text() } else { '' }
+			return Namespace{Identifier.unescape(alias), true}
+		}
+		.member_expression {
+			sel := Selector.cast(node)?
+			if at <= sel.dot { return none }
+			if sel.site.token == .dot { return sel.dot }
+			if at < sel.site.start { return Hole.member }
+			if at <= sel.site.end { return sel.site.start }
+		}
+		.struct_expression {
+			fields := node.lookup(.construction_body)?
+			if at <= fields.start || at >= fields.end { return none }
+			mut children := fields.children()
+			part := children.enclosing(at, at)?
+			if part.kind == .token { return Hole.field }
+		}
+		.field_initializer {
+			mut parts := node.children()
+			if name := parts.token() {
+				if name.token.is_word() && at <= name.end { return name.start }
+				return Hole.value
+			}
+			value := node.children().only_node() or { return Hole.value }
+			return if value.kind == .name { Hole.field } else { Hole.value }
+		}
+		else {}
 	}
-	w := project.world
-	point := Span{s.member, s.member}
-	region, _ := source.prepare(point, w.control)!
-	mut members := Candidates{}
-	if lookup := w.member_at(region, s.member) {
-		members = lookup.candidates(s.prefix, limit) or { Candidates{} }
-	}
-	w.control.check()!
-	return Completions{members, s.range}
+	return none
 }
 
-struct CompletionSite {
-	range  Span
-	prefix string
-}
-
-fn (s CompletionSite) collect(body &Body, limit int) ?Candidates {
-	reference := body.reference_sites.at(s.range.start)?
-	return body.completions(reference.id, s.prefix, limit)
-}
-
-fn (s CompletionSite) enclosing(source &Region) ?&Body {
-	body := source.enclosing(s.range)?
-	item := source.index.item(body.owner)?
-	return if item.kind == .function_declaration { body } else { none }
-}
-
-fn CompletionSite.at(root Element, offset int) ?CompletionSite {
-	mut token := CompletionSite.token(root, offset - 1) or {
-		CompletionSite.token(root, offset)?
+fn (p CursorPath) anchor(point int) ?Anchor {
+	token := p.token
+	if token.start + 1 == point && token.token in [.range, .ellipsis] {
+		return Hole.member
 	}
-	at_end := offset == root.end
-	if token.token != .identifier && !at_end {
-		token = CompletionSite.token(root, offset)?
+	if token.token == .dot && point == token.end {
+		return p.site or { Anchor(Hole.member) }
 	}
-	if token.token == .identifier {
-		range := Span{token.start, token.end}
-		text := root.tree.source
-		escaped := offset > token.start && text[token.start] == `@`
-		prefix := text[token.start + int(escaped)..offset]
-		return CompletionSite{range, prefix}
-	}
+	interior := token.start < point && point < token.end
 	blocked := match token.token {
 		.whitespace { false }
 		.line_comment, .block_comment, .shebang, .directive { true }
 		.string_start, .string_text, .string_end { true }
 		.raw_string, .character, .number { true }
-		else { token.start < offset && offset < token.end }
+		else { interior && !token.token.is_word() }
 	}
-	if blocked {
-		return none
-	}
-	return CompletionSite{ range: Span{offset, offset} }
+	if blocked { return none }
+	return p.site
 }
 
-fn CompletionSite.token(root Element, offset int) ?Element {
-	if offset < root.start {
-		return none
+fn CursorPath.select(root Element, offset int) ?CursorPath {
+	left := CursorPath.at(root, offset - 1, offset) or {
+		return CursorPath.at(root, offset, offset)
 	}
-	mut walk := root.children()
-	for {
-		node := walk.enclosing(offset, offset) or { return none }
-		declared := node.kind in [.declaration_name, .parameter_name]
-		if declared || opaque_syntax(node.kind) {
-			return none
-		}
-		if node.kind == .token {
-			return node
-		}
+	token := left.token
+	if token.token.is_word() || offset == root.end { return left }
+	if token.token == .line_comment || offset < token.end { return left }
+	right := CursorPath.at(root, offset, offset)?
+	if right.token.token.is_word() { return right }
+	if token.token in [.whitespace, .dot, .colon, .left_brace] { return left }
+	return right
+}
+
+pub struct CompletionQuery {
+	view   View
+	scope  CompletionScope
+	prefix string
+	range  Span
+}
+
+pub fn CompletionQuery.at(source Source, offset int,
+	control Control) ?CompletionQuery {
+	point := Span{offset, offset}
+	root := source.region(point, control) or { return none }
+	path := CursorPath.select(root, offset)?
+	token := path.token
+	word := token.token.is_word()
+	range := if word { Span{token.start, token.end} } else { point }
+	text := token.tree.source.substr_unsafe(range.start, offset)
+	anchor := path.anchor(offset)?
+	scope := source.completion_scope(root, range, anchor, control)?
+	return CompletionQuery{source.view, scope, Identifier.unescape(text), range}
+}
+
+fn (s Source) completion_scope(root Element, range Span, anchor Anchor,
+	control Control) ?CompletionScope {
+	if anchor is Namespace { return anchor }
+	if anchor is Hole && anchor != .value {
+		cursor := s.recover_completion(range, anchor, control)?
+		return cursor
 	}
-	return none
+	region, _ := s.prepare(root, control) or { return none }
+	body := region.enclosing(range)?
+	offset := if anchor is int { anchor } else { range.start }
+	if cursor := ReferenceCursor.at(body, offset) { return cursor }
+	if anchor is int { return none }
+	if cursor := s.recover_completion(range, .value, control) { return cursor }
+	return Namespace{}
+}
+
+fn (s Source) recover_completion(range Span, hole Hole,
+	control Control) ?ReferenceCursor {
+	index := s.index()
+	owner := index.owner(s.query_region(range))?
+	origin := index.origin(owner)?.range
+	name := if hole == .field { 'completion: 0' } else { 'completion' }
+	text := s.view.text.content
+	mut input := strings.new_builder(origin.end - origin.start + name.len)
+	input.write_string(text.substr_unsafe(origin.start, range.start))
+	input.write_string(name)
+	input.write_string(text.substr_unsafe(range.end, origin.end))
+	mut buffer := s.queries.parsing
+	parsed := buffer.source(input.str(), .file, control) or { return none }
+	at := range.start - origin.start
+	body := index.fragment_body(parsed.tree.root(), origin.start, at, control)?
+	return ReferenceCursor.at(body, at)
+}
+
+pub fn (source Source) completions(offset int, limit int,
+	control Control) !Completions {
+	control.check()!
+	source.view.text.position(offset, .utf8)!
+	if limit <= 0 { return error('completion limit must be positive') }
+	query := CompletionQuery.at(source, offset, control) or {
+		control.check()!
+		return Completions{ range: Span{offset, offset} }
+	}
+	return query.complete(none, limit)
+}
+
+pub fn (q CompletionQuery) complete(project ?&Project,
+	limit int) !Completions {
+	if limit <= 0 { return error('completion limit must be positive') }
+	filter := CompletionFilter{q.prefix, limit}
+	snapshot := project or {
+		local := q.scope.locals(filter)
+		return Completions{local, q.range}
+	}
+	source := snapshot.source(q.view.id) or { return error('missing source') }
+	if voidptr(source.view.text) != voidptr(q.view.text) {
+		return error('completion document has changed')
+	}
+	w := snapshot.world
+	w.control.check()!
+	names := w.completions(q.view.id, q.scope, filter) or { Candidates{} }
+	w.control.check()!
+	return Completions{names, q.range}
 }
 
 fn opaque_syntax(kind syntax.Kind) bool {
 	return match kind {
-		.attribute_list, .directive, .comptime_member, .comptime_block { true }
-		.comptime_if, .comptime_for, .comptime_expression { true }
+		.attribute_list, .directive, .comptime_member { true }
+		.comptime_expression { true }
 		.query_expression, .sql_expression, .asm_expression { true }
 		else { false }
 	}

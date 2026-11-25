@@ -63,7 +63,7 @@ fn (w &World) project(receiver MemberReceiver, use ValueUse) ?MemberReceiver {
 		return MemberReceiver(typ)
 	}
 	typ := (receiver as TypeReceiver).ValueType
-	if use == .call && typ.head is string { return MemberReceiver(typ) }
+	if use == .call { return MemberReceiver(typ) }
 	if use !in [.typed, .construct] { return none }
 	if use == .construct && !w.constructible(typ) { return none }
 	return MemberReceiver(typ)

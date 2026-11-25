@@ -605,17 +605,12 @@ fn test_member_recomputation_keeps_old_definitions_valid() {
 	updated_parse := EntryPoint.file.source(changed)!
 	updated := registry.source(updated_parse.tree)!
 	revised := world.refresh([updated.index])!
-	after := revised.facts.members
 	before_slot := world.member_scope(owner)?
 	assert revised.member_scope(owner) == none
 	after_slot := revised.member_scope(updated.index.id(0))?
 	assert before.scopes[before_slot].names == none
-	use := MemberUse{.initializer, .field, .field}
-	query := MemberQuery{ MemberUse: use, name: 'value' }
-	world.select_member(before_slot, query)?
-	revised.select_member(after_slot, query)?
-	old := before.scopes[before_slot].names?.entries
-	current := after.scopes[after_slot].names?.entries
+	old := world.scope_names(before_slot)?.entries
+	current := revised.scope_names(after_slot)?.entries
 	assert current[0].name == old[0].name
 	old_field := old[0].id.owner
 	new_field := current[0].id.owner
@@ -647,12 +642,8 @@ fn test_member_recomputation_includes_embedding_targets() {
 	current_owner := (revised.lookup(FileId(1), 'Box') as Definition).id.owner
 	after_slot := revised.member_scope(current_owner)?
 	assert before.scopes[before_slot].names == none
-	use := MemberUse{.initializer, .field, .field}
-	query := MemberQuery{ MemberUse: use, name: 'Pick' }
-	world.select_member(before_slot, query)?
-	revised.select_member(after_slot, query)?
-	old := before.scopes[before_slot].names?.entries
-	current := after.scopes[after_slot].names?.entries
+	old := world.scope_names(before_slot)?.entries
+	current := revised.scope_names(after_slot)?.entries
 	assert current != old
 	assert current.map(it.name) ==
 		old.map(it.name)
@@ -808,12 +799,11 @@ fn test_member_lookup_only_materializes_the_selected_receiver() {
 	members := world.facts.members
 	assert members.scopes[first].names == none
 	assert members.scopes[second].names == none
-	use := MemberUse{.selector, .method, .field}
-	query := MemberQuery{ MemberUse: use, name: 'pick' }
-	left := world.select_member(first, query)?.member?
+	query := MemberQuery{ kind: .method, name: 'pick' }
+	left := world.scope_names(first)?.select(query, world).member?
 	assert members.scopes[first].names != none
 	assert members.scopes[second].names == none
-	right := world.select_member(second, query)?.member?
+	right := world.scope_names(second)?.select(query, world).member?
 	assert left.id != right.id
 }
 

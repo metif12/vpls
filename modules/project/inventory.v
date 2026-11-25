@@ -1,5 +1,6 @@
 module project
 
+import modules.task { Control }
 import modules.sequence { partition_point }
 import os
 import net.urllib
@@ -132,62 +133,64 @@ fn (d DirectoryListing) entry(name string) !EntryPath {
 }
 
 pub fn (d DirectoryListing) sources(config &BuildConfig) ![]string {
-	mut files := []EntryPath{}
-	for name in d.entries {
-		if !config.accepts(name) { continue }
-		entry := d.entry(name)!
-		if entry.kind.has(.file) { files << entry }
-	}
-	return d.source_uris(config, mut files)
-}
-
-fn (d DirectoryListing) scan(config &BuildConfig, mut children []string) ![]string {
-	mut files := []EntryPath{}
-	for name in d.entries {
-		source := config.accepts(name)
-		visible := SourceRoot.visible(name)
-		if !source && !visible { continue }
-		entry := d.entry(name) or { continue }
-		if source && entry.kind.has(.file) { files << entry }
-		if !visible || !entry.kind.has(.directory) { continue }
-		child := entry.resolve(d.fs) or { continue }
-		children << child
-	}
-	return d.source_uris(config, mut files)
-}
-
-fn (d DirectoryListing) source_uris(config &BuildConfig, mut selected []EntryPath) ![]string {
-	config.select_defaults(mut selected)
-	if !selected.any(it.kind.has(.link)) {
-		return selected.map(Directory.uri(it.path)!)
-	}
-	mut seen := map[string]bool{}
-	mut uris := []string{cap: selected.len}
-	for file in selected {
-		path := file.resolve(d.fs) or { continue }
-		if path in seen { continue }
-		seen[path] = true
-		uris << Directory.uri(path)!
-	}
-	return uris
+	mut inventory := SourceInventory{}
+	inventory.collect(d, config, false)!
+	return inventory.sources()
 }
 
 struct SourceInventory {
+	bounded bool
+	control Control
 mut:
 	visited map[string]bool
-	files   []string
+	uris    []string
+	linked  bool
 }
 
-fn (mut i SourceInventory) scan(root DirectoryListing, config &BuildConfig) ! {
+fn (i &SourceInventory) sources() []string {
+	if !i.linked { return i.uris }
+	mut unique := map[string]bool{}
+	for uri in i.uris { unique[uri] = true }
+	return unique.keys()
+}
+
+fn (mut i SourceInventory) collect(d DirectoryListing, config &BuildConfig,
+	recursive bool) ![]string {
+	i.visited[d.path] = true
+	mut children := []string{}
+	mut files := []EntryPath{}
+	for name in d.entries {
+		source := config.accepts(name)
+		descend := recursive && SourceRoot.visible(name)
+		if !source && !descend { continue }
+		entry := d.entry(name) or {
+			if !recursive { return err }
+			continue
+		}
+		if source && entry.kind.has(.file) { files << entry }
+		if !descend || !entry.kind.has(.directory) { continue }
+		children << entry.resolve(d.fs) or { continue }
+	}
+	config.select_defaults(mut files)
+	i.uris.ensure_cap(i.uris.len + files.len)
+	for entry in files {
+		path := entry.resolve(d.fs) or { continue }
+		i.uris << Directory.uri(path)!
+		i.linked = i.linked || entry.kind.has(.link)
+	}
+	return children
+}
+
+fn (mut i SourceInventory) scan(root DirectoryListing, config &BuildConfig,
+	recursive bool) ! {
 	if root.path in i.visited { return }
-	i.visited[root.path] = true
-	mut pending := []string{}
-	i.files << root.scan(config, mut pending)!
+	mut pending := i.collect(root, config, recursive)!
 	for pending.len > 0 {
+		i.control.check()!
 		path := pending.pop()
 		if path in i.visited { continue }
-		i.visited[path] = true
 		listing := DirectoryListing.at(root.fs, path) or { continue }
-		i.files << listing.scan(config, mut pending)!
+		if i.bounded && listing.contains('v.mod') { continue }
+		pending << i.collect(listing, config, true)!
 	}
 }

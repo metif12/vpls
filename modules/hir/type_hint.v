@@ -299,6 +299,11 @@ fn (s TypeShape) element() ?TypeShape {
 }
 
 pub fn (s TypeShape) project(use ValueUse) ?TypeShape {
+	if use == .iteration {
+		shape := s.dereferenced()
+		if shape.head() !in [.map, .array, .fixed_array] { return none }
+		return shape.inner()
+	}
 	if use == .address {
 		return TypeShape{ ...s, references: s.references + 1 }
 	}
@@ -359,6 +364,8 @@ pub fn (outer TypeShape) wrapping(inner TypeShape) TypeShape {
 }
 
 pub const nominal_shape = TypeShape{ layers: &TypeLayers{} }
+
+pub const map_shape = TypeShape{ layers: &TypeLayers{[TypeLayer.map]} }
 
 pub const array_shape = TypeShape{ layers: &TypeLayers{[TypeLayer.array]} }
 

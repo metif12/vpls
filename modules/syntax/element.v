@@ -14,6 +14,17 @@ pub:
 	end   int
 }
 
+pub fn (list Element) has_attribute(name string) bool {
+	mut attrs := list.children()
+	for {
+		attr := attrs.seek(.attribute) or { return false }
+		mut parts := attr.walk()
+		word := parts.token() or { continue }
+		if word.matches(name) && parts.token() == none { return true }
+	}
+	return false
+}
+
 pub fn (e Element) has_complete_header() bool {
 	mut index := e.index
 	for index < e.limit {

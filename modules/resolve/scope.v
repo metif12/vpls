@@ -1,8 +1,20 @@
 module resolve
 
+import arrays
 import modules.ast { DeclarationKind }
-import modules.hir { SymbolId, Index, Item, ItemId, Modifiers }
+import modules.hir {
+	Candidate,
+	CandidateKind,
+	Candidates,
+	SymbolId,
+	Index,
+	Item,
+	ItemId,
+	Modifiers,
+}
 import modules.lexer { Identifier }
+import modules.sequence { partition_point, sort_unique }
+import modules.vfs { FileId }
 
 pub struct Definition {
 pub:
@@ -11,27 +23,24 @@ pub:
 	modifiers Modifiers
 }
 
-fn Definition.collect[T](mut s T, index &Index, slot int) {
-	item := index.surface.items[slot]
-	if item.kind == .comptime_for {
-		s.complete = false
-	}
-	if item.modifiers.has(.method) {
-		return
-	}
-	kind := DeclarationKind.from(item.kind) or { return }
-	for ordinal, name in item.names {
-		if name == '_' || name.contains('.') {
-			continue
-		}
-		id := index.declaration(index.id(slot), ordinal) or { continue }
-		definition := Definition{id, kind, item.modifiers}
-		s.append(name, definition)
-	}
-}
-
 fn (d Definition) is_type() bool {
 	return Nominal.from(d) != none
+}
+
+fn (d Definition) candidate(name string) Candidate {
+	kind := match d.kind {
+		.method { CandidateKind.method }
+		.enum_member, .variant { CandidateKind.enum_member }
+		.function { CandidateKind.function }
+		.field { CandidateKind.field }
+		.structure, .union_type { CandidateKind.structure }
+		.type_alias, .sum_type { CandidateKind.type_name }
+		.enumeration { CandidateKind.enumeration }
+		.interface_type { CandidateKind.interface_type }
+		.constant { CandidateKind.constant }
+		.global { CandidateKind.variable }
+	}
+	return Candidate{name, kind}
 }
 
 pub enum Unresolved {
@@ -57,6 +66,25 @@ pub const ambiguous_name = Resolution(Unresolved.ambiguous)
 
 pub const incomplete_scope = Resolution(Unresolved.incomplete)
 
+fn Definition.collect[T](mut s T, index &Index, slot int) {
+	item := index.surface.items[slot]
+	if item.kind == .comptime_for {
+		s.complete = false
+	}
+	if item.modifiers.has(.method) {
+		return
+	}
+	kind := DeclarationKind.from(item.kind) or { return }
+	for ordinal, name in item.names {
+		if name == '_' || name.contains('.') {
+			continue
+		}
+		id := index.declaration(index.id(slot), ordinal) or { continue }
+		definition := Definition{id, kind, item.modifiers}
+		s.append(name, definition)
+	}
+}
+
 struct ScopeEntry {
 	Definition
 	next int
@@ -64,6 +92,7 @@ struct ScopeEntry {
 
 struct Scope {
 mut:
+	ordered  []string
 	methods  map[string][]ItemId
 	heads    map[string]int
 	entries  []ScopeEntry
@@ -103,6 +132,20 @@ fn (s &Scope) resolve(name string, external bool) Resolution {
 	return result
 }
 
+fn (mut s Scope) collect(prefix string, mut keys []string) {
+	if s.ordered.len == 0 {
+		s.ordered = s.heads.keys()
+		s.ordered.sort()
+	}
+	before := fn (name string, key string) bool { return name < key }
+	start := partition_point(s.ordered, prefix, before)
+	for i in start .. s.ordered.len {
+		name := s.ordered[i]
+		if !name.starts_with(prefix) { break }
+		keys << name
+	}
+}
+
 fn (s &Scope) receiver_methods(item &Item) []ItemId {
 	if item.names.len != 1 { return [] }
 	name := Identifier.unescape(item.names[0])
@@ -120,4 +163,114 @@ fn (s &Scope) declared_type(index &Index, slot int) ?Nominal {
 	owner := index.id(slot)
 	if decl !is Definition || decl.id.owner != owner { return none }
 	return Nominal{owner, kind}
+}
+
+pub struct CompletionFilter {
+pub:
+	prefix string
+	limit  int
+}
+
+fn (f CompletionFilter) collect[T](keys []string, scope T) ?Candidates {
+	mut items := []Candidate{cap: int_min(keys.len, f.limit)}
+	for i, name in keys {
+		if scope.world.control.checkpoint(i) { return none }
+		item := scope.candidate(name) or { continue }
+		if items.len == f.limit { return Candidates{items, true} }
+		items << item
+	}
+	return Candidates{items, false}
+}
+
+pub struct Namespace {
+pub:
+	qualifier  string
+	types_only bool
+}
+
+struct VisibleNames {
+	Namespace
+	world &World
+	file  FileScope
+	local ?ReferenceCursor
+}
+
+pub type CompletionScope = Namespace | ReferenceCursor
+
+pub fn (s CompletionScope) locals(f CompletionFilter) Candidates {
+	if s is ReferenceCursor {
+		return s.body.completions(s.id, f.prefix, f.limit)
+	}
+	return Candidates{}
+}
+
+pub fn (w &World) completions(file FileId, scope CompletionScope,
+	filter CompletionFilter) ?Candidates {
+	caller := w.scope(file)?
+	if scope is Namespace {
+		alias := scope.qualifier
+		if alias != '' && w.lookup(file, alias) != missing_name { return none }
+		return VisibleNames{scope, w, caller, none}.candidates(filter)
+	}
+	site := scope as ReferenceCursor
+	ref := site.body.reference(site.id)
+	if ref.unqualified() {
+		return VisibleNames{Namespace{}, w, caller, site}.candidates(filter)
+	}
+	binder := site.binder(w)?
+	if lookup := binder.member(site.id, ref) {
+		return lookup.candidates(filter)
+	}
+	ns := Namespace{ qualifier: binder.namespace(ref)? }
+	return VisibleNames{ns, w, caller, none}.candidates(filter)
+}
+
+fn (s VisibleNames) keys(prefix string) []string {
+	w := s.world
+	mut keys := []string{}
+	if s.qualifier == '' {
+		mut home := w.symbols(s.file.module)
+		home.collect(prefix, mut keys)
+	}
+	imports := w.modules[s.file.module].imports
+	for edge in s.file.index.surface.imports {
+		if edge.conditional { continue }
+		if s.qualifier != '' {
+			if edge.alias != s.qualifier { continue }
+			slot := imports[edge.path] or { continue }
+			mut exports := w.symbols(slot)
+			exports.collect(prefix, mut keys)
+			continue
+		}
+		for name in edge.symbols {
+			if name.starts_with(prefix) { keys << name }
+		}
+	}
+	sort_unique(mut keys)
+	return keys
+}
+
+fn (s VisibleNames) candidate(name string) ?Candidate {
+	if site := s.local {
+		if site.body.visible(site.id, name) != none { return none }
+	}
+	found := s.world.resolve_name(s.file, s.qualifier, name)
+	if found !is Definition { return none }
+	if s.types_only && !found.is_type() { return none }
+	return found.candidate(name)
+}
+
+fn (s VisibleNames) candidates(filter CompletionFilter) Candidates {
+	names := if s.file.index.surface.imports_complete {
+		filter.collect(s.keys(filter.prefix), s) or { return Candidates{} }
+	} else {
+		Candidates{}
+	}
+	site := s.local or { return names }
+	local := site.body.completions(site.id, filter.prefix, filter.limit)
+	if local.candidates.len == 0 { return names }
+	if names.candidates.len == 0 { return local }
+	items := arrays.merge(local.candidates, names.candidates)
+	more := local.incomplete || names.incomplete || items.len > filter.limit
+	return Candidates{items[..int_min(items.len, filter.limit)], more}
 }

@@ -656,3 +656,55 @@ fn test_alias_and_canonical_roots_share_one_module() {
 	roots := loaded[0].modules.map(it.path.identity())
 	assert roots.count(it == '/app') == 1
 }
+
+fn test_manifest_subdirs_share_sources_across_entry_points() {
+	directories := {
+		'/app':                      ['v.mod', 'main.v', 'lib']
+		'/app/lib':                  ['v.mod', 'src']
+		'/app/lib/src':              ['v.mod', 'parts', 'base.v']
+		'/app/lib/src/parts':        ['more', 'nested', 'link.v']
+		'/app/lib/src/parts/more':   ['method.v']
+		'/app/lib/src/parts/nested': ['v.mod', 'other.v']
+	}
+	manifest := "Module { subdirs: ['parts', 'parts/more'] }"
+	contents := {
+		'/app/v.mod':                        'Module {}'
+		'/app/main.v':                       'import lib'
+		'/app/lib/v.mod':                    "Module { base_url: 'src' }"
+		'/app/lib/src/v.mod':                manifest
+		'/app/lib/src/base.v':               'module lib'
+		'/app/lib/src/parts/more/method.v':  'module lib'
+		'/app/lib/src/parts/nested/v.mod':   'Module {}'
+		'/app/lib/src/parts/nested/other.v': 'module nested'
+	}
+	aliases := {
+		'/app/lib/src/parts/link.v': '/app/lib/src/base.v'
+	}
+	fs := Memory{
+		directories: directories
+		contents:    contents
+		aliases:     aliases
+	}
+	config := BuildConfig.from_platform('linux', 'amd64')!
+	root := 'file:///app/lib/src/'
+	main := 'file:///app/main.v'
+	method := root + 'parts/more/method.v'
+	scratch := root + 'parts/more/scratch.v'
+	mut store := &Store{}
+	store.open(scratch, 1, 'module lib')!
+	store.open(root + 'parts/nested/other.v', 1, 'module nested')!
+	inputs := SourceInputs{ store: store, overlays: store.overlays() }
+	discovery := Discovery{
+		fs:     fs
+		config: config
+		roots:  ['/app']
+		inputs: inputs
+	}
+	expected := [root + 'base.v', method, scratch]
+	for entries in [[main], [method], [main, method], [method, main]] {
+		both := Workspace.combine(discovery.discover(entries)!)!
+		loaded := both.modules.filter(it.path.identity() == '/app/lib/src')
+		assert loaded.len == 1
+		assert loaded[0].files.map(it.uri) == expected
+	}
+}

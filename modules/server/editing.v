@@ -1,7 +1,8 @@
 module server
 
-import modules.analysis { RenameTarget, MemberSelector }
+import modules.analysis { Completions, CompletionQuery, RenameTarget }
 import modules.lexer { Identifier }
+import modules.vfs { View }
 import modules.lsp { PositionParams, TextEdit }
 import modules.rpc { Fault, Payload, Request }
 
@@ -66,18 +67,28 @@ fn (mut s Session) completion(request Request) !Payload {
 
 	source := point.Source
 	control := s.documents.files.Control
-	found := if selector := MemberSelector.at(source, point.offset, control) {
-		project := s.documents.project(point.view)!
-		selector.complete(project, 128)!
-	} else {
-		source.completions(point.offset, 128, control)!
+	query := CompletionQuery.at(source, point.offset, control) or {
+		control.check()!
+		return Payload.from(lsp.CompletionList{})
 	}
+	found := s.documents.complete(query, point.view)!
 	range := source.range(found.range, s.documents.encoding)!
 	offset := found.range.start
 	input := source.view.text.content
 	escaped := offset < input.len && input[offset] == `@`
 	report := s.completion_options.report(found, range, escaped)
 	return Payload.from(report)
+}
+
+fn (mut d Documents) complete(query CompletionQuery, view View) !Completions {
+	limit := 128
+	project := d.project(view) or {
+		d.files.check()!
+		local := query.complete(none, limit)!
+		if local.candidates.len > 0 { return local }
+		return err
+	}
+	return query.complete(project, limit)
 }
 
 fn (mut s Session) code_actions(request Request) !Payload {

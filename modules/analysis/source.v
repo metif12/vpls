@@ -6,8 +6,6 @@ import modules.hir {
 	Index,
 	Span,
 	Region,
-	Registry,
-	Candidates,
 	ItemId,
 	NameSite,
 	TypeReference,
@@ -16,7 +14,6 @@ import modules.hir {
 import modules.syntax { Element }
 import modules.text { Encoding, Range }
 import modules.vfs { View }
-import strings
 import modules.resolve { World, SourceBindings }
 
 type RegionTarget = Span | syntax.Element
@@ -55,11 +52,15 @@ fn (s Source) select_region(selection Span) !Element {
 	selected := s.query_region(selection)
 	parsed := s.queries.parsed() or { s.queries.syntax }
 	whole := selected.start == 0 && selected.end == length
-	return if whole {
-		parsed.tree.root()
-	} else {
-		selected.declaration(parsed.tree)
-	}
+	if whole { return parsed.tree.root() }
+	node := selected.declaration(parsed.tree)
+	outline := s.queries.syntax
+	if voidptr(parsed) == voidptr(outline) { return node }
+	if parsed.clean() { return node }
+	indexed := selected.declaration(outline.tree)
+	same := indexed.start == node.start && indexed.end == node.end
+	if same && indexed.kind == node.kind { return node }
+	return parsed.tree.root()
 }
 
 fn (s Source) region(selection Span, control Control) !Element {
@@ -122,45 +123,6 @@ pub fn (source Source) local(offset int, control Control) ?Resolved {
 
 pub fn (s Source) range(span Span, encoding Encoding) !Range {
 	return s.view.text.range(span.start, span.end, encoding)
-}
-
-pub fn (source Source) completions(offset int, limit int,
-	control Control) !Completions {
-	control.check()!
-	source.view.text.position(offset, .utf8)!
-	if limit <= 0 {
-		return error('completion limit must be positive')
-	}
-	region := Span{offset, offset}
-	empty := Completions{ range: region }
-	root := source.region(region, control)!
-	site := CompletionSite.at(root, offset) or { return empty }
-	semantics, _ := source.prepare(root, control)!
-	body := site.enclosing(semantics) or { return empty }
-	if found := site.collect(body, limit) {
-		return Completions{found, site.range}
-	}
-	origin := semantics.index.origin(body.owner) or {
-		return error('missing completion function origin')
-	}
-	original := source.view.text.content
-	scope := origin.range
-	hole := 'vpls_completion'
-	capacity := scope.end - scope.start + hole.len + 1
-	mut content := strings.new_builder(capacity)
-	content.write_string(original.substr_unsafe(scope.start, site.range.start))
-	content.write_string(hole)
-	content.write_string(original.substr_unsafe(site.range.end, scope.end))
-	mut buffer := source.queries.parsing
-	parsed := buffer.source(content.str(), .file, control)!
-	mut registry := Registry{ file: semantics.index.file }
-	recovered := registry.source(parsed.tree)!
-	start := site.range.start - scope.start
-	replacement := CompletionSite{Span{start, start}, site.prefix}
-	missing := Completions{ range: site.range }
-	partial := replacement.enclosing(recovered) or { return missing }
-	found := replacement.collect(partial, limit) or { Candidates{} }
-	return Completions{found, site.range}
 }
 
 fn (source Source) project_cost() uint {

@@ -13,6 +13,11 @@ pub:
 
 pub fn (c CompletionCapabilities) kind(kind CandidateKind) ?int {
 	value := match kind {
+		.structure { 22 }
+		.interface_type { 8 }
+		.enumeration { 13 }
+		.type_name { 7 }
+		.constant { 21 }
 		.method { 2 }
 		.function { 3 }
 		.field { 5 }

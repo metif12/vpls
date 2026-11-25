@@ -257,7 +257,7 @@ fn test_substitutions_keep_callers_variants_and_old_snapshots_distinct() {
 	assert previous.start == library.index('Other {')?
 	input_source := before.source(caller)?
 	member := point + 'inner.'.len
-	selector := MemberSelector.at(input_source, member, files.Control)?
+	selector := CompletionQuery.at(input_source, member, files.Control)?
 	assert selector.complete(before, 8)!.candidates.map(it.name) == ['y']
 	assert selector.complete(after, 8)!.candidates.map(it.name) == ['x']
 	store.change(view.uri, 2, [Edit{ text: content + '\n' }], .utf16)!
@@ -360,7 +360,7 @@ fn test_call_evidence_and_receiver_patterns_produce_concrete_types() {
 	}
 	source := project.source(file)?
 	member := content.index('box.pick')? + 'box.'.len
-	selector := MemberSelector.at(source, member, project.world.control)?
+	selector := CompletionQuery.at(source, member, project.world.control)?
 	source_box := content.index('return b.value')? + 'return b.'.len
 	field := project.definition(file, source_box)?.target.selection
 	assert field.start == content.index('value T')?

@@ -75,7 +75,8 @@ fn (b Benchmark) completion_size(size int, mode CompletionMode) ! {
 	request := Codec{}.decode(packet)! as Request
 	response := client.session.handle(request) as Response
 	report := (response.outcome as Payload).decode[CompletionList]()!
-	if report.items.len != int_min(128, size + int(recovery)) {
+	expected := size + 2 * int(recovery)
+	if report.items.len != int_min(128, expected) {
 		panic('completion: benchmark expectation failed')
 	}
 	b.request_sample(mut client.session, request, '${label}/request')

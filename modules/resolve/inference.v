@@ -56,7 +56,7 @@ struct TypeEnvironment {
 	world        &World
 	context      TypeContext
 	substitution ?&Substitution
-	site         ?LexicalSite
+	site         ?ReferenceCursor
 	mode         BoundCheck
 }
 
@@ -70,23 +70,6 @@ fn (w &World) type_scope(owner ItemId, args ?&Substitution,
 		substitution: args
 		mode:         mode
 	}
-}
-
-struct LexicalSite {
-	body &hir.Body
-	id   hir.ReferenceId
-}
-
-fn (s LexicalSite) parameter(entry hir.LocalEntry, name TypeName,
-	context TypeContext) ?ValueType {
-	if name.qualifier != '' { return none }
-	id := s.body.binding(s.id, entry)?
-	local := s.body.local(id)
-	if local.kind != .type_parameter { return none }
-	if local.scope != hir.root_scope { return none }
-	symbol := context.parameter(name.name)?
-	head := TypeParameter{symbol.owner, symbol.slot}
-	return ValueType{ head: head, shape: name.shape }
 }
 
 fn (e TypeEnvironment) instantiate(hint TypeHint) ?ValueType {
@@ -198,8 +181,12 @@ fn (b &BodyBinder) compute(formula hir.Formula) ?MemberReceiver {
 		value := b.instance(inputs[at])?
 		if !first.same(value) { return none }
 	}
-	if formula.op == .array {
-		shape := hir.array_shape.wrapping(first.shape)
+	if formula.op in [.array, .mapping] {
+		outer := match formula.op {
+			.array { hir.array_shape }
+			else { hir.map_shape }
+		}
+		shape := outer.wrapping(first.shape)
 		return MemberReceiver(ValueType{ ...first, shape: shape })
 	}
 	if inputs.len != 2 || first.shape.head() != .nominal { return none }

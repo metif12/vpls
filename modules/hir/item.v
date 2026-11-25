@@ -13,7 +13,7 @@ import modules.syntax { Element, Kind, Tree }
 import modules.sequence { partition_point }
 
 @[flag]
-pub enum Modifiers as u8 {
+pub enum Modifiers as u16 {
 	exported
 	mutable
 	payload
@@ -21,6 +21,7 @@ pub enum Modifiers as u8 {
 	method
 	scoped
 	parameterized
+	flag_enum
 	incomplete
 }
 
@@ -36,6 +37,9 @@ fn Modifiers.read(node Element) Modifiers {
 		if token == .kw_pub { flags.set(.exported) }
 		if child.kind == .receiver { flags.set(.method) }
 		if child.kind != .attribute_list { continue }
+		if node.kind == .enum_declaration && child.has_attribute('flag') {
+			flags.set(.flag_enum)
+		}
 		mut walk := child.walk()
 		if walk.seek(.attribute_condition) != none { flags.set(.conditional) }
 	}

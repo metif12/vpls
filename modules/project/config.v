@@ -94,7 +94,7 @@ pub fn (config &BuildConfig) inventory(fs FileSystem, roots ...string) ![]string
 	mut inventory := SourceInventory{}
 	for slot := roots.len - 1; slot >= 0; slot-- {
 		root := DirectoryListing.read(fs, roots[slot])!
-		inventory.scan(root, config)!
+		inventory.scan(root, config, true)!
 	}
-	return inventory.files
+	return inventory.sources()
 }

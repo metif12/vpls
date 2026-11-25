@@ -960,7 +960,8 @@ fn (f WorkspaceFixture) verify(mut client Client) ! {
 	assert help.signatures[0].label == 'fn target(value ${type_name})'
 	completion := params.replace('"character":8', '"character":13')
 	items := client.document[CompletionList]('completion', completion)!.items
-	assert items.map(it.label) == ['data', 'index']
+	expected := [type_name, 'data', 'f', 'index', 'target']
+	assert items.map(it.label) == expected
 	assert items[1].text_edit.range == Range{Position{2, 13}, Position{2, 13}}
 	content := 'module main\nstruct Overlay {}'
 	opened := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +

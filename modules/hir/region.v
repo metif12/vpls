@@ -118,6 +118,27 @@ fn (mut s RegionBuilder) collect(node Element, owner ItemId) ?&Body {
 	if s.previous.len > 0 {
 		if cached := Body.at(s.previous, owner) { return cached }
 	}
+	return s.work.body(node, owner)
+}
+
+pub fn (index &Index) fragment_body(root Element, start int, at int,
+	control Control) ?&Body {
+	mut buffer := BodyBuffer{ control: control }
+	mut walk := root.walk()
+	for {
+		node := walk.enclosing(at, at)?
+		if SurfaceNode.of(node.kind) != .item { continue }
+		offset := start + node.start
+		slot := index.surface.partition(offset, false)
+		origin := index.surface.origins[slot] or { continue }
+		if origin.range.start != offset { continue }
+		if index.surface.items[slot].kind != node.kind { continue }
+		if body := buffer.body(node, index.id(slot)) { return body }
+	}
+	return none
+}
+
+fn (mut buffer BodyBuffer) body(node Element, owner ItemId) ?&Body {
 	region := match node.kind {
 		.function_declaration, .function_expression, .interface_method,
 		.foreign_function {
@@ -131,9 +152,9 @@ fn (mut s RegionBuilder) collect(node Element, owner ItemId) ?&Body {
 		else { return none }
 	}
 	root := root_scope
-	count := region.walk().count(.identifiers, s.work.control)
+	count := region.walk().count(.identifiers, buffer.control)
 	mut l := BodyLowering{
-		work:       s.work
+		work:       &buffer
 		references: []Reference{cap: count}
 	}
 	l.reference_sites.spans = []Span{cap: count}

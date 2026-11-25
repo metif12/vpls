@@ -58,6 +58,11 @@ fn (names LocalNames) group(name string) []ScopedLocal {
 }
 
 pub enum CandidateKind as u8 {
+	structure
+	interface_type
+	enumeration
+	type_name
+	constant
 	function
 	enum_member
 	variable
@@ -69,6 +74,10 @@ pub struct Candidate {
 pub:
 	name string
 	kind CandidateKind
+}
+
+pub fn (a Candidate) < (b Candidate) bool {
+	return a.name < b.name
 }
 
 pub struct Candidates {

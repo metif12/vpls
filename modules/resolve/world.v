@@ -55,8 +55,7 @@ pub fn (w &World) lookup(file FileId, name string) Resolution {
 	scope := w.scope(file) or { return incomplete_scope }
 	if !scope.index.surface.imports_complete { return incomplete_scope }
 	key := Identifier.unescape(name)
-	local := w.symbols(scope.module).resolve(key, false)
-	return local.merge(w.imported(scope, '', key))
+	return w.resolve_name(scope, '', key)
 }
 
 pub fn (w &World) file_ids(module_file ?FileId) []FileId {
@@ -172,7 +171,7 @@ pub fn (w &World) qualified(file FileId, alias string, name string) Resolution {
 	if !scope.index.surface.imports_complete { return incomplete_scope }
 	qualifier := Identifier.unescape(alias)
 	if qualifier.len == 0 || qualifier == '_' { return missing_name }
-	return w.imported(scope, qualifier, Identifier.unescape(name))
+	return w.resolve_name(scope, qualifier, Identifier.unescape(name))
 }
 
 fn (w &World) unqualified(file FileId, name string) Resolution {
@@ -185,8 +184,10 @@ fn (w &World) unqualified(file FileId, name string) Resolution {
 	return w.symbols(builtin).resolve(name, true)
 }
 
-fn (w &World) imported(file FileScope, alias string, name string) Resolution {
+fn (w &World) resolve_name(file FileScope, alias string,
+	name string) Resolution {
 	mut result := Resolution(missing_name)
+	if alias == '' { result = w.symbols(file.module).resolve(name, false) }
 	for edge in file.index.surface.imports {
 		if alias.len > 0 && alias != edge.alias { continue }
 		if alias.len == 0 && name !in edge.symbols { continue }

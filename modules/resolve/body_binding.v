@@ -12,6 +12,49 @@ import modules.hir {
 	ValueOrigin,
 }
 
+@[noinit]
+pub struct ReferenceCursor {
+pub:
+	body &Body
+	id   ReferenceId
+}
+
+pub fn ReferenceCursor.at(body &Body, offset int) ?ReferenceCursor {
+	site := body.reference_sites.at(offset)?
+	return ReferenceCursor{body, site.id}
+}
+
+fn (s ReferenceCursor) binder(w &World) ?BodyBinder {
+	body := s.body
+	index := w.scope(body.owner.file)?.index
+	context := TypeContext.from(index, body.owner)
+	mut binder := BodyBinder{
+		world:     w
+		body:      body
+		context:   context
+		receivers: []?MemberReceiver{len: body.inputs, init: none}
+	}
+	for id in body.uses() {
+		if w.control.checkpoint(id.index) { return none }
+		if id == s.id { return binder }
+		if body.reference(id).input == 0 { continue }
+		binder.target(id) or { continue }
+	}
+	return none
+}
+
+fn (s ReferenceCursor) parameter(entry hir.LocalEntry, name hir.TypeName,
+	context TypeContext) ?ValueType {
+	if name.qualifier != '' { return none }
+	id := s.body.binding(s.id, entry)?
+	local := s.body.local(id)
+	if local.kind != .type_parameter { return none }
+	if local.scope != hir.root_scope { return none }
+	symbol := context.parameter(name.name)?
+	head := TypeParameter{symbol.owner, symbol.slot}
+	return ValueType{ head: head, shape: name.shape }
+}
+
 struct BodyBinder {
 	world   &World
 	body    &Body
@@ -55,9 +98,9 @@ fn (mut b BodyBinder) target(id ReferenceId) ?SymbolId {
 	}
 	if reference.unqualified() { return b.unqualified(id, reference) }
 	lookup := b.member(id, reference) or {
-		return b.imported(id, reference.operand(b.body)?, reference)
+		return b.imported(id, reference)
 	}
-	member := lookup.named(reference.name)?
+	member := lookup.named(reference.name, false)?
 	return b.bind(id, member)
 }
 
@@ -188,8 +231,8 @@ fn (b &BodyBinder) locals(mut out SourceBinder) {
 	}
 }
 
-fn (mut b BodyBinder) imported(id ReferenceId, receiver hir.ValueOrigin,
-	reference Reference) ?SymbolId {
+fn (b &BodyBinder) namespace(reference Reference) ?string {
+	receiver := reference.operand(b.body)?
 	body := b.body
 	id_root := receiver.reference()?
 	root := body.reference(id_root)
@@ -210,7 +253,12 @@ fn (mut b BodyBinder) imported(id ReferenceId, receiver hir.ValueOrigin,
 	if shadowed != missing_name {
 		return none
 	}
-	found := b.world.qualified(context.index.file, root.name, reference.name)
+	return root.name
+}
+
+fn (mut b BodyBinder) imported(id ReferenceId, reference Reference) ?SymbolId {
+	alias := b.namespace(reference)?
+	found := b.world.qualified(b.body.owner.file, alias, reference.name)
 	return b.declaration(id, found, reference.kind)
 }
 
@@ -270,6 +318,10 @@ fn (b &BodyBinder) receiver(id ReferenceId, target BoundDefinition) ?MemberRecei
 	if !target.is_type() {
 		return MemberReceiver(b.world.value_type(owner, args)?)
 	}
+	if b.body.reference(id).kind == .callee {
+		actual := b.body.actuals.get(id)?
+		if actual.range.end - actual.range.start != 1 { return none }
+	}
 	shape := b.body.annotation(id)
 	head := Nominal.from(target.Definition)?
 	typ := ValueType{head, shape, args}
@@ -285,6 +337,6 @@ fn (b &BodyBinder) type_environment(id ReferenceId) ?TypeEnvironment {
 	return TypeEnvironment{
 		world:   b.world
 		context: b.context?
-		site:    LexicalSite{b.body, id}
+		site:    ReferenceCursor{b.body, id}
 	}
 }

@@ -24,7 +24,8 @@ fn (t &RenameTarget) coverage(name string) ! {
 	for node in t.region.walk() {
 		foreign := node.token == .string_start && node.end - node.start > 1
 		incomplete := node.kind in [.error, .missing]
-		if foreign || incomplete || opaque_syntax(node.kind) {
+		comptime := node.kind in [.comptime_if, .comptime_for, .comptime_block]
+		if foreign || incomplete || comptime || opaque_syntax(node.kind) {
 			return error('rename requires fully modeled syntax')
 		}
 		if !node.token.is_binding_name() { continue }

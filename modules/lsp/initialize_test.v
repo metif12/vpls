@@ -40,7 +40,7 @@ fn test_capability_objects_use_defaults_without_claiming_support() {
 	explicit := json2.decode[ClientCapabilities](objects, strict: true)!
 	assert empty == explicit
 	assert empty.negotiate().diagnostic_provider == none
-	assert empty.negotiate().rename == none
+	assert !empty.negotiate().rename.prepare_provider
 	assert empty.tokens()!.provider == none
 	advertised := '{"textDocument":{"diagnostic":{}}}'
 	diagnostics := json2.decode[ClientCapabilities](advertised, strict: true)!

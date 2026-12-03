@@ -2,7 +2,7 @@ module resolve
 
 import modules.ast { DeclarationKind }
 import arrays
-import modules.hir { ItemId }
+import modules.hir { ItemId, SymbolId }
 import modules.lexer { Identifier }
 import modules.sequence { deduplicate }
 
@@ -122,7 +122,9 @@ pub fn (root HierarchyType) implementations(method ?ItemId) ![]ItemId {
 		w.control.check()!
 		return []
 	}
-	return contract.implementations(w.catalog()!, method, [])
+	mut target := ?ContractSelection(none)
+	if id := method { target = ContractSelection(id) }
+	return contract.implementations(w.catalog()!, target, [])
 }
 
 pub fn (root HierarchyType) related(direction HierarchyDirection) ![]ItemId {
@@ -182,4 +184,47 @@ fn (root HierarchyType) subtypes() ![]ItemId {
 	}
 	results << contract.implementations(types, none, children)!
 	return results
+}
+
+pub fn (w &World) check_contract_rename(member SymbolId) ! {
+	scope := w.scope(member.owner.file) or { return error('missing declaration') }
+	index := scope.index
+	item := index.item(member.owner) or { return error('stale declaration') }
+	method := item.method
+	if method == none && item.kind != .field_declaration { return }
+	if method != none && method.kind == .static_function { return }
+	owner := if receiver := method {
+		resolved := w.lookup(index.file, receiver.receiver.name)
+		if resolved !is Definition { return error('unresolved method receiver') }
+		resolved.id.owner
+	} else {
+		if item.parent < 0 { return error('unnamed field owner') }
+		index.id(item.parent)
+	}
+	name := item.names[member.slot]
+	for file in w.file_ids() {
+		w.control.check()!
+		decls := w.scope(file) or { continue }.index
+		for other in decls.surface.items {
+			if other.parent < 0 || name !in other.names { continue }
+			parent := decls.surface.items[other.parent]
+			if parent.kind != .interface_declaration { continue }
+			w.check_requirement(decls.id(other.parent), member, owner)!
+		}
+	}
+}
+
+fn (w &World) check_requirement(owner ItemId, member SymbolId, receiver ItemId) ! {
+	contract := w.contract(owner, none) or {
+		return error('unresolved interface contract')
+	}
+	if w.hierarchy_type(receiver) == none { return error('unresolved member receiver') }
+	types := w.catalog()!
+	for slot in types.candidates(&contract) {
+		w.control.check()!
+		value := types.concrete[slot].value()
+		if contract.implementation(value, ContractSelection(member)) != none {
+			return error('interface contracts require coordinated renames')
+		}
+	}
 }

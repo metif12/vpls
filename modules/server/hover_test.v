@@ -51,7 +51,7 @@ fn test_hover_protocol_negotiates_markup_and_uses_source_unicode_ranges() {
 		response := hover_request.at(mut session, view.uri, point)
 		report := (response.outcome as Payload).decode[lsp.Hover]()!
 		assert report.contents.kind == .markdown
-		expected := '```v\npub fn read() int\n```\n\n中😀 docs.'
+		expected := '```v\nmodule lib\n\npub fn read() int\n```\n\n中😀 docs.'
 		assert report.contents.value == expected
 		assert report.range.start == point
 		assert report.range.end == view.text.position(offset + 4, encoding)!
@@ -60,7 +60,7 @@ fn test_hover_protocol_negotiates_markup_and_uses_source_unicode_ranges() {
 	point := view.text.position(content.index('read()')?, .utf32)!
 	response := hover_request.at(mut session, view.uri, point)
 	report := (response.outcome as Payload).decode[lsp.Hover]()!
-	assert report.contents.value == 'pub fn read() int\n\n中😀 docs.'
+	assert report.contents.value == 'module lib\n\npub fn read() int\n\n中😀 docs.'
 	session.documents.lost[lib] = 2
 	lost := hover_request.at(mut session, view.uri, point)
 	assert (lost.outcome as RemoteError).code == -32801

@@ -178,7 +178,7 @@ pub fn (b EditBuffer) apply(edits []Edit, encoding Encoding) !EditBuffer {
 
 fn (b EditBuffer) edit(edit Edit, encoding Encoding) !EditBuffer {
 	range := edit.range or { return b.replace(edit.text) }
-	if range.end.compare(range.start) < 0 {
+	if range.end < range.start {
 		return error('reversed edit range')
 	}
 	if !Source.valid_utf8(edit.text) {

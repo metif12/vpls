@@ -18,7 +18,8 @@ import modules.vfs { FileId, Store, View }
 
 fn region_entry[T](source Source, selection T) ?&CacheEntry[RegionMemo] {
 	region := $if T is int { Span{selection, selection} } $else { selection }
-	return source.queries.cached(source.query_id(region))
+	id := source.query_id(region) or { return none }
+	return source.queries.cached(id)
 }
 
 fn project_source(view View, mut registry analysis.Files) Source {
@@ -75,7 +76,7 @@ fn test_eof_syntax_queries_do_not_publish_partial_input_as_a_full_parse() {
 	expected := tokenkit.highlights(cold, id, range)!
 	assert tokenkit.highlights(snapshot, id, range)! == expected
 	point := Span{content.len, content.len}
-	assert source.query_id(point) != 0
+	assert source.query_id(point)! != 0
 }
 
 fn test_local_queries_reuse_current_full_bindings_and_reject_edited_input() {
@@ -87,10 +88,16 @@ fn test_local_queries_reuse_current_full_bindings_and_reject_edited_input() {
 	mut files := Files.new(store)
 	mut projects := Projects.new(files)
 	mut before := projects.project(store.view(id)!)!
-	full := before.source(id)?.bind(Span{0, content.len}, before.world)!
+	source := before.source(id)?
+	full := source.bind(Span{0, content.len}, before.world)!
 	point := content.last_index('target')?
-	local := before.source(id)?.bind(Span{point, point}, before.world)!
+	local := source.bind(Span{point, point}, before.world)!
 	assert local.names == full.names
+	for invalid in [Span{-1, 0}, Span{1, 0}, Span{0, content.len + 1}] {
+		if _ := source.bind(invalid, before.world) {
+			assert false, invalid.str()
+		}
+	}
 	assert before.references(id, point).items.len == 3
 	updated := content[..point] + 'absent' + content[point + 6..]
 	store.change(uri, 2, [Edit{ text: updated }], .utf16)!
@@ -322,7 +329,7 @@ fn test_project_revision_reuses_declarations_and_rebinds_current_positions() {
 	shift := '// changed\n'.len
 	expected := cold.definition(id, point + shift)?
 	assert after.definition(id, point + shift)? == expected
-	assert after.hover(id, point + shift)?.signature() == 'parameter value Row'
+	assert after.hover(id, point + shift)?.signature == 'parameter value Row'
 
 	original_query := region_entry(before.source(id)?, point)?
 	old_body := original_query.value.bound?.semantics.bodies[0]
@@ -628,7 +635,7 @@ fn test_completion_and_calls_expand_only_the_requested_function() {
 	second := content.index('first(beta)')? + 6
 	site := source.call(second)?
 	help := snapshot.signature(site)?
-	assert help.signature() == 'fn first(alpha int)'
+	assert help.signature == 'fn first(alpha int)'
 
 	after := region_entry(snapshot.source(id)?, second)?.value.bound?
 	assert source.queries.parsed() == none

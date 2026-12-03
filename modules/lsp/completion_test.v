@@ -11,11 +11,11 @@ fn test_completion_negotiates_optional_variable_kind_and_provider() {
 		'{"completionItemKind":{"valueSet":[1]}}':   false
 	}
 	for encoded, supported in cases {
-		options := json2.decode[CompletionCapabilities](encoded)!
-		assert (options.kind(.variable) != none) == supported
+		capabilities := json2.decode[CompletionCapabilities](encoded)!
+		assert (capabilities.options().kind(.variable) != none) == supported
 	}
 	provider := ClientCapabilities{}.negotiate().completion
-	assert !provider.resolve_provider
+	assert provider.resolve_provider
 	assert provider.triggers == ['.']
 }
 

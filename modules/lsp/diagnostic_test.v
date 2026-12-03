@@ -18,8 +18,8 @@ fn test_pull_diagnostics_are_advertised_only_to_supporting_clients() {
 			continue
 		}
 		provider := server.diagnostic_provider?
-		assert provider.identifier == syntax_diagnostics
-		assert !provider.inter_file_dependencies
+		assert provider.identifier == diagnostic_identifier
+		assert provider.inter_file_dependencies
 		assert !provider.workspace_diagnostics
 	}
 }
@@ -40,7 +40,7 @@ fn test_reports_preserve_empty_items_and_omit_items_when_unchanged() {
 fn test_missing_delimiter_is_a_zero_width_diagnostic_at_eof() {
 	source := 'fn main() {'
 	file := semantic.file(.file, Snapshot.new(source)!)!
-	report := FullDiagnosticReport.from(file, .utf16, 'test')!
+	report := FullDiagnosticReport.from(file, .utf16, 'test', [])!
 	point := Position{0, source.len}
 	expected := Diagnostic{
 		range:   Range{point, point}
@@ -67,7 +67,7 @@ fn test_lexical_diagnostics_keep_codes_messages_and_byte_ranges() {
 	}
 	for source, expected in sources {
 		file := semantic.file(.file, Snapshot.new(source)!)!
-		report := FullDiagnosticReport.from(file, .utf16, 'test')!
+		report := FullDiagnosticReport.from(file, .utf16, 'test', [])!
 		diagnostics := report.items
 		matches := diagnostics.filter(it.code == 'lexer.${expected}')
 		assert matches.len == 1, source

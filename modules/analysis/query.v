@@ -1,6 +1,6 @@
 module analysis
 
-import modules.hir { BodySource, BodyId, Index, NameSite, Region, Span, TypeRefs }
+import modules.hir { BodySource, BodyId, Index, NameSite, Region, Span, HeaderRefs }
 import modules.parser { Parse, ParseBuffer }
 import modules.resolve { World, BindingFacts, BindingSites, NameQuery, SourceBindings }
 import modules.storage { Cache }
@@ -21,14 +21,14 @@ struct RegionMemo {
 	owner &Regions
 mut:
 	parsed   ?ParsedRegions
-	types    ?TypeRefs
+	header   ?HeaderRefs
 	prepared ?&Region
 	bound    ?BindingFacts
 }
 
 fn (v &RegionMemo) cache_cost() uint {
 	mut cost := uint(1)
-	if types := v.types {
+	if types := v.header {
 		cost += uint(types.sites.cap) * sizeof(NameSite[string])
 		for site in types.sites { cost += uint(site.id.len) }
 	}
@@ -184,7 +184,8 @@ mut:
 
 fn (p &Project) regions(file FileId, range Span, detail resolve.BindingDetail) !RangeQuery {
 	input := p.source(file) or { return error('missing source') }
-	root := input.select_region(range)!
+	id := input.query_id(range)!
+	root := input.select_region(id)
 	outline := input.queries.syntax
 	length := uint(input.view.text.content.len)
 	large := length > input.queries.parsing.limit && root.kind == .root

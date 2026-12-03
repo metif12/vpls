@@ -9,6 +9,7 @@ import modules.lsp {
 	SelectionRanges,
 	UnchangedDiagnosticReport,
 }
+import modules.resolve { TypeMismatch }
 import modules.rpc { ArrayOutput, Fault, Payload, Request }
 
 fn (mut s Session) analysis(uri string) !File {
@@ -85,19 +86,34 @@ fn (mut s Session) selection_ranges(request Request) !Payload {
 fn (mut s Session) diagnostic(request Request) !Payload {
 	fault := Fault{.invalid_params, 'expected document diagnostic parameters'}
 	params := request.arguments[lsp.DiagnosticParams]()!
-	identifier := params.identifier or { lsp.syntax_diagnostics }
-	if identifier != lsp.syntax_diagnostics {
+	identifier := params.identifier or { lsp.diagnostic_identifier }
+	if identifier != lsp.diagnostic_identifier {
 		return fault
 	}
 	view := s.documents.view(params.text_document.uri)!
 	file := s.documents.files.parse(view, .file)!
-	result_id := '${int(view.id)}:${s.documents.files.revision(view.id)}'
+	project := if p := s.documents.project(view) {
+		?&analysis.Project(p)
+	} else {
+		s.documents.files.check()!
+		none
+	}
+	revision := if p := project { p.revision } else { u64(0) }
+	local := s.documents.files.revision(view.id)
+	structure := s.documents.projects.structure
+	result_id := '${int(view.id)}:${local}:${revision}:${structure}'
+	s.refresh.observe(diagnostic_refresh)
 	previous := params.previous_result_id or { '' }
 	if previous == result_id {
 		report := UnchangedDiagnosticReport{ result_id: result_id }
 		return Payload.from(report)
 	}
 	encoding := s.documents.encoding
-	report := lsp.FullDiagnosticReport.from(file, encoding, result_id)!
+	issues := if p := project {
+		p.type_mismatches(view.id, file)!
+	} else {
+		[]TypeMismatch{}
+	}
+	report := lsp.FullDiagnosticReport.from(file, encoding, result_id, issues)!
 	return Payload.from(report)
 }

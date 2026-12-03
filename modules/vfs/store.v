@@ -47,6 +47,10 @@ pub:
 	text     &Snapshot @[required]
 }
 
+pub fn (v View) with_text(snapshot &Snapshot) View {
+	return View{ ...v, text: snapshot }
+}
+
 pub fn (v View) at_revision(revision u64) View {
 	return View{ ...v, revision: revision }
 }
@@ -117,6 +121,14 @@ pub fn (s &Store) uri(id FileId) !string {
 	return entry.uri
 }
 
+pub fn (s &Store) document_uri(id FileId) !string {
+	entry := s.entry(id) or { return error('unknown file id') }
+	if doc := entry.overlay {
+		if doc.alias != '' { return doc.alias }
+	}
+	return entry.uri
+}
+
 pub fn (mut s Store) alias(uri string, id FileId) ! {
 	canonical := s.uri(id)!
 	if uri == canonical {
@@ -152,6 +164,11 @@ pub fn (s &Store) is_open(id FileId) bool {
 
 pub fn (s &Store) changes(since u64) Changes {
 	return Changes{s.revision, since >= s.cleared_at, s, since, s.latest}
+}
+
+pub fn (s &Store) changed_since(id FileId, revision u64) bool {
+	entry := s.entry(id) or { return true }
+	return entry.changed > revision
 }
 
 pub fn (s &Store) open_state_changed_since(id FileId, revision u64) bool {

@@ -24,10 +24,9 @@ pub:
 	character int
 }
 
-pub fn (a Position) compare(b Position) int {
-	if a.line < b.line { return -1 }
-	if a.line > b.line { return 1 }
-	return int(a.character > b.character) - int(a.character < b.character)
+pub fn (a Position) < (b Position) bool {
+	if a.line != b.line { return a.line < b.line }
+	return a.character < b.character
 }
 
 pub struct Range {

@@ -325,7 +325,7 @@ pub fn (body &Body) completions(id ReferenceId, prefix string, limit int) Candid
 		if candidates.len == limit {
 			return Candidates{candidates, true}
 		}
-		candidates << Candidate{name, .variable}
+		candidates << Candidate{ name: name, kind: .variable }
 	}
 	return Candidates{candidates, false}
 }

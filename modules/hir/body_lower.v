@@ -8,7 +8,7 @@ import modules.syntax { Element, Kind, Walk }
 
 type BodyStep = BodyFrame | LocalDeclaration
 
-type FrameRole = MatchPatterns | ReferenceKind
+type FrameRole = MatchPatterns | ReferenceKind | ReferenceId
 
 struct LocalOrigin {
 	selection Span
@@ -39,11 +39,18 @@ fn BodyFrame.region(node Element, scope ScopeId) BodyFrame {
 }
 
 pub struct BodyBuffer {
+	check_types bool
+pub mut:
+	checks []TypeCheck
 mut:
 	control     Control
 	names       Pool
 	frames      []BodyStep
 	value_steps []ValueStep
+}
+
+pub fn BodyBuffer.checking(control Control) BodyBuffer {
+	return BodyBuffer{ check_types: true, control: control }
 }
 
 fn (mut w BodyBuffer) reverse_frames(first int) {
@@ -65,7 +72,7 @@ mut:
 fn (mut l BodyLowering) declarations(node Element,
 	kind LocalKind, scope ScopeId, typ ?ValueOrigin) {
 	start := l.locals.len
-	signature := Span.signature(node)
+	signature := SignatureSpan.read(node).Span
 	mutable := node.after(.kw_mut) != none
 	names := ast.Children.new[ast.Name](node)
 	for name in names {
@@ -134,6 +141,10 @@ fn (mut l BodyLowering) visit(node Element, frame BodyFrame) {
 		l.match_arm(node, frame.scope, input.subject)
 		return
 	}
+	if input is ReferenceId {
+		l.field(node, frame.scope, input)
+		return
+	}
 	role := input as ReferenceKind
 	rule := body_rules[int(node.kind)]
 	if rule is ScopedRule {
@@ -199,13 +210,17 @@ fn (mut l BodyLowering) assignment(node Element, scope ScopeId) {
 		l.work.frames << write
 		return
 	}
-	token := ast.Selector.implicit(right) or {
+	check := l.work.check_types && node.after(.assign) != none
+	if !check && ast.Selector.implicit(right) == none {
 		l.work.frames << BodyFrame{ scope: scope, walk: children }
 		l.work.frames << write
 		return
 	}
-	origin := l.value(left, scope, role: .write) or { return }
-	l.implicit(token, scope, origin)
+	origin := l.value(left, scope, role: .write) or {
+		l.work.frames << BodyFrame.region(right, scope)
+		return
+	}
+	l.expected_value(right, scope, origin)
 }
 
 fn (mut l BodyLowering) argument(node Element, scope ScopeId) {

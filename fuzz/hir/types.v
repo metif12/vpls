@@ -1,7 +1,7 @@
 module main
 
 import modules.ast { Children }
-import modules.hir { TypeRefs }
+import modules.hir { HeaderRefs }
 import modules.parser { EntryPoint }
 import modules.testkit.semantic { TypeModel }
 import os
@@ -33,7 +33,7 @@ fn Campaign.type_references() ! {
 	mut roots := Children.new[ast.TypeRef](parsed.tree.root())
 	typ := roots.next() or { return error('generated type has no root') }
 	model := TypeModel{typ.syntax}
-	assert model.verify(TypeRefs.lower(typ)) == count, source
+	assert model.verify(HeaderRefs.lower(typ)) == count, source
 	mutated := Campaign.mutate(source)!
 	recovered := EntryPoint.type_expression.source(mutated)!
 	TypeModel.tree(recovered.tree)

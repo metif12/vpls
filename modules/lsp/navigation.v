@@ -21,6 +21,12 @@ pub:
 	range Range
 }
 
+pub fn (a Location) < (b Location) bool {
+	if a.uri != b.uri { return a.uri < b.uri }
+	if a.range.start != b.range.start { return a.range.start < b.range.start }
+	return a.range.end < b.range.end
+}
+
 pub fn Location.from(hit Destination, encoding Encoding) !Location {
 	selection := hit.source.range(hit.target.selection, encoding)!
 	return Location{hit.source.view.uri, selection}
@@ -100,7 +106,7 @@ pub:
 pub struct EditDocument {
 pub:
 	uri     string
-	version i32
+	version ?i32 @[json_null]
 }
 
 pub struct TextDocumentEdit {
@@ -112,6 +118,11 @@ pub:
 pub struct WorkspaceEdit {
 pub:
 	document_changes []TextDocumentEdit @[json: 'documentChanges']
+}
+
+pub struct SimpleWorkspaceEdit {
+pub:
+	changes map[string][]TextEdit
 }
 
 pub struct WorkspaceEditCapabilities {
@@ -127,10 +138,4 @@ pub:
 pub struct RenameOptions {
 pub:
 	prepare_provider bool @[json: 'prepareProvider']
-}
-
-fn RenameOptions.negotiate(client &ClientCapabilities) ?RenameOptions {
-	edit := client.workspace.workspace_edit?
-	if !edit.document_changes { return none }
-	return RenameOptions{client.text_document.rename.prepare_support}
 }

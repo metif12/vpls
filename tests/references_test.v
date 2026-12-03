@@ -2,6 +2,8 @@ module main
 
 import modules.analysis { Project, Source }
 import modules.project { Module }
+import modules.testkit.tokens
+import modules.hir { Span }
 import modules.vfs { Store }
 
 fn test_reference_snapshots_rebind_dependencies_without_changing_old_results() {
@@ -79,14 +81,23 @@ fn test_reference_index_is_independent_of_file_and_module_input_order() {
 	point := first.index('make')?
 	left := before.references(app, point)
 	right := after.references(app, point)
-	assert left.items.len == 3
+	assert left.items.len == 4
 	assert right.items.len == left.items.len
 	for slot in 0 .. left.items.len {
 		assert left.items[slot] == right.items[slot]
 	}
 	assert left.in_file(lib).items[0].kind == .declaration
 	other_uses := left.in_file(other).items
-	assert other_uses[0].range.start == second.last_index('make')?
+	expected := [second.index('make')?, second.last_index('make')?]
+	assert other_uses.map(it.range.start) == expected
+	imported := other_uses[0].range
+	for area in [imported, Span{0, second.len}] {
+		hits := tokens.highlights(before, other, area)!
+		selected := hits.filter(it.range == imported)
+		assert selected.len == 1
+		assert selected[0].kind == .function
+		assert !selected[0].modifiers.has(.declaration)
+	}
 }
 
 fn test_embedded_type_and_field_share_a_token_without_sharing_identity() {

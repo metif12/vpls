@@ -178,7 +178,7 @@ fn test_budget_evicts_prepared_bodies_before_binding() {
 	point := content.last_index('value')?
 	source := snapshot.source(id)?
 	expected := source.local(point)?.link
-	point_id := source.query_id(Span{point, point})
+	point_id := source.query_id(Span{point, point})!
 	query := source.queries.cached(point_id)?
 	assert query.value.prepared != none
 	assert query.value.bound == none
@@ -204,7 +204,7 @@ fn test_body_budget_does_not_charge_shared_file_storage() {
 		source := snapshot.source(id)?
 		expected := source.local(point)?.link
 		region := Span{point, point}
-		key := source.query_id(region)
+		key := source.query_id(region)!
 		before := source.queries.cached(key)?.value.prepared?
 		files.budget(64 * 1024)
 		assert projects.trim().len == 0
@@ -228,7 +228,7 @@ fn test_empty_body_queries_still_consume_cache_budget() {
 	point := source.view.text.content.index_u8(`{`)
 	assert source.local(point) == none
 	assert source.queries.slots.len == 2
-	point_id := source.query_id(Span{point, point})
+	point_id := source.query_id(Span{point, point})!
 	assert source.queries.cached(point_id)?.value.prepared != none
 	assert source.queries.parsed() != none
 	files.budget(0)
@@ -250,7 +250,7 @@ fn test_body_budget_evicts_old_regions_without_discarding_hot_regions() {
 	source := snapshot.source(id)?
 	source.local(first)?
 	source.local(second)?
-	first_id := source.query_id(Span{first, first})
+	first_id := source.query_id(Span{first, first})!
 	mut latest := source.queries.cached(first_id)?
 	retained := latest.value.prepared?
 
@@ -260,7 +260,7 @@ fn test_body_budget_evicts_old_regions_without_discarding_hot_regions() {
 	assert source.queries.slots.len == 1
 	assert voidptr(source.queries.cached(first_id)?.value.prepared?) ==
 		voidptr(retained)
-	second_id := source.query_id(Span{second, second})
+	second_id := source.query_id(Span{second, second})!
 	assert source.queries.cached(second_id) == none
 }
 
@@ -326,7 +326,7 @@ fn test_body_budget_excludes_derived_module_lookup_tables() {
 	point := content.last_index('target0')?
 	expected := snapshot.definition(id, point)?
 	source := snapshot.source(id)?
-	point_id := source.query_id(Span{point, point})
+	point_id := source.query_id(Span{point, point})!
 	query := source.queries.cached(point_id)?
 	before := query.value.bound?
 	files.budget(320 * 1024)
@@ -437,7 +437,7 @@ fn test_whole_queries_replace_regions_and_preserve_old_snapshots() {
 	assert complete.references == part.references
 	assert complete.types == part.types
 	source := snapshot.source(id)?
-	key := source.query_id(Span{point, point})
+	key := source.query_id(Span{point, point})!
 	mut owner := source.queries
 
 	assert owner.cached(key) == none
@@ -546,7 +546,7 @@ fn test_body_collection_growth_and_removal_preserve_accounting() {
 	}
 	for point in points {
 		before := snapshot.definition(id, point)?
-		key := source.query_id(Span{point, point})
+		key := source.query_id(Span{point, point})!
 		queries.remove(key)
 		assert snapshot.definition(id, point)? == before
 	}

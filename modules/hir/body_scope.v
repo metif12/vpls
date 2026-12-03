@@ -168,21 +168,35 @@ fn (mut l BodyLowering) enum_patterns(branch Element, scope ScopeId,
 }
 
 fn (mut l BodyLowering) return_value(node Element, scope ScopeId) {
-	l.children(node, scope, .value)
 	list := node.lookup(.expression_list) or { return }
-	token := ast.Selector.implicit(list) or { return }
+	value := list.children().only_node() or {
+		l.children(list, scope, .value)
+		return
+	}
+	shorthand := ast.Selector.implicit(value)
+	if !l.work.check_types && shorthand == none {
+		l.children(list, scope, .value)
+		return
+	}
+	expected := l.return_type(scope) or {
+		l.children(list, scope, .value)
+		return
+	}
+	l.expected_value(value, scope, expected)
+}
+
+fn (mut l BodyLowering) return_type(scope ScopeId) ?ExpectedType {
 	mut current := scope
 	for current != root_scope {
 		owner := current
 		current = l.scopes[owner.index - 1].parent
 		function := l.functions.get(owner.index) or { continue }
-		result := Children.new[ast.TypeRef](function).only() or { return }
-		typ := ShapedType.lower(result, .nominal) or { return }
+		result := Children.new[ast.TypeRef](function).only()?
+		typ := ShapedType.lower(result, .nominal)?
 		origin := l.type_value(typ, owner)
-		l.implicit(token, scope, origin)
-		return
+		return ExpectedType(origin)
 	}
-	l.implicit(token, scope, FunctionResult{})
+	return FunctionResult{}
 }
 
 fn (mut l BodyLowering) binary(node Element, scope ScopeId) {

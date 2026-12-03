@@ -31,6 +31,7 @@ pub:
 mut:
 	facts   &WorldFacts = &WorldFacts{}
 	modules []ModuleScope
+	imports project.ModuleImports
 	slots   map[FileId]FileSlot
 	ids     []FileId
 	inputs  IndexInputs = Inputs[&Index]{}
@@ -63,6 +64,19 @@ pub fn (w &World) file_ids(module_file ?FileId) []FileId {
 	slot := w.slots[file] or { return [] }
 	group := w.modules[slot.module]
 	return w.ids[group.start..group.end]
+}
+
+pub fn (w &World) consumers(file FileId) []FileId {
+	input := w.slots[file] or { return [] }
+	mut modules := [input.module]
+	w.imports.extend(mut modules, .consumers)
+	if modules.len == w.modules.len { return w.ids }
+	mut ids := []FileId{}
+	for slot in modules {
+		group := w.modules[slot]
+		ids << w.ids[group.start..group.end]
+	}
+	return ids
 }
 
 pub fn (w &World) contains(file FileId) bool {
@@ -129,38 +143,51 @@ fn (mut w World) register_inputs[T](module_slot int, files []T) ! {
 }
 
 pub fn World.new[T](modules []Module[T], previous ?&World) !&World {
-	mut paths := map[string]int{}
+	imports := project.ModuleImports.from(modules)!
 	mut count := 0
-	for slot, input in modules {
-		path := input.path.identity()
-		if path.len == 0 || path in paths {
-			return error('module paths must be nonempty and unique')
-		}
-		paths[path] = slot
-		count += input.files.len
-	}
+	for group in modules { count += group.files.len }
 	mut world := &World{
+		imports: imports
 		modules: []ModuleScope{cap: modules.len}
 		ids:     []FileId{cap: count}
 	}
 	world.slots.reserve(u32(count))
 	mut files := []T{cap: count}
 	for slot, input in modules {
-		bindings := input.path.bind(paths)!
 		start := files.len
 		world.register_inputs(slot, input.files)!
 		files << input.files
 		names := ModuleNames.reuse(previous, input)
-		scope := ModuleScope{start, files.len, input.path, bindings, names}
+		scope := ModuleScope{start, files.len, input.path, names}
 		world.modules << scope
 	}
 	world.inputs = Inputs[T]{Pages.from(files)}
 	return world
 }
 
+pub fn (w &World) import_path(file FileId, target FileId) ?string {
+	caller := w.scope(file)?
+	module_id := w.scope(target)?.module
+	imports := w.imports.bindings[caller.module]
+	for edge in caller.index.surface.imports {
+		id := imports[edge.path] or { continue }
+		if id == module_id { return edge.path }
+	}
+	path := w.modules[module_id].path
+	if path is project.ResolvedModule && path.import_path != '' {
+		return path.import_path
+	}
+	return none
+}
+
+fn (w &World) imported(caller int, path string, name string) Resolution {
+	target := w.imports.bindings[caller][path] or { return incomplete_scope }
+	return w.symbols(target).resolve(name, true)
+}
+
 pub fn (w &World) import_file(file FileId, path string) ?FileId {
 	caller := w.slots[file] or { return none }
-	target := w.modules[caller.module].imports[path] or { return none }
+	target := w.imports.bindings[caller.module][path] or { return none }
 	group := w.modules[target]
 	if group.start == group.end { return none }
 	return w.ids[group.start]
@@ -178,10 +205,7 @@ fn (w &World) unqualified(file FileId, name string) Resolution {
 	result := w.lookup(file, name)
 	if result != missing_name { return result }
 	scope := w.scope(file) or { return result }
-	builtin := w.modules[scope.module].imports['builtin'] or {
-		return incomplete_scope
-	}
-	return w.symbols(builtin).resolve(name, true)
+	return w.imported(scope.module, 'builtin', name)
 }
 
 fn (w &World) resolve_name(file FileScope, alias string,
@@ -192,10 +216,7 @@ fn (w &World) resolve_name(file FileScope, alias string,
 		if alias.len > 0 && alias != edge.alias { continue }
 		if alias.len == 0 && name !in edge.symbols { continue }
 		if edge.conditional { return incomplete_scope }
-		target := w.modules[file.module].imports[edge.path] or {
-			return incomplete_scope
-		}
-		result = result.merge(w.symbols(target).resolve(name, true))
+		result = result.merge(w.imported(file.module, edge.path, name))
 	}
 	return result
 }
@@ -234,10 +255,9 @@ fn input_index[T](input T) &Index {
 }
 
 struct ModuleScope {
-	start   int
-	end     int
-	path    ModulePath
-	imports map[string]int
+	start int
+	end   int
+	path  ModulePath
 mut:
 	names &ModuleNames
 }

@@ -1,7 +1,6 @@
 module hir
 
-import modules.syntax { Tree, Element }
-import modules.ast { DeclarationKind }
+import modules.syntax { Tree }
 import modules.vfs { FileId }
 import modules.task { Control }
 
@@ -86,71 +85,15 @@ pub fn (i &Index) same_declarations(other &Index) bool {
 }
 
 pub fn (i &Index) owner(region Span) ?ItemId {
-	start := i.surface.partition(region.start, true)
-	mut slot := start - 1
+	mut slot := i.surface.partition(region.start, true) - 1
 	mut owner := ?ItemId(none)
 	for slot >= 0 {
-		origin := i.surface.origins[slot].range
-		item := i.surface.items[slot]
 		current := slot
-		slot = item.parent
-		if !origin.contains(region) {
-			continue
-		}
-		if DeclarationKind.from(item.kind) == none {
-			continue
-		}
-		owner = i.id(current)
+		slot = i.surface.items[current].parent
+		origin := i.surface.region_origin(current) or { continue }
+		if origin.range.contains(region) { owner = i.id(current) }
 	}
 	return owner
-}
-
-pub fn (index &Index) lower(root Element, inputs RegionInputs) !Region {
-	mut buffer := BodyBuffer{}
-	return buffer.lower(index, root, inputs)
-}
-
-pub fn (mut buffer BodyBuffer) lower(index &Index, root Element,
-	inputs RegionInputs) !Region {
-	control := inputs.control
-	buffer.control = control
-	buffer.frames.clear()
-	buffer.value_steps.clear()
-	mut lowering := RegionBuilder{ index: index, work: &buffer }
-	lowering.reuse(root, inputs)
-	mut bodies := []&Body{}
-	mut id := BodyId(0)
-	mut walk := RegionWalk{ nodes: root.walk() }
-	region := Span{root.start, root.end}
-	first := index.surface.partition(region.start, false)
-	last := index.surface.partition(region.end, true)
-	for slot in first .. last {
-		control.check()!
-		range := index.surface.origins[slot].range
-		if range.end > root.end {
-			continue
-		}
-		kind := index.surface.items[slot].kind
-		exact := range.start == root.start && range.end == root.end
-		if exact && kind == root.kind {
-			id = BodyId(slot + 1)
-		}
-		node := walk.declaration(kind, range) or { continue }
-		body := lowering.collect(node, index.id(slot)) or { continue }
-		walk.covered << body.range
-		bodies << body
-	}
-	if root.kind != .root && id == 0 {
-		return error('syntax region does not belong to declaration index')
-	}
-	control.check()!
-	return Region{
-		index:     index
-		input:     lowering.input
-		id:        id
-		fragments: lowering.fragments
-		bodies:    bodies
-	}
 }
 
 pub fn (i &Index) parameter(owner ItemId, slot int) ?SymbolId {
@@ -192,17 +135,6 @@ pub fn (i &Index) definition(symbol SymbolId) ?DefinitionTarget {
 	return DefinitionTarget{origin.range, symbol, selection}
 }
 
-pub fn (i &Index) presentation(symbol SymbolId) ?Presentation {
-	origin := i.origin(symbol.owner)?
-	if symbol.kind == .declaration {
-		return Presentation{'', origin.signature, origin.documentation}
-	}
-	if symbol.kind != .parameter { return none }
-	signature := origin.selection(.parameter, symbol.slot)?
-	prefix := LocalKind.type_parameter.label()
-	return Presentation{ prefix: prefix, signature: signature }
-}
-
 pub type BodyId = int
 
 struct IndexedTree {
@@ -210,10 +142,9 @@ struct IndexedTree {
 	tree  &Tree
 }
 
-fn (previous IndexedTree) revise(tree &Tree) &Index {
-	index := previous.index
-	if previous.tree.source == tree.source { return index }
-	surface := index.surface.revise(previous.tree, tree)
+pub fn (index &Index) revise(before &Tree, after &Tree) &Index {
+	if before.source == after.source { return index }
+	surface := index.surface.revise(before, after)
 	prior_items := index.surface.SharedDeclarations
 	if voidptr(surface.SharedDeclarations) != voidptr(prior_items) {
 		return &Index{&DeclarationFile{index.file}, surface}
@@ -233,7 +164,7 @@ mut:
 
 pub fn (mut r Registry) revise(tree &Tree) &Index {
 	index := if previous := r.current {
-		previous.revise(tree)
+		previous.index.revise(previous.tree, tree)
 	} else {
 		&Index{&DeclarationFile{r.file}, Surface.lower(tree)}
 	}

@@ -1,6 +1,7 @@
 module resolve
 
 import modules.hir {
+	TypeClass,
 	Body,
 	ItemId,
 	NameSite,
@@ -27,20 +28,10 @@ pub fn ReferenceCursor.at(body &Body, offset int) ?ReferenceCursor {
 fn (s ReferenceCursor) binder(w &World) ?BodyBinder {
 	body := s.body
 	index := w.scope(body.owner.file)?.index
-	context := TypeContext.from(index, body.owner)
-	mut binder := BodyBinder{
-		world:     w
-		body:      body
-		context:   context
-		receivers: []?MemberReceiver{len: body.inputs, init: none}
-	}
-	for id in body.uses() {
-		if w.control.checkpoint(id.index) { return none }
-		if id == s.id { return binder }
-		if body.reference(id).input == 0 { continue }
-		binder.target(id) or { continue }
-	}
-	return none
+	if s.id.index < 0 || s.id.index >= body.references.len { return none }
+	mut binder := BodyBinder.new(w, body, index)
+	binder.inputs_before(s.id.index) or { return none }
+	return binder
 }
 
 fn (s ReferenceCursor) parameter(entry hir.LocalEntry, name hir.TypeName,
@@ -61,6 +52,22 @@ struct BodyBinder {
 	context ?TypeContext
 mut:
 	receivers []?MemberReceiver
+}
+
+fn BodyBinder.new(world &World, body &Body, index &hir.Index) BodyBinder {
+	context := TypeContext.from(index, body.owner)
+	inputs := []?MemberReceiver{len: body.inputs, init: none}
+	return BodyBinder{world, body, context, inputs}
+}
+
+fn (mut b BodyBinder) inputs_before(end int) ! {
+	for id in b.body.uses() {
+		step := id.index
+		if step == end { break }
+		if b.world.control.checkpoint(step) { return error('request cancelled') }
+		if b.body.references[step].input == 0 { continue }
+		b.target(id) or { continue }
+	}
 }
 
 fn (mut b BodyBinder) collect(mut out SourceBinder) {
@@ -116,18 +123,22 @@ fn (b &BodyBinder) member(id ReferenceId, ref Reference) ?MemberLookup {
 }
 
 fn (b &BodyBinder) expected(expected hir.ExpectedType) ?ValueType {
-	value := match expected {
-		hir.FunctionResult { b.world.value_type(b.body.owner, none)? }
-		ValueOrigin { b.instance(expected)? }
-		hir.MatchedValue { b.instance(expected.origin)? }
-		hir.ArgumentSlot { b.formal(expected)? }
-	}
+	value := b.expected_type(expected)?
 	mut typ := b.world.representation(value)?
 	if typ.shape.head() != .nominal && expected !is hir.MatchedValue {
 		typ = b.world.representation(typ.project(.unwrap)?)?
 	}
 	if typ.shape.head() != .nominal { return none }
 	return typ
+}
+
+fn (b &BodyBinder) expected_type(expected hir.ExpectedType) ?ValueType {
+	return match expected {
+		hir.FunctionResult { b.world.value_type(b.body.owner, none)? }
+		ValueOrigin { b.instance(expected)? }
+		hir.MatchedValue { b.instance(expected.origin)? }
+		hir.ArgumentSlot { b.formal(expected)? }
+	}
 }
 
 fn (b &BodyBinder) formal(slot hir.ArgumentSlot) ?ValueType {
@@ -273,23 +284,22 @@ fn (mut b BodyBinder) module_target(id ReferenceId,
 	if name == '_' {
 		return none
 	}
-	is_type := reference.kind in [.type_name, .signature_type]
-	numeric := reference.kind == .callee && hir.numeric_kind(name) != .other
-	if numeric {
+	typed := reference.kind in [.type_name, .signature_type, .callee]
+	if !typed || TypeClass.builtin(name) == none {
+		found := b.world.unqualified(context.index.file, name)
+		return b.declaration(id, found, reference.kind)
+	}
+	if reference.input == 0 { return none }
+	if reference.kind == .callee {
 		formula := b.body.actuals.get(id)?
 		inputs := b.body.arguments(formula.range)
 		if inputs.len != 1 { return none }
 		arg := inputs[0]
 		if arg is hir.ArgumentKind && arg == .contextual { return none }
 	}
-	if numeric || (is_type && hir.is_builtin_type(name)) {
-		if reference.input == 0 { return none }
-		typ := ValueType{ head: name, shape: b.body.annotation(id) }
-		b.receivers[reference.input - 1] = MemberReceiver(TypeReceiver{typ})
-		return none
-	}
-	found := b.world.unqualified(context.index.file, name)
-	return b.declaration(id, found, reference.kind)
+	typ := ValueType{ head: name, shape: b.body.annotation(id) }
+	b.receivers[reference.input - 1] = MemberReceiver(TypeReceiver{typ})
+	return none
 }
 
 fn (mut b BodyBinder) declaration(id ReferenceId, found Resolution,

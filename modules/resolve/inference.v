@@ -1,6 +1,7 @@
 module resolve
 
 import modules.hir {
+	TypeClass,
 	ItemId,
 	ReferenceId,
 	TypeHint,
@@ -110,7 +111,7 @@ fn (e TypeEnvironment) resolve(name TypeName) ?ValueType {
 		local := site.body.visible(site.id, key)
 		if local != none { return site.parameter(local, name, e.context) }
 	}
-	if name.qualifier == '' && hir.is_builtin_type(key) {
+	if name.qualifier == '' && TypeClass.builtin(key) != none {
 		return ValueType{ head: key, shape: name.shape }
 	}
 	if args := e.substitution {
@@ -192,10 +193,11 @@ fn (b &BodyBinder) compute(formula hir.Formula) ?MemberReceiver {
 	if inputs.len != 2 || first.shape.head() != .nominal { return none }
 	head := first.head
 	if head !is string { return none }
-	kind := hir.numeric_kind(head)
+	kind := TypeClass.builtin(head) or { return none }
+	number := kind in [.integer, .floating]
 	valid := match formula.op {
-		.add { kind != .other || head == 'string' }
-		.arithmetic { kind != .other }
+		.add { number || kind == .text }
+		.arithmetic { number }
 		.integral { kind == .integer }
 		else { false }
 	}

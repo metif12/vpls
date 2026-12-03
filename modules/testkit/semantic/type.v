@@ -1,7 +1,7 @@
 module semantic
 
 import modules.ast
-import modules.hir { TypeRefs }
+import modules.hir { HeaderRefs }
 import modules.syntax { Element, Tree }
 
 pub struct TypeModel {
@@ -9,7 +9,7 @@ pub:
 	root Element
 }
 
-pub fn (m TypeModel) verify(refs TypeRefs) int {
+pub fn (m TypeModel) verify(refs HeaderRefs) int {
 	mut selections := map[int]int{}
 	mut previous := m.root.start
 	for slot, site in refs.sites {
@@ -42,7 +42,7 @@ pub fn TypeModel.tree(tree &Tree) (int, int) {
 		typ := ast.TypeRef.cast(node) or { continue }
 		walk.skip_children(node)
 		model := TypeModel{typ.syntax}
-		names += model.verify(TypeRefs.lower(typ))
+		names += model.verify(HeaderRefs.lower(typ))
 		roots++
 	}
 	return roots, names
@@ -54,7 +54,7 @@ pub fn TypeModel.signatures(tree &Tree) (int, int) {
 	for node in tree.walk() {
 		function := ast.Function.cast(node) or { continue }
 		model := TypeModel{node}
-		names += model.verify(TypeRefs.lower(function))
+		names += model.verify(HeaderRefs.lower(function))
 		roots++
 	}
 	return roots, names

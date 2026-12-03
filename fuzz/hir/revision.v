@@ -66,7 +66,7 @@ fn Campaign.project_revisions() ! {
 		assert revised.references(id, point) == expected_refs
 		hover := revised.hover(id, point) or { panic('missing hover') }
 		expected := cold.hover(id, point) or { panic('missing cold hover') }
-		assert hover.signature() == expected.signature()
+		assert hover.signature == expected.signature
 		previous = revised
 	}
 }

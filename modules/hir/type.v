@@ -3,7 +3,7 @@ module hir
 import modules.ast { Name, StaticMethod }
 import modules.syntax { Element, Tree }
 
-pub struct TypeReference {
+pub struct HeaderReference {
 pub:
 	index    &Index @[required]
 	owner    ItemId @[required]
@@ -12,7 +12,7 @@ pub:
 }
 
 @[noinit]
-pub struct TypeRefs {
+pub struct HeaderRefs {
 pub:
 	sites []NameSite[string]
 }
@@ -22,18 +22,18 @@ struct DeclarationHeader {
 	syntax Element
 }
 
-pub type TypeSource = DeclarationHeader | ast.Function | ast.TypeRef
+pub type HeaderSource = DeclarationHeader | ast.Function | ast.TypeRef
 
-pub fn (index &Index) signature_types(owner ItemId, tree &Tree) ?TypeRefs {
+pub fn (index &Index) header_refs(owner ItemId, tree &Tree) ?HeaderRefs {
 	slot := index.slot(owner)?
 	span := index.surface.origins[slot].range
 	node := span.exact(tree, index.surface.items[slot].kind)?
-	return TypeRefs.lower(DeclarationHeader{node})
+	return HeaderRefs.lower(DeclarationHeader{node})
 }
 
-pub fn TypeRefs.lower(view TypeSource) TypeRefs {
+pub fn HeaderRefs.lower(view HeaderSource) HeaderRefs {
 	root := view.syntax
-	mut refs := TypeSites{}
+	mut refs := HeaderSites{}
 	if method := StaticMethod.cast(root) {
 		refs.append(method.owner)
 	}
@@ -44,26 +44,34 @@ pub fn TypeRefs.lower(view TypeSource) TypeRefs {
 		if refs.visit(node) { continue }
 		nodes.skip_children(node)
 	}
-	return TypeRefs{refs}
+	return HeaderRefs{refs}
 }
 
-type TypeSites = []NameSite[string]
+type HeaderSites = []NameSite[string]
 
-fn (mut r TypeSites) append(node Element) {
+fn (mut r HeaderSites) append(node Element) {
 	name, last := Name.spelling(node) or { return }
 	if !last.token.is_word() { return }
 	span := Span{last.start, last.end}
-	r << NameSite[string]{name.text(), span}
+	r << NameSite[string]{name.borrowed_text(), span}
 }
 
-fn (mut r TypeSites) visit(node Element) bool {
+fn (mut r HeaderSites) visit(node Element) bool {
+	if node.kind == .import_symbols {
+		mut words := node.children()
+		for {
+			word := words.token() or { break }
+			r.append(word)
+		}
+		return false
+	}
 	if node.kind in [.named_type, .qualified_type] {
 		r.append(node)
 		return false
 	}
 	return match node.kind {
 		.struct_type, .union_type, .typeof_type { false }
-		.receiver, .parameter, .implements_clause { true }
+		.import_spec, .receiver, .parameter, .implements_clause { true }
 		.generic_parameter, .generic_parameters { true }
 		.declaration_parameters, .parameter_list { true }
 		.missing, .error { true }

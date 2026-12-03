@@ -72,8 +72,9 @@ pub enum CandidateKind as u8 {
 
 pub struct Candidate {
 pub:
-	name string
-	kind CandidateKind
+	name   string
+	kind   CandidateKind
+	symbol ?SymbolId
 }
 
 pub fn (a Candidate) < (b Candidate) bool {
@@ -120,7 +121,7 @@ pub fn LocalRename.new(site LocalSource, control Control) !LocalRename {
 pub fn (r &LocalRename) check(name Identifier) ! {
 	reserved := match name.name {
 		'map', 'thread' { true }
-		else { is_builtin_type(name.name) }
+		else { TypeClass.builtin(name.name) != none }
 	}
 	if name.name[0] == `_` || reserved {
 		return error('reserved local name')

@@ -2,7 +2,7 @@ module main
 
 import modules.project { Module }
 import modules.ast { Function }
-import modules.hir { Registry, Span, TypeRefs }
+import modules.hir { Registry, Span, HeaderRefs }
 import modules.parser { EntryPoint }
 import modules.resolve { World }
 import modules.testkit.semantic { TypeModel }
@@ -46,7 +46,7 @@ fn Campaign.type_hits() ! {
 		return error('missing generated function')
 	}
 	function := Function.cast(node) or { return error('missing function view') }
-	refs := TypeRefs.lower(function)
+	refs := HeaderRefs.lower(function)
 	TypeModel{node}.verify(refs)
 	library := Campaign.resolve_index(1, 'pub struct Item {}')!
 	mut registry := Registry{ file: FileId(2) }

@@ -1,7 +1,7 @@
 module main
 
 import modules.ast { Children }
-import modules.hir { TypeRefs }
+import modules.hir { HeaderRefs }
 import modules.lexer { Lexed }
 import modules.parser { EntryPoint }
 
@@ -28,7 +28,7 @@ fn (b Benchmark) run_type_refs() ! {
 		mut sampling := Sampling{ batch: batch }
 		mut checksum := 0
 		for sampling.next() {
-			refs := TypeRefs.lower(typ)
+			refs := HeaderRefs.lower(typ)
 			checksum += refs.sites.len
 		}
 		sampling.report('type-refs/${name}')

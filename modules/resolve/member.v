@@ -153,7 +153,7 @@ fn (w &World) member_owner(typ ValueType, caller int, instance bool) ?Nominal {
 		.map { 'map' }
 		else { return none }
 	}
-	builtin := w.modules[caller].imports['builtin'] or { return none }
+	builtin := w.imports.bindings[caller]['builtin'] or { return none }
 	found := w.symbols(builtin).resolve(name, true)
 	if found !is Definition || found.kind != .structure { return none }
 	return Nominal.from(found)
@@ -224,6 +224,6 @@ const flag_methods = [
 
 fn (m &CompletionMembers) candidate(name string) ?Candidate {
 	if found := m.named(name, true) { return found.candidate(name) }
-	if m.flags && name in flag_methods { return Candidate{name, .method} }
+	if m.flags && name in flag_methods { return Candidate{ name: name, kind: .method } }
 	return none
 }

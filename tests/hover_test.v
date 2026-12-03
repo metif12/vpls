@@ -34,7 +34,7 @@ fn test_hover_documentation_edits_keep_semantic_facts_and_old_views() {
 	assert after.definition(id, offset)?.target.symbol == identity
 	documentation := 'Updated 中😀.\nSecond line.'
 	assert after.hover(id, offset)?.documentation() == documentation
-	assert after.hover(id, offset)?.signature() == old.signature()
+	assert after.hover(id, offset)?.signature == old.signature
 	assert old.documentation() == 'First.'
 	assert before.hover(id, point)?.range == old.range
 	mut fresh_registry := analysis.Files.new(store)
@@ -43,7 +43,7 @@ fn test_hover_documentation_edits_keep_semantic_facts_and_old_views() {
 	cold := Project.new(current.revision, [fresh_module], none)!
 	cold_hover := cold.hover(id, offset)?
 	warm_hover := after.hover(id, offset)?
-	assert cold_hover.signature() == warm_hover.signature()
+	assert cold_hover.signature == warm_hover.signature
 	assert cold_hover.documentation() == warm_hover.documentation()
 }
 
@@ -75,7 +75,7 @@ fn test_hover_rebinds_reordered_declarations_and_preserves_old_results() {
 	}
 	for query, signature in expected {
 		hover := after.hover(id, content.index(query)?)?
-		assert hover.signature() == signature
+		assert hover.signature == signature
 	}
-	assert before.hover(id, point)?.signature() == 'parameter x int'
+	assert before.hover(id, point)?.signature == 'parameter x int'
 }

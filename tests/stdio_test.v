@@ -680,8 +680,8 @@ fn test_stdio_diagnostics_full_and_unchanged() {
 	result := initialized['result']! as map[string]json2.Any
 	capabilities := result['capabilities']! as map[string]json2.Any
 	provider := capabilities['diagnosticProvider']! as map[string]json2.Any
-	assert provider['identifier']! as string == 'vpls.syntax'
-	assert !provider['interFileDependencies']!.bool()
+	assert provider['identifier']! as string == 'vpls'
+	assert provider['interFileDependencies']!.bool()
 	assert !provider['workspaceDiagnostics']!.bool()
 	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
 	open := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
@@ -853,7 +853,7 @@ fn test_stdio_local_rename_returns_versioned_edits() {
 	report := json2.decode[WorkspaceEdit](body)!
 	assert report.document_changes.len == 1
 	change := report.document_changes[0]
-	assert change.text_document.version == 4
+	assert change.text_document.version == ?i32(4)
 	assert change.edits.len == 2
 	assert change.edits[0].new_text == 'value'
 	unchanged := '{"textDocument":{"uri":"untitled:rename","version":5},' +
@@ -863,7 +863,7 @@ fn test_stdio_local_rename_returns_versioned_edits() {
 	client.send(request)
 	updated := client.response()!
 	latest := json2.decode[WorkspaceEdit](updated['result']!.json_str())!
-	assert latest.document_changes[0].text_document.version == 5
+	assert latest.document_changes[0].text_document.version == ?i32(5)
 	assert latest.document_changes[0].edits == change.edits
 	client.shutdown()!
 }
@@ -878,7 +878,7 @@ fn test_stdio_completion_projects_local_edits() {
 	result := initialized['result']! as map[string]json2.Any
 	providers := result['capabilities']! as map[string]json2.Any
 	completion := providers['completionProvider']! as map[string]json2.Any
-	assert !completion['resolveProvider']!.bool()
+	assert completion['resolveProvider']!.bool()
 	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
 	open := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
 		'"params":{"textDocument":{"uri":"untitled:completion",' +

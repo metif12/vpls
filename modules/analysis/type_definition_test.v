@@ -163,7 +163,7 @@ fn test_navigation_at_declaration_names_does_not_bind_following_bodies() {
 	source := project.source(file)?
 	row := content.index('Row')?
 	function := content.index('make')?
-	assert project.hover(file, row)?.signature() == 'struct Row'
+	assert project.hover(file, row)?.signature == 'struct Row {}'
 	assert project.type_definition(file, row)? == project.definition(file, row)?
 	assert project.type_definition(file, function) == none
 	references := project.references(file, function)

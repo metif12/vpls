@@ -206,5 +206,32 @@ fn test_multi_root_references_preserve_contextual_imports_in_a_shared_module() {
 		hits := (result.outcome as Payload).decode[[]lsp.Location]()!
 		expected := [uri, 'file://' + shared + '/item.v']
 		assert hits.map(it.uri) == expected.sorted()
+		response := rename_in_workspace(mut session, uri, Position{1, 12}, 'Record')
+		failure := response.outcome as RemoteError
+		assert failure.code == -32803
+		assert failure.message.contains('workspace contexts')
 	}
+
+	uri := 'file://' + folders[0] + '/main.v'
+	result := rename_in_workspace(mut session, uri, Position{1, 17}, 'visit')
+	edit := (result.outcome as Payload).decode[lsp.SimpleWorkspaceEdit]()!
+	mut files := folders.map('file://' + it + '/main.v')
+	files << 'file://' + shared + '/item.v'
+	assert edit.changes.keys().sorted() == files.sorted()
+	for file in files {
+		ranges := edit.changes[file]
+		assert ranges.len == 1
+		assert ranges[0].new_text == 'visit'
+	}
+}
+
+fn rename_in_workspace(mut session Session, uri string, point Position,
+	name string) rpc.Response {
+	document := Payload.from(lsp.DocumentIdentifier{uri}).to_json()
+	position := Payload.from(point).to_json()
+	value := Payload.from(name).to_json()
+	params := Payload.fragments('{"textDocument":', document,
+		',"position":', position, ',"newName":', value, '}')
+	request := rpc.Request{i32(2), 'textDocument/rename', params}
+	return session.handle(request) as rpc.Response
 }

@@ -1,7 +1,7 @@
 module semantic
 
-import modules.hir { Region, Index }
-import modules.resolve { TypeContext }
+import modules.hir { Region, Index, HeaderRefs }
+import modules.resolve { SourceBindings, TypeContext }
 import modules.vfs { FileId }
 
 pub struct TypeBindingModel {
@@ -23,7 +23,7 @@ pub fn (m TypeBindingModel) verify(source &Region) ?int {
 	return names
 }
 
-fn (m TypeBindingModel) verify_sites(refs hir.TypeRefs, bindings &resolve.SourceBindings) {
+fn (m TypeBindingModel) verify_sites(refs HeaderRefs, bindings &SourceBindings) {
 	for site in refs.sites {
 		link := bindings.definition_at(site.selection.start) or { continue }
 		assert link.source == site.selection

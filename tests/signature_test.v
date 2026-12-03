@@ -33,7 +33,7 @@ fn test_signature_keeps_old_snapshots_and_matches_fresh_analysis_after_edits() {
 	current_call := updated.call(offset)?
 	warm := after.signature(current_call)?
 	assert warm.documentation() == 'Updated 中😀.\nSecond.'
-	assert warm.signature() == old.signature()
+	assert warm.signature == old.signature
 	assert warm.parameters == old.parameters
 	assert warm.active == 1
 	updated_name := changed.last_index('read')?
@@ -44,7 +44,7 @@ fn test_signature_keeps_old_snapshots_and_matches_fresh_analysis_after_edits() {
 	cold_inputs := [Module[Source]{'app', [fresh]}]
 	cold := Project.new(current.revision, cold_inputs, none)!
 	result := cold.signature(current_call)?
-	assert result.signature() == warm.signature()
+	assert result.signature == warm.signature
 	assert result.parameters == warm.parameters
 	assert result.documentation() == warm.documentation()
 	assert old.documentation() == 'Original.'

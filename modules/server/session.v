@@ -20,6 +20,7 @@ enum State {
 
 const token_refresh = 'workspace/semanticTokens/refresh'
 const hint_refresh = 'workspace/inlayHint/refresh'
+const diagnostic_refresh = 'workspace/diagnostic/refresh'
 
 enum RefreshState {
 	negotiated
@@ -78,7 +79,7 @@ mut:
 	watch_files           bool
 	versioned_edits       bool
 	quick_fixes           bool
-	completion_options    lsp.CompletionCapabilities
+	completion_options    lsp.CompletionOptions
 }
 
 pub fn Session.new(store &vfs.Store, source WorkspaceSource) &Session {
@@ -134,6 +135,7 @@ const request_handlers = map[string]RequestHandler{
 	token_range_method:                  Session.token_report
 	token_delta_method:                  Session.token_report
 	'textDocument/hover':                Session.hover
+	'completionItem/resolve':            Session.resolve_completion
 	'textDocument/completion':           Session.completion
 	'textDocument/signatureHelp':        Session.signature_help
 	'textDocument/documentLink':         Session.document_links
@@ -183,7 +185,6 @@ fn (mut s Session) initialize(request Request) !Payload {
 	capabilities := s.configure(initialized) or {
 		return Fault{.invalid_params, err.msg()}
 	}
-	s.versioned_edits = capabilities.rename != none
 	s.quick_fixes = capabilities.code_actions != none
 	watch := initialized.capabilities.workspace.watched_files
 	s.watch_files = watch.dynamic_registration
@@ -196,10 +197,12 @@ fn (mut s Session) initialize(request Request) !Payload {
 fn (mut s Session) configure(params lsp.InitializeParams) !ServerCapabilities {
 	client := params.capabilities
 	document := client.text_document
+	edits := client.workspace.workspace_edit or { lsp.WorkspaceEditCapabilities{} }
+	s.versioned_edits = edits.document_changes
 	folding := document.folding_range.options()!
 	tokens := client.tokens()!
 	s.documents.folders = params.roots().map(string(LocalPath.from_uri(it)!))
-	s.completion_options = document.completion
+	s.completion_options = document.completion.options()
 	s.fold_options = folding
 	s.symbols.document = document.document_symbol.options()
 	s.symbols.workspace = client.workspace.symbol.options()
@@ -213,6 +216,9 @@ fn (mut s Session) configure(params lsp.InitializeParams) !ServerCapabilities {
 	refresh := client.workspace.semantic_tokens.refresh_support
 	if refresh && tokens.provider != none {
 		s.refresh[token_refresh] = .negotiated
+	}
+	if document.diagnostic != none && client.workspace.diagnostics.refresh_support {
+		s.refresh[diagnostic_refresh] = .negotiated
 	}
 	if client.workspace.inlay_hint.refresh_support {
 		s.refresh[hint_refresh] = .negotiated

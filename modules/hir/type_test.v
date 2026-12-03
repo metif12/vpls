@@ -3,11 +3,11 @@ module hir
 import modules.ast { Children }
 import modules.parser { EntryPoint }
 
-fn type_refs(source string) TypeRefs {
+fn type_refs(source string) HeaderRefs {
 	parsed := EntryPoint.type_expression.source(source) or { panic(err) }
 	mut roots := Children.new[ast.TypeRef](parsed.tree.root())
 	root := roots.next() or { panic('no type root: ${source}') }
-	return TypeRefs.lower(root)
+	return HeaderRefs.lower(root)
 }
 
 fn test_type_references_keep_names_and_skip_shape_only_syntax() {
@@ -115,7 +115,7 @@ fn test_sum_type_references_come_from_the_declaration_view() {
 	parsed := EntryPoint.file.source(source)!
 	declaration := parsed.tree.root().lookup(.type_declaration)?
 	mut roots := Children.new[ast.TypeRef](declaration)
-	refs := TypeRefs.lower(roots.next()?)
+	refs := HeaderRefs.lower(roots.next()?)
 	assert refs.sites.map(it.id) == ['int', 'string', 'bool']
 }
 
@@ -166,7 +166,7 @@ fn test_type_name_index_stays_sparse_for_deep_and_grouped_types() {
 	source := 'fn f(' + names.join(', ') + ' []Item) {}'
 	parsed := EntryPoint.file.source(source)!
 	mut functions := Children.new[ast.Function](parsed.tree.root())
-	refs := TypeRefs.lower(functions.next()?)
+	refs := HeaderRefs.lower(functions.next()?)
 	assert refs.sites.len == 1
 	start := source.index('Item')?
 	assert refs.sites.map(it.selection) == [Span{start, start + 4}]
@@ -177,7 +177,7 @@ fn test_type_name_index_ignores_opaque_types_and_function_bodies() {
 		' hidden := fn(value BodyType) Result {} }'
 	parsed := EntryPoint.file.source(source)!
 	mut functions := Children.new[ast.Function](parsed.tree.root())
-	refs := TypeRefs.lower(functions.next()?)
+	refs := HeaderRefs.lower(functions.next()?)
 	assert refs.sites.len == 4
 	excluded := ['f[T]', '[T]', 'x T', 'cb fn', 'fn(int)', 'BodyType', 'Result']
 	for spelling in excluded {

@@ -4,11 +4,11 @@ import modules.ast { Children, Function }
 import modules.lexer { Lexed }
 import modules.parser { EntryPoint }
 
-fn callable_refs(source string, entry EntryPoint) TypeRefs {
+fn callable_refs(source string, entry EntryPoint) HeaderRefs {
 	parsed := entry.parse(Lexed.new(source)) or { panic(err) }
 	for node in parsed.tree.walk() {
 		function := Function.cast(node) or { continue }
-		return TypeRefs.lower(function)
+		return HeaderRefs.lower(function)
 	}
 	panic('missing callable: ${source}')
 }
@@ -81,7 +81,7 @@ fn test_function_and_type_views_lower_to_identical_references() {
 	mut types := Children.new[ast.TypeRef](parsed.tree.root())
 	typ := types.next()?
 	function := Function.cast(typ.syntax)?
-	assert TypeRefs.lower(function) == TypeRefs.lower(typ)
+	assert HeaderRefs.lower(function) == HeaderRefs.lower(typ)
 }
 
 fn test_static_owner_is_a_type_name() {

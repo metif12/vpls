@@ -416,8 +416,23 @@ fn (mut d Loader) module(layout ModuleLayout) !Module[string] {
 		location := d.schedule(layout_target)
 		targets << Directory{directory.module_path, location}
 	}
-	identity := ResolvedModule{layout, targets}
+	identity := ResolvedModule{layout, targets, d.module_path(root)}
 	return Module[string]{identity, source.files}
+}
+
+fn (d &Loader) module_path(directory string) string {
+	if !os.is_abs_path(directory) { return '' }
+	mut base := directory
+	for {
+		if base in d.capture.loaders || base in d.paths {
+			relative := directory[base.len..].trim_left(os.path_separator)
+			return relative.replace(os.path_separator, '.')
+		}
+		parent := os.dir(base)
+		if parent == base { return '' }
+		base = parent
+	}
+	return ''
 }
 
 fn (mut d Loader) resolve(importer string, path string) !string {

@@ -25,7 +25,8 @@ fn (l ModuleLayout) owner(path string) ModuleLayout {
 pub struct ResolvedModule {
 	ModuleLayout
 pub:
-	targets []Directory
+	targets     []Directory
+	import_path string
 }
 
 pub type ModulePath = ResolvedModule | string
@@ -37,13 +38,9 @@ pub fn (p ModulePath) identity() string {
 	}
 }
 
-pub fn (p ModulePath) bind(modules map[string]int) !map[string]int {
-	if p is string {
-		return modules
-	}
-	resolved := p as ResolvedModule
+fn (p ResolvedModule) bindings(modules map[string]int) !map[string]int {
 	mut bindings := map[string]int{}
-	for target in resolved.targets {
+	for target in p.targets {
 		id := modules[target.path] or {
 			return error('unknown import target: ${target.path}')
 		}
@@ -52,19 +49,65 @@ pub fn (p ModulePath) bind(modules map[string]int) !map[string]int {
 	return bindings
 }
 
-type Edges = [][]int
+pub struct ModuleImports {
+pub:
+	bindings []map[string]int
+mut:
+	imports [][]int
+	callers [][]int
+}
 
-fn (edges Edges) extend(mut queue []int) {
+pub fn ModuleImports.from[T](modules []Module[T]) !ModuleImports {
+	mut paths := map[string]int{}
+	for slot, group in modules {
+		path := group.path.identity()
+		if path == '' || path in paths {
+			return error('module paths must be nonempty and unique')
+		}
+		paths[path] = slot
+	}
+	global_scope := modules.len
+	mut graph := ModuleImports{
+		bindings: []map[string]int{cap: modules.len}
+		imports:  [][]int{len: modules.len + 1}
+		callers:  [][]int{len: modules.len + 1}
+	}
+	for from, group in modules {
+		path := group.path
+		if path is string {
+			graph.bindings << paths
+			graph.connect(from, global_scope)
+			continue
+		}
+		names := (path as ResolvedModule).bindings(paths)!
+		graph.bindings << names
+		for _, to in names { graph.connect(from, to) }
+	}
+	if graph.callers[global_scope].len > 0 {
+		for slot in 0 .. modules.len { graph.connect(global_scope, slot) }
+	}
+	return graph
+}
+
+fn (mut g ModuleImports) connect(from int, to int) {
+	g.imports[from] << to
+	g.callers[to] << from
+}
+
+pub fn (g &ModuleImports) extend(mut queue []int, scope Reachability) {
+	edges := if scope == .consumers { g.callers } else { g.imports }
 	mut reached := []bool{len: edges.len}
 	for root in queue { reached[root] = true }
 	for cursor := 0; cursor < queue.len; cursor++ {
 		neighbors := edges[queue[cursor]]
-		for target in neighbors {
-			if reached[target] { continue }
-			reached[target] = true
-			queue << target
+		for next in neighbors {
+			if reached[next] { continue }
+			reached[next] = true
+			queue << next
 		}
 	}
+	global_scope := g.bindings.len
+	if reached[global_scope] { queue.delete(queue.index(global_scope)) }
 }
 
 pub type ModuleSet = []Module[string]
@@ -83,27 +126,17 @@ fn ModuleSet.coalesce(groups []ModuleSet) []ModuleSet {
 }
 
 fn (modules ModuleSet) graph() !ModuleGraph {
-	mut paths := map[string]int{}
+	imports := ModuleImports.from(modules)!
 	mut owners := map[string]int{}
 	for slot, group in modules {
-		paths[group.path.identity()] = slot
 		for uri in group.files { owners[uri] = slot }
 	}
-	mut imports := Edges{ len: modules.len }
-	mut callers := Edges{ len: modules.len }
-	for slot, group in modules {
-		for _, target in group.path.bind(paths)! {
-			imports[slot] << target
-			callers[target] << slot
-		}
-	}
-	return ModuleGraph{owners, imports, callers, modules}
+	return ModuleGraph{imports, owners, modules}
 }
 
 pub struct ModuleGraph {
+	imports ModuleImports
 	owners  map[string]int
-	imports Edges
-	callers Edges
 pub:
 	modules ModuleSet
 }
@@ -116,8 +149,8 @@ pub enum Reachability {
 pub fn (g &ModuleGraph) reachable(uri string, scope Reachability) ?ModuleSet {
 	slot := g.owners[uri] or { return none }
 	mut required := [slot]
-	if scope == .consumers { g.callers.extend(mut required) }
-	g.imports.extend(mut required)
+	if scope == .consumers { g.imports.extend(mut required, scope) }
+	g.imports.extend(mut required, .dependencies)
 	required.sort()
 	return required.map(g.modules[it])
 }
@@ -128,6 +161,14 @@ pub:
 	contexts []ModuleGraph
 	headers  map[string]&ImportSummary
 	local    []string
+}
+
+pub fn (g &WorkspaceGraph) context_count(uri string) int {
+	mut count := 0
+	for context in g.contexts {
+		if uri in context.owners { count++ }
+	}
+	return count
 }
 
 pub fn (g &WorkspaceGraph) context(uri string) ?ModuleGraph {

@@ -31,7 +31,7 @@ pub struct InputRange {
 pub fn (r InputRange) range() !text.Range {
 	start := r.start.position()!
 	end := r.end.position()!
-	if end.compare(start) < 0 {
+	if end < start {
 		return error('reversed range')
 	}
 	return text.Range{start, end}

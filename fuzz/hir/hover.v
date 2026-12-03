@@ -41,7 +41,7 @@ fn Campaign.hovers() ! {
 	snapshot := Project.new(view.revision, inputs, none)!
 	for point, signature in expected {
 		hover := snapshot.hover(id, point) or { panic(content) }
-		assert hover.signature() == signature, content
+		assert hover.signature == signature, content
 		assert hover.documentation() == docs[point], content
 		assert hover.range.start == point
 	}

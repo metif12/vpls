@@ -183,26 +183,26 @@ fn (mut t TypeTemplates) formals(node Element) []Formal {
 	return slots
 }
 
-pub enum NumericKind as u8 {
-	other
+pub enum TypeClass as u8 {
+	opaque
+	boolean
+	text
 	integer
-	float
+	floating
+	character
+	aggregate
 }
 
-pub fn numeric_kind(name string) NumericKind {
+pub fn TypeClass.builtin(name string) ?TypeClass {
 	return match name {
-		'int', 'i8', 'i16', 'i32', 'i64', 'isize' { NumericKind.integer }
-		'uint', 'u8', 'u16', 'u32', 'u64', 'usize' { NumericKind.integer }
-		'f32', 'f64' { NumericKind.float }
-		else { NumericKind.other }
-	}
-}
-
-pub fn is_builtin_type(name string) bool {
-	return match name {
-		'bool', 'byte', 'char', 'rune', 'string' { true }
-		'void', 'nil', 'none', 'voidptr', 'charptr', 'byteptr' { true }
-		else { numeric_kind(name) != .other }
+		'bool' { TypeClass.boolean }
+		'string' { .text }
+		'byte', 'char', 'rune' { .character }
+		'int', 'i8', 'i16', 'i32', 'i64', 'isize' { .integer }
+		'uint', 'u8', 'u16', 'u32', 'u64', 'usize' { .integer }
+		'f32', 'f64' { .floating }
+		'void', 'nil', 'none', 'voidptr', 'charptr', 'byteptr' { .opaque }
+		else { none }
 	}
 }
 

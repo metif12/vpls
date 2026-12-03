@@ -58,7 +58,7 @@ fn (b Benchmark) hover_query(snapshot &Project, file FileId,
 	sampling = Sampling{ batch: b }
 	for sampling.next() {
 		hover := snapshot.hover(file, offset) or { panic('missing hover') }
-		markup := MarkupContent.new(.markdown, hover.signature(),
+		markup := MarkupContent.new(.markdown, hover.signature,
 			hover.documentation())
 		checksum += u64(markup.value.len)
 	}

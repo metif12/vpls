@@ -8,6 +8,7 @@ import modules.lsp { FullDiagnosticReport, UnchangedDiagnosticReport }
 import modules.rpc { Notification, Payload, RemoteError }
 import modules.testkit.protocol { Client }
 import modules.text { Position }
+import modules.vfs { FileId }
 
 fn test_diagnostic_edit_cycle_and_unchanged_wire_shape() {
 	mut client := Client.start('utf-16')!
@@ -25,7 +26,7 @@ fn test_diagnostic_edit_cycle_and_unchanged_wire_shape() {
 	assert report.items[0].range.start == Position{0, 8}
 	assert report.items[0].range.end == Position{0, 8}
 	previous := '{"textDocument":{"uri":"untitled:x"},' +
-		'"identifier":"vpls.syntax","previousResultId":' +
+		'"identifier":"vpls","previousResultId":' +
 		'${json2.encode(report.result_id)}}'
 	second := client.request('textDocument/diagnostic', previous)!
 	unchanged := second.outcome as Payload
@@ -152,4 +153,48 @@ fn test_noop_edits_and_other_files_do_not_invalidate_results() {
 	last := client.request('textDocument/diagnostic', other)!
 	third := last.outcome as Payload
 	assert third.decode[FullDiagnosticReport]()!.kind == 'full'
+}
+
+fn test_semantic_diagnostics_compare_values_and_refresh_imported_signatures() {
+	mut client := Client.start('utf-16')!
+	lib := client.store.set_disk('untitled:lib', 'pub fn take(value int) {}')!
+	source := [
+		'import lib',
+		'struct Box { count int }',
+		'fn wrong() int {',
+		' mut count := 0',
+		" count = 'bad'",
+		" lib.take('bad')",
+		" _ = Box{count: 'bad'}",
+		" return 'bad'",
+		'}',
+		'fn optional(value ?string) ?int { return value }',
+		'fn forward(value ?int) ?int { return value }',
+	].join('\n')
+	doc := 'untitled:check'
+	file := client.store.open(doc, 2, source)!
+	dependency := project.Module[FileId]{'lib', [lib]}
+	application := project.Module[FileId]{'app', [file]}
+	client.modules([dependency, application])
+	params := '{"textDocument":{"uri":"${doc}"}}'
+	response := client.request('textDocument/diagnostic', params)!
+	report := (response.outcome as Payload).decode[FullDiagnosticReport]()!
+	assert report.items.map(it.range.start.line) == [4, 5, 6, 7, 9]
+	lines := source.split_into_lines()
+	for issue in report.items[..4] {
+		assert issue.code == 'semantic.type_mismatch'
+		assert issue.message == 'expected `int`, got `string`'
+		span := issue.range
+		line := lines[span.start.line]
+		assert line[span.start.character..span.end.character] == "'bad'"
+	}
+	option := report.items.last()
+	assert option.code == 'semantic.type_mismatch'
+	assert option.message == 'expected `?int`, got `?string`'
+	client.store.set_disk('untitled:lib', 'pub fn take(value string) {}')!
+	again := '{"textDocument":{"uri":"${doc}"},' +
+		'"previousResultId":"${report.result_id}"}'
+	updated := client.request('textDocument/diagnostic', again)!
+	current := (updated.outcome as Payload).decode[FullDiagnosticReport]()!
+	assert current.items.map(it.range.start.line) == [4, 6, 7, 9]
 }

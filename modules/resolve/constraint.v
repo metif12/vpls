@@ -173,31 +173,42 @@ fn (mut c InterfaceContract) require(context TypeContext, args ?&Substitution) ?
 	}
 }
 
-fn (c &InterfaceContract) implementation(actual ValueType, method ?ItemId) ?ItemId {
+type ContractSelection = hir.ItemId | hir.SymbolId
+
+fn (s ContractSelection) matches(member &Requirement, found Definition) bool {
+	return match s {
+		hir.SymbolId { found.id == s }
+		hir.ItemId {
+			context := member.context
+			required := context.index.id(context.slot)
+			found.modifiers.has(.method) && required == s
+		}
+	}
+}
+
+fn (c &InterfaceContract) implementation(actual ValueType,
+	selection ?ContractSelection) ?ItemId {
 	if actual.shape.dereferenced().head() != .nominal { return none }
 	mut selected := ?ItemId(none)
 	for slot in 0 .. c.members.len {
 		if c.world.control.checkpoint(slot) { return none }
 		member := &c.members[slot]
 		found := member.resolve(c.world, actual)?
-		required := method or { continue }
-		if !found.modifiers.has(.method) { continue }
-		context := member.context
-		if context.index.id(context.slot) != required { continue }
-		selected = found.id.owner
+		target := selection or { continue }
+		if target.matches(member, found) { selected = found.id.owner }
 	}
-	if method != none { return selected }
+	if selection != none { return selected }
 	return actual.nominal()?.owner
 }
 
-fn (c &InterfaceContract) implementations(types &TypeCatalog, method ?ItemId,
-	excluding []InterfaceContract) ![]ItemId {
+fn (c &InterfaceContract) implementations(types &TypeCatalog,
+	selection ?ContractSelection, excluding []InterfaceContract) ![]ItemId {
 	control := c.world.control
 	mut ids := []ItemId{}
 	for slot in types.candidates(c) {
 		control.check()!
 		value := types.concrete[slot].value()
-		matched := c.implementation(value, method) or { continue }
+		matched := c.implementation(value, selection) or { continue }
 		if excluding.any(it.implementation(value, none) != none) { continue }
 		ids << matched
 	}

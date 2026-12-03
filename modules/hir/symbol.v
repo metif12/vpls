@@ -81,6 +81,11 @@ pub:
 	id     LocalId @[required]
 }
 
+pub fn (site LocalSource) has_explicit_type() bool {
+	kind := site.source.local(site.id).kind
+	return kind in [.parameter, .receiver, .type_parameter]
+}
+
 pub fn (site LocalSource) at(range Span) ?LocalMatch {
 	selection := site.source.local_sites.selection(site.id)?
 	symbol := site.id.symbol(site.source.owner)
@@ -122,15 +127,11 @@ pub:
 	link DefinitionLink @[required]
 }
 
-pub fn (m LocalMatch) presentation() Presentation {
+pub fn (m LocalMatch) signature(content string) string {
 	site := m.site
-	selection := m.link.target.selection
-	signature := site.source.signatures.get(site.id) or { selection }
-	local := site.source.local(site.id)
-	return Presentation{
-		prefix:    local.kind.label()
-		signature: signature
-	}
+	span := site.source.signatures.get(site.id) or { m.link.target.selection }
+	kind := site.source.local(site.id).kind.label()
+	return '${kind} ${span.text(content)}'
 }
 
 pub enum InlayKind as u8 {
@@ -143,14 +144,6 @@ pub:
 	offset int
 	label  string
 	kind   InlayKind
-}
-
-@[noinit]
-pub struct Presentation {
-pub:
-	prefix        string
-	signature     Span
-	documentation Span
 }
 
 fn (kind LocalKind) label() string {

@@ -4,7 +4,7 @@ import modules.testkit.semantic
 import modules.project { Module }
 import modules.vfs { FileId, Store }
 
-fn test_hover_projects_declarations_without_members_or_function_bodies() {
+fn test_hover_projects_declarations_with_members_and_function_signatures() {
 	content := '// Identity.\n@[inline]\n' +
 		'pub fn identity[T](x T) T { return x }\n' +
 		'// Box docs.\npub struct Box[T] {\n// Payload.\nvalue T\n}\n' +
@@ -15,21 +15,21 @@ fn test_hover_projects_declarations_without_members_or_function_bodies() {
 	project, file := semantic.single_file(content)!
 	expected := {
 		'identity[T]': 'pub fn identity[T](x T) T'
-		'Box[T] {':    'pub struct Box[T]'
+		'Box[T] {':    'pub struct Box[T] {\n// Payload.\nvalue T\n}'
 		'value T':     'value T'
 		'Alias =':     'type Alias = Box[int]'
 		'size =':      'const size = 3'
-		'Color {':     'enum Color'
+		'Color {':     'enum Color { red }'
 		'red }':       'red'
-		'Reader {':    'interface Reader'
+		'Reader {':    'interface Reader { read() int }'
 		'read()':      'read() int'
 		'get[T]':      'fn (x Box[T]) get[T]() T'
 		'C.poll()':    'fn C.poll() int'
-		'pollfd':      'struct C.pollfd'
+		'pollfd':      'struct C.pollfd {}'
 	}
 	for query, signature in expected {
 		hover := project.hover(file, content.index(query)?)?
-		assert hover.signature() == signature, query
+		assert hover.signature == signature, query
 	}
 	docs := {
 		'identity[T]': 'Identity.'
@@ -56,16 +56,16 @@ fn test_hover_locals_generics_shadowing_and_captures_use_resolved_identity() {
 		'T }':        'type parameter T'
 		'x T':        'parameter mut x T'
 		'x\n{':       'parameter mut x T'
-		'x) }\ncb':   'variable x'
+		'x) }\ncb':   'variable x int'
 		'x] [U]':     'parameter mut x T'
 		'x)\nuse(y)': 'parameter mut x T'
 		'y)\ny as':   'parameter y U'
 		'U }':        'type parameter U'
-		'local as':   'variable local'
+		'local as':   'variable local T'
 	}
 	for query, signature in expected {
 		hover := project.hover(file, content.index(query)?)?
-		assert hover.signature() == signature, query
+		assert hover.signature == signature, query
 		assert hover.documentation() == ''
 	}
 	assert project.hover(file, content.index('x) }\nreturn')?) == none
@@ -126,9 +126,9 @@ fn test_hover_uses_frozen_dependency_documentation_and_signature() {
 	updated_lib := Module[Source]{'lib', [updated]}
 	current := [updated_app, updated_lib]
 	after := Project.new(reused.view.revision, current, none)!
-	assert after.hover(app, offset)?.signature() == 'pub fn read() string'
+	assert after.hover(app, offset)?.signature == 'pub fn read() string'
 	assert after.hover(app, offset)?.documentation() == 'New.'
-	assert old.signature() == 'pub fn read() int'
+	assert old.signature == 'pub fn read() int'
 	assert old.documentation() == 'Old.'
 	assert before.hover(app, offset)?.documentation() == 'Old.'
 	assert old.range == before.definition(app, offset)?.source
@@ -139,10 +139,10 @@ fn test_hover_parameters_keep_grouping_and_ignore_discarded_names() {
 	project, file := semantic.single_file(content)!
 	for query in ['a)', 'b)'] {
 		hover := project.hover(file, content.index(query)?)?
-		assert hover.signature() == 'parameter _, a, b int'
+		assert hover.signature == 'parameter _, a, b int'
 	}
 	escaped := project.hover(file, content.index('@type)')?)?
-	assert escaped.signature() == 'parameter @type string'
+	assert escaped.signature == 'parameter @type string'
 	assert project.hover(file, content.index('_')?) == none
 }
 
@@ -160,7 +160,7 @@ fn test_hover_members_use_actual_declarations_and_preserve_aliases() {
 	}
 	for query, signature in expected {
 		hover := project.hover(file, content.index(query)?)?
-		assert hover.signature() == signature
+		assert hover.signature == signature
 	}
 	field := project.hover(file, content.last_index('value')?)?
 	assert field.documentation() == 'Value.'
@@ -175,9 +175,9 @@ fn test_hover_body_lookup_uses_identity_instead_of_overlapping_owner_ranges() {
 		'__global cb = fn recovered int) { local := 1\nuse(local) }'
 	project, file := semantic.single_file(content)!
 	parameter := project.hover(file, content.index('p }')?)?
-	assert parameter.signature() == 'parameter p T'
+	assert parameter.signature == 'parameter p T'
 	outer := project.hover(file, content.index('value)')?)?
-	assert outer.signature().starts_with('parameter value struct {')
+	assert outer.signature.starts_with('parameter value struct {')
 	local := project.hover(file, content.last_index('local')?)?
-	assert local.signature() == 'variable local'
+	assert local.signature == 'variable local int'
 }

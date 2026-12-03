@@ -1,15 +1,16 @@
 module lsp
 
 import modules.text { Range, Encoding, Snapshot }
+import modules.resolve
 import modules.analysis { File }
 
-pub const syntax_diagnostics = 'vpls.syntax'
+pub const diagnostic_identifier = 'vpls'
 
 pub struct DiagnosticOptions {
 pub:
-	identifier              string = syntax_diagnostics
-	inter_file_dependencies bool @[json: 'interFileDependencies']
-	workspace_diagnostics   bool @[json: 'workspaceDiagnostics']
+	identifier              string = diagnostic_identifier
+	inter_file_dependencies bool   = true @[json: 'interFileDependencies']
+	workspace_diagnostics   bool          @[json: 'workspaceDiagnostics']
 }
 
 fn DiagnosticOptions.negotiate(client &ClientCapabilities) ?DiagnosticOptions {
@@ -40,12 +41,17 @@ pub:
 	items     []Diagnostic
 }
 
-pub fn FullDiagnosticReport.from(file &File, encoding Encoding, id string) !FullDiagnosticReport {
+pub fn FullDiagnosticReport.from(file &File, encoding Encoding, id string,
+	mismatches []resolve.TypeMismatch) !FullDiagnosticReport {
 	count := file.syntax.lexical.len + file.syntax.diagnostics.len
-	mut items := []Diagnostic{cap: count}
+	mut items := []Diagnostic{cap: count + mismatches.len}
 	report := DiagnosticSource{file.text, encoding}
 	report.append('lexer', file.syntax.lexical, mut items)!
 	report.append('parser', file.syntax.diagnostics, mut items)!
+	for issue in mismatches {
+		code := 'semantic.type_mismatch'
+		items << report.item(issue, code)!
+	}
 	return FullDiagnosticReport{ result_id: id, items: items }
 }
 
@@ -62,11 +68,14 @@ struct DiagnosticSource {
 
 fn (s DiagnosticSource) append[T](domain string, issues []T, mut items []Diagnostic) ! {
 	for issue in issues {
-		range := s.text.range(issue.start, issue.end, s.encoding)!
 		code := '${domain}.${issue.code}'
-		message := issue.message()
-		items << Diagnostic{ range: range, code: code, message: message }
+		items << s.item(issue, code)!
 	}
+}
+
+fn (s DiagnosticSource) item[T](issue T, code string) !Diagnostic {
+	range := s.text.range(issue.start, issue.end, s.encoding)!
+	return Diagnostic{ range: range, code: code, message: issue.message() }
 }
 
 pub struct CodeActionCapabilities {

@@ -1,35 +1,45 @@
 module server
 
-import modules.analysis { Completions, CompletionQuery, RenameTarget }
+import modules.analysis {
+	Completions,
+	CompletionQuery,
+	Declaration,
+	Project,
+	RenameTarget,
+}
 import modules.lexer { Identifier }
-import modules.vfs { View }
+import modules.hir { Span }
+import modules.vfs { FileId }
 import modules.lsp { PositionParams, TextEdit }
 import modules.rpc { Fault, Payload, Request }
 
-fn (mut s Session) rename_target(params PositionParams) !RenameTarget {
-	if !s.versioned_edits {
-		return Fault{.request_failed, 'rename requires documentChanges support'}
+type RenameBinding = WorkspaceDeclaration | analysis.RenameTarget
+
+fn (p DocumentPosition) rename_target(mut d Documents) !RenameBinding {
+	if binding := p.Source.local(p.offset, d.files.Control) {
+		parsed := d.files.parse(p.view, .file)!
+		return binding.prepare_rename(parsed, d.files.Control) or {
+			return Fault{.request_failed, err.msg()}
+		}
 	}
-	point := s.position(params)!
-	view := point.view
-	if view.version == none {
-		return Fault{.request_failed, 'rename requires an open document'}
+	query := p.resolve(mut d)!
+	target := query.declaration() or {
+		return Fault{.request_failed, 'no declaration at rename position'}
 	}
-	parsed := s.documents.files.parse(view, .file)!
-	control := s.documents.files.Control
-	return point.Source.prepare_rename(point.offset, parsed, control) or {
-		return Fault{.request_failed, err.msg()}
-	}
+	return target
 }
 
 fn (mut s Session) prepare_rename(request Request) !Payload {
 	params := request.arguments[PositionParams]()!
-	target := s.rename_target(params)!
-	range := target.source.range(target.range, s.documents.encoding)!
-	text := target.source.view.text.content
-	placeholder := text[target.range.start..target.range.end]
-	report := lsp.PrepareRenameResult{range, placeholder}
-	return Payload.from(report)
+	point := s.position(params)!
+	selected := point.rename_target(mut s.documents)!
+	if selected is WorkspaceDeclaration {
+		selected.check_rename() or { return Fault{.request_failed, err.msg()} }
+	}
+	range := point.Source.range(selected.range, point.encoding)!
+	content := point.view.text.content
+	name := selected.range.text(content)
+	return Payload.from(lsp.PrepareRenameResult{range, name})
 }
 
 fn (mut s Session) rename(request Request) !Payload {
@@ -37,26 +47,89 @@ fn (mut s Session) rename(request Request) !Payload {
 	name := Identifier.new(params.new_name) or {
 		return Fault{.invalid_params, err.msg()}
 	}
-	position := PositionParams{params.text_document, params.position}
-	target := s.rename_target(position)!
-	ranges := target.edits(name) or {
+	point := s.position(params)!
+	target := point.rename_target(mut s.documents)!
+	if target is WorkspaceDeclaration {
+		plan := target.rename(name, mut s.documents)!
+		return s.rename_edit(plan)
+	}
+	local := target as RenameTarget
+	ranges := local.edits(name) or { return Fault{.request_failed, err.msg()} }
+	change := FileRename{ ranges: ranges }
+	files := {
+		point.view.id: change
+	}
+	return s.rename_edit(WorkspaceRename{name, files})
+}
+
+struct FileRename {
+	ranges   []Span
+	contexts int = 1
+}
+
+struct WorkspaceRename {
+	name Identifier
+mut:
+	files map[FileId]FileRename
+}
+
+fn (mut r WorkspaceRename) collect(project &Project, decl Declaration) ! {
+	found := project.rename(decl.symbol, r.name)!
+	for group in found.by_file() {
+		file := group[0].file
+		ranges := group.map(it.range)
+		prior := r.files[file] or { FileRename{ranges, 0} }
+		if prior.ranges != ranges { return error('conflicting rename edits') }
+		r.files[file] = FileRename{ranges, prior.contexts + 1}
+	}
+}
+
+fn (decl WorkspaceDeclaration) rename(name Identifier,
+	mut d Documents) !WorkspaceRename {
+	mut plan := WorkspaceRename{ name: name }
+	read := d.workspace()!
+	decl.search(read, mut d, mut plan) or {
+		if err is Fault { return err }
 		return Fault{.request_failed, err.msg()}
 	}
-	mut edits := []TextEdit{cap: ranges.len}
-	for span in ranges {
-		range := target.source.range(span, s.documents.encoding)!
-		edits << TextEdit{range, name.text}
+	if decl.range !in plan.files[decl.at.file].ranges {
+		return Fault{.request_failed, 'unverified rename site'}
 	}
-	view := s.documents.store.view(target.source.view.id)!
-	if voidptr(view.text) != voidptr(target.source.view.text) {
-		return Fault{.content_modified, 'rename source changed'}
+	origin := d.store.uri(decl.at.file)!
+	detached := origin !in read.graph.headers
+	for id, edit in plan.files {
+		uri := d.store.uri(id)!
+		extra := detached && decl.at.project.source(id) != none
+		expected := read.graph.context_count(uri) + int(extra)
+		if edit.contexts != expected {
+			return Fault{.request_failed, 'conflicting workspace contexts'}
+		}
 	}
-	version := view.version or {
-		return Fault{.content_modified, 'rename document is no longer open'}
+	return plan
+}
+
+fn (mut s Session) rename_edit(plan WorkspaceRename) !Payload {
+	encoding := s.documents.encoding
+	mut documents := []lsp.TextDocumentEdit{}
+	mut changes := map[string][]TextEdit{}
+	for id, change in plan.files {
+		ranges := change.ranges
+		view := s.documents.project_view(id)!
+		uri := s.documents.store.document_uri(id)!
+		mut edits := []TextEdit{cap: ranges.len}
+		for span in ranges {
+			range := view.text.range(span.start, span.end, encoding)!
+			edits << TextEdit{range, plan.name.text}
+		}
+		if !s.versioned_edits {
+			changes[uri] = edits
+			continue
+		}
+		document := lsp.EditDocument{uri, view.version}
+		documents << lsp.TextDocumentEdit{document, edits}
 	}
-	document := lsp.EditDocument{view.uri, version}
-	change := lsp.TextDocumentEdit{document, edits}
-	return Payload.from(lsp.WorkspaceEdit{[change]})
+	if !s.versioned_edits { return Payload.from(lsp.SimpleWorkspaceEdit{changes}) }
+	return Payload.from(lsp.WorkspaceEdit{documents})
 }
 
 fn (mut s Session) completion(request Request) !Payload {
@@ -71,18 +144,28 @@ fn (mut s Session) completion(request Request) !Payload {
 		control.check()!
 		return Payload.from(lsp.CompletionList{})
 	}
-	found := s.documents.complete(query, point.view)!
-	range := source.range(found.range, s.documents.encoding)!
-	offset := found.range.start
-	input := source.view.text.content
-	escaped := offset < input.len && input[offset] == `@`
-	report := s.completion_options.report(found, range, escaped)
+	found := s.documents.complete(query)!
+	range := source.range(found.range, point.encoding)!
+	report := s.completion_options.report(found, range)
 	return Payload.from(report)
 }
 
-fn (mut d Documents) complete(query CompletionQuery, view View) !Completions {
+fn (mut s Session) resolve_completion(request Request) !Payload {
+	mut item := request.arguments[lsp.CompletionItem]()!
+	anchor := item.data or { return Payload.from(item) }
+	d := &s.documents
+	view := d.project_view(anchor.file)!
+	stale := Fault{.content_modified, 'completion declaration has changed'}
+	if d.store.changed_since(anchor.file, anchor.revision) { return stale }
+	source := s.documents.files.source(view)!
+	decl := source.declaration(anchor.ordinal, anchor.slot) or { return stale }
+	item.describe(decl, s.completion_options, .resolve)
+	return Payload.from(item)
+}
+
+fn (mut d Documents) complete(query CompletionQuery) !Completions {
 	limit := 128
-	project := d.project(view) or {
+	project := d.project(query.view) or {
 		d.files.check()!
 		local := query.complete(none, limit)!
 		if local.candidates.len > 0 { return local }
@@ -109,7 +192,8 @@ fn (mut s Session) code_actions(request Request) !Payload {
 		selection := view.text.range(fix.at, fix.at, encoding)!
 		edits << TextEdit{selection, fix.byte.ascii_str()}
 	}
-	doc := lsp.EditDocument{view.uri, version}
+	uri := s.documents.store.document_uri(view.id)!
+	doc := lsp.EditDocument{uri, version}
 	change := lsp.TextDocumentEdit{doc, edits}
 	edit := lsp.WorkspaceEdit{[change]}
 	title := if fixes.len == 1 {

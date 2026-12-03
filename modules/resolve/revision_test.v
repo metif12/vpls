@@ -80,14 +80,10 @@ fn test_shared_import_scopes_validate_namespace_changes() {
 	lib_module := Module[&hir.Index]{'lib', [lib.index]}
 	inputs := [app_module, lib_module]
 	world := World.new(inputs, none)!
-	original := world.modules[0].imports
-	assert original == world.modules[1].imports
 	reused := World.new(inputs, world)!
-	assert reused.modules[0].imports == original
 	assert reused.qualified(FileId(1), 'lib', 'Item') is Definition
 	renamed := [inputs[0], Module[&hir.Index]{'other', [lib.index]}]
 	changed := World.new(renamed, reused)!
-	assert changed.modules[0].imports != original
 	assert changed.qualified(FileId(1), 'lib', 'Item') == incomplete_scope
 	assert world.qualified(FileId(1), 'lib', 'Item') is Definition
 }

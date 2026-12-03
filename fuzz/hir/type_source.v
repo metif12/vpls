@@ -85,7 +85,7 @@ fn (s &TypeSourceSample) verify(source &Region, bound &SourceBindings,
 	}
 }
 
-fn TypeSourceSample.observe(refs hir.TypeRefs, mut observed map[int]Span) {
+fn TypeSourceSample.observe(refs hir.HeaderRefs, mut observed map[int]Span) {
 	for site in refs.sites {
 		span := site.selection
 		for offset in span.start .. span.end {

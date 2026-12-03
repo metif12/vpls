@@ -92,6 +92,20 @@ pub fn VariantPattern.cast(branch Element) ?VariantPattern {
 	return VariantPattern{callee, payload, branch.lookup(.block)?}
 }
 
+pub struct NamedField {
+pub:
+	name  Element
+	value Element
+}
+
+pub fn NamedField.cast(node Element) ?NamedField {
+	if node.kind != .field_initializer { return none }
+	mut parts := node.children()
+	name := parts.token()?
+	if !name.token.is_word() || parts.token()?.token != .colon { return none }
+	return NamedField{name, parts.only_node()?}
+}
+
 @[noinit]
 pub struct Initializer {
 pub:

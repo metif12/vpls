@@ -39,7 +39,7 @@ pub fn (m ProjectModel) verify(source Source) int {
 			panic('missing hover at ${token.start}: ${tokens.source}')
 		}
 		assert hover.range == link.source
-		assert hover.signature().len > 0
+		assert hover.signature.len > 0
 		hover.documentation()
 		links++
 	}

@@ -7,9 +7,9 @@ import modules.hir {
 	DefinitionLink,
 	DefinitionTarget,
 	ItemId,
+	SymbolId,
 	Occurrence,
 	Span,
-	SymbolId,
 }
 import modules.lexer { Identifier }
 import modules.ast { Imports }
@@ -111,21 +111,6 @@ pub fn Project.new(revision u64, modules []Module[Source], previous ?&Project) !
 	}
 }
 
-pub fn (mut p Project) hover(file FileId, offset int) ?Hover {
-	link := p.definition(file, offset)?
-	symbol := link.target.symbol
-	target := p.source(symbol.owner.file)?
-	if symbol.kind == .local {
-		position := Span{offset, offset}
-		bound := target.bind(position, p.world) or { return none }
-		local := bound.semantics.local(symbol)?
-		resolved := Resolved{hir.LocalMatch{local, link}, target.view.text}
-		return resolved.hover()
-	}
-	presentation := target.index().presentation(symbol)?
-	return Hover{Description{target.view.text, presentation}, link.source}
-}
-
 pub fn (p &Project) definition(file FileId, offset int) ?DefinitionLink {
 	if p.world.control.checkpoint(0) { return none }
 	input := p.source(file) or { return none }
@@ -133,7 +118,7 @@ pub fn (p &Project) definition(file FileId, offset int) ?DefinitionLink {
 	owner := input.index().owner(point)?
 	if link := input.index().declaration_at(owner, point) { return link }
 	if reference := input.header(owner, point) {
-		return p.world.type_reference(reference)
+		return p.world.header_definition(reference)
 	}
 	source := input.bind(point, p.world) or { return none }
 	return source.definition_at(offset)
@@ -223,9 +208,7 @@ fn (p &Project) reference_changes(sources []Source) ?ReferenceMemo {
 pub fn (mut p Project) references(file FileId, offset int) References {
 	link := p.definition(file, offset) or { return References{} }
 	symbol := link.target.symbol
-	if symbol.kind == .declaration {
-		return p.declaration_references(symbol)
-	}
+	if symbol.kind == .declaration { return p.declaration_references(symbol) }
 	source := p.source(file) or { return References{} }
 	point := Span{offset, offset}
 	bound := source.bind(point, p.world) or { return References{} }
@@ -238,29 +221,23 @@ pub fn (mut p Project) references(file FileId, offset int) References {
 }
 
 pub fn (mut p Project) declaration_references(symbol SymbolId) References {
-	if symbol.kind != .declaration {
-		return References{}
-	}
 	memo := p.occurrences or { ReferenceMemo{ symbol: symbol } }
 	reuse := p.occurrences != none && memo.symbol == symbol
 	if reuse && memo.pending.len == 0 {
 		return memo.found
 	}
-	owner := p.source(symbol.owner.file) or { return References{} }
-	item := owner.index().item(symbol.owner) or { return References{} }
+	decl := p.declared(symbol) or { return References{} }
 	ids := if reuse {
 		memo.pending
-	} else if item.module_local() {
-		p.world.file_ids(symbol.owner.file)
 	} else {
-		p.world.file_ids()
+		decl.reference_files(p.world)
 	}
 	entries := if reuse {
 		memo.found.items.filter(it.file !in ids)
 	} else {
 		[]Occurrence{}
 	}
-	spelling := item.names[symbol.slot] or { return References{} }
+	spelling := decl.item.names[symbol.slot]
 	name := if word := Identifier.new(spelling) { word.name } else { '' }
 	mut search := ReferenceSearch{
 		symbol:  symbol
@@ -268,16 +245,17 @@ pub fn (mut p Project) declaration_references(symbol SymbolId) References {
 		entries: entries
 	}
 	if !reuse || symbol.owner.file in ids {
-		target := owner.index().definition(symbol) or { return References{} }
+		site := decl.origin.selection(.declaration, symbol.slot)
+		range := site or { return References{} }
 		file := symbol.owner.file
-		search.entries << Occurrence{file, target.selection, .declaration}
+		search.entries << Occurrence{file, range, .declaration}
 	}
 	for step, id in ids {
 		if p.world.control.checkpoint(step) {
 			return References{}
 		}
 		source := p.source(id) or { continue }
-		search.collect(mut p, source)
+		search.collect(source, p.world)
 	}
 	found := References.new(mut search.entries)
 	if p.world.control.checkpoint(0) {

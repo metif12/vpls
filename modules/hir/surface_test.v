@@ -13,7 +13,9 @@ fn lower(source string) Surface {
 }
 
 fn test_body_identity_selects_outer_declarations_with_nested_containers() {
-	content := '$if linux { fn active(seed int) { use(seed) } }\n' +
+	content := 'import lib { Entry }\n' +
+		'$for field in T.fields { fn generated() {} }\n' +
+		'$if linux { fn active(seed int) { use(seed) } }\n' +
 		'struct Pair { left int\nright int }\nfn tail() {}'
 	mut registry := Registry{ file: FileId(1) }
 	index := registry.revise(surface_tree(content))
@@ -22,12 +24,18 @@ fn test_body_identity_selects_outer_declarations_with_nested_containers() {
 		name := item.names[0] or { continue }
 		owners[name] = BodyId(index.id(slot).ordinal)
 	}
+	imported := content.index('Entry')?
+	import_id := index.owner(Span{imported, imported})?
+	assert index.item(import_id)?.kind == .import_declaration
+	header := content.index('T.fields')?
+	assert index.owner(Span{header, header}) == none
 	cases := {
-		'fn active': 'active'
-		'use(seed)': 'active'
-		'left int':  'Pair'
-		'right int': 'Pair'
-		'fn tail':   'tail'
+		'fn generated': 'generated'
+		'fn active':    'active'
+		'use(seed)':    'active'
+		'left int':     'Pair'
+		'right int':    'Pair'
+		'fn tail':      'tail'
 	}
 	for fragment, owner in cases {
 		offset := content.index(fragment)?
@@ -218,8 +226,8 @@ fn test_surface_separates_positions_bodies_and_declaration_facts() {
 	assert before.items.len == 2
 	assert before.items[0].names == ['f']
 	assert before.items[1].names == ['size']
-	assert before.origins[0].signature == Span{0, 15}
-	assert before.origins[1].signature == before.origins[1].range
+	assert before.origins[0].signature.Span == Span{0, 15}
+	assert before.origins[1].signature.Span == before.origins[1].range
 	assert before.items != lower('fn f(x string) int {}\nconst size = 2').items
 	assert before.items == lower('fn f(x int) int {}\nconst size = 3').items
 }

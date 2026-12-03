@@ -1,7 +1,7 @@
 module main
 
 import modules.ast { Children, Function }
-import modules.hir { TypeRefs }
+import modules.hir { HeaderRefs }
 import modules.lexer { Lexed }
 import modules.parser { EntryPoint }
 
@@ -27,7 +27,7 @@ fn (b Benchmark) run_signatures() ! {
 		mut sampling := Sampling{ batch: batch }
 		mut checksum := 0
 		for sampling.next() {
-			refs := TypeRefs.lower(function)
+			refs := HeaderRefs.lower(function)
 			checksum += refs.sites.len
 		}
 		sampling.report('signatures/${name}')

@@ -2,7 +2,7 @@ module main
 
 import modules.project { Module }
 import modules.ast { Function }
-import modules.hir { Registry, TypeRefs }
+import modules.hir { Registry, HeaderRefs }
 import modules.vfs { FileId }
 import modules.parser { EntryPoint }
 import modules.resolve { World }
@@ -31,7 +31,7 @@ fn Campaign.signatures() ! {
 		return error('generated function is missing')
 	}
 	function := Function.cast(node) or { return error('missing function view') }
-	refs := TypeRefs.lower(function)
+	refs := HeaderRefs.lower(function)
 	TypeModel{node}.verify(refs)
 	mut expected := ['T', 'bool', 'T']
 	if method {

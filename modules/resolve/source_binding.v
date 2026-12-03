@@ -137,16 +137,27 @@ pub fn (b &SourceBindings) local_type(target DefinitionTarget) ?DefinitionTarget
 	local := source.local(symbol)?
 	kind := local.source.local(local.id).kind
 	if kind in [.type_name, .type_parameter] { return target }
-	slot := partition_point(b.inferred, local, TypedLocal.before)
-	entry := b.inferred[slot] or { return none }
-	if entry.body.owner != local.source.owner { return none }
-	if entry.id != local.id { return none }
-	head := entry.typ.head
+	typ := b.inferred_type(local)?
+	head := typ.head
 	if head is TypeParameter {
 		index := b.world.scope(head.owner.file)?.index
 		return index.definition(index.parameter(head.owner, head.slot)?)
 	}
-	return b.world.nominal_target(entry.typ.nominal()?.owner)
+	return b.world.nominal_target(typ.nominal()?.owner)
+}
+
+fn (b &SourceBindings) inferred_type(local hir.LocalSource) ?ValueType {
+	slot := partition_point(b.inferred, local, TypedLocal.before)
+	entry := b.inferred[slot] or { return none }
+	if entry.body.owner != local.source.owner { return none }
+	if entry.id != local.id { return none }
+	return entry.typ
+}
+
+pub fn (b &SourceBindings) local_label(site hir.LocalSource) ?string {
+	if site.has_explicit_type() { return none }
+	mut labels := TypeLabels{ world: b.world, index: b.semantics.index }
+	return labels.format(b.inferred_type(site)?)
 }
 
 pub struct NameQuery {
@@ -300,10 +311,10 @@ fn (mut b SourceBinder) types(owner ItemId, context ?TypeContext) {
 	}
 }
 
-fn (mut b SourceBinder) type_sites(references hir.TypeRefs, context TypeContext) {
+fn (mut b SourceBinder) type_sites(references hir.HeaderRefs, context TypeContext) {
 	for site in references.sites {
 		if !site.id.ends_with(b.name) { continue }
-		target := b.world.type_name(context, site.id) or { continue }
+		target := b.world.header_name(context, site.id) or { continue }
 		b.sites << target.binding(site.selection, b.source.index.file)
 	}
 }

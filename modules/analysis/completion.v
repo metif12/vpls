@@ -14,11 +14,32 @@ import modules.syntax { Element }
 import modules.task { Control }
 import modules.vfs { View }
 
+pub struct CompletionSite {
+pub:
+	range       Span
+	escaped     bool
+	append_call bool
+}
+
 pub struct Completions {
 	Candidates
-pub:
-	range Span
+	CompletionSite
+	project ?&Project
 }
+
+pub fn (c Completions) declaration(candidate hir.Candidate) ?Declaration {
+	return c.project?.declared(candidate.symbol?)
+}
+
+const opaque_nodes = [
+	syntax.Kind.attribute_list,
+	.directive,
+	.comptime_member,
+	.comptime_expression,
+	.query_expression,
+	.sql_expression,
+	.asm_expression,
+]!
 
 enum Hole {
 	value
@@ -40,7 +61,7 @@ fn CursorPath.at(root Element, byte int, offset int) ?CursorPath {
 	mut condition := false
 	for {
 		node := walk.enclosing(byte, byte)?
-		if opaque_syntax(node.kind) { return none }
+		if node.kind in opaque_nodes { return none }
 		match node.kind {
 			.declaration_name, .parameter_name { return none }
 			.comptime_if { condition = true }
@@ -128,10 +149,11 @@ fn CursorPath.select(root Element, offset int) ?CursorPath {
 }
 
 pub struct CompletionQuery {
-	view   View
+	CompletionSite
 	scope  CompletionScope
 	prefix string
-	range  Span
+pub:
+	view View
 }
 
 pub fn CompletionQuery.at(source Source, offset int,
@@ -145,7 +167,17 @@ pub fn CompletionQuery.at(source Source, offset int,
 	text := token.tree.source.substr_unsafe(range.start, offset)
 	anchor := path.anchor(offset)?
 	scope := source.completion_scope(root, range, anchor, control)?
-	return CompletionQuery{source.view, scope, Identifier.unescape(text), range}
+	mut rest := root.walk()
+	rest.skip_before(range.end)
+	call := if next := rest.token() {
+		next.token !in [.left_paren, .left_bracket]
+	} else {
+		true
+	}
+	prefix := Identifier.unescape(text)
+	escaped := word && token.tree.source[range.start] == `@`
+	site := CompletionSite{range, escaped, call}
+	return CompletionQuery{site, scope, prefix, source.view}
 }
 
 fn (s Source) completion_scope(root Element, range Span, anchor Anchor,
@@ -167,8 +199,8 @@ fn (s Source) completion_scope(root Element, range Span, anchor Anchor,
 fn (s Source) recover_completion(range Span, hole Hole,
 	control Control) ?ReferenceCursor {
 	index := s.index()
-	owner := index.owner(s.query_region(range))?
-	origin := index.origin(owner)?.range
+	id := s.query_id(range) or { return none }
+	origin := index.surface.region_origin(int(id) - 1)?.range
 	name := if hole == .field { 'completion: 0' } else { 'completion' }
 	text := s.view.text.content
 	mut input := strings.new_builder(origin.end - origin.start + name.len)
@@ -189,7 +221,8 @@ pub fn (source Source) completions(offset int, limit int,
 	if limit <= 0 { return error('completion limit must be positive') }
 	query := CompletionQuery.at(source, offset, control) or {
 		control.check()!
-		return Completions{ range: Span{offset, offset} }
+		site := CompletionSite{ range: Span{offset, offset} }
+		return Completions{ CompletionSite: site }
 	}
 	return query.complete(none, limit)
 }
@@ -200,7 +233,7 @@ pub fn (q CompletionQuery) complete(project ?&Project,
 	filter := CompletionFilter{q.prefix, limit}
 	snapshot := project or {
 		local := q.scope.locals(filter)
-		return Completions{local, q.range}
+		return Completions{local, q.CompletionSite, none}
 	}
 	source := snapshot.source(q.view.id) or { return error('missing source') }
 	if voidptr(source.view.text) != voidptr(q.view.text) {
@@ -210,14 +243,5 @@ pub fn (q CompletionQuery) complete(project ?&Project,
 	w.control.check()!
 	names := w.completions(q.view.id, q.scope, filter) or { Candidates{} }
 	w.control.check()!
-	return Completions{names, q.range}
-}
-
-fn opaque_syntax(kind syntax.Kind) bool {
-	return match kind {
-		.attribute_list, .directive, .comptime_member { true }
-		.comptime_expression { true }
-		.query_expression, .sql_expression, .asm_expression { true }
-		else { false }
-	}
+	return Completions{names, q.CompletionSite, snapshot}
 }

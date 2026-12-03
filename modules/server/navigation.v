@@ -7,6 +7,7 @@ import modules.lsp {
 	Location,
 	LocationLink,
 	MarkupContent,
+	MarkupKind,
 	PositionParams,
 }
 import modules.rpc { ArrayOutput, Fault, Payload, Request }
@@ -151,17 +152,26 @@ fn (mut s Session) hierarchy(request Request) !Payload {
 fn (mut s Session) hover(request Request) !Payload {
 	params := request.arguments[PositionParams]()!
 	point := s.position(params)!
-	control := s.documents.files.Control
-	hover := if local := point.Source.local(point.offset, control) {
-		local.hover()
-	} else {
-		query := point.resolve(mut s.documents)!
-		query.project.hover(query.file, query.offset) or { return Payload{} }
+	format := s.hover_format
+	if local := point.Source.local(point.offset, s.documents.files.Control) {
+		typ := if local.site.has_explicit_type() {
+			?string(none)
+		} else if project := s.documents.project(point.view) {
+			local.inferred_in(project)
+		} else {
+			none
+		}
+		return point.hover_report(local.hover(typ), format)
 	}
-	source := point.Source
-	range := source.range(hover.range, point.encoding)!
-	contents := MarkupContent.new(s.hover_format, hover.signature(),
-		hover.documentation())
+	project := s.documents.project(point.view)!
+	hover := project.hover(point.view.id, point.offset) or { return Payload{} }
+	return point.hover_report(hover, format)
+}
+
+fn (p DocumentPosition) hover_report(hover analysis.Hover,
+	format MarkupKind) !Payload {
+	range := p.Source.range(hover.range, p.encoding)!
+	contents := MarkupContent.new(format, hover.display(), hover.documentation())
 	return Payload.from(lsp.Hover{contents, range})
 }
 

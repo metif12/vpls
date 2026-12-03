@@ -30,7 +30,8 @@ fn (b Benchmark) rename_size(size int) ! {
 	mut sampling := Sampling{ batch: b }
 	mut checksum := u64(0)
 	for sampling.next() {
-		target := source.prepare_rename(5, model.file)!
+		binding := source.local(5) or { return error('missing local') }
+		target := binding.prepare_rename(model.file)!
 		checksum += u64(target.edits(name)!.len)
 	}
 	label := 'rename/${size}/plan'

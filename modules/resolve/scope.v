@@ -40,7 +40,32 @@ fn (d Definition) candidate(name string) Candidate {
 		.constant { CandidateKind.constant }
 		.global { CandidateKind.variable }
 	}
-	return Candidate{name, kind}
+	return Candidate{name, kind, d.id}
+}
+
+pub fn (w &World) check_rename_scope(file FileId, symbol SymbolId,
+	name Identifier) ! {
+	owner := w.scope(symbol.owner.file) or { return error('missing declaration') }
+	item := owner.index.item(symbol.owner) or { return error('stale declaration') }
+	scope := w.scope(file) or { return error('missing rename input') }
+	original := item.names[symbol.slot]
+	if original == name.text { return }
+	siblings := if item.parent < 0 {
+		scope.module == owner.module
+	} else {
+		file == symbol.owner.file
+	}
+	if siblings {
+		items := scope.index.surface.items
+		taken := items.any(name.text in it.names && item.shares_namespace(it))
+		if taken { return error('name already declared in the same scope') }
+	}
+	if item.parent >= 0 || item.method != none { return }
+	visible := w.lookup(file, original)
+	if visible !is Definition || visible.id != symbol { return }
+	if w.lookup(file, name.name) != missing_name {
+		return error('rename would conflict with a visible declaration')
+	}
 }
 
 pub enum Unresolved {
@@ -232,7 +257,7 @@ fn (s VisibleNames) keys(prefix string) []string {
 		mut home := w.symbols(s.file.module)
 		home.collect(prefix, mut keys)
 	}
-	imports := w.modules[s.file.module].imports
+	imports := w.imports.bindings[s.file.module]
 	for edge in s.file.index.surface.imports {
 		if edge.conditional { continue }
 		if s.qualifier != '' {

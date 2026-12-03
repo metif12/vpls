@@ -8,8 +8,7 @@ import modules.hir {
 	Region,
 	ItemId,
 	NameSite,
-	TypeReference,
-	LocalRename,
+	HeaderReference,
 }
 import modules.syntax { Element }
 import modules.text { Encoding, Range }
@@ -29,43 +28,41 @@ pub fn (s Source) index() &Index {
 	return s.queries.index
 }
 
-fn (s Source) query_id(selection Span) BodyId {
-	region := s.query_region(selection)
-	owner := s.index().owner(region) or { return BodyId(0) }
+fn (s Source) revise(content string, control Control) !Source {
+	view := s.view.with_text(text.Snapshot.new(content)!)
+	mut buffer := s.queries.parsing
+	base := s.queries.syntax
+	parsed := buffer.revise(base, content, control)!
+	index := s.index().revise(base.tree, parsed.tree)
+	queries := &Regions{ syntax: parsed, index: index, parsing: buffer }
+	return Source{queries, view}
+}
+
+fn (s Source) query_id(target RegionTarget) !BodyId {
+	length := s.view.text.content.len
+	start, end := target.start, target.end
+	if start < 0 || end < start || end > length {
+		return error('query range outside source')
+	}
+	whole := match target {
+		Element { target.kind == .root }
+		Span { start == 0 && end == length }
+	}
+	if whole { return BodyId(0) }
+	at := if start == length && start > 0 { start - 1 } else { start }
+	owner := s.index().owner(Span{at, end}) or { return BodyId(0) }
 	return BodyId(owner.ordinal)
 }
 
-fn (s Source) query_region(region Span) Span {
-	length := s.view.text.content.len
-	if length == 0 || region.start != length || region.end != length {
-		return region
-	}
-	return Span{length - 1, length}
-}
-
-fn (s Source) select_region(selection Span) !Element {
-	length := s.view.text.content.len
-	outside := selection.start < 0 || selection.end > length
-	if outside || selection.end < selection.start {
-		return error('query range outside source')
-	}
-	selected := s.query_region(selection)
+fn (s Source) select_region(id BodyId) Element {
 	parsed := s.queries.parsed() or { s.queries.syntax }
-	whole := selected.start == 0 && selected.end == length
-	if whole { return parsed.tree.root() }
-	node := selected.declaration(parsed.tree)
-	outline := s.queries.syntax
-	if voidptr(parsed) == voidptr(outline) { return node }
-	if parsed.clean() { return node }
-	indexed := selected.declaration(outline.tree)
-	same := indexed.start == node.start && indexed.end == node.end
-	if same && indexed.kind == node.kind { return node }
-	return parsed.tree.root()
+	tree := parsed.tree
+	return s.index().surface.region_node(id, tree) or { tree.root() }
 }
 
 fn (s Source) region(selection Span, control Control) !Element {
-	node := s.select_region(selection)!
-	return s.expand(node, control)
+	id := s.query_id(selection)!
+	return s.expand(s.select_region(id), control)
 }
 
 fn (s Source) expand(node Element, control Control) !Element {
@@ -93,30 +90,25 @@ pub fn (source Source) local(offset int, control Control) ?Resolved {
 	}
 	point := Span{offset, offset}
 	owner := source.index().owner(point)?
-	for id in [BodyId(owner.ordinal), BodyId(0)]! {
+	regions := [BodyId(owner.ordinal), BodyId(0)]!
+	for id in regions {
 		memo := source.queries.cached(id) or { continue }
 		bound := memo.value.bound or { continue }
 		local := bound.local_at(offset)?
-		return Resolved{local, source.view.text}
+		return Resolved{local, source}
 	}
 
 	if source.index().declaration_at(owner, point) != none { return none }
 	if source.header(owner, point) != none { return none }
 	prepared, _ := source.prepare(point, control) or { return none }
 	for body in prepared.bodies {
-		covered := if body.range.contains(point) {
-			true
-		} else if origin := source.index().origin(body.owner) {
-			origin.range.contains(point)
-		} else {
-			false
-		}
-		if !covered { continue }
+		origin := prepared.index.origin(body.owner) or { continue }
+		if !origin.range.contains(point) { continue }
 		local := body.definition_at(offset) or { continue }
 		if body.local(local.site.id).kind == .type_parameter {
 			continue
 		}
-		return Resolved{local, source.view.text}
+		return Resolved{local, source}
 	}
 	return none
 }
@@ -131,38 +123,33 @@ fn (source Source) project_cost() uint {
 	return sizeof(Source) + count * sizeof(resolve.Definition)
 }
 
-fn (s Source) header(owner ItemId, point Span) ?TypeReference {
+fn (s Source) header(owner ItemId, point Span) ?HeaderReference {
 	index := s.index()
 	origin := index.origin(owner)?
 	if !origin.signature.contains(point) { return none }
 	mut queries := s.queries
 	mut query := queries.query(BodyId(owner.ordinal))
-	types := query.value.types or {
-		refs := index.signature_types(owner, queries.syntax.tree)?
-		query.value.types = refs
+	refs := query.value.header or {
+		found := index.header_refs(owner, queries.syntax.tree)?
+		query.value.header = found
 		query.changed()
-		refs
+		found
 	}
-	site := NameSite.at(types.sites, point.start)?
-	return TypeReference{index, owner, site.selection, site.id}
+	site := NameSite.at(refs.sites, point.start)?
+	return HeaderReference{index, owner, site.selection, site.id}
 }
 
 fn (source Source) prepare(selection RegionTarget, control Control) !(&Region, &RegionEntry) {
 	control.check()!
-	selected := Span{selection.start, selection.end}
-	length := source.view.text.content.len
-	whole := match selection {
-		Element { selection.kind == .root }
-		Span { selected.start == 0 && selected.end == length }
-	}
-	key := if whole { BodyId(0) } else { source.query_id(selected) }
-	for id in [key, BodyId(0)]! {
+	key := source.query_id(selection)!
+	regions := [key, BodyId(0)]!
+	for id in regions {
 		query := source.queries.cached(id) or { continue }
 		if cached := query.value.prepared { return cached, query }
 	}
 	node := match selection {
 		Element { selection }
-		Span { source.region(selection, control)! }
+		Span { source.expand(source.select_region(key), control)! }
 	}
 	mut owner := source.queries
 	inputs := owner.inputs(node, control)
@@ -186,29 +173,4 @@ fn (source Source) bind(target RegionTarget, world &World) !SourceBindings {
 	queries.value.bound = bound.BindingFacts
 	queries.changed()
 	return bound
-}
-
-pub fn (source Source) prepare_rename(offset int, parsed &File,
-	control Control) !RenameTarget {
-	if voidptr(source.view.text) != voidptr(parsed.text) {
-		return error('rename snapshot mismatch')
-	}
-	if parsed.syntax.entry != .file {
-		return error('rename requires complete syntax')
-	}
-	mut queries := source.queries
-	queries.input(parsed.syntax)
-	resolved := source.local(offset, control) or {
-		return error('no resolved name at rename position')
-	}
-	site := resolved.site
-	origin := source.index().origin(site.source.owner) or {
-		return error('missing enclosing declaration')
-	}
-	region := parsed.rename_region(origin.range)!
-	local := LocalRename.new(site, control)!
-	selection := resolved.link.source
-	target := RenameTarget{local, region, source, selection}
-	target.coverage(local.name)!
-	return target
 }

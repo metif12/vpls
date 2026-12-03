@@ -642,7 +642,7 @@ fn test_local_queries_do_not_load_dependencies_and_semantic_queries_upgrade() {
 	assert link.target.selection.start == fixture.main.index('y :=')?
 	assert provider.reads.resolved.len == 0
 	assert documents.projects.cached(id) == none
-	assert query.hover().signature() == 'variable y'
+	assert query.hover().signature == 'variable y'
 	assert query.site.occurrences(documents.files.Control)!.items.len == 2
 	completion := source.completions(point + 1, 128, documents.files.Control)!
 	assert completion.candidates.len == 1

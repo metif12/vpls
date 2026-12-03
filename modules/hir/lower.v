@@ -7,7 +7,8 @@ enum SurfaceNode {
 	pruned
 	container
 	section
-	item
+	auxiliary
+	region
 }
 
 fn SurfaceNode.of(kind Kind) SurfaceNode {
@@ -17,10 +18,11 @@ fn SurfaceNode.of(kind Kind) SurfaceNode {
 			return .pruned
 		}
 		.member_section { return .section }
-		.import_declaration, .embedded_type, .comptime_for { return .item }
+		.import_declaration { return .region }
+		.embedded_type, .comptime_for { return .auxiliary }
 		else {}
 	}
-	return if DeclarationKind.from(kind) != none { .item } else { .container }
+	return if DeclarationKind.from(kind) != none { .region } else { .container }
 }
 
 const public_member_owners = [
@@ -79,7 +81,7 @@ fn (mut l Lowering) walk(root Scope) {
 		node := child or { continue }
 		role := SurfaceNode.of(node.kind)
 		mut next := scopes[last].enter(node, role, l.items) or { continue }
-		if role == .item { l.declare(node, mut next) }
+		if role in [.region, .auxiliary] { l.declare(node, mut next) }
 		scopes << next
 	}
 }
@@ -109,7 +111,7 @@ fn (mut l Lowering) declare(node Element, mut scope Scope) {
 	range := Span{node.start, node.end}
 	start, end := node.documentation()
 	docs := Span{start, end}
-	origin := Origin{sites, names.len, range, Span.signature(node), docs}
+	origin := Origin{sites, names.len, range, SignatureSpan.read(node), docs}
 	facts := l.templates.facts(node, flags, method, parameters)
 	item := Item{
 		SharedItemFacts: facts

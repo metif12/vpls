@@ -1,8 +1,8 @@
 module server
 
-import modules.analysis { Project, References, Source }
-import modules.hir { Occurrence }
-import modules.sequence { deduplicate }
+import modules.analysis { Declaration, Project, References, Source }
+import modules.hir { Occurrence, Span }
+import modules.sequence { sort_unique }
 import modules.text { Encoding }
 import modules.lsp { DocumentHighlight, Location, PositionParams }
 import modules.rpc { Payload, Request }
@@ -60,14 +60,8 @@ fn (r ReferenceOptions) append_file(source Source, references []Occurrence,
 
 fn (r ReferenceOptions) append_project(snapshot &Project, found References,
 	mut output []Location) ! {
-	mut start := 0
-	for slot, ref in found.items {
-		end := slot + 1
-		same_file := end < found.items.len && found.items[end].file == ref.file
-		if same_file { continue }
-		group := found.items[start..end]
-		start = end
-		source := snapshot.source(ref.file) or { continue }
+	for group in found.by_file() {
+		source := snapshot.source(group[0].file) or { continue }
 		r.append_file(source, group, mut output)!
 	}
 }
@@ -75,40 +69,61 @@ fn (r ReferenceOptions) append_project(snapshot &Project, found References,
 fn (r ReferenceOptions) execute(mut d Documents,
 	query ProjectPosition) ![]Location {
 	snapshot := query.project
-	link := snapshot.definition(query.file, query.offset) or { return [] }
-	symbol := link.target.symbol
-	owner := snapshot.source(symbol.owner.file) or { return [] }
-	item := owner.index().item(symbol.owner) or { return [] }
-	mut locations := []Location{}
-	if symbol.kind != .declaration || item.module_local() {
+	mut hits := ReferenceLocations{ options: r }
+	if target := query.declaration() {
+		if target.item.module_local() {
+			hits.collect(snapshot, target.Declaration)!
+		} else {
+			read := d.workspace()!
+			target.search(read, mut d, mut hits)!
+		}
+	} else {
 		found := snapshot.references(query.file, query.offset)
-		r.append_project(snapshot, found, mut locations)!
-		locations.sort_with_compare(compare_locations)
-		return locations
+		r.append_project(snapshot, found, mut hits.locations)!
 	}
-	read := d.workspace()!
-	view := d.project_view(query.file)!
-	if view.uri !in read.graph.headers {
-		found := snapshot.declaration_references(symbol)
-		r.append_project(snapshot, found, mut locations)!
-	}
-	for context in read.graph.contexts {
-		modules := context.reachable(owner.view.uri, .consumers) or { continue }
-		project := read.project(modules, snapshot, mut d)!
-		found := project.declaration_references(symbol)
-		r.append_project(project, found, mut locations)!
-	}
-	locations.sort_with_compare(compare_locations)
-	deduplicate(mut locations)
-	return locations
+	sort_unique(mut hits.locations)
+	return hits.locations
 }
 
-fn compare_locations(left &Location, right &Location) int {
-	order := left.uri.compare(right.uri)
-	if order != 0 {
-		return order
+struct ReferenceLocations {
+	options ReferenceOptions
+mut:
+	locations []Location
+}
+
+fn (mut r ReferenceLocations) collect(project &Project, decl Declaration) ! {
+	found := project.declaration_references(decl.symbol)
+	r.options.append_project(project, found, mut r.locations)!
+}
+
+interface DeclarationConsumer {
+mut:
+	collect(project &Project, decl Declaration) !
+}
+
+struct WorkspaceDeclaration {
+	Declaration
+	at    ProjectPosition
+	range Span
+}
+
+fn (q ProjectPosition) declaration() ?WorkspaceDeclaration {
+	link := q.project.definition(q.file, q.offset)?
+	decl := q.project.declared(link.target.symbol)?
+	return WorkspaceDeclaration{decl, q, link.source}
+}
+
+fn (target WorkspaceDeclaration) search(read WorkspaceRead,
+	mut d Documents, mut results DeclarationConsumer) ! {
+	base := target.at.project
+	view := d.project_view(target.at.file)!
+	if view.uri !in read.graph.headers { results.collect(base, target.Declaration)! }
+	uri := target.source.view.uri
+	for context in read.graph.contexts {
+		modules := context.reachable(uri, .consumers) or { continue }
+		project := read.project(modules, base, mut d)!
+		decl := project.declared(target.symbol) or { return error('stale declaration') }
+		results.collect(project, decl)!
 	}
-	a, b := left.range, right.range
-	start := a.start.compare(b.start)
-	return if start != 0 { start } else { a.end.compare(b.end) }
+	d.files.check()!
 }

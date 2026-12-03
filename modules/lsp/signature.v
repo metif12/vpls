@@ -77,7 +77,7 @@ pub:
 }
 
 pub fn (o SignatureOptions) report(help Signature) SignatureHelp {
-	label := help.signature()
+	label := help.signature
 	parameters := o.parameters(label, help.parameters)
 	content := help.documentation()
 	documentation := if content.len == 0 {

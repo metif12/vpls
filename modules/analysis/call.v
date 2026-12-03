@@ -1,7 +1,7 @@
 module analysis
 
 import modules.ast { Call, Function, Invocation }
-import modules.hir { Inlay, Item, Span, SymbolId }
+import modules.hir { Inlay, Item, Span }
 import modules.task { Control }
 import modules.resolve { TypeLabels }
 import modules.syntax { Element }
@@ -27,7 +27,8 @@ pub fn (s Source) call(offset int, control Control) ?CallSite {
 pub struct FormalParameter {
 	Span
 pub:
-	name string
+	name     string
+	writable bool
 }
 
 fn (p FormalParameter) labels(argument Element) bool {
@@ -42,31 +43,29 @@ pub type ParameterList = []FormalParameter
 
 fn (mut slots ParameterList) add(group ast.Parameter, base int) {
 	first := slots.len
+	writable := group.syntax.after(.kw_mut) != none
 	for name in ast.Children.new[ast.Name](group.syntax) {
 		label := Span{name.start - base, name.end - base}
-		slots << FormalParameter{label, name.borrowed_text()}
+		slots << FormalParameter{label, name.borrowed_text(), writable}
 	}
 	if slots.len > first + 1 { return }
 	node := group.syntax
 	label := Span{node.start - base, node.trimmed_end() - base}
 	if first == slots.len {
-		slots << FormalParameter{label, ''}
+		slots << FormalParameter{label, '', writable}
 		return
 	}
-	slots[first] = FormalParameter{label, slots[first].name}
+	slots[first] = FormalParameter{label, slots[first].name, writable}
 }
 
-fn (s Source) parameters(symbol SymbolId) ?ParameterList {
-	if symbol.kind != .declaration { return none }
-	index := s.index()
-	item := index.item(symbol.owner)?
-	if item.kind !in [.function_declaration, .interface_method] { return none }
-	origin := index.origin(symbol.owner)?
-	node := origin.range.exact(s.queries.syntax.tree, item.kind)?
+pub fn (d Declaration) parameters() ?ParameterList {
+	if d.item.kind !in [.function_declaration, .interface_method] { return none }
+	tree := d.source.queries.syntax.tree
+	node := d.origin.range.exact(tree, d.item.kind)?
 	function := Function.cast(node)?
 	mut slots := ParameterList{}
 	for group in function.parameters() {
-		slots.add(group, origin.signature.start)
+		slots.add(group, d.origin.signature.start)
 	}
 	return slots
 }
@@ -85,11 +84,9 @@ pub fn (mut p Project) signature(site CallSite) ?Signature {
 		return none
 	}
 	link := p.definition(site.view.id, site.offset)?
-	symbol := link.target.symbol
-	source := p.source(symbol.owner.file) or { return none }
-	parameters := source.parameters(symbol)?
-	presentation := source.index().presentation(symbol)?
-	description := Description{source.view.text, presentation}
+	decl := p.declared(link.target.symbol)?
+	parameters := decl.parameters()?
+	description := decl.describe(.header)
 	active := int_min(site.argument, parameters.len - 1)
 	return Signature{description, parameters, active}
 }
@@ -99,26 +96,24 @@ type ParameterCache = map[&Item]ParameterList
 fn (mut cache ParameterCache) for_call(call Invocation, region &BoundRange) ?ParameterList {
 	name := call.name()?
 	link := region.source.definition_at(name.start)?
-	symbol := link.target.symbol
-	if symbol.kind != .declaration { return none }
-	source := region.project.source(symbol.owner.file)?
-	item := source.index().item(symbol.owner)?
-	if slots := cache[item] { return slots }
-	slots := source.parameters(symbol)?
-	cache[item] = slots
+	decl := region.project.declared(link.target.symbol)?
+	if slots := cache[decl.item] { return slots }
+	slots := decl.parameters()?
+	cache[decl.item] = slots
 	return slots
 }
 
 struct InlayHints {
 mut:
 	parameters ParameterCache
-	types      TypeLabels
+	types      TypeLabels @[required]
 	items      []Inlay
 }
 
 pub fn (p &Project) inlay_hints(file FileId, range Span) ![]Inlay {
-	mut hints := InlayHints{}
 	mut query := p.regions(file, range, .local_types)!
+	labels := TypeLabels{ world: p.world, index: query.input.index() }
+	mut hints := InlayHints{ types: labels }
 	for {
 		node := query.next() or { break }
 		if node.kind == .token { continue }

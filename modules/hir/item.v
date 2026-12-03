@@ -6,7 +6,6 @@ import modules.ast {
 	Passing,
 	ImportPath,
 	StaticMethod,
-	DeclarationKind,
 }
 import modules.lexer { Identifier }
 import modules.syntax { Element, Kind, Tree }
@@ -69,6 +68,13 @@ pub fn (a Item) == (b Item) bool {
 	return voidptr(left) == voidptr(right) || *left == *right
 }
 
+pub fn (i &Item) shares_namespace(other &Item) bool {
+	if i.parent != other.parent { return false }
+	left := i.method or { return other.method == none }
+	right := other.method or { return false }
+	return left.receiver.name == right.receiver.name
+}
+
 pub fn (i &Item) accepts_method_shape(method &Item) bool {
 	if method.modifiers.has(.incomplete) { return false }
 	if i.returns == .unverified || i.returns != method.returns { return false }
@@ -129,18 +135,6 @@ pub fn (s Span) contains(other Span) bool {
 	return s.start <= other.start && other.start < s.end && other.end <= s.end
 }
 
-pub fn (s Span) declaration(tree &Tree) Element {
-	root := tree.root()
-	mut walk := root.children()
-	for {
-		node := walk.enclosing(s.start, s.end) or { return root }
-		if DeclarationKind.from(node.kind) != none {
-			return node
-		}
-	}
-	return root
-}
-
 pub fn (s Span) exact(tree &Tree, kind Kind) ?Element {
 	mut walk := tree.root().children()
 	for {
@@ -152,22 +146,31 @@ pub fn (s Span) exact(tree &Tree, kind Kind) ?Element {
 	return none
 }
 
-fn Span.signature(node Element) Span {
+pub fn (s Span) text(content string) string {
+	return content.substr_unsafe(s.start, s.end)
+}
+
+pub struct SignatureSpan {
+	Span
+pub:
+	with_members int
+}
+
+fn SignatureSpan.read(node Element) SignatureSpan {
 	mut start := node.end
 	mut last := node
-	mut children := node.children()
-	for child in children {
+	mut members := 0
+	for child in node.children() {
+		if child.kind == .member_list { members = child.trimmed_end() }
 		if child.kind in [.block, .member_list] { break }
 		if child.kind == .attribute_list { continue }
-		trivia := child.kind == .token && child.token.is_trivia()
-		if trivia { continue }
+		if child.kind == .token && child.token.is_trivia() { continue }
 		start = int_min(start, child.start)
 		last = child
 	}
-	if start == node.end {
-		return Span{node.start, node.start}
-	}
-	return Span{start, last.trimmed_end()}
+	end := if start == node.end { node.start } else { last.trimmed_end() }
+	header := Span{int_min(start, end), end}
+	return SignatureSpan{header, int_max(end, members)}
 }
 
 @[noinit]
@@ -176,7 +179,7 @@ pub struct Origin {
 pub:
 	name_count    int
 	range         Span
-	signature     Span
+	signature     SignatureSpan
 	documentation Span
 }
 
@@ -230,6 +233,27 @@ pub:
 	origins            []Origin
 }
 
+pub fn (s &Surface) region_origin(slot int) ?&Origin {
+	if slot < 0 || slot >= s.items.len { return none }
+	if SurfaceNode.of(s.items[slot].kind) != .region { return none }
+	return &s.origins[slot]
+}
+
+pub fn (s &Surface) region_node(id BodyId, tree &Tree) ?Element {
+	slot := int(id) - 1
+	origin := s.region_origin(slot)?
+	span := origin.range
+	kind := s.items[slot].kind
+	mut walk := tree.root().children()
+	for {
+		node := walk.enclosing(span.start, span.end)?
+		if SurfaceNode.of(node.kind) != .region { continue }
+		if node.kind != kind || node.start != span.start { return none }
+		return if node.end == span.end { node } else { none }
+	}
+	return none
+}
+
 fn (s &Surface) partition(offset int, inclusive bool) int {
 	key := [offset, int(inclusive)]!
 	origins := s.origins
@@ -247,7 +271,7 @@ pub fn Surface.lower(tree &Tree) Surface {
 		node := walk.node() or { break }
 		role := SurfaceNode.of(node.kind)
 		if role in [.pruned, .section] { walk.skip_children(node) }
-		count += int(role == .item)
+		count += int(role in [.region, .auxiliary])
 	}
 	mut lowering := Lowering{
 		items:   []Item{cap: count}
@@ -293,7 +317,7 @@ fn (mut t TypeTemplates) parameters(node Element, mut origins []Span) ?&TypePara
 		word := parameter.name
 		name := Identifier.unescape(word.text())
 		if name == '_' || name in declared { return none }
-		if is_builtin_type(name) { return none }
+		if TypeClass.builtin(name) != none { return none }
 		declared[name] = true
 		slot := names.len
 		names << name

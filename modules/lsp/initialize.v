@@ -53,6 +53,7 @@ pub fn (c ClientCapabilities) tokens() !TokenOptions {
 
 pub struct WorkspaceCapabilities {
 pub:
+	diagnostics     RefreshCapabilities
 	inlay_hint      RefreshCapabilities @[json: 'inlayHint']
 	semantic_tokens RefreshCapabilities @[json: 'semanticTokens']
 	watched_files   DynamicRegistration @[json: 'didChangeWatchedFiles']
@@ -117,7 +118,7 @@ pub:
 	diagnostic_provider ?DiagnosticOptions @[json: 'diagnosticProvider']
 	signature_help      SignatureProvider  @[json: 'signatureHelpProvider']
 	code_actions        ?CodeActionOptions @[json: 'codeActionProvider']
-	rename              ?RenameOptions     @[json: 'renameProvider']
+	rename              RenameOptions      @[json: 'renameProvider']
 	completion          CompletionProvider @[json: 'completionProvider']
 
 	hover               bool = true         @[json: 'hoverProvider']
@@ -162,7 +163,7 @@ pub fn (c ClientCapabilities) negotiate() ServerCapabilities {
 	return ServerCapabilities{
 		position_encoding:   name
 		diagnostic_provider: DiagnosticOptions.negotiate(c)
-		rename:              RenameOptions.negotiate(c)
+		rename:              RenameOptions{c.text_document.rename.prepare_support}
 		code_actions:        actions
 	}
 }

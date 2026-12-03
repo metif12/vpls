@@ -5,10 +5,10 @@ import modules.ast { Function }
 import modules.syntax { Element, Tree, Walk }
 
 @[noinit]
-pub struct TypeFragment {
+pub struct HeaderFragment {
 pub:
-	owner      ItemId   @[required]
-	references TypeRefs @[required]
+	owner      ItemId     @[required]
+	references HeaderRefs @[required]
 }
 
 @[heap; noinit]
@@ -17,7 +17,7 @@ pub struct Region {
 pub:
 	id        BodyId
 	index     &Index @[required]
-	fragments []TypeFragment
+	fragments []HeaderFragment
 	bodies    []&Body
 }
 
@@ -69,6 +69,11 @@ pub:
 	regions []&Region
 }
 
+pub interface DeclarationVisitor {
+mut:
+	visit(node Element, owner ItemId) !Span
+}
+
 struct RegionWalk {
 mut:
 	nodes   Walk
@@ -88,13 +93,43 @@ fn (mut w RegionWalk) declaration(kind syntax.Kind, range Span) ?Element {
 	return node
 }
 
+pub fn (index &Index) walk(root Element, control Control,
+	mut visitor DeclarationVisitor) !BodyId {
+	mut id := BodyId(0)
+	mut walk := RegionWalk{ nodes: root.walk() }
+	region := Span{root.start, root.end}
+	first := index.surface.partition(region.start, false)
+	last := index.surface.partition(region.end, true)
+	for slot in first .. last {
+		control.check()!
+		range := index.surface.origins[slot].range
+		if range.end > root.end {
+			continue
+		}
+		kind := index.surface.items[slot].kind
+		exact := range.start == root.start && range.end == root.end
+		if exact && kind == root.kind {
+			id = BodyId(slot + 1)
+		}
+		node := walk.declaration(kind, range) or { continue }
+		span := visitor.visit(node, index.id(slot))!
+		if span.end > span.start { walk.covered << span }
+	}
+	if root.kind != .root && id == 0 {
+		return error('syntax region does not belong to declaration index')
+	}
+	control.check()!
+	return id
+}
+
 struct RegionBuilder {
 	index &Index @[required]
 mut:
 	work      &BodyBuffer
 	input     ?&BodyOrigin
 	previous  []&Body
-	fragments []TypeFragment
+	bodies    []&Body
+	fragments []HeaderFragment
 }
 
 fn (mut b RegionBuilder) reuse(root Element, inputs &RegionInputs) {
@@ -112,13 +147,37 @@ fn (mut b RegionBuilder) reuse(root Element, inputs &RegionInputs) {
 	}
 }
 
-fn (mut s RegionBuilder) collect(node Element, owner ItemId) ?&Body {
-	refs := TypeRefs.lower(DeclarationHeader{node})
-	if refs.sites.len > 0 { s.fragments << TypeFragment{owner, refs} }
-	if s.previous.len > 0 {
-		if cached := Body.at(s.previous, owner) { return cached }
+fn (mut s RegionBuilder) visit(node Element, owner ItemId) !Span {
+	refs := HeaderRefs.lower(DeclarationHeader{node})
+	if refs.sites.len > 0 { s.fragments << HeaderFragment{owner, refs} }
+	body := Body.at(s.previous, owner) or {
+		s.work.body(node, owner) or { return Span{} }
 	}
-	return s.work.body(node, owner)
+	s.bodies << body
+	return body.range
+}
+
+pub fn (index &Index) lower(root Element, inputs RegionInputs) !Region {
+	mut buffer := BodyBuffer{}
+	return buffer.lower(index, root, inputs)
+}
+
+pub fn (mut buffer BodyBuffer) lower(index &Index, root Element,
+	inputs RegionInputs) !Region {
+	control := inputs.control
+	buffer.control = control
+	buffer.frames.clear()
+	buffer.value_steps.clear()
+	mut lowering := RegionBuilder{ index: index, work: &buffer }
+	lowering.reuse(root, inputs)
+	id := index.walk(root, control, mut lowering)!
+	return Region{
+		index:     index
+		input:     lowering.input
+		id:        id
+		fragments: lowering.fragments
+		bodies:    lowering.bodies
+	}
 }
 
 pub fn (index &Index) fragment_body(root Element, start int, at int,
@@ -127,7 +186,7 @@ pub fn (index &Index) fragment_body(root Element, start int, at int,
 	mut walk := root.walk()
 	for {
 		node := walk.enclosing(at, at)?
-		if SurfaceNode.of(node.kind) != .item { continue }
+		if SurfaceNode.of(node.kind) != .region { continue }
 		offset := start + node.start
 		slot := index.surface.partition(offset, false)
 		origin := index.surface.origins[slot] or { continue }
@@ -138,7 +197,7 @@ pub fn (index &Index) fragment_body(root Element, start int, at int,
 	return none
 }
 
-fn (mut buffer BodyBuffer) body(node Element, owner ItemId) ?&Body {
+pub fn (mut buffer BodyBuffer) body(node Element, owner ItemId) ?&Body {
 	region := match node.kind {
 		.function_declaration, .function_expression, .interface_method,
 		.foreign_function {
@@ -151,6 +210,7 @@ fn (mut buffer BodyBuffer) body(node Element, owner ItemId) ?&Body {
 		}
 		else { return none }
 	}
+	buffer.checks.clear()
 	root := root_scope
 	count := region.walk().count(.identifiers, buffer.control)
 	mut l := BodyLowering{

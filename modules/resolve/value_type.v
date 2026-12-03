@@ -2,6 +2,7 @@ module resolve
 
 import strings
 import modules.hir {
+	TypeClass,
 	Region,
 	Index,
 	ItemId,
@@ -9,7 +10,7 @@ import modules.hir {
 	TypeHint,
 	TypeName,
 	TypeShape,
-	TypeReference,
+	HeaderReference,
 	ValueUse,
 	DefinitionLink,
 	DefinitionTarget,
@@ -173,12 +174,20 @@ fn (w &World) resolve_type(context TypeContext, hint TypeName) ?Definition {
 	return if found is Definition { found } else { none }
 }
 
-fn (s &SourceBindings) spelling(owner ItemId, name string) ?string {
+pub struct TypeLabels {
+pub:
+	world &World @[required]
+	index &Index @[required]
+mut:
+	names map[&hir.Item]string
+}
+
+fn (s &TypeLabels) spelling(owner ItemId, name string) ?string {
 	w := s.world
-	file := s.semantics.index.file
+	file := s.index.file
 	plain := w.unqualified(file, name)
 	if plain is Definition && plain.id.owner == owner { return name }
-	for edge in s.semantics.index.surface.imports {
+	for edge in s.index.surface.imports {
 		if w.lookup(file, edge.alias) != missing_name { continue }
 		found := w.qualified(file, edge.alias, name)
 		if found !is Definition { continue }
@@ -187,8 +196,6 @@ fn (s &SourceBindings) spelling(owner ItemId, name string) ?string {
 	}
 	return none
 }
-
-pub type TypeLabels = map[&hir.Item]string
 
 pub fn (mut labels TypeLabels) collect(source &SourceBindings,
 	range hir.Span, mut out []hir.Inlay) ! {
@@ -200,25 +207,26 @@ pub fn (mut labels TypeLabels) collect(source &SourceBindings,
 		if kind !in [.variable, .pattern, .guard] { continue }
 		site := body.local_sites.selection(entry.id) or { continue }
 		if site.end < range.start || site.end >= range.end { continue }
-		label := labels.format(entry.typ, source) or { continue }
+		label := labels.format(entry.typ) or { continue }
 		out << hir.Inlay{site.end, label, .type_name}
 	}
 }
 
-fn (mut labels TypeLabels) head(typ ValueType, source &SourceBindings) ?string {
+fn (mut labels TypeLabels) head(typ ValueType) ?string {
 	head := typ.head
 	if head is string { return typ.shape.label(head) }
 	if head is TypeParameter {
-		params := source.semantics.index.item(head.owner)?.parameters?
+		index := labels.world.scope(head.owner.file)?.index
+		params := index.item(head.owner)?.parameters?
 		return typ.shape.label(params.names[head.slot])
 	}
 	nominal := head as Nominal
-	index := source.world.scope(nominal.owner.file)?.index
+	index := labels.world.scope(nominal.owner.file)?.index
 	item := index.item(nominal.owner)?
 	if typ.arguments == none && item.parameters?.names.len > 0 { return none }
-	name := labels[item] or {
-		spelling := source.spelling(nominal.owner, item.names[0])?
-		labels[item] = spelling
+	name := labels.names[item] or {
+		spelling := labels.spelling(nominal.owner, item.names[0])?
+		labels.names[item] = spelling
 		spelling
 	}
 	return typ.shape.label(name)
@@ -229,8 +237,8 @@ struct LabelArguments {
 	slot int
 }
 
-fn (mut labels TypeLabels) format(value ValueType, source &SourceBindings) ?string {
-	head := labels.head(value, source)?
+fn (mut labels TypeLabels) format(value ValueType) ?string {
+	head := labels.head(value)?
 	args := value.arguments or { return head }
 	mut text := strings.new_builder(head.len + 8)
 	text.write_string(head)
@@ -243,7 +251,7 @@ fn (mut labels TypeLabels) format(value ValueType, source &SourceBindings) ?stri
 		if closed { continue }
 		entry := group.args.types[group.slot]
 		typ := entry?
-		text.write_string(labels.head(typ, source)?)
+		text.write_string(labels.head(typ)?)
 		pending << LabelArguments{group.args, group.slot + 1}
 		nested := typ.arguments or { continue }
 		pending << LabelArguments{nested, 0}
@@ -251,21 +259,29 @@ fn (mut labels TypeLabels) format(value ValueType, source &SourceBindings) ?stri
 	return text.str()
 }
 
-pub fn (w &World) type_reference(reference TypeReference) ?DefinitionLink {
+pub fn (w &World) header_definition(reference HeaderReference) ?DefinitionLink {
 	index := reference.index
 	file := w.scope(index.file) or { return none }
 	if voidptr(file.index) != voidptr(index) { return none }
 	context := TypeContext.from(index, reference.owner)?
-	target := w.type_name(context, reference.spelling)?
+	target := w.header_name(context, reference.spelling)?
 	return DefinitionLink{reference.range, target}
 }
 
-fn (w &World) type_name(context &TypeContext, spelling string) ?DefinitionTarget {
+fn (w &World) header_name(context &TypeContext, spelling string) ?DefinitionTarget {
 	name := Identifier.unescape(spelling)
+	item := context.item()
+	if item.kind == .import_declaration {
+		edge := item.imported?
+		module_id := w.slots[context.index.file].module
+		found := w.imported(module_id, edge.path, name)
+		if found !is Definition { return none }
+		return w.definition(found.id)
+	}
 	if symbol := context.parameter(name) {
 		return w.definition(symbol)
 	}
-	if hir.is_builtin_type(name) || name.starts_with('$') {
+	if TypeClass.builtin(name) != none || name.starts_with('$') {
 		return none
 	}
 	hint := TypeName.named(name)?

@@ -11,7 +11,7 @@ fn test_signature_projects_grouped_discarded_mutable_and_variadic_slots() {
 	point := content.last_index('6)')?
 	site := source.call(point)?
 	help := project.signature(site)?
-	label := help.signature()
+	label := help.signature
 	assert label == 'fn target[T](_, a, b int, mut text string, rest ...T) !T'
 	assert help.documentation() == 'Documentation.'
 	assert help.active == 4
@@ -39,7 +39,7 @@ fn test_signature_resolves_methods_static_functions_and_interface_members() {
 	for query, label in expected {
 		site := source.call(content.index(query)?)?
 		help := project.signature(site)?
-		assert help.signature() == label
+		assert help.signature == label
 		assert help.parameters.len == 1
 		assert help.active == 0
 	}
@@ -57,7 +57,7 @@ fn test_signature_unknown_callees_shadowing_empty_and_incomplete_calls() {
 	}
 	site := source.call(content.len)?
 	help := project.signature(site)?
-	assert help.signature() == 'fn target()'
+	assert help.signature == 'fn target()'
 	assert help.parameters.len == 0
 	assert help.active == -1
 	assert source.call(content.len + 1) == none
@@ -70,5 +70,5 @@ fn test_call_sites_remain_bound_to_the_source_snapshot_that_created_them() {
 	site := source.call(content.last_index('1)')?)?
 	after, _ := semantic.single_file(content.replace('target', 'renamed'))!
 	assert after.signature(site) == none
-	assert before.signature(site)?.signature() == 'fn target(value int)'
+	assert before.signature(site)?.signature == 'fn target(value int)'
 }

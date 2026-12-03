@@ -144,6 +144,30 @@ pub:
 
 pub type ExpectedType = ArgumentSlot | FunctionResult | MatchedValue | ValueOrigin
 
+pub struct TypeCheck {
+pub:
+	range    Span
+	expected ExpectedType
+	actual   ValueOrigin
+}
+
+fn (mut l BodyLowering) expected_value(node Element, scope ScopeId,
+	expected ExpectedType) {
+	if token := Selector.implicit(node) {
+		l.implicit(token, scope, expected)
+		return
+	}
+	if !l.work.check_types {
+		l.work.frames << BodyFrame.region(node, scope)
+		return
+	}
+	if expected is ValueOrigin { l.require_value(expected) }
+	actual := l.value(node, scope) or { return }
+	l.require_value(actual)
+	range := Span{node.start, node.trimmed_end()}
+	l.work.checks << TypeCheck{range, expected, actual}
+}
+
 pub enum ArgumentKind as u8 {
 	unknown
 	contextual
@@ -375,7 +399,7 @@ fn (mut l BodyLowering) invocation(call ast.Invocation, scope ScopeId, needed bo
 	l.work.value_steps << Operand{call.callee, ValueRequest{ role: .callee }}
 	if !ValueUse.call_arguments(call.callee, call.arguments) { return }
 	positional := ast.PositionalArguments.from(call.arguments)
-	if !needed && !positional.contextual() {
+	if !l.work.check_types && !needed && !positional.contextual() {
 		l.work.frames << BodyFrame{ scope: scope, walk: call.arguments }
 		return
 	}
@@ -395,7 +419,7 @@ fn (mut l BodyLowering) invocation(call ast.Invocation, scope ScopeId, needed bo
 		l.work.frames << BodyFrame{ scope: scope, walk: named }
 	}
 	if l.evidence.len == first { return }
-	sites := if shorthand { ?Walk(call.arguments) } else { none }
+	sites := if shorthand || l.work.check_types { ?Walk(call.arguments) } else { none }
 	l.work.value_steps[at] = CallInputs{Span{first, l.evidence.len}, sites}
 }
 
@@ -421,9 +445,18 @@ fn (mut l BodyLowering) bind_arguments(inputs CallInputs, callee ValueOrigin,
 		l.actuals.append(id, Formula{.call, inputs.range})
 	}
 	walk := inputs.sites or { return }
+	l.require_value(callee)
 	for arg in ast.PositionalArguments.from(walk) {
-		token := Selector.implicit(arg.value) or { continue }
-		l.implicit(token, scope, ArgumentSlot{callee, arg.slot})
+		expected := ArgumentSlot{callee, arg.slot}
+		if token := Selector.implicit(arg.value) {
+			l.implicit(token, scope, expected)
+			continue
+		}
+		if !l.work.check_types { continue }
+		actual := l.evidence[inputs.range.start + arg.slot]
+		if actual !is ValueOrigin { continue }
+		range := Span{arg.value.start, arg.value.trimmed_end()}
+		l.work.checks << TypeCheck{range, expected, actual as ValueOrigin}
 	}
 }
 
@@ -490,36 +523,27 @@ fn (mut l BodyLowering) construction(node Element,
 	scope ScopeId) ?ValueOrigin {
 	mut walk := node.children()
 	name := walk.node()?
-	values := BodyFrame{ scope: scope, walk: walk }
-	l.work.frames << values
 	head := NominalHead.cast(name) or {
+		l.work.frames << BodyFrame{ scope: scope, walk: walk }
 		typ := BodyFrame{scope, ReferenceKind.type_name, Walk.single(name)}
 		l.work.frames << typ
 		return none
 	}
 	receiver := l.nominal(head, scope)
 	if fields := node.lookup(.construction_body) {
-		l.field_labels(fields, receiver, scope)
+		l.work.frames << BodyFrame{scope, receiver, fields.children()}
 	}
 	return l.project(ValueOrigin{ root: receiver }, .construct)
 }
 
-fn (mut l BodyLowering) field_labels(node Element,
-	receiver ReferenceId, scope ScopeId) {
-	origin := ValueOrigin{ root: receiver }
-	for field in node.children() {
-		if field.kind != .field_initializer { continue }
-		mut values := field.children()
-		name := values.token() or { continue }
-		if !name.token.is_word() { continue }
-		colon := values.token() or { continue }
-		if colon.token != .colon { continue }
-		id := l.path_part(name, scope, .field, origin)
-		expr := values.only_node() or { continue }
-		token := Selector.implicit(expr) or { continue }
-		field_type := ValueOrigin{ root: id }
-		l.implicit(token, scope, field_type)
+fn (mut l BodyLowering) field(node Element, scope ScopeId, parent ReferenceId) {
+	binding := ast.NamedField.cast(node) or {
+		l.work.frames << BodyFrame.region(node, scope)
+		return
 	}
+	owner := ValueOrigin{ root: parent }
+	id := l.path_part(binding.name, scope, .field, owner)
+	l.expected_value(binding.value, scope, ValueOrigin{ root: id })
 }
 
 fn (mut l BodyLowering) array(node Element, scope ScopeId) {

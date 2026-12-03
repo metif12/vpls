@@ -16,7 +16,12 @@ pub fn (m DiagnosticModel) verify(report FullDiagnosticReport) ! {
 	assert report.kind == 'full'
 	assert report.result_id.len > 0
 	parsed := EntryPoint.file.parse(Lexed.new(m.source))!
-	assert report.items.len == parsed.lexical.len + parsed.diagnostics.len
+	syntax_count := parsed.lexical.len + parsed.diagnostics.len
+	assert report.items.len >= syntax_count
+	for issue in report.items[syntax_count..] {
+		assert issue.code == 'semantic.type_mismatch'
+		assert issue.range.start < issue.range.end
+	}
 	mut positions := map[int]Position{}
 	for boundary in (TextModel{m.source}).boundaries(m.encoding) {
 		positions[boundary.offset] = boundary.position

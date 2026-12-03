@@ -1,7 +1,7 @@
 module main
 
 import modules.ast { Children, Function }
-import modules.hir { Registry, TypeRefs }
+import modules.hir { Registry, HeaderRefs }
 import modules.testkit.semantic { TypeModel }
 import modules.text { Edit }
 import modules.vfs { Store }
@@ -19,7 +19,7 @@ fn test_signature_type_references_follow_edits_and_keep_old_sources() {
 	mut parameters := functions.next()?.parameters()
 	parameter := parameters.next()?
 	typ := parameter.typ()?
-	refs := TypeRefs.lower(typ)
+	refs := HeaderRefs.lower(typ)
 	assert TypeModel{typ.syntax}.verify(refs) == 2
 	span := refs.sites[1].selection
 	assert source[span.start..span.end] == 'Item'
@@ -31,7 +31,7 @@ fn test_signature_type_references_follow_edits_and_keep_old_sources() {
 	functions = Children.new[Function](updated.syntax.tree.root())
 	parameters = functions.next()?.parameters()
 	new_type := parameters.next()?.typ()?
-	current := TypeRefs.lower(new_type)
+	current := HeaderRefs.lower(new_type)
 	assert TypeModel{new_type.syntax}.verify(current) == 2
 	site := current.sites[1]
 	assert site.id == 'Other'

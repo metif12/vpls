@@ -254,3 +254,41 @@ fn test_edits_keep_member_identity_across_recovery_and_inference() {
 		assert snapshot.content == content
 	}
 }
+
+fn test_callable_completion_inserts_tab_stops_and_resolves_current_docs() {
+	options := '{"snippetSupport":true,"documentationFormat":["markdown"],' +
+		'"resolveSupport":{"properties":["detail","documentation"]}}'
+	caps := '{"textDocument":{"completion":{"completionItem":${options}}}}'
+	mut client := Client.initialize(caps)!
+	header := 'pub fn fill(mut value []int, left, right int)'
+	library := '// Fill the range.\n' + header + ' {}\npub fn finish() {}'
+	lib := client.store.set_disk('untitled:lib', library)!
+	content := 'import lib\nfn main() { lib.fi\nlib.fi /* keep */ () }'
+	app := client.store.open('untitled:completion', 1, content)!
+	client.modules([Module[FileId]{'lib', [lib]}, Module[FileId]{'app', [app]}])
+	view := client.store.view(app)!
+	first := content.index('lib.fi')? + 6
+	point := json2.encode(view.text.position(first, .utf16)!)
+	list := completion_at(mut client, point)!
+	assert list.items.map(it.label) == ['fill', 'finish']
+	item := list.items[0]
+	assert item.insert_text_format? == 2
+	assert item.text_edit.new_text == r'fill(mut ${1:value}, ${2:left}, ${3:right})$0'
+	assert list.items[1].text_edit.new_text == r'finish()$0'
+	assert item.detail == none
+	assert item.documentation == none
+	params := json2.encode(item)
+	reply := client.request('completionItem/resolve', params)!
+	resolved := (reply.outcome as Payload).decode[lsp.CompletionItem]()!
+	assert resolved.detail? == header
+	assert resolved.documentation?.kind == .markdown
+	assert resolved.documentation?.value == 'Fill the range.'
+	assert resolved.text_edit == item.text_edit
+	last := content.last_index('lib.fi')? + 6
+	existing := json2.encode(view.text.position(last, .utf16)!)
+	call := completion_at(mut client, existing)!
+	assert call.items[0].text_edit.new_text == 'fill'
+	client.store.set_disk('untitled:lib', '// Changed.\n' + library)!
+	stale := client.request('completionItem/resolve', params)!
+	assert (stale.outcome as RemoteError).code == -32801
+}

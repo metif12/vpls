@@ -32,7 +32,7 @@ fn test_signature_keeps_old_snapshots_and_matches_fresh_analysis_after_edits() {
 	offset := changed.last_index('2)')?
 	current_call := updated.call(offset)?
 	warm := after.signature(current_call)?
-	assert warm.documentation() == 'Updated 中😀.\nSecond.'
+	assert warm.doc_lines() == ['Updated 中😀.', 'Second.']
 	assert warm.signature == old.signature
 	assert warm.parameters == old.parameters
 	assert warm.active == 1
@@ -46,7 +46,7 @@ fn test_signature_keeps_old_snapshots_and_matches_fresh_analysis_after_edits() {
 	result := cold.signature(current_call)?
 	assert result.signature == warm.signature
 	assert result.parameters == warm.parameters
-	assert result.documentation() == warm.documentation()
-	assert old.documentation() == 'Original.'
+	assert result.doc_lines() == warm.doc_lines()
+	assert old.doc_lines() == ['Original.']
 	assert before.signature(previous_call)?.active == 1
 }

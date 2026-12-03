@@ -1,5 +1,6 @@
 module resolve
 
+import arrays
 import modules.sequence { sort_unique }
 import modules.ast { DeclarationKind }
 import modules.hir { Candidate, Candidates, ReferenceKind }
@@ -10,19 +11,18 @@ struct BoundDefinition {
 }
 
 struct MemberSelection {
-	matched bool
-	fit     TypeMatch
-	member  ?BoundDefinition
+	fit    TypeMatch
+	member ?BoundDefinition
 }
 
+const uncertain_member = MemberSelection{ fit: .unknown }
+
 fn (a MemberSelection) merge(b MemberSelection) MemberSelection {
-	if !b.matched { return a }
-	if !a.matched { return b }
 	if a.fit != b.fit { return if int(a.fit) > int(b.fit) { a } else { b } }
 	left := a.member or { return a }
 	right := b.member or { return b }
 	if left.id == right.id { return a }
-	return MemberSelection{ matched: true, fit: a.fit }
+	return MemberSelection{ fit: a.fit }
 }
 
 enum MemberAccess as u8 {
@@ -69,6 +69,11 @@ enum MemberReach {
 	promoted
 }
 
+struct ReceiverMatch {
+	rank     TypeMatch = .exact
+	bindings ?&Substitution
+}
+
 struct MemberQuery {
 	kind      DeclarationKind
 	access    MemberAccess
@@ -77,15 +82,34 @@ struct MemberQuery {
 	arguments ?&Substitution
 }
 
+fn (q &MemberQuery) bind(w &World, entry &NamedDefinition) ?ReceiverMatch {
+	interface_method := entry.kind == .method && entry.modifiers.has(.scoped)
+	if interface_method || entry.kind in [.field, .variant] {
+		return ReceiverMatch{ bindings: q.arguments }
+	}
+	if !entry.modifiers.has(.parameterized) { return ReceiverMatch{} }
+	actual := q.arguments?
+	owner := entry.id.owner
+	env := w.type_scope(owner, none, .receiver)?
+	item := env.context.item()
+	params := item.parameters?
+	mut inference := CallInference.start(env, params, none)
+	template := item.method?.receiver
+	rank := inference.match_arguments(template.arguments, actual.types)
+	if rank == .mismatch { return none }
+	if rank == .unknown { return ReceiverMatch{ rank: rank } }
+	checked := env.substitute(inference.bindings, params)?
+	return ReceiverMatch{rank, checked}
+}
+
 fn (q MemberQuery) search(w &World, start int,
 	reach MemberReach) MemberSelection {
-	unknown := MemberSelection{ matched: true }
 	mut slot := start
 	mut active := q
 	for {
-		group := w.scope_names(slot) or { return unknown }
+		group := w.scope_names(slot) or { return uncertain_member }
 		found := group.select(active, w)
-		if found.matched || reach == .direct { return found }
+		if found.fit != .mismatch || reach == .direct { return found }
 		base := group.base or { break }
 		slot = base.slot
 		active = MemberQuery{ ...q, arguments: base.arguments }
@@ -94,15 +118,39 @@ fn (q MemberQuery) search(w &World, start int,
 	mut members := w.facts.members
 	if members.scopes[slot].embedding == none { return MemberSelection{} }
 	mode := if q.kind == .method { Promotion.methods } else { .fields }
-	slots := members.promoted(slot, mode, w.control) or { return unknown }
+	slots := members.promoted(slot, mode, w.control) or {
+		return uncertain_member
+	}
 	depth := if q.kind == .method { MemberReach.direct } else { .aliases }
 	inherited := MemberQuery{ ...q, arguments: none }
 	mut selected := MemberSelection{}
 	for i, parent in slots {
-		if w.control.checkpoint(i) { return unknown }
+		if w.control.checkpoint(i) { return uncertain_member }
 		selected = selected.merge(inherited.search(w, parent, depth))
 	}
 	return selected
+}
+
+struct ContainerQuery {
+	MemberQuery
+	actual ValueType
+}
+
+fn (q &ContainerQuery) bind(w &World, entry &NamedDefinition) ?ReceiverMatch {
+	actual := q.actual
+	unknown := ReceiverMatch{ rank: .unknown }
+	env := w.type_scope(entry.id.owner, none, .template) or { return unknown }
+	method := env.context.item().method or { return unknown }
+	shape := method.receiver.shape.dereferenced()
+	head := actual.shape
+	if head.head() != shape.head() { return none }
+	want := env.instantiate(method.receiver) or { return unknown }
+	fit := head.strip(shape)?
+	if fit.remainder.head() != .nominal { return none }
+	if !fit.known || actual.head is TypeParameter { return unknown }
+	base := ValueType{ ...want, shape: shape }
+	if base.same(actual) { return ReceiverMatch{} }
+	return if base.head == actual.head { unknown } else { none }
 }
 
 @[noinit]
@@ -113,6 +161,7 @@ struct MemberLookup {
 	module_id int
 	arguments ?&Substitution
 	reach     MemberReach
+	base      ?ValueType
 }
 
 fn MemberLookup.from(r MemberReceiver, w &World,
@@ -123,21 +172,23 @@ fn MemberLookup.from(r MemberReceiver, w &World,
 		else { return none }
 	}
 	head := typ.head
-	if head is TypeParameter && typ.shape.dereferenced().head() == .nominal {
-		typ = w.bound(head)?
+	open := head is TypeParameter && typ.shape.dereferenced().head() == .nominal
+	if open {
+		typ = w.bound(head as TypeParameter)?
 	}
 	instance := r is ValueType
 	owner := w.member_owner(typ, caller, instance)?
 	use := MemberUse.from(role, owner.kind, instance)?
+	base := w.representation(typ, .receiver)
 	if use.access in [.initializer, .layout] {
-		base := w.representation(typ)?
-		aggregate := w.member_owner(base, caller, true)?
+		aggregate := w.member_owner(base?, caller, true)?
 		if aggregate.kind != .aggregate { return none }
 	}
 	root := w.member_scope(owner.owner)?
 	promote := instance || role == .field
 	reach := if promote { MemberReach.promoted } else { .aliases }
-	return MemberLookup{use, w, root, caller, typ.arguments, reach}
+	receiver := if open { ?ValueType(none) } else { base }
+	return MemberLookup{use, w, root, caller, typ.arguments, reach, receiver}
 }
 
 fn (w &World) member_owner(typ ValueType, caller int, instance bool) ?Nominal {
@@ -167,15 +218,55 @@ fn (w &World) member_at(source &hir.Region, offset int) ?MemberLookup {
 	return binder.member(site.id, body.reference(site.id))
 }
 
-fn (m MemberLookup) named(name string, offer_method bool) ?BoundDefinition {
-	query := MemberQuery{m.primary, m.access, m.module_id, name, m.arguments}
-	first := query.search(m.world, m.root, m.reach)
-	if found := first.member { return found }
-	if m.primary == m.secondary { return none }
+fn (m MemberLookup) select(name string, offer_method bool) MemberSelection {
+	first := m.find(m.primary, name)
+	if first.member != none || m.primary == m.secondary { return first }
 	allow_method := offer_method && m.secondary == .method
-	if first.matched && !allow_method { return none }
-	next := MemberQuery{ ...query, kind: m.secondary }
-	return next.search(m.world, m.root, m.reach).member
+	if first.fit != .mismatch && !allow_method { return first }
+	return m.find(m.secondary, name)
+}
+
+fn (m &MemberLookup) find(kind DeclarationKind, name string) MemberSelection {
+	query := MemberQuery{kind, m.access, m.module_id, name, m.arguments}
+	selected := query.search(m.world, m.root, m.reach)
+	if selected.fit != .mismatch || kind != .method { return selected }
+	actual := m.container() or { return selected }
+	extensions := m.world.container_methods() or { return uncertain_member }
+	method := ContainerQuery{query, actual}
+	return extensions.select(method, m.world)
+}
+
+fn (m &MemberLookup) container() ?ValueType {
+	if m.access != .selector || m.reach != .promoted { return none }
+	typ := m.base?
+	layer := typ.shape.head()
+	return if layer in [.array, .fixed_array, .map] { typ } else { none }
+}
+
+fn (m &MemberLookup) missing(ref hir.Reference) ?MissingMember {
+	name := ref.name
+	if name == '' { return none }
+	base := m.base?
+	if head := base.nominal() {
+		open := head.kind in [.sum_type, .interface_type]
+		if open && base.shape.head() == .nominal { return none }
+	}
+	if ref.kind == .callee {
+		if m.primary == .method && name in ['str', 'free'] { return none }
+		if name in m.enum_methods() { return none }
+	}
+	w := m.world
+	root := w.facts.members.scopes[m.root]
+	file := w.scope(root.owner.file)?
+	item := file.index.item(root.owner)?
+	owner := item.names[0] or { return none }
+	builtin := w.imports.bindings[m.module_id]['builtin'] or { -1 }
+	erased := file.module == builtin && owner in ['array', 'map']
+	if erased && m.container() == none {
+		extensions := w.container_methods()?
+		if extensions.contains(name) { return none }
+	}
+	return MissingMember{owner}
 }
 
 fn (m &MemberLookup) candidates(filter CompletionFilter) ?Candidates {
@@ -187,11 +278,15 @@ fn (m &MemberLookup) candidates(filter CompletionFilter) ?Candidates {
 		slots := index.promoted(root, .names, w.control) or { []int{} }
 		for slot in slots { m.collect_names(slot, filter.prefix, mut names)? }
 	}
-	instance := m.access == .selector && m.primary in [.field, .method]
-	flags := instance && w.scope_names(root)?.flags
-	if flags { names << flag_methods.filter(it.starts_with(filter.prefix)) }
+	if m.container() != none {
+		extensions := w.container_methods()?
+		extensions.collect(filter.prefix, mut names)
+	}
+	for name in m.enum_methods() {
+		if name.starts_with(filter.prefix) { names << name }
+	}
 	sort_unique(mut names)
-	return filter.collect(names, CompletionMembers{*m, flags})
+	return filter.collect(names, m)
 }
 
 fn (m &MemberLookup) collect_names(start int, prefix string,
@@ -206,24 +301,35 @@ fn (m &MemberLookup) collect_names(start int, prefix string,
 	return slot
 }
 
-struct CompletionMembers {
-	MemberLookup
-	flags bool
+const no_methods = []string{}
+const enum_conversions = ['from', 'from_string']
+const flag_conversions = arrays.concat(enum_conversions, 'zero')
+const enum_methods = ['str']
+const flag_methods = arrays.concat(enum_methods, 'all', 'clear', 'clear_all',
+	'has', 'is_empty', 'set', 'set_all', 'toggle')
+
+fn (m &MemberLookup) enum_methods() []string {
+	if m.access != .selector || m.primary == m.secondary { return no_methods }
+	root := m.world.facts.members.scopes[m.root].Nominal
+	if root.kind !in [.alias, .enumeration] { return no_methods }
+	base := m.world.representation(root.value(), .receiver) or {
+		return no_methods
+	}
+	if base.shape.head() != .nominal { return no_methods }
+	head := base.nominal() or { return no_methods }
+	if head.kind != .enumeration { return no_methods }
+	file := m.world.scope(head.owner.file) or { return no_methods }
+	item := file.index.item(head.owner) or { return no_methods }
+	flags := item.modifiers.has(.flag_enum)
+	if m.primary in [.enum_member, .function] {
+		return if flags { flag_conversions } else { enum_conversions }
+	}
+	return if flags { flag_methods } else { enum_methods }
 }
 
-const flag_methods = [
-	'all',
-	'clear',
-	'clear_all',
-	'has',
-	'is_empty',
-	'set',
-	'set_all',
-	'toggle',
-]!
-
-fn (m &CompletionMembers) candidate(name string) ?Candidate {
-	if found := m.named(name, true) { return found.candidate(name) }
-	if m.flags && name in flag_methods { return Candidate{ name: name, kind: .method } }
-	return none
+fn (m &MemberLookup) candidate(name string) ?Candidate {
+	selected := m.select(name, true)
+	if found := selected.member { return found.candidate(name) }
+	if selected.fit != .mismatch || name !in m.enum_methods() { return none }
+	return Candidate{ name: name, kind: .method }
 }

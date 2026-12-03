@@ -61,6 +61,7 @@ pub enum LocalKind as u8 {
 	guard
 	capture
 	implicit
+	contextual
 }
 
 @[noinit]
@@ -90,7 +91,7 @@ pub:
 
 pub fn (r Reference) unqualified() bool {
 	if r.receiver >= 0 { return false }
-	return r.kind !in [.implicit_member, .computed]
+	return r.kind !in [.implicit_member, .field, .computed]
 }
 
 pub fn (r Reference) operand(body &Body) ?ValueOrigin {
@@ -320,7 +321,7 @@ pub fn (body &Body) completions(id ReferenceId, prefix string, limit int) Candid
 		local := body.binding(id, entry) or { continue }
 		kind := body.local(local).kind
 		if kind in [.type_name, .type_parameter] { continue }
-		if kind in [.reflection, .pattern] { continue }
+		if kind in [.reflection, .pattern, .contextual] { continue }
 		if kind == .capture && body.original(local) == none { continue }
 		if candidates.len == limit {
 			return Candidates{candidates, true}

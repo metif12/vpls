@@ -68,6 +68,22 @@ pub fn (w &World) check_rename_scope(file FileId, symbol SymbolId,
 	}
 }
 
+struct MissingExport {
+	alias string
+}
+
+struct MissingMember {
+	owner string
+}
+
+enum MissingName {
+	value
+	type_name
+	function
+}
+
+type ReferenceTarget = hir.SymbolId | MissingExport | MissingMember | MissingName
+
 pub enum Unresolved {
 	missing
 	ambiguous
@@ -128,8 +144,7 @@ fn (mut s Scope) include(index &Index) {
 	for slot, item in index.surface.items {
 		if item.modifiers.has(.scoped) { continue }
 		Definition.collect(mut s, index, slot)
-		hint := item.method or { continue }
-		receiver := hint.receiver.name
+		receiver := item.nominal_receiver() or { continue }
 		mut methods := s.methods[receiver] or { []ItemId{} }
 		methods << index.id(slot)
 		s.methods[receiver] = methods
@@ -253,11 +268,16 @@ pub fn (w &World) completions(file FileId, scope CompletionScope,
 fn (s VisibleNames) keys(prefix string) []string {
 	w := s.world
 	mut keys := []string{}
-	if s.qualifier == '' {
+	if s.qualifier == '' || s.qualifier == s.file.index.surface.module_name {
 		mut home := w.symbols(s.file.module)
 		home.collect(prefix, mut keys)
 	}
 	imports := w.imports.bindings[s.file.module]
+	builtin := imports['builtin'] or { -1 }
+	if prefix != '' && s.qualifier == '' && builtin >= 0 {
+		mut exports := w.symbols(builtin)
+		exports.collect(prefix, mut keys)
+	}
 	for edge in s.file.index.surface.imports {
 		if edge.conditional { continue }
 		if s.qualifier != '' {
@@ -279,7 +299,11 @@ fn (s VisibleNames) candidate(name string) ?Candidate {
 	if site := s.local {
 		if site.body.visible(site.id, name) != none { return none }
 	}
-	found := s.world.resolve_name(s.file, s.qualifier, name)
+	found := if s.qualifier == '' {
+		s.world.unqualified(s.file.index.file, name)
+	} else {
+		s.world.resolve_name(s.file, s.qualifier, name)
+	}
 	if found !is Definition { return none }
 	if s.types_only && !found.is_type() { return none }
 	return found.candidate(name)
@@ -291,11 +315,17 @@ fn (s VisibleNames) candidates(filter CompletionFilter) Candidates {
 	} else {
 		Candidates{}
 	}
-	site := s.local or { return names }
-	local := site.body.completions(site.id, filter.prefix, filter.limit)
-	if local.candidates.len == 0 { return names }
-	if names.candidates.len == 0 { return local }
+	local := if site := s.local {
+		site.body.completions(site.id, filter.prefix, filter.limit)
+	} else {
+		Candidates{}
+	}
+	ambient := s.qualifier == '' && filter.prefix == ''
+	deferred := ambient && 'builtin' in s.world.imports.bindings[s.file.module]
+	more := deferred || names.incomplete || local.incomplete
+	if local.candidates.len == 0 { return Candidates{names.candidates, more} }
+	if names.candidates.len == 0 { return Candidates{local.candidates, more} }
 	items := arrays.merge(local.candidates, names.candidates)
-	more := local.incomplete || names.incomplete || items.len > filter.limit
-	return Candidates{items[..int_min(items.len, filter.limit)], more}
+	end := int_min(items.len, filter.limit)
+	return Candidates{items[..end], more || end < items.len}
 }

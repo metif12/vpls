@@ -38,9 +38,18 @@ fn (w &World) alias_type(owner ItemId) ?ValueType {
 	return if state == .valid { initial } else { none }
 }
 
-fn (w &World) representation(value ValueType) ?ValueType {
+enum TypeView {
+	value
+	receiver
+}
+
+fn (w &World) representation(value ValueType, view TypeView) ?ValueType {
 	mut typ := value
-	for typ.shape.head() == .nominal {
+	for {
+		if view == .receiver && typ.shape.head() == .reference {
+			typ = ValueType{ ...typ, shape: typ.shape.dereferenced() }
+		}
+		if typ.shape.head() != .nominal { break }
 		nominal := typ.nominal() or { break }
 		owner := nominal.alias_owner() or { break }
 		typ = w.alias_type(owner)?
@@ -70,7 +79,7 @@ fn (w &World) project(receiver MemberReceiver, use ValueUse) ?MemberReceiver {
 }
 
 fn (w &World) constructible(typ ValueType) bool {
-	base := w.representation(typ) or { return false }
+	base := w.representation(typ, .value) or { return false }
 	if base.shape.head() != .nominal { return true }
 	nominal := base.nominal() or { return false }
 	return nominal.kind == .aggregate
@@ -92,13 +101,13 @@ fn (w &World) project_type(value ValueType, use ValueUse) ?ValueType {
 	if nominal.kind != .alias || use == .address {
 		return value.project(use)
 	}
-	typ := w.representation(value)?
+	typ := w.representation(value, .value)?
 	indexing := use in [.index, .application, .checked_index]
 	if !indexing || typ.shape.head() != .reference {
 		return typ.project(use)
 	}
 	pointee := typ.project(.dereference)?
-	target := w.representation(pointee)?
+	target := w.representation(pointee, .value)?
 	return match target.shape.head() {
 		.array, .fixed_array, .map { target.project(use) }
 		else { pointee }

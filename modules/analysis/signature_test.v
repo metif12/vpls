@@ -13,7 +13,7 @@ fn test_signature_projects_grouped_discarded_mutable_and_variadic_slots() {
 	help := project.signature(site)?
 	label := help.signature
 	assert label == 'fn target[T](_, a, b int, mut text string, rest ...T) !T'
-	assert help.documentation() == 'Documentation.'
+	assert help.doc_lines() == ['Documentation.']
 	assert help.active == 4
 	expected := ['_', 'a', 'b', 'mut text string', 'rest ...T']
 	for slot, span in help.parameters {

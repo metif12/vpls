@@ -50,6 +50,15 @@ struct TypeReceiver {
 struct Callable {
 	owner     ItemId
 	arguments ?&Substitution
+	unbound   bool
+}
+
+fn (c Callable) formal(item &hir.Item, slot int) ?hir.Formal {
+	if c.unbound && slot == 0 {
+		method := item.method?
+		return hir.Formal{&method.receiver, method.passing}
+	}
+	return item.formals[slot - int(c.unbound)] or { none }
 }
 
 struct VariantConstructor {
@@ -158,20 +167,22 @@ fn (w &World) value_type(owner ItemId, env ?&Substitution) ?ValueType {
 	return w.declared_type(index, owner, hint, env)
 }
 
-fn (w &World) resolve_type(context TypeContext, hint TypeName) ?Definition {
-	qualifier := hint.qualifier
-	lookup := if qualifier == '' { hint.name } else { qualifier }
-	if qualifier in ['C', 'JS'] || context.parameter(lookup) != none {
-		return none
-	}
+fn (w &World) type_name(context TypeContext, hint TypeName) Resolution {
 	file := context.index.file
-	found := if qualifier == '' {
-		w.unqualified(file, hint.name)
-	} else {
-		if w.lookup(file, qualifier) != missing_name { return none }
-		w.qualified(file, qualifier, hint.name)
+	alias := hint.qualifier
+	if alias == '' {
+		if context.parameter(hint.name) != none { return incomplete_scope }
+		return w.unqualified(file, hint.name)
 	}
-	return if found is Definition { found } else { none }
+	if !w.has_namespace(context, alias) { return incomplete_scope }
+	return w.qualified(file, alias, hint.name)
+}
+
+fn (w &World) has_namespace(context TypeContext, alias string) bool {
+	if alias in ['C', 'JS', '_'] { return false }
+	if !context.index.surface.has_namespace(alias) { return false }
+	if context.parameter(alias) != none { return false }
+	return w.lookup(context.index.file, alias) == missing_name
 }
 
 pub struct TypeLabels {
@@ -268,28 +279,42 @@ pub fn (w &World) header_definition(reference HeaderReference) ?DefinitionLink {
 	return DefinitionLink{reference.range, target}
 }
 
-fn (w &World) header_name(context &TypeContext, spelling string) ?DefinitionTarget {
-	name := Identifier.unescape(spelling)
+fn (w &World) header_name(context TypeContext,
+	spelling string) ?DefinitionTarget {
+	binding := w.header_binding(context, spelling)?
+	if binding is SymbolId { return w.definition(binding) }
+	return none
+}
+
+fn (w &World) header_binding(context TypeContext,
+	spelling string) ?ReferenceTarget {
 	item := context.item()
 	if item.kind == .import_declaration {
 		edge := item.imported?
 		module_id := w.slots[context.index.file].module
+		name := Identifier.unescape(spelling)
 		found := w.imported(module_id, edge.path, name)
-		if found !is Definition { return none }
-		return w.definition(found.id)
-	}
-	if symbol := context.parameter(name) {
-		return w.definition(symbol)
-	}
-	if TypeClass.builtin(name) != none || name.starts_with('$') {
+		if found is Definition { return found.id }
+		if found == missing_name && edge.complete && !edge.conditional {
+			return MissingExport{edge.path}
+		}
 		return none
 	}
-	hint := TypeName.named(name)?
-	definition := w.resolve_type(*context, hint)?
-	if !definition.is_type() {
+	hint := TypeName.named(spelling)?
+	name := hint.name
+	if hint.qualifier == '' {
+		if symbol := context.parameter(name) { return symbol }
+		if TypeClass.builtin(name) != none { return none }
+	}
+	found := w.type_name(context, hint)
+	if found is Definition {
+		if found.is_type() { return found.id }
 		return none
 	}
-	return w.definition(definition.id)
+	if found != missing_name { return none }
+	if hint.qualifier != '' { return MissingExport{hint.qualifier} }
+	if context.receiver_parameter(name) { return none }
+	return MissingName.type_name
 }
 
 pub fn (w &World) definition(symbol SymbolId) ?DefinitionTarget {

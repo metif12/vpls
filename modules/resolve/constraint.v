@@ -86,8 +86,8 @@ fn (r &Requirement) resolve(w &World, receiver ValueType) ?Definition {
 	owner := receiver.nominal()?
 	use := MemberUse{.contract, r.kind, r.kind}
 	root := w.member_scope(owner.owner)?
-	lookup := MemberLookup{use, w, root, 0, receiver.arguments, .promoted}
-	member := lookup.named(r.name, false)?
+	lookup := MemberLookup{use, w, root, 0, receiver.arguments, .promoted, receiver}
+	member := lookup.select(r.name, false).member?
 	found := w.type_scope(member.id.owner, member.arguments, .template)?
 	return if r.matches(found) { member.Definition } else { none }
 }

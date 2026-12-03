@@ -171,7 +171,7 @@ fn (mut s Session) hover(request Request) !Payload {
 fn (p DocumentPosition) hover_report(hover analysis.Hover,
 	format MarkupKind) !Payload {
 	range := p.Source.range(hover.range, p.encoding)!
-	contents := MarkupContent.new(format, hover.display(), hover.documentation())
+	contents := MarkupContent.new(format, hover.display(), hover.doc_lines())
 	return Payload.from(lsp.Hover{contents, range})
 }
 

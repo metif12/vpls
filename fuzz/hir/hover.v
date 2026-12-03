@@ -42,7 +42,7 @@ fn Campaign.hovers() ! {
 	for point, signature in expected {
 		hover := snapshot.hover(id, point) or { panic(content) }
 		assert hover.signature == signature, content
-		assert hover.documentation() == docs[point], content
+		assert hover.doc_lines().join('\n') == docs[point], content
 		assert hover.range.start == point
 	}
 	mutated := Campaign.mutate(content)!

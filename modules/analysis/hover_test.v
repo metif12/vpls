@@ -38,7 +38,7 @@ fn test_hover_projects_declarations_with_members_and_function_signatures() {
 	}
 	for query, documentation in docs {
 		hover := project.hover(file, content.index(query)?)?
-		assert hover.documentation() == documentation, query
+		assert hover.doc_lines().join('\n') == documentation, query
 	}
 	assert project.hover(file, -1) == none
 	assert project.hover(file, content.len) == none
@@ -66,7 +66,7 @@ fn test_hover_locals_generics_shadowing_and_captures_use_resolved_identity() {
 	for query, signature in expected {
 		hover := project.hover(file, content.index(query)?)?
 		assert hover.signature == signature, query
-		assert hover.documentation() == ''
+		assert hover.doc_lines().len == 0
 	}
 	assert project.hover(file, content.index('x) }\nreturn')?) == none
 }
@@ -79,10 +79,10 @@ fn test_hover_documentation_obeys_trivia_boundaries_and_preserves_markdown() {
 		'fn documented() {}\n'
 	project, file := semantic.single_file(content)!
 	for query in ['detached()', 'trailing()', 'block()'] {
-		assert project.hover(file, content.index(query)?)?.documentation() == ''
+		assert project.hover(file, content.index(query)?)?.doc_lines().len == 0
 	}
 	hover := project.hover(file, content.index('documented()')?)?
-	assert hover.documentation() == 'First.\n\n    code\n中😀 **bold**'
+	assert hover.doc_lines().join('\n') == 'First.\n\n    code\n中😀 **bold**'
 
 	endings := {
 		'//':                 ''
@@ -96,7 +96,7 @@ fn test_hover_documentation_obeys_trivia_boundaries_and_preserves_markdown() {
 		source := comments + '\nfn target() {}'
 		snapshot, id := semantic.single_file(source)!
 		last := snapshot.hover(id, source.index('target')?)?
-		assert last.documentation() == expected, comments
+		assert last.doc_lines().join('\n') == expected, comments
 	}
 }
 
@@ -127,10 +127,10 @@ fn test_hover_uses_frozen_dependency_documentation_and_signature() {
 	current := [updated_app, updated_lib]
 	after := Project.new(reused.view.revision, current, none)!
 	assert after.hover(app, offset)?.signature == 'pub fn read() string'
-	assert after.hover(app, offset)?.documentation() == 'New.'
+	assert after.hover(app, offset)?.doc_lines() == ['New.']
 	assert old.signature == 'pub fn read() int'
-	assert old.documentation() == 'Old.'
-	assert before.hover(app, offset)?.documentation() == 'Old.'
+	assert old.doc_lines() == ['Old.']
+	assert before.hover(app, offset)?.doc_lines() == ['Old.']
 	assert old.range == before.definition(app, offset)?.source
 }
 
@@ -163,9 +163,9 @@ fn test_hover_members_use_actual_declarations_and_preserve_aliases() {
 		assert hover.signature == signature
 	}
 	field := project.hover(file, content.last_index('value')?)?
-	assert field.documentation() == 'Value.'
+	assert field.doc_lines() == ['Value.']
 	method := project.hover(file, content.last_index('read')?)?
-	assert method.documentation() == 'Method.'
+	assert method.doc_lines() == ['Method.']
 }
 
 fn test_hover_body_lookup_uses_identity_instead_of_overlapping_owner_ranges() {

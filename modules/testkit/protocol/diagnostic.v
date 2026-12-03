@@ -19,7 +19,7 @@ pub fn (m DiagnosticModel) verify(report FullDiagnosticReport) ! {
 	syntax_count := parsed.lexical.len + parsed.diagnostics.len
 	assert report.items.len >= syntax_count
 	for issue in report.items[syntax_count..] {
-		assert issue.code == 'semantic.type_mismatch'
+		assert issue.code.starts_with('semantic.')
 		assert issue.range.start < issue.range.end
 	}
 	mut positions := map[int]Position{}

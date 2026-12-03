@@ -47,10 +47,15 @@ pub:
 	comments  string
 }
 
-pub fn (d Description) documentation() string {
-	if d.comments == '' { return '' }
-	lines := d.comments.split_into_lines()
-	return lines.map(it.all_after_first('//').trim_string_left(' ')).join('\n')
+pub fn (d Description) doc_lines() []string {
+	mut lines := d.comments.split_into_lines()
+	for mut line in lines {
+		marker := line.index_('//')
+		start := if marker >= 0 { marker + 2 } else { 0 }
+		space := start < line.len && line[start] == ` `
+		line = line.substr_unsafe(start + int(space), line.len)
+	}
+	return lines
 }
 
 @[noinit]
@@ -89,7 +94,8 @@ pub fn (p &Project) hover(file FileId, offset int) ?Hover {
 	source := p.source(symbol.owner.file)?
 	if symbol.kind == .declaration {
 		decl := source.declaration(symbol.owner.ordinal, symbol.slot)?
-		path := p.world.import_path(file, symbol.owner.file) or { source.module_name() }
+		module_name := source.index().surface.module_name
+		path := p.world.import_path(file, symbol.owner.file) or { module_name }
 		return Hover{decl.describe(.members), link.source, path}
 	}
 	if symbol.kind == .parameter {
@@ -103,14 +109,4 @@ pub fn (p &Project) hover(file FileId, offset int) ?Hover {
 	resolved := Resolved{LocalMatch{local, link}, source}
 	typ := bound.local_label(local)
 	return resolved.hover(typ)
-}
-
-fn (s Source) module_name() string {
-	root := s.queries.syntax.tree.root()
-	mut nodes := root.children()
-	header := nodes.node() or { return '' }
-	if header.kind != .module_declaration { return '' }
-	mut tokens := header.after(.kw_module) or { return '' }
-	name := tokens.token() or { return '' }
-	return name.borrowed_text()
 }

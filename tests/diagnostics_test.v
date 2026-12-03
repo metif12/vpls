@@ -198,3 +198,103 @@ fn test_semantic_diagnostics_compare_values_and_refresh_imported_signatures() {
 	current := (updated.outcome as Payload).decode[FullDiagnosticReport]()!
 	assert current.items.map(it.range.start.line) == [4, 6, 7, 9]
 }
+
+fn test_diagnostics_distinguish_missing_bindings_from_incomplete_receivers() {
+	mut client := Client.start('utf-16')!
+	library := 'pub fn combine(left int, right int) int { return left + right }'
+	lib := client.store.set_disk('untitled:engine', library)!
+	arrays := 'pub struct array { pub: len int }\n' +
+		'pub fn (words []string) joined(sep string) string { return sep }'
+	builtin := client.store.set_disk('untitled:builtin', arrays)!
+	marked := [
+		'import engine as api { ^missing_export }',
+		'struct App { value int }',
+		'enum Mode { ready }',
+		'fn f(app App, mode Mode) {',
+		" api.combine(^'wrong', 1)",
+		' _ = app.^no_field.cascade',
+		' app.^no_method()',
+		' api.^no_function(1, 2)',
+		' _ = App{^no_key: 1}',
+		' _ = mode == .^absent',
+		' ^unknown_call()',
+		' _ = ^unknown_value',
+		' _ = api.^combine()',
+		' _ = api.^combine(1, 2, 3)',
+		' _ = app.^value()',
+		' _ = api.combine(1, 2)',
+		' _ = C.unknown()',
+		'}',
+		'fn generic[T](x T) { _ = x.unknown }',
+		'@[params] struct Options { enabled bool }',
+		'fn configured(options Options) {}',
+		'fn options(arg api.^UnknownType) {',
+		' configured(^no_option: 1)',
+		' configured(enabled: ^2)',
+		' configured()',
+		'}',
+		'fn arrays[T](words []string, ints []int, generic []T) {',
+		" _ = words.joined(',')",
+		" _ = ints.^joined(',')",
+		' _ = generic.^missing_length',
+		'}',
+		'fn types(value ^AbsentType) { _ = ^Undeclared{} }',
+		'type Words = []string',
+		'fn inspect(words &Words) { _ = words.joined(",") }',
+		'type Count = int',
+		'fn bad_call(count Count) { ^count() }',
+	]
+	source := marked.join('\n').replace('^', '')
+	doc := 'untitled:use'
+	file := client.store.open(doc, 1, source)!
+	client.modules([
+		project.Module[FileId]{'engine', [lib]},
+		project.Module[FileId]{'builtin', [builtin]},
+		project.Module[FileId]{'app', [file]},
+	])
+	params := '{"textDocument":{"uri":"${doc}"}}'
+	response := client.request('textDocument/diagnostic', params)!
+	report := (response.outcome as Payload).decode[FullDiagnosticReport]()!
+	expected := {
+		'AbsentType':     'unknown_type'
+		'Undeclared':     'unknown_type'
+		'missing_export': 'unknown_export'
+		"'wrong'":        'type_mismatch'
+		'no_field':       'unknown_member'
+		'no_method':      'unknown_member'
+		'no_key':         'unknown_member'
+		'absent':         'unknown_member'
+		'unknown_value':  'unknown_name'
+		'value':          'not_callable'
+		'joined':         'unknown_member'
+		'missing_length': 'unknown_member'
+		'combine':        'argument_count'
+		'no_function':    'unknown_export'
+		'unknown_call':   'unknown_function'
+		'UnknownType':    'unknown_export'
+		'no_option':      'unknown_member'
+		'count':          'not_callable'
+		'2':              'type_mismatch'
+	}
+	lines := source.split_into_lines()
+	mut positions := []Position{}
+	for row, marked_line in marked {
+		parts := marked_line.split('^')
+		mut column := 0
+		for prefix in parts[..parts.len - 1] {
+			column += prefix.len
+			positions << Position{row, column}
+		}
+	}
+	assert report.items.map(it.range.start) == positions
+	for issue in report.items {
+		span := issue.range
+		line := lines[span.start.line]
+		name := line[span.start.character..span.end.character]
+		code := expected[name]!
+		assert issue.code == 'semantic.${code}', line
+		if line.contains('api.combine()') {
+			assert issue.message == 'expected at least 2 arguments, got 0'
+		}
+	}
+}

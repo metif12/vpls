@@ -125,7 +125,8 @@ fn (e TypeEnvironment) resolve(name TypeName) ?ValueType {
 		if name.qualifier != '' || args.owner != param.owner { return none }
 		return args.apply(param.slot, name.shape)
 	}
-	definition := e.world.resolve_type(e.context, name)?
+	definition := e.world.type_name(e.context, name)
+	if definition !is Definition { return none }
 	return ValueType{ head: Nominal.from(definition)?, shape: name.shape }
 }
 
@@ -134,35 +135,43 @@ fn (s &Substitution) apply(slot int, shape hir.TypeShape) ?ValueType {
 	return ValueType{ ...value, shape: shape.wrapping(value.shape) }
 }
 
-fn (b &BodyBinder) callable(id ReferenceId, owner ItemId,
-	receiver ?&Substitution) ?MemberReceiver {
+fn (b &BodyBinder) callable(id ReferenceId, target BoundDefinition) ?MemberReceiver {
+	owner := target.id.owner
+	mut unbound := false
+	if target.kind == .method {
+		operand := b.body.reference(id).operand(b.body)?
+		receiver := b.projected(operand)?
+		unbound = receiver is TypeReceiver
+	}
+	call := Callable{owner, target.arguments, unbound}
 	index := b.world.scope(owner.file)?.index
 	item := index.item(owner)?
 	params := item.parameters?
 	explicit := b.body.applications.get(id)
 	if params.names.len == 0 && explicit == none {
-		return MemberReceiver(Callable{owner, receiver})
+		return MemberReceiver(call)
 	}
 	context := TypeContext.from(index, owner)?
 	env := TypeEnvironment{ world: b.world, context: context }
-	mut inference := CallInference.start(env, params, receiver)
+	mut inference := CallInference.start(env, params, target.arguments)
 	if inputs := explicit {
 		actual := b.type_environment(id)?.arguments(inputs)
 		inference.pin(actual)?
-	} else {
-		b.infer_actuals(id, item, mut inference)?
+	} else if formula := b.body.actuals.get(id) {
+		sources := b.body.arguments(formula.range)
+		start := int(unbound)
+		if start > sources.len { return none }
+		b.infer_actuals(sources[start..], item, mut inference)?
 	}
 	for value in inference.bindings.types {
 		if value == none { return none }
 	}
 	args := env.substitute(inference.bindings, params)?
-	return MemberReceiver(Callable{owner, args})
+	return MemberReceiver(Callable{ ...call, arguments: args })
 }
 
-fn (b &BodyBinder) infer_actuals(id ReferenceId, item &hir.Item,
+fn (b &BodyBinder) infer_actuals(sources []hir.ArgumentSource, item &hir.Item,
 	mut inference CallInference) ? {
-	formula := b.body.actuals.get(id) or { return }
-	sources := b.body.arguments(formula.range)
 	for slot, entry in item.formals {
 		if entry.passing == .variadic { continue }
 		formal := entry.typ or { continue }

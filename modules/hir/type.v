@@ -18,7 +18,8 @@ pub:
 }
 
 @[noinit]
-struct DeclarationHeader {
+pub struct DeclarationHeader {
+pub:
 	syntax Element
 }
 

@@ -79,12 +79,7 @@ pub:
 pub fn (o SignatureOptions) report(help Signature) SignatureHelp {
 	label := help.signature
 	parameters := o.parameters(label, help.parameters)
-	content := help.documentation()
-	documentation := if content.len == 0 {
-		?MarkupContent(none)
-	} else {
-		?MarkupContent(MarkupContent{o.format, content})
-	}
+	documentation := o.format.documentation(help.doc_lines())
 	active := if help.active < 0 { ?u32(none) } else { ?u32(u32(help.active)) }
 	signature := SignatureInformation{label, documentation, parameters}
 	return SignatureHelp{[signature], 0, active}

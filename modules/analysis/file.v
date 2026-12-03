@@ -2,10 +2,10 @@ module analysis
 
 import modules.syntax { Element, Walk }
 import modules.lexer { Kind }
-import modules.hir { BodyBuffer, ItemId, Span }
+import modules.hir { Span }
 import modules.vfs { FileId }
 import modules.parser { Parse, EntryPoint }
-import modules.resolve { TypeLabels, TypeMismatch }
+import modules.resolve { SemanticDiagnostic }
 import modules.task { Control }
 import modules.sequence { partition_point }
 import strings
@@ -18,44 +18,14 @@ pub:
 	syntax &Parse
 }
 
-struct FileDiagnostics {
-mut:
-	damaged []Span
-	bodies  BodyBuffer
-	labels  TypeLabels
-	issues  []TypeMismatch
-}
-
-fn (mut d FileDiagnostics) visit(node Element, owner ItemId) !Span {
-	for d.damaged.len > 0 {
-		next := d.damaged.last()
-		if next.start > node.end { break }
-		if next.end >= node.start { return Span{} }
-		d.damaged.delete_last()
-	}
-	body := d.bodies.body(node, owner) or { return Span{} }
-	d.labels.check(body, d.bodies.checks, mut d.issues)!
-	return body.range
-}
-
-pub fn (p &Project) type_mismatches(id FileId, file &File) ![]TypeMismatch {
+pub fn (p &Project) diagnostics(id FileId, file &File) ![]SemanticDiagnostic {
 	source := p.source(id) or { return error('diagnostic source missing') }
 	if voidptr(file.text) != voidptr(source.view.text) {
 		return error('diagnostic source changed')
 	}
-	index := source.index()
-	control := p.world.control
 	mut damaged := file.syntax.lexical.map(Span{it.start, it.end})
 	damaged << file.syntax.diagnostics.map(Span{it.start, it.end})
-	damaged.sort(a.start > b.start)
-	mut report := FileDiagnostics{
-		damaged: damaged
-		bodies:  BodyBuffer.checking(control)
-		labels:  TypeLabels{ world: p.world, index: index }
-	}
-	index.walk(file.syntax.tree.root(), control, mut report)!
-	report.issues.sort(a.start < b.start)
-	return report.issues
+	return p.world.diagnostics(id, file.syntax.tree.root(), mut damaged)
 }
 
 @[noinit]

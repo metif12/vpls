@@ -211,7 +211,8 @@ fn (w &World) unqualified(file FileId, name string) Resolution {
 fn (w &World) resolve_name(file FileScope, alias string,
 	name string) Resolution {
 	mut result := Resolution(missing_name)
-	if alias == '' { result = w.symbols(file.module).resolve(name, false) }
+	home := alias == '' || alias == file.index.surface.module_name
+	if home { result = w.symbols(file.module).resolve(name, false) }
 	for edge in file.index.surface.imports {
 		if alias.len > 0 && alias != edge.alias { continue }
 		if alias.len == 0 && name !in edge.symbols { continue }

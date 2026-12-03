@@ -245,6 +245,7 @@ fn (mut l BodyLowering) assembly_operand(node Element, scope ScopeId) {
 }
 
 fn (mut l BodyLowering) reflection_loop(node Element, parent ScopeId) {
+	if l.work.check_types { return }
 	mut values := node.after(.kw_in) or { return }
 	value := values.node() or { return }
 	if value.kind in [.missing, .error, .comptime_block] { return }
@@ -266,7 +267,8 @@ fn (mut l BodyLowering) reflection_loop(node Element, parent ScopeId) {
 
 fn (mut l BodyLowering) conditional_regions(node Element, scope ScopeId) {
 	mut children := node.children()
-	children.node() or { return }
+	condition := children.node() or { return }
+	if l.work.check_types && condition.kind != .type_test_expression { return }
 	frame := BodyFrame{ scope: scope, walk: children }
 	l.work.frames << frame
 }

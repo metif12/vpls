@@ -55,8 +55,12 @@ fn (t &RenameTarget) coverage(name string) ! {
 			if body.local(local.id).kind != .pattern { continue }
 			return error('rename requires a verified variant binding')
 		}
-		if body.reference_sites.at(node.start) == none {
+		site := body.reference_sites.at(node.start) or {
 			return error('name occurs outside modeled local bindings')
+		}
+		local := body.resolve(site.id) or { continue }
+		if body.local(local).kind == .contextual {
+			return error('name may denote an implicit argument')
 		}
 	}
 }

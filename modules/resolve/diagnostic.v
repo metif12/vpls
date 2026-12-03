@@ -1,31 +1,217 @@
 module resolve
 
-import modules.hir { Body, Span, TypeCheck, TypeClass }
+import modules.ast { ImportPath }
+import modules.hir {
+	Body,
+	BodyBuffer,
+	HeaderRefs,
+	ItemId,
+	ReferenceId,
+	Span,
+	TypeClass,
+}
+import modules.vfs { FileId }
+import modules.project { ResolvedModule }
+import modules.syntax { Element }
+import modules.lexer { Identifier }
 
-pub struct TypeMismatch {
+pub enum DiagnosticCode {
+	type_mismatch
+	unknown_member
+	unknown_export
+	unknown_function
+	unknown_name
+	unknown_type
+	unknown_module
+	argument_count
+	not_callable
+}
+
+pub struct SemanticDiagnostic {
 	Span
 pub:
-	expected string
-	actual   string
+	code    DiagnosticCode
+	message string
 }
 
-pub fn (issue TypeMismatch) message() string {
-	return 'expected `${issue.expected}`, got `${issue.actual}`'
+struct DiagnosticQuery {
+	TypeLabels
+mut:
+	damaged []Span
+	bodies  BodyBuffer
+	issues  []SemanticDiagnostic
 }
 
-pub fn (mut labels TypeLabels) check(body &Body, checks []TypeCheck,
-	mut issues []TypeMismatch) ! {
-	if checks.len == 0 { return }
-	mut binder := BodyBinder.new(labels.world, body, labels.index)
-	binder.inputs_before(body.references.len)!
-	for check in checks {
+pub fn (w &World) diagnostics(file FileId, root Element,
+	mut damaged []Span) ![]SemanticDiagnostic {
+	index := w.scope(file) or { return error('diagnostic source missing') }.index
+	damaged.sort(a.start > b.start)
+	mut query := DiagnosticQuery{
+		TypeLabels: TypeLabels{ world: w, index: index }
+		damaged:    damaged
+		bodies:     BodyBuffer.checking(w.control)
+	}
+	index.walk(root, w.control, mut query)!
+	query.issues.sort(a.start < b.start)
+	return query.issues
+}
+
+fn (mut d DiagnosticQuery) visit(header hir.DeclarationHeader, owner ItemId) !Span {
+	node := header.syntax
+	for d.damaged.len > 0 {
+		next := d.damaged.last()
+		if next.start > node.end { break }
+		if next.end >= node.start { return Span{} }
+		d.damaged.delete_last()
+	}
+	item := d.index.item(owner) or { return Span{} }
+	if item.modifiers.has(.conditional) { return Span{} }
+	if issue := d.missing_module(node, item) {
+		d.issues << issue
+		return Span{}
+	}
+	if context := TypeContext.from(d.index, owner) {
+		d.header(header, context)
+	}
+	body := d.bodies.body(node, owner) or { return Span{} }
+	d.check(body)!
+	return body.range
+}
+
+fn (mut d DiagnosticQuery) header(header hir.DeclarationHeader,
+	context TypeContext) {
+	source := header.syntax.tree.source
+	for site in HeaderRefs.lower(header).sites {
+		target := d.world.header_binding(context, site.id) or { continue }
+		if target is hir.SymbolId { continue }
+		name := Identifier.unescape(site.selection.text(source))
+		issue := target.diagnostic(name, site.selection) or { continue }
+		d.issues << issue
+	}
+}
+
+fn (d &DiagnosticQuery) missing_module(node Element,
+	item &hir.Item) ?SemanticDiagnostic {
+	edge := item.imported?
+	if edge.conditional || !edge.complete { return none }
+	module_id := d.world.slots[d.index.file].module
+	if edge.path in d.world.imports.bindings[module_id] { return none }
+	if d.world.modules[module_id].path !is ResolvedModule { return none }
+	spec := node.lookup(.import_spec)?
+	path := ImportPath.read(spec)?
+	range := Span{path.start, path.end}
+	message := 'module `${edge.path}` not found'
+	return SemanticDiagnostic{range, .unknown_module, message}
+}
+
+fn (mut d DiagnosticQuery) check(body &Body) ! {
+	mut binder := BodyBinder.new(d.world, body, d.index)
+	for id in body.uses() {
+		if d.world.control.checkpoint(id.index) { return error('request cancelled') }
+		target := binder.target(id) or { continue }
+		ref := body.reference(id)
+		if target is hir.SymbolId && ref.kind != .callee { continue }
+		range := body.reference_sites.selection(id) or { continue }
+		issue := if target is hir.SymbolId {
+			binder.call_issue(id, ref, range)
+		} else {
+			target.diagnostic(ref.name, range)
+		} or { continue }
+		d.issues << issue
+	}
+	for check in d.bodies.checks {
 		expected := binder.expected_type(check.expected) or { continue }
 		actual := binder.instance(check.actual) or { continue }
-		if !labels.world.incompatible(expected, actual) { continue }
-		want := labels.format(expected) or { continue }
-		got := labels.format(actual) or { continue }
-		issues << TypeMismatch{ Span: check.range, expected: want, actual: got }
+		if !d.world.incompatible(expected, actual) { continue }
+		want := d.format(expected) or { continue }
+		got := d.format(actual) or { continue }
+		message := 'expected `${want}`, got `${got}`'
+		d.issues << SemanticDiagnostic{check.range, .type_mismatch, message}
 	}
+}
+
+fn (missing MissingName) diagnostic(name string, range Span) SemanticDiagnostic {
+	return match missing {
+		.value {
+			message := 'unknown name `${name}`'
+			SemanticDiagnostic{range, .unknown_name, message}
+		}
+		.type_name {
+			message := 'unknown type `${name}`'
+			SemanticDiagnostic{range, .unknown_type, message}
+		}
+		.function {
+			message := 'unknown function `${name}`'
+			SemanticDiagnostic{range, .unknown_function, message}
+		}
+	}
+}
+
+fn (target ReferenceTarget) diagnostic(name string,
+	range Span) ?SemanticDiagnostic {
+	match target {
+		MissingName { return target.diagnostic(name, range) }
+		MissingExport {
+			message := 'module `${target.alias}` has no visible name `${name}`'
+			return SemanticDiagnostic{range, .unknown_export, message}
+		}
+		MissingMember {
+			message := 'type `${target.owner}` has no member `${name}`'
+			return SemanticDiagnostic{range, .unknown_member, message}
+		}
+		hir.SymbolId { return none }
+	}
+}
+
+fn (b &BodyBinder) call_issue(id ReferenceId, ref hir.Reference,
+	range Span) ?SemanticDiagnostic {
+	inputs := b.body.actuals.get(id)?
+	callee := b.receivers[ref.input - 1] or { return none }
+	if callee is ValueType {
+		typ := b.world.representation(callee, .value)?
+		if typ.value_class() == .opaque { return none }
+		message := '`${ref.name}` is not callable'
+		return SemanticDiagnostic{range, .not_callable, message}
+	}
+	if callee !is Callable { return none }
+	args := b.body.arguments(inputs.range)
+	message := (callee as Callable).arity(b.world, args)?
+	return SemanticDiagnostic{range, .argument_count, message}
+}
+
+fn (call Callable) arity(w &World, args []hir.ArgumentSource) ?string {
+	index := w.scope(call.owner.file)?.index
+	item := index.item(call.owner)?
+	formals := item.formals
+	count := args.len
+	declared := formals.len + int(call.unbound)
+	if count == declared || item.modifiers.has(.incomplete) { return none }
+	if args.any(it is hir.ArgumentKind && it == .spread) { return none }
+	variadic := formals.len > 0 && formals.last().passing == .variadic
+	if count > declared {
+		if variadic { return none }
+		return 'expected at most ${declared} arguments, got ${count}'
+	}
+	env := w.type_scope(call.owner, call.arguments, .instance)?
+	for end := declared; end > count; end-- {
+		formal := call.formal(item, end - 1)?
+		if !env.required(formal) { continue }
+		return 'expected at least ${end} arguments, got ${count}'
+	}
+	return none
+}
+
+fn (e TypeEnvironment) required(formal hir.Formal) bool {
+	if formal.passing == .variadic { return false }
+	hint := formal.typ or { return false }
+	value := e.instantiate(hint) or { return false }
+	typ := e.world.representation(value, .value) or { return false }
+	layer := typ.shape.head()
+	if layer != .nominal { return layer != .optional }
+	head := typ.nominal() or { return true }
+	file := e.world.scope(head.owner.file) or { return false }
+	item := file.index.item(head.owner) or { return false }
+	return !item.modifiers.has(.options)
 }
 
 fn (typ ValueType) value_class() TypeClass {
@@ -38,8 +224,8 @@ fn (typ ValueType) value_class() TypeClass {
 }
 
 fn (w &World) incompatible(expected ValueType, actual ValueType) bool {
-	mut want := w.representation(expected) or { return false }
-	mut got := w.representation(actual) or { return false }
+	mut want := w.representation(expected, .value) or { return false }
+	mut got := w.representation(actual, .value) or { return false }
 	for {
 		layer := want.shape.head()
 		other := got.shape.head()

@@ -9,7 +9,7 @@ import modules.lsp {
 	SelectionRanges,
 	UnchangedDiagnosticReport,
 }
-import modules.resolve { TypeMismatch }
+import modules.resolve { SemanticDiagnostic }
 import modules.rpc { ArrayOutput, Fault, Payload, Request }
 
 fn (mut s Session) analysis(uri string) !File {
@@ -110,9 +110,9 @@ fn (mut s Session) diagnostic(request Request) !Payload {
 	}
 	encoding := s.documents.encoding
 	issues := if p := project {
-		p.type_mismatches(view.id, file)!
+		p.diagnostics(view.id, file)!
 	} else {
-		[]TypeMismatch{}
+		[]SemanticDiagnostic{}
 	}
 	report := lsp.FullDiagnosticReport.from(file, encoding, result_id, issues)!
 	return Payload.from(report)

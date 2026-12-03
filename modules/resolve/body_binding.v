@@ -80,8 +80,9 @@ fn (mut b BodyBinder) collect(mut out SourceBinder) {
 		use := body.references[step]
 		matches := out.name == '' || use.name == out.name
 		if !matches && use.input == 0 { continue }
-		symbol := b.target(id) or { continue }
-		if !matches { continue }
+		target := b.target(id) or { continue }
+		if !matches || target !is SymbolId { continue }
+		symbol := target as SymbolId
 		selection := body.reference_sites.selection(id) or { continue }
 		access := use.kind.occurrence()
 		reference := symbol.occurrence(body, access) or { continue }
@@ -96,7 +97,7 @@ fn (b &BodyBinder) value(origin ValueOrigin) ?MemberReceiver {
 	return b.receivers[slot - 1]
 }
 
-fn (mut b BodyBinder) target(id ReferenceId) ?SymbolId {
+fn (mut b BodyBinder) target(id ReferenceId) ?ReferenceTarget {
 	reference := b.body.reference(id)
 	slot := reference.input - 1
 	if reference.kind == .computed {
@@ -107,16 +108,18 @@ fn (mut b BodyBinder) target(id ReferenceId) ?SymbolId {
 	lookup := b.member(id, reference) or {
 		return b.imported(id, reference)
 	}
-	member := lookup.named(reference.name, false)?
-	return b.bind(id, member)
+	selected := lookup.select(reference.name, false)
+	if member := selected.member { return b.bind(id, member) }
+	if selected.fit != .mismatch { return none }
+	return lookup.missing(reference)
 }
 
 fn (b &BodyBinder) member(id ReferenceId, ref Reference) ?MemberLookup {
-	receiver := if ref.kind == .implicit_member {
+	receiver := if operand := ref.operand(b.body) {
+		b.projected(operand)?
+	} else {
 		expected := b.body.expectations.get(id)?
 		MemberReceiver(TypeReceiver{b.expected(expected)?})
-	} else {
-		b.projected(ref.operand(b.body)?)?
 	}
 	caller := b.world.scope(b.context?.index.file)?
 	return MemberLookup.from(receiver, b.world, caller.module, ref.kind)
@@ -124,9 +127,9 @@ fn (b &BodyBinder) member(id ReferenceId, ref Reference) ?MemberLookup {
 
 fn (b &BodyBinder) expected(expected hir.ExpectedType) ?ValueType {
 	value := b.expected_type(expected)?
-	mut typ := b.world.representation(value)?
+	mut typ := b.world.representation(value, .value)?
 	if typ.shape.head() != .nominal && expected !is hir.MatchedValue {
-		typ = b.world.representation(typ.project(.unwrap)?)?
+		typ = b.world.representation(typ.project(.unwrap)?, .value)?
 	}
 	if typ.shape.head() != .nominal { return none }
 	return typ
@@ -146,7 +149,7 @@ fn (b &BodyBinder) formal(slot hir.ArgumentSlot) ?ValueType {
 	if callee !is Callable { return none }
 	index := b.world.scope(callee.owner.file)?.index
 	item := index.item(callee.owner)?
-	formal := item.formals[slot.index] or { return none }
+	formal := callee.formal(item, slot.index)?
 	if formal.passing == .variadic { return none }
 	hint := formal.typ?
 	return b.world.declared_type(index, callee.owner, hint, callee.arguments)
@@ -165,11 +168,11 @@ fn (b &BodyBinder) variant(id ReferenceId, owner ItemId,
 		result = subject
 	}
 	if !item.modifiers.has(.payload) { return MemberReceiver(result) }
-	return MemberReceiver(VariantConstructor{Callable{owner, result.arguments}})
+	return MemberReceiver(VariantConstructor{Callable{owner, result.arguments, false}})
 }
 
 fn (mut b BodyBinder) unqualified(id ReferenceId,
-	reference Reference) ?SymbolId {
+	reference Reference) ?ReferenceTarget {
 	body := b.body
 	first := body.visible(id, reference.name) or {
 		return b.module_target(id, reference)
@@ -198,7 +201,7 @@ fn (b &BodyBinder) local_symbol(original hir.LocalId) ?SymbolId {
 	body := b.body
 	symbol := original.symbol(body.owner)
 	local := body.local(original)
-	if local.kind == .implicit { return none }
+	if local.kind in [.implicit, .contextual] { return none }
 	if local.kind == .pattern {
 		origin := body.types.get(original)?
 		receiver := b.value(origin)?
@@ -247,59 +250,46 @@ fn (b &BodyBinder) namespace(reference Reference) ?string {
 	body := b.body
 	id_root := receiver.reference()?
 	root := body.reference(id_root)
-	if !receiver.plain() || root.operand(body) != none {
-		return none
-	}
-	if reference.kind in [.field, .layout_field] {
-		return none
-	}
-	if body.visible(id_root, root.name) != none {
-		return none
-	}
-	context := b.context?
-	if context.parameter(root.name) != none || root.name in ['C', 'JS', '_'] {
-		return none
-	}
-	shadowed := b.world.lookup(context.index.file, root.name)
-	if shadowed != missing_name {
-		return none
-	}
+	if !receiver.plain() || !root.unqualified() { return none }
+	if reference.kind in [.field, .layout_field] { return none }
+	if body.visible(id_root, root.name) != none { return none }
+	if !b.world.has_namespace(b.context?, root.name) { return none }
 	return root.name
 }
 
-fn (mut b BodyBinder) imported(id ReferenceId, reference Reference) ?SymbolId {
+fn (mut b BodyBinder) imported(id ReferenceId, reference Reference) ?ReferenceTarget {
 	alias := b.namespace(reference)?
 	found := b.world.qualified(b.body.owner.file, alias, reference.name)
+	if found == missing_name && reference.name != '' { return MissingExport{alias} }
 	return b.declaration(id, found, reference.kind)
 }
 
 fn (mut b BodyBinder) module_target(id ReferenceId,
-	reference Reference) ?SymbolId {
-	if reference.kind == .capture {
-		return none
-	}
+	reference Reference) ?ReferenceTarget {
+	if reference.kind == .capture { return none }
 	context := b.context?
 	name := reference.name
 	if symbol := context.parameter(name) { return symbol }
-	if name == '_' {
+	if name in ['', '_'] { return none }
+	kind := reference.kind
+	builtin := TypeClass.builtin(name) != none
+	if builtin && kind in [.type_name, .signature_type, .callee] {
+		if reference.input == 0 { return none }
+		typ := ValueType{ head: name, shape: b.body.annotation(id) }
+		b.receivers[reference.input - 1] = b.type_receiver(id, typ)
 		return none
 	}
-	typed := reference.kind in [.type_name, .signature_type, .callee]
-	if !typed || TypeClass.builtin(name) == none {
-		found := b.world.unqualified(context.index.file, name)
-		return b.declaration(id, found, reference.kind)
+	found := b.world.unqualified(context.index.file, name)
+	if found != missing_name { return b.declaration(id, found, kind) }
+	if builtin || kind == .signature_type { return none }
+	if name[0].is_capital() && kind != .type_name { return none }
+	if name in ['C', 'JS'] || context.receiver_parameter(name) { return none }
+	if context.index.surface.has_namespace(name) { return none }
+	return match kind {
+		.type_name { MissingName.type_name }
+		.callee { MissingName.function }
+		else { MissingName.value }
 	}
-	if reference.input == 0 { return none }
-	if reference.kind == .callee {
-		formula := b.body.actuals.get(id)?
-		inputs := b.body.arguments(formula.range)
-		if inputs.len != 1 { return none }
-		arg := inputs[0]
-		if arg is hir.ArgumentKind && arg == .contextual { return none }
-	}
-	typ := ValueType{ head: name, shape: b.body.annotation(id) }
-	b.receivers[reference.input - 1] = MemberReceiver(TypeReceiver{typ})
-	return none
 }
 
 fn (mut b BodyBinder) declaration(id ReferenceId, found Resolution,
@@ -323,18 +313,24 @@ fn (b &BodyBinder) receiver(id ReferenceId, target BoundDefinition) ?MemberRecei
 	args := target.arguments
 	if target.kind == .variant { return b.variant(id, owner, args) }
 	if target.kind in [.function, .method] {
-		return b.callable(id, owner, args)
+		return b.callable(id, target)
 	}
-	if !target.is_type() {
+	head := Nominal.from(target.Definition) or {
 		return MemberReceiver(b.world.value_type(owner, args)?)
 	}
+	typ := ValueType{head, b.body.annotation(id), args}
+	return b.type_receiver(id, typ)
+}
+
+fn (b &BodyBinder) type_receiver(id ReferenceId,
+	typ ValueType) ?MemberReceiver {
 	if b.body.reference(id).kind == .callee {
 		actual := b.body.actuals.get(id)?
 		if actual.range.end - actual.range.start != 1 { return none }
+		arg := b.body.arguments(actual.range)[0]
+		contextual := arg is hir.ArgumentKind && arg == .contextual
+		if contextual && typ.head is string { return none }
 	}
-	shape := b.body.annotation(id)
-	head := Nominal.from(target.Definition)?
-	typ := ValueType{head, shape, args}
 	actual := b.body.applications.get(id) or {
 		return MemberReceiver(TypeReceiver{typ})
 	}

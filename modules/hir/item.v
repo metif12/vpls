@@ -21,6 +21,7 @@ pub enum Modifiers as u16 {
 	scoped
 	parameterized
 	flag_enum
+	options
 	incomplete
 }
 
@@ -38,6 +39,9 @@ fn Modifiers.read(node Element) Modifiers {
 		if child.kind != .attribute_list { continue }
 		if node.kind == .enum_declaration && child.has_attribute('flag') {
 			flags.set(.flag_enum)
+		}
+		if node.kind == .struct_declaration && child.has_attribute('params') {
+			flags.set(.options)
 		}
 		mut walk := child.walk()
 		if walk.seek(.attribute_condition) != none { flags.set(.conditional) }
@@ -73,6 +77,12 @@ pub fn (i &Item) shares_namespace(other &Item) bool {
 	left := i.method or { return other.method == none }
 	right := other.method or { return false }
 	return left.receiver.name == right.receiver.name
+}
+
+pub fn (i &Item) nominal_receiver() ?string {
+	method := i.method?
+	if method.receiver.shape.dereferenced().head() != .nominal { return none }
+	return method.receiver.name
 }
 
 pub fn (i &Item) accepts_method_shape(method &Item) bool {
@@ -198,22 +208,39 @@ pub fn (o &Origin) selection(kind SymbolKind, slot int) ?Span {
 @[heap; noinit]
 pub struct Declarations {
 pub:
-	items            []Item
-	name_count       int
-	top_names        int
-	imports_complete bool = true
-	imports          []&Import
+	module_name       string
+	items             []Item
+	name_count        int
+	top_names         int
+	imports_complete  bool = true
+	imports           []&Import
+	container_methods []int
 }
 
-fn Declarations.from(items []Item) SharedDeclarations {
+fn Declarations.module_name(tree &Tree) string {
+	root := tree.root()
+	mut nodes := root.children()
+	header := nodes.node() or { return '' }
+	if header.kind != .module_declaration { return '' }
+	mut tokens := header.after(.kw_module) or { return '' }
+	name := tokens.token() or { return '' }
+	return name.borrowed_text()
+}
+
+fn Declarations.from(name string, items []Item) SharedDeclarations {
 	mut imports := []&Import{}
+	mut methods := []int{}
 	mut complete := true
 	mut names := 0
 	mut total := 0
-	for item in items {
+	for slot, item in items {
 		total += item.names.len
 		flags := item.modifiers
-		if flags.has(.scoped) || flags.has(.method) { continue }
+		if flags.has(.scoped) { continue }
+		if flags.has(.method) {
+			if item.nominal_receiver() == none { methods << slot }
+			continue
+		}
 		names += item.names.len
 		if item.kind != .import_declaration { continue }
 		if item.imported == none { complete = false }
@@ -221,7 +248,15 @@ fn Declarations.from(items []Item) SharedDeclarations {
 		imports << imported
 		complete = complete && imported.complete
 	}
-	return &Declarations{items, total, names, complete, imports}
+	return &Declarations{
+		module_name:       name.clone()
+		items:             items
+		name_count:        total
+		top_names:         names
+		imports_complete:  complete
+		imports:           imports
+		container_methods: methods
+	}
 }
 
 pub type SharedDeclarations = &Declarations
@@ -231,6 +266,10 @@ pub struct Surface {
 pub:
 	SharedDeclarations = &Declarations{}
 	origins            []Origin
+}
+
+pub fn (s &Surface) has_namespace(name string) bool {
+	return name != '' && (s.module_name == name || s.imports.any(it.alias == name))
 }
 
 pub fn (s &Surface) region_origin(slot int) ?&Origin {
@@ -281,7 +320,8 @@ pub fn Surface.lower(tree &Tree) Surface {
 	}
 	root := Scope{ parent: -1, walk: element.children() }
 	lowering.walk(root)
-	return Surface{Declarations.from(lowering.items), lowering.origins}
+	name := Declarations.module_name(tree)
+	return Surface{Declarations.from(name, lowering.items), lowering.origins}
 }
 
 pub fn (s &Surface) revise(before &Tree, after &Tree) Surface {
@@ -292,10 +332,12 @@ pub fn (s &Surface) revise(before &Tree, after &Tree) Surface {
 	lowering.walk(root)
 	origins := lowering.revised(s.origins, lowering.origins)
 	items := lowering.revised(s.items, lowering.items)
-	if items.data == s.items.data && items.len == s.items.len {
+	name := Declarations.module_name(after)
+	same_items := items.data == s.items.data && items.len == s.items.len
+	if same_items && name == s.module_name {
 		return Surface{s.SharedDeclarations, origins}
 	}
-	return Surface{Declarations.from(items), origins}
+	return Surface{Declarations.from(name, items), origins}
 }
 
 @[heap; noinit]

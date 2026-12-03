@@ -62,7 +62,7 @@ fn (m SignatureModel) check(header string, labels []string, points []int) ! {
 		help := snapshot.signature(site) or { panic(m.content) }
 		assert help.signature == header, m.content
 		assert help.active == active, m.content
-		assert help.documentation() == 'Docs.'
+		assert help.doc_lines() == ['Docs.']
 		assert help.parameters.len == labels.len
 		report := SignatureOptions{ offsets: true }.report(help)
 		m.parameters(report.signatures[0], labels)

@@ -32,7 +32,7 @@ fn HighlightKind.local(kind LocalKind) HighlightKind {
 		.type_parameter { .type_parameter }
 		.type_name { .type_name }
 		.variable, .iterator, .receive, .reflection { .variable }
-		.guard, .capture, .implicit, .pattern { .variable }
+		.guard, .capture, .implicit, .contextual, .pattern { .variable }
 	}
 }
 

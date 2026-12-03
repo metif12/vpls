@@ -169,6 +169,19 @@ fn test_ambiguous_and_conditional_members_remain_unresolved() {
 	case.check()
 }
 
+fn test_incomplete_embedding_prevents_an_unproven_field_definition() {
+	for fields in ['Known\nGenerated', 'Generated\nKnown'] {
+		content := 'struct Known { value int }\n' +
+			'struct Generated { $for field in T.fields { fixed int } }\n' +
+			'struct Both { ${fields} }\nfn f(b Both) { _ = b.value }'
+		expected := {
+			'value }': -1
+		}
+		case := MemberCase{content, '', expected}
+		case.check()
+	}
+}
+
 fn test_long_paths_do_not_use_recursive_resolution_or_repeated_prefix_scans() {
 	content := 'enum Color { red }\nfn f() { Color.red' +
 		'.next'.repeat(10000) + '\ncall().field' + '.next'.repeat(10000) + ' }'

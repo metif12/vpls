@@ -71,7 +71,7 @@ pub:
 
 pub interface DeclarationVisitor {
 mut:
-	visit(node Element, owner ItemId) !Span
+	visit(header DeclarationHeader, owner ItemId) !Span
 }
 
 struct RegionWalk {
@@ -112,7 +112,7 @@ pub fn (index &Index) walk(root Element, control Control,
 			id = BodyId(slot + 1)
 		}
 		node := walk.declaration(kind, range) or { continue }
-		span := visitor.visit(node, index.id(slot))!
+		span := visitor.visit(DeclarationHeader{node}, index.id(slot))!
 		if span.end > span.start { walk.covered << span }
 	}
 	if root.kind != .root && id == 0 {
@@ -147,11 +147,11 @@ fn (mut b RegionBuilder) reuse(root Element, inputs &RegionInputs) {
 	}
 }
 
-fn (mut s RegionBuilder) visit(node Element, owner ItemId) !Span {
-	refs := HeaderRefs.lower(DeclarationHeader{node})
+fn (mut s RegionBuilder) visit(header DeclarationHeader, owner ItemId) !Span {
+	refs := HeaderRefs.lower(header)
 	if refs.sites.len > 0 { s.fragments << HeaderFragment{owner, refs} }
 	body := Body.at(s.previous, owner) or {
-		s.work.body(node, owner) or { return Span{} }
+		s.work.body(header.syntax, owner) or { return Span{} }
 	}
 	s.bodies << body
 	return body.range

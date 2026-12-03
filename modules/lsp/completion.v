@@ -166,8 +166,7 @@ pub fn (mut i CompletionItem) describe(decl analysis.Declaration,
 	if !detail && !docs { return }
 	description := decl.describe(.header)
 	if detail { i.detail = description.signature }
-	if !docs || description.comments == '' { return }
-	i.documentation = MarkupContent{options.format, description.documentation()}
+	if docs { i.documentation = options.format.documentation(description.doc_lines()) }
 }
 
 pub struct CompletionParams {

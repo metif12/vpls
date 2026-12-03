@@ -40,7 +40,6 @@ pub fn (m ProjectModel) verify(source Source) int {
 		}
 		assert hover.range == link.source
 		assert hover.signature.len > 0
-		hover.documentation()
 		links++
 	}
 	assert m.project.definition(id, -1) == none

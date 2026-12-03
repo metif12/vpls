@@ -30,9 +30,7 @@ struct MemberBase {
 }
 
 struct MemberNames {
-	module_id int
-	base      ?MemberBase
-	flags     bool
+	base ?MemberBase
 mut:
 	entries  []NamedDefinition
 	complete bool = true
@@ -57,7 +55,8 @@ fn (mut names MemberNames) method(world &World, owner ItemId, receiver ItemId) {
 	hint := item.method or { return }
 	context := TypeContext.from(index, owner) or { return }
 	receiver_type := hint.receiver.TypeName
-	declared_type := world.resolve_type(context, receiver_type) or { return }
+	declared_type := world.type_name(context, receiver_type)
+	if declared_type !is Definition { return }
 	if declared_type.id.owner != receiver { return }
 	mut flags := item.modifiers
 	if hint.kind == .parameterized {
@@ -81,6 +80,11 @@ fn (s &MemberNames) lower_bound(name string) int {
 	return partition_point(s.entries, name, before)
 }
 
+fn (s &MemberNames) contains(name string) bool {
+	entry := s.entries[s.lower_bound(name)] or { return false }
+	return entry.name == name
+}
+
 fn (s &MemberNames) collect(prefix string, mut keys []string) {
 	for i in s.lower_bound(prefix) .. s.entries.len {
 		name := s.entries[i].name
@@ -89,48 +93,49 @@ fn (s &MemberNames) collect(prefix string, mut keys []string) {
 	}
 }
 
-struct ReceiverMatch {
-	rank     TypeMatch = .exact
-	bindings ?&Substitution
-}
-
-fn (entry &NamedDefinition) receiver_match(w &World,
-	arguments ?&Substitution) ?ReceiverMatch {
-	interface_method := entry.kind == .method && entry.modifiers.has(.scoped)
-	if interface_method || entry.kind in [.field, .variant] {
-		return ReceiverMatch{ bindings: arguments }
+fn (w &World) container_methods() ?&MemberNames {
+	mut members := w.facts.members
+	if cached := members.containers { return cached }
+	mut names := &MemberNames{}
+	for slot in 0 .. w.ids.len {
+		if w.control.checkpoint(slot) { return none }
+		index := w.inputs.index(slot)
+		names.include_containers(index, w.control)?
 	}
-	if !entry.modifiers.has(.parameterized) { return ReceiverMatch{} }
-	actual := arguments?
-	owner := entry.id.owner
-	env := w.type_scope(owner, none, .receiver)?
-	item := env.context.item()
-	params := item.parameters?
-	mut inference := CallInference.start(env, params, none)
-	template := item.method?.receiver
-	rank := inference.match_arguments(template.arguments, actual.types)
-	if rank == .mismatch { return none }
-	if rank == .unknown { return ReceiverMatch{ rank: rank } }
-	checked := env.substitute(inference.bindings, params)?
-	return ReceiverMatch{rank, checked}
+	names.entries.sort(a.name < b.name)
+	members.containers = names
+	return names
 }
 
-fn (s &MemberNames) select(query MemberQuery, w &World) MemberSelection {
+fn (mut s MemberNames) include_containers(index &Index, control Control) ? {
+	for i, slot in index.surface.container_methods {
+		if control.checkpoint(i) { return none }
+		item := &index.surface.items[slot]
+		for ordinal, name in item.names {
+			symbol := index.declaration(index.id(slot), ordinal) or { continue }
+			s.append(name, Definition{symbol, .method, item.modifiers})
+		}
+	}
+}
+
+fn (s &MemberNames) select[T](query &T, w &World) MemberSelection {
 	restricted := query.access in [.selector, .initializer]
-	external := restricted && s.module_id != query.module_id
-	if !s.complete { return MemberSelection{ matched: true } }
+	if !s.complete { return uncertain_member }
 	mut selected := MemberSelection{}
 	start := s.lower_bound(query.name)
 	for slot in start .. s.entries.len {
 		entry := &s.entries[slot]
 		if entry.name != query.name { break }
 		if query.kind != entry.kind { continue }
-		fit := entry.receiver_match(w, query.arguments) or { continue }
-		visible := !external || entry.modifiers.has(.exported)
+		if w.control.checkpoint(slot) { return uncertain_member }
+		fit := query.bind(w, entry) or { continue }
+		private := restricted && !entry.modifiers.has(.exported)
+		owner := entry.id.owner.file
+		visible := !private || w.slots[owner].module == query.module_id
 		active := !entry.modifiers.has(.conditional) && fit.rank != .unknown
 		member := BoundDefinition{entry.Definition, fit.bindings}
 		found := if visible && active { ?BoundDefinition(member) } else { none }
-		selected = selected.merge(MemberSelection{true, fit.rank, found})
+		selected = selected.merge(MemberSelection{fit.rank, found})
 	}
 	return selected
 }
@@ -138,9 +143,10 @@ fn (s &MemberNames) select(query MemberQuery, w &World) MemberSelection {
 @[heap]
 struct MemberIndex {
 mut:
-	scopes []MemberScope
-	slots  map[&Item]int
-	plans  [3]MemberPlan
+	scopes     []MemberScope
+	slots      map[&Item]int
+	plans      [3]MemberPlan
+	containers ?&MemberNames
 }
 
 fn (mut m MemberIndex) validate_embeddings(first int) {
@@ -270,11 +276,8 @@ fn (w &World) scope_names(slot int) ?&MemberNames {
 	index := file.index
 	owner := index.slot(scope.owner)?
 	receiver := &index.surface.items[owner]
-	mut names := &MemberNames{
-		module_id: file.module
-		base:      w.base_scope(scope.Nominal, file.module)
-		flags:     receiver.modifiers.has(.flag_enum)
-	}
+	base := w.base_scope(scope.Nominal, file.module)
+	mut names := &MemberNames{ base: base }
 	for i in index.children(owner, w.control) {
 		item := &index.surface.items[i]
 		if NominalKind.owner(item.kind) != none { continue }

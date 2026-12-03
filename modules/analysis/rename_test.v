@@ -62,6 +62,8 @@ fn test_local_rename_rejects_both_directions_of_capture_and_duplicates() {
 
 fn test_local_rename_allows_disjoint_bindings_and_predeclaration_uses() {
 	cases := [
+		'fn f(value int) { use(items.map(it + value)) }',
+		'fn f(value int) { use(items.filter(it > value)) }',
 		'fn f() { use(other)\nvalue := 1\nuse(value) }',
 		'fn f() { { other := 1\nuse(other) }\nvalue := 1\nuse(value) }',
 		'fn f(value int) { { other := 1\nuse(other) }\nuse(value) }',
@@ -80,8 +82,6 @@ fn test_local_rename_allows_disjoint_bindings_and_predeclaration_uses() {
 fn test_local_rename_refuses_unknown_references_and_opaque_syntax() {
 	bodies := [
 		'cb := fn () { use(value) }',
-		'use(items.map(it + value))',
-		'use(items.filter(it > value))',
 		"js'console.log(value)'",
 		'value := 2\nuse(value)',
 		'\$if debug { use(value) }',

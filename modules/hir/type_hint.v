@@ -111,7 +111,8 @@ fn (mut t TypeTemplates) declaration(node Element) ?&TypeHint {
 	hint := t.template(inner)?
 	restricted := node.kind in [.type_declaration, .embedded_type]
 	if !restricted { return hint }
-	if hint.arguments.arity != 0 { return none }
+	container := hint.shape.head() in [.array, .fixed_array, .map]
+	if hint.arguments.arity != 0 && !container { return none }
 	if TypeLayer.fallible in hint.shape.layers.items { return none }
 	return hint
 }
@@ -442,9 +443,6 @@ fn MethodHint.lower(node Element, direct ?StaticMethod) ?&MethodHint {
 	receiver := function.receiver()?
 	group := receiver.group()
 	typ := ShapedType.lower(group.typ?, .nominal)?
-	if typ.shape.dereferenced().head() != .nominal {
-		return none
-	}
 	kind := if typ.head.arguments == none {
 		MethodKind.instance
 	} else {

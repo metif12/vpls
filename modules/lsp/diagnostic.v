@@ -42,15 +42,16 @@ pub:
 }
 
 pub fn FullDiagnosticReport.from(file &File, encoding Encoding, id string,
-	mismatches []resolve.TypeMismatch) !FullDiagnosticReport {
+	semantic []resolve.SemanticDiagnostic) !FullDiagnosticReport {
 	count := file.syntax.lexical.len + file.syntax.diagnostics.len
-	mut items := []Diagnostic{cap: count + mismatches.len}
+	mut items := []Diagnostic{cap: count + semantic.len}
 	report := DiagnosticSource{file.text, encoding}
 	report.append('lexer', file.syntax.lexical, mut items)!
 	report.append('parser', file.syntax.diagnostics, mut items)!
-	for issue in mismatches {
-		code := 'semantic.type_mismatch'
-		items << report.item(issue, code)!
+	for issue in semantic {
+		range := file.text.range(issue.start, issue.end, encoding)!
+		code := 'semantic.${issue.code}'
+		items << Diagnostic{ range: range, code: code, message: issue.message }
 	}
 	return FullDiagnosticReport{ result_id: id, items: items }
 }
@@ -69,13 +70,9 @@ struct DiagnosticSource {
 fn (s DiagnosticSource) append[T](domain string, issues []T, mut items []Diagnostic) ! {
 	for issue in issues {
 		code := '${domain}.${issue.code}'
-		items << s.item(issue, code)!
+		range := s.text.range(issue.start, issue.end, s.encoding)!
+		items << Diagnostic{ range: range, code: code, message: issue.message() }
 	}
-}
-
-fn (s DiagnosticSource) item[T](issue T, code string) !Diagnostic {
-	range := s.text.range(issue.start, issue.end, s.encoding)!
-	return Diagnostic{ range: range, code: code, message: issue.message() }
 }
 
 pub struct CodeActionCapabilities {

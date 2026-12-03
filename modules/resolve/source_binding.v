@@ -54,6 +54,13 @@ fn (c TypeContext) parameter(name string) ?SymbolId {
 	return none
 }
 
+fn (c TypeContext) receiver_parameter(name string) bool {
+	method := c.item().method or { return false }
+	receiver := method.receiver
+	if receiver.name == name && name.len == 1 { return true }
+	return receiver.arguments.terms.any(it.qualifier == '' && it.name == name)
+}
+
 @[noinit]
 pub struct BindingSites {
 	values []hir.NameSite[hir.SymbolReference]

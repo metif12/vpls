@@ -49,7 +49,7 @@ pub fn PositionalArguments.from(children Walk) PositionalArguments {
 pub fn (args PositionalArguments) contextual() bool {
 	mut rest := args
 	for {
-		arg := rest.next() or { return false }
+		arg := rest.next() or { return rest.named() != none }
 		if Selector.implicit(arg.value) != none { return true }
 	}
 	return false

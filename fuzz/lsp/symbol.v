@@ -6,7 +6,6 @@ import modules.server { Silent }
 import modules.analysis { Outline }
 import modules.rpc { Payload }
 import modules.testkit.protocol { Client, ExpectedSymbol, SymbolModel }
-import modules.lexer { NameMatch, Pattern, SourceFilter }
 import modules.text { Snapshot }
 import json2
 import os
@@ -62,16 +61,7 @@ fn Campaign.document_symbols() ! {
 	declarations := semantic.file(.declarations, snapshot)!
 	symbols := Outline.read(file.syntax.tree)!.items
 	assert Outline.read(declarations.syntax.tree)!.items == symbols
-	mut remaining := []ExpectedSymbol{}
-	filter := SourceFilter.new(truncated)!
-	for symbol in symbols {
-		assert filter.may_contain(NameMatch.substring.fragments(symbol.name))
-		start := rand.intn(symbol.name.len + 1)!
-		query := Pattern.folded(symbol.name[start..].to_upper_ascii())
-		assert filter.may_contain(query.fragments)
-		assert query.may_match_source(truncated)!
-		remaining << ExpectedSymbol{symbol.name, symbol.parent}
-	}
+	remaining := symbols.map(ExpectedSymbol{it.name, it.parent})
 	recovery := SymbolModel{truncated, encoding.units, hierarchical}
 	recovery.verify(recovered.outcome as Payload, remaining)!
 }

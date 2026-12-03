@@ -10,7 +10,8 @@ fn test_hover_projects_declarations_without_members_or_function_bodies() {
 		'// Box docs.\npub struct Box[T] {\n// Payload.\nvalue T\n}\n' +
 		'type Alias = Box[int]\nconst size = 3\n' +
 		'enum Color { red }\ninterface Reader { read() int }\n' +
-		'fn (x Box[T]) get[T]() T { return x.value }\n'
+		'fn (x Box[T]) get[T]() T { return x.value }\n' +
+		'fn C.poll() int\nstruct C.pollfd {}'
 	project, file := semantic.single_file(content)!
 	expected := {
 		'identity[T]': 'pub fn identity[T](x T) T'
@@ -23,6 +24,8 @@ fn test_hover_projects_declarations_without_members_or_function_bodies() {
 		'Reader {':    'interface Reader'
 		'read()':      'read() int'
 		'get[T]':      'fn (x Box[T]) get[T]() T'
+		'C.poll()':    'fn C.poll() int'
+		'pollfd':      'struct C.pollfd'
 	}
 	for query, signature in expected {
 		hover := project.hover(file, content.index(query)?)?

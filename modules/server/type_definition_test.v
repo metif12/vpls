@@ -29,7 +29,6 @@ fn test_type_navigation_negotiates_independent_links_and_unicode() {
 	modules := [Module[FileId]{'lib', [lib]}, Module[FileId]{'app', [app]}]
 	session_workspace.groups = [modules]
 	session.documents.projects.structure++
-	session.index_workspace([])!
 	view := store.view(app)!
 	target := store.view(lib)!
 	for encoding in [Encoding.utf8, .utf16, .utf32] {

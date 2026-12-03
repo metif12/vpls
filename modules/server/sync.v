@@ -1,7 +1,7 @@
 module server
 
 import modules.lsp
-import modules.analysis { Files, Projects, Project }
+import modules.analysis { Files, Projects }
 import modules.rpc {
 	Fault,
 	Notification,
@@ -12,23 +12,21 @@ import modules.rpc {
 }
 import modules.text { Encoding }
 import modules.vfs { FileId, View }
-import modules.project { Membership }
-import modules.task { Control }
-import modules.lexer { NameMatch }
 
 type SyncHandler = fn (mut Documents, Payload) !
 
 struct Documents {
 	workspace_source WorkspaceSource
 mut:
-	store      &vfs.Store
-	encoding   Encoding = .utf16
-	lost       map[FileId]i32
-	files      &Files
-	projects   &Projects
-	tokens     TokenCache
-	symbols    SymbolCatalog
-	references ?ReferenceResult
+	store    &vfs.Store
+	encoding Encoding = .utf16
+	lost     map[FileId]i32
+	files    &Files
+	projects &Projects
+	tokens   TokenCache
+	symbols  SymbolCatalog
+	folders  []string
+	graph    ?&WorkspaceCache
 }
 
 fn Documents.new(store &vfs.Store, source WorkspaceSource) Documents {
@@ -52,12 +50,7 @@ fn (d &Documents) uri(requested string) !string {
 
 fn (mut d Documents) view(requested string) !View {
 	uri := d.uri(requested)!
-	if id := d.store.id(uri) {
-		d.synchronized(id)!
-		if view := d.store.view(id) {
-			return view
-		}
-	}
+	if id := d.store.loaded(uri) { return d.project_view(id) }
 	content := d.workspace_source.read(uri) or {
 		return Fault{.invalid_params, err.msg()}
 	}
@@ -153,117 +146,15 @@ fn (mut d Documents) reject_change(payload Payload, failure IError) ! {
 	return failure
 }
 
-fn (mut d Documents) project(initial View) !&Project {
-	d.load_dependencies(initial) or {
-		return Fault{.content_modified, err.msg()}
-	}
-	view := d.project_view(initial.id)!
-	for id, _ in d.lost {
-		if id in d.projects.modules().owners {
-			d.synchronized(id)!
-		}
-	}
-	return d.projects.project(view) or {
-		return Fault{.content_modified, err.msg()}
-	}
-}
-
-fn (mut d Documents) workspace_project(view View, base &Project) !&Project {
-	if d.symbols.roots.len == 0 { return base }
-	inventory := d.symbols.revision
-	if known := d.projects.workspace(view.id, inventory) {
-		d.check_project(known)!
-		return known
-	}
-	inputs := d.files.inputs()
-	uris := d.symbols.project_roots(view.uri, inputs)!
-	groups := d.workspace_source.resolve(uris, inputs)!
-	snapshot := d.projects.catalog_project(groups, base, inventory)!
-	d.references = none
-	d.check_project(snapshot)!
-	return snapshot
-}
-
-fn (d &Documents) check_project(snapshot &Project) ! {
-	for id, _ in d.lost {
-		if snapshot.source(id) == none {
-			continue
-		}
-		return d.synchronized(id)
-	}
-}
-
-fn (d &Documents) project_view(id FileId) !View {
-	d.synchronized(id)!
-	return d.store.view(id) or {
-		return Fault{.content_modified, err.msg()}
-	}
-}
-
-fn (mut d Documents) close_analysis() {
-	d.references = none
-	if d.store.open_count() > 0 {
-		d.projects.close()
-		return
-	}
-	d.projects = Projects.new(d.files)
-	d.files.clear()
-	d.store.reset()
-}
-
-fn (mut d Documents) load_dependencies(view View) ! {
-	provider := d.workspace_source
-	if !d.projects.needs_discovery(view)! {
-		return
-	}
-	loaded := provider.resolve([view.uri], d.files.inputs())!
-	next := Membership.load(mut d.store, ...loaded)!
-	for workspace in loaded {
-		d.files.seed(workspace)!
-	}
-	if d.projects.install(next) {
-		d.tokens = TokenCache{ budget: d.tokens.budget, clock: d.tokens.clock }
-	}
-	d.projects.discovered(d.store.view(view.id)!)
-}
-
 fn (mut d Documents) trim() {
 	for uri in d.projects.trim() { d.store.remove_disk(uri) }
-}
-
-fn (d &Documents) reference_candidates(name string) ![]string {
-	store := d.store
-	mut candidates := []string{}
-	query := NameMatch.identifier.fragments(name)
-	mut opened := map[string]bool{}
-	for id in store.open_files() {
-		view := store.view(id) or { continue }
-		opened[view.uri] = true
-		if !view.text.content.contains(name) {
-			continue
-		}
-		candidates << view.uri
-	}
-	for uri in d.symbols.matching(query, d.files.Control)! {
-		if uri !in opened { candidates << uri }
-	}
-	candidates.sort()
-	return candidates
-}
-
-fn (d &Documents) symbol_input(uri string) !text.Source {
-	if id := d.store.id(uri) {
-		if snapshot := d.store.disk(id) { return snapshot.Source }
-	}
-	provider := d.workspace_source
-	return text.Source.new(provider.read(uri)!)!
 }
 
 fn (mut s Session) synchronize(note Notification) ! {
 	if note.method == 'workspace/didChangeWatchedFiles' {
 		payload := note.params or { return error('missing file changes') }
 		params := payload.decode[lsp.DidChangeWatchedFilesParams]()!
-		return s.refresh_workspace(params.events()!)
+		return s.documents.refresh_workspace(params.events()!)
 	}
 	return s.documents.synchronize(note)
 }

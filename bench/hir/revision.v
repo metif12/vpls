@@ -1,8 +1,7 @@
 module main
 
-import modules.testkit.semantic
 import modules.analysis { Files, Project, Projects, Source }
-import modules.project { Module }
+import modules.project { Membership, Module }
 import modules.text { Edit }
 import modules.vfs { FileId, Store }
 
@@ -123,7 +122,7 @@ fn (b Benchmark) dependency_validation(size int) ! {
 	outside := store.open('untitled:outside', 1, '')!
 	files := Files.new(store)
 	mut projects := Projects.new(files)
-	projects.install(semantic.membership(mut store, modules)!)
+	projects.install(Membership.from([modules]))
 	original := projects.project(store.view(ids[0])!)!
 	projects.trim()
 	batch := Benchmark{int_max(20, b.iterations / 100)}

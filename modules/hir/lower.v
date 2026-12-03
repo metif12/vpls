@@ -144,6 +144,7 @@ fn (mut l Lowering) names(node Element, method ?StaticMethod) ([]string, []Span,
 		l.labels << name.text()
 	} else {
 		for name in ast.Children.new[Name](node) {
+			if !name.syntax.has_complete_header() { continue }
 			l.labels << name.text()
 			l.spans << Span{name.start, name.end}
 		}

@@ -18,7 +18,10 @@ fn test_mailbox_consumes_one_signal_per_batch_without_stale_wakeups() {
 	defer { mailbox.ready.destroy() }
 	item := InputFailure{error('message'), false}
 	for _ in 0 .. 100 {
+		idle := mailbox.idle()?
 		assert mailbox.put(item, 1)
+		assert idle.cancelled()
+		assert mailbox.idle() == none
 		assert mailbox.put(item, 1)
 		mut batch := mailbox.take()
 		assert batch.items.len == 2

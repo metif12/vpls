@@ -73,6 +73,13 @@ pub fn (s &Store) id(uri string) ?FileId {
 	return s.ids[uri] or { return none }
 }
 
+pub fn (s &Store) loaded(uri string) ?FileId {
+	id := s.id(uri)?
+	entry := s.entry(id)?
+	if entry.disk == none && entry.overlay == none { return none }
+	return id
+}
+
 pub fn (s &Store) view(id FileId) !View {
 	entry := s.entry(id) or { return error('unknown file id') }
 	if mut document := entry.overlay {

@@ -1,6 +1,5 @@
 module main
 
-import modules.testkit.semantic
 import modules.analysis { Project, Source }
 import modules.project { BuildConfig, Module, Membership, Discovery }
 import modules.testkit.io { Memory }
@@ -12,10 +11,12 @@ fn Campaign.import_contexts() ! {
 	mut fs := Memory{}
 	fs.directories['/root'] = ['v.mod']
 	fs.contents['/root/v.mod'] = 'Module {}'
+	mut entries := []string{cap: count}
 	mut expected := map[string]string{}
 	for index in 0 .. count {
 		name := 'm${index}'
 		path := '/root/' + name
+		entries << path
 		fs.directories['/root'] << name
 		fs.directories[path] = ['main.v']
 		source := path + '/main.v'
@@ -29,9 +30,8 @@ fn Campaign.import_contexts() ! {
 	}
 	config := BuildConfig.from_platform('linux', 'amd64')!
 	search := []string{}
-	inventory := config.inventory(fs, '/root')!
 	workspace_input := Discovery{ fs: fs, config: config, roots: search }
-	workspace := semantic.capture(workspace_input, inventory)!
+	workspace := workspace_input.discover(directories: entries)!
 	mut store := &Store{}
 	membership := Membership.load(mut store, workspace)!
 	mut inputs := []Module[analysis.Source]{cap: membership.modules.len}

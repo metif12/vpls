@@ -1,7 +1,5 @@
 module project
 
-import modules.testkit.semantic
-import modules.sequence { deduplicate }
 import os
 import modules.testkit.io { Memory }
 import modules.vfs { Store }
@@ -22,7 +20,8 @@ fn test_workspace_capture_selection_install_and_refresh() {
 	search := ['/']
 	config := BuildConfig.from_platform('linux', 'amd64')!
 	loaded_input := Discovery{ fs: fs, config: config, roots: search }
-	loaded := semantic.discover(loaded_input, '/app', '/lib')!
+	loaded := loaded_input.discover(directories: ['/app', '/lib'])!
+	assert loaded.groups.len == 1
 	mut store := &Store{}
 	membership := Membership.load(mut store, loaded)!
 	modules := membership.modules
@@ -39,13 +38,13 @@ fn test_workspace_capture_selection_install_and_refresh() {
 	fs.contents['/lib/item_linux.v'] = 'pub struct Updated {}'
 	fs.directories['/lib'] = ['item_linux.v']
 	updated_input := Discovery{ fs: fs, config: config, roots: search }
-	updated := semantic.discover(updated_input, '/app', '/lib')!
+	updated := updated_input.discover(directories: ['/app', '/lib'])!
 	Membership.load(mut store, updated)!
 	assert store.view(app)!.text == before.text
 	assert store.view(app)!.revision == 2
 	assert store.view(lib)!.text.content == 'pub struct Updated {}'
-	file := loaded.modules[1].files.filter(it.uri.ends_with('/item_linux.v'))
-	assert file[0].disk? == 'pub struct Item {}'
+	first := loaded.files['file:///lib/item_linux.v']!
+	assert first.disk? == 'pub struct Item {}'
 	extra := store.id('file:///lib/extra.v')?
 	current := Membership.load(mut store, updated)!
 	assert extra !in current.owners
@@ -66,19 +65,21 @@ fn test_discovery_rejects_unreadable_and_invalid_directory_entries() {
 	search := []string{}
 	fs.failures['/lib/item.v'] = true
 	failed_input := Discovery{ fs: fs, config: config, roots: search }
-	if _ := semantic.discover(failed_input, '/lib') {
+	if _ := failed_input.discover(directories: ['/lib']) {
 		assert false
 	}
 	fs.failures.clear()
 	fs.directories['/lib'] = ['../item.v']
 	invalid_input := Discovery{ fs: fs, config: config, roots: search }
-	if _ := semantic.discover(invalid_input, '/lib') {
+	if _ := invalid_input.discover(directories: ['/lib']) {
 		assert false
 	}
 }
 
 fn test_workspace_uris_escape_paths_and_invalid_text_is_atomic() {
-	listing := { '/src #中': ['a %.v', 'b.v'] }
+	listing := {
+		'/src #中': ['a %.v', 'b.v']
+	}
 	contents := {
 		'/src #中/a %.v': 'struct Item {}'
 		'/src #中/b.v':   'struct Valid {}'
@@ -88,7 +89,7 @@ fn test_workspace_uris_escape_paths_and_invalid_text_is_atomic() {
 	config := BuildConfig.from_platform('linux', 'amd64')!
 	search := []string{}
 	loaded_input := Discovery{ fs: fs, config: config, roots: search }
-	loaded := semantic.discover(loaded_input, '/src #中')!
+	loaded := loaded_input.discover(directories: ['/src #中'])!
 	mut store := &Store{}
 	membership := Membership.load(mut store, loaded)!
 	uri := 'file:///src%20%23%E4%B8%AD/a%20%25.v'
@@ -97,7 +98,7 @@ fn test_workspace_uris_escape_paths_and_invalid_text_is_atomic() {
 	fs.contents['/src #中/a %.v'] = 'struct Changed {}'
 	fs.contents['/src #中/b.v'] = [u8(0xff)].bytestr()
 	invalid_input := Discovery{ fs: fs, config: config, roots: search }
-	invalid := semantic.discover(invalid_input, '/src #中')!
+	invalid := invalid_input.discover(directories: ['/src #中'])!
 	if _ := Membership.load(mut store, invalid) {
 		assert false
 	}
@@ -140,18 +141,19 @@ fn test_source_roots_preserve_identity_after_deletion_through_aliases() {
 	defer { os.rmdir_all(root) or { panic(err) } }
 	os.symlink(root + '/actual dir', root + '/alias')!
 	alias := Directory.uri(root + '/alias')!
-	scope := SourceRoot.new(alias)!
+	directory := DirectoryListing.read(Disk{}, LocalPath.from_uri(alias)!)!
+	scope := SourceRoot(directory.path)
 	uri := alias + '/missing%20file.v'
 	canonical := LocalPath.from_uri(uri)!.canonical_uri()!
-	assert scope.contains(canonical)
+	assert scope.contains(LocalPath.from_uri(canonical)!)
 	assert canonical == Directory.uri(root + '/actual dir/missing file.v')!
 	os.write_file(root + '/actual dir/missing file.v', 'struct Item {}')!
 	assert LocalPath.from_uri(uri)!.canonical_uri()! == canonical
 	os.rm(root + '/actual dir/missing file.v')!
 	assert LocalPath.from_uri(uri)!.canonical_uri()! == canonical
 	hidden := LocalPath.from_uri(alias + '/%2ehidden/file.v')!.canonical_uri()!
-	assert !scope.contains(hidden)
-	assert !scope.contains(Directory.uri(root + '/actual dir-sibling/file.v')!)
+	assert scope.contains(LocalPath.from_uri(hidden)!)
+	assert !scope.contains(root + '/actual dir-sibling/file.v')
 }
 
 fn test_directory_identity_distinguishes_files_links_and_directory_cycles() {
@@ -177,10 +179,6 @@ fn test_directory_identity_distinguishes_files_links_and_directory_cycles() {
 	directory_link := EntryKind.directory | .link
 	assert fs.kind(root + '/src/linked.v')! == file_link
 	assert fs.kind(root + '/src/folder.v')! == directory_link
-	mut inventory := config.inventory(fs, root + '/alias')!
-	inventory.sort()
-	deduplicate(mut inventory)
-	assert inventory == [first, second].sorted()
 	os.symlink(root + '/missing.v', root + '/src/broken.v')!
 	changed := DirectoryListing.read(fs, root + '/alias')!
 	assert changed.sources(config)! == [first, second]

@@ -1,6 +1,5 @@
 module main
 
-import modules.testkit.semantic
 import modules.project {
 	BuildConfig,
 	Membership,
@@ -35,30 +34,17 @@ fn (b Benchmark) discovery(size int) ! {
 	mut checksum := u64(0)
 	search := []string{}
 	initial_input := Discovery{ fs: fs, config: config, roots: search }
-	initial := semantic.discover(initial_input, entry)!
+	initial := initial_input.discover(directories: [entry])!
 	mut store := &Store{}
 	Membership.load(mut store, initial)!
 	mut capture := Sampling{ batch: b }
 	for capture.next() {
 		discovery := Discovery{ fs: fs, config: config, roots: search }
-		workspace := semantic.discover(discovery, entry)!
+		workspace := discovery.discover(directories: [entry])!
 		installed := Membership.load(mut store, workspace)!
 		checksum += u64(installed.modules.len)
 	}
 	capture.report('discovery/${size}/refresh')
-	mut initialize := Sampling{ batch: b }
-	for initialize.next() {
-		discovered := []string{}
-		inventory := config.inventory(fs, entry)!
-		discovery := Discovery{ fs: fs, config: config, roots: discovered }
-		workspace := semantic.capture(discovery, inventory)!
-		installed := Membership.load(mut store, workspace)!
-		if installed.modules.len != size {
-			panic('discovery: benchmark expectation failed')
-		}
-		checksum += u64(installed.modules.len)
-	}
-	initialize.report('discovery/${size}/initialize')
 	println('discovery/${size} checksum=${checksum}')
 }
 
@@ -81,14 +67,13 @@ fn (b Benchmark) capture_tree(size int) ! {
 	mut capture := Sampling{ batch: b }
 	mut checksum := u64(0)
 	for capture.next() {
-		inventory := config.inventory(fs, '/app')!
 		discovery := Discovery{ fs: fs, config: config, roots: search }
-		workspace := semantic.capture(discovery, inventory)!
+		workspace := discovery.discover(directories: ['/app'])!
 		membership := Membership.load(mut store, workspace)!
-		if membership.modules.len != size + 1 {
+		if membership.modules.len != 1 {
 			panic('discovery: benchmark expectation failed')
 		}
-		if membership.owners.len != size + 1 {
+		if membership.owners.len != 1 {
 			panic('discovery: benchmark expectation failed')
 		}
 		checksum += u64(membership.owners.len)

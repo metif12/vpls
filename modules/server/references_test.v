@@ -28,7 +28,6 @@ fn test_reference_and_highlight_protocol_uses_snapshot_unicode_coordinates() {
 	inputs := [Module[FileId]{'lib', [lib]}, Module[FileId]{'app', [app]}]
 	session_workspace.groups = [inputs]
 	session.documents.projects.structure++
-	session.index_workspace([])!
 	view := store.view(app)!
 	for encoding in [Encoding.utf8, .utf16, .utf32] {
 		session.documents.encoding = encoding
@@ -98,7 +97,6 @@ fn test_references_reject_lost_dependency_synchronization_in_cached_project() {
 	inputs := [Module[FileId]{'lib', [lib]}, Module[FileId]{'app', [app]}]
 	session_workspace.groups = [inputs]
 	session.documents.projects.structure++
-	session.index_workspace([])!
 	point := Position{1, 11}
 	before := references.at(mut session, 'untitled:app', point)
 	assert (before.outcome as Payload).decode[[]lsp.Location]()!.len == 2
@@ -121,7 +119,6 @@ fn test_reference_target_switch_rechecks_excluded_homonym_projects() {
 	mut workspace := &protocol.Workspace{ store: store }
 	workspace.groups = [[first, second], [caller, second]]
 	mut session := Session.new(store, workspace)
-	session.index_workspace([])!
 	mut documents := &session.documents
 	snapshot := documents.project(store.view(a)!)!
 	options := ReferenceOptions{true, .utf16}
@@ -129,14 +126,18 @@ fn test_reference_target_switch_rechecks_excluded_homonym_projects() {
 	initial := options.execute(mut documents, query)!
 	assert initial.len == 1
 	assert initial[0].uri == 'untitled:a'
-	assert !documents.projects.workspace_contains(c)
 	assert snapshot.source(c) == none
 	changed := ProjectPosition{snapshot, b, 'pub fn '.len}
 	found := options.execute(mut documents, changed)!
 	assert found.map(it.uri) == ['untitled:a', 'untitled:b', 'untitled:c']
+	mut primed := Session.new(store, workspace)
+	primed.documents.workspace()!
+	subset := primed.documents.project(store.view(a)!)!
+	assert subset.source(b) != none
+	assert subset.source(c) == none
 }
 
-fn test_references_recheck_excluded_projects_when_peer_inputs_change() {
+fn test_detached_peer_does_not_become_a_workspace_caller() {
 	root := @VMODROOT + '/build/reference-roots-${os.getpid()}'
 	for dir in ['a', 'dep', 'c'] {
 		os.mkdir_all(root + '/' + dir)!
@@ -152,7 +153,7 @@ fn test_references_recheck_excluded_projects_when_peer_inputs_change() {
 	os.write_file(root + '/c/item.v', other)!
 	mut session := Session.new(&Store{}, Workspaces.system()!)
 	session.state = .running
-	session.index_workspace(['file://' + root])!
+	session.documents.folders = [root]
 	uri := 'file://' + root + '/a/item.v'
 	view := session.documents.view(uri)!
 	point := view.text.position(caller.index('find')?, .utf16)!
@@ -162,15 +163,48 @@ fn test_references_recheck_excluded_projects_when_peer_inputs_change() {
 	assert (first.outcome as Payload).decode[[]lsp.Location]()!.len == 2
 	session.documents.lost[other_id] = 2
 	invalid := references.at(mut session, uri, point)
-	assert (invalid.outcome as RemoteError).code == -32801
+	assert (invalid.outcome as Payload).decode[[]lsp.Location]()!.len == 2
 	session.documents.lost.delete(other_id)
 
 	alias := 'module c\nimport dep\npub type Item = dep.Image'
 	session.documents.store.open('file://' + root + '/c/alias.v', 1, alias)!
 	warm := references.at(mut session, uri, point)
-	session.documents.references = none
+	session.documents.graph = none
 	cold := references.at(mut session, uri, point)
 	expected := (cold.outcome as Payload).decode[[]lsp.Location]()!
-	assert expected.len == 3
+	assert expected.len == 2
+	other_point := other.split_into_lines()[1].index('find')?
+	from_peer := references.at(mut session, other_uri, Position{1, other_point})
+	assert (from_peer.outcome as Payload).decode[[]lsp.Location]()!.len > 0
 	assert (warm.outcome as Payload).decode[[]lsp.Location]()! == expected
+}
+
+fn test_multi_root_references_preserve_contextual_imports_in_a_shared_module() {
+	root := os.join_path(os.temp_dir(), 'vpls-contexts-${os.getpid()}')
+	defer { os.rmdir_all(root) or { panic(err) } }
+	shared := root + '/shared'
+	os.mkdir_all(shared)!
+	contract := 'module shared\nimport dep\npub fn use(x dep.Item) {}'
+	os.write_file(shared + '/item.v', contract)!
+	mut folders := []string{}
+	for name in ['one', 'two'] {
+		path := root + '/' + name
+		os.mkdir_all(path + '/dep')!
+		os.write_file(path + '/v.mod', 'Module {}')!
+		os.write_file(path + '/dep/item.v', 'module dep\npub struct Item {}')!
+		caller := 'import shared\nfn f() { shared.use() }'
+		os.write_file(path + '/main.v', caller)!
+		folders << path
+	}
+	mut session := Session.new(&Store{}, Workspaces.system()!)
+	session.state = .running
+	session.documents.folders = folders
+	assert protocol.symbols(mut session, 'Item')!.len == 2
+	for folder in folders {
+		uri := 'file://' + folder + '/dep/item.v'
+		result := references.at(mut session, uri, Position{1, 12})
+		hits := (result.outcome as Payload).decode[[]lsp.Location]()!
+		expected := [uri, 'file://' + shared + '/item.v']
+		assert hits.map(it.uri) == expected.sorted()
+	}
 }

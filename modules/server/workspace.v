@@ -1,108 +1,212 @@
 module server
 
-import modules.lexer { SourceFilter }
-import modules.vfs { DiskChanges }
-import modules.sequence { deduplicate }
+import modules.analysis { Project, Projects }
 import modules.lsp { FileEvent }
-import modules.project { LocalPath, SourceRoot }
+import modules.rpc { Fault }
+import modules.project {
+	CapturedSources,
+	EntryPoints,
+	LocalPath,
+	Membership,
+	ModuleInputs,
+	ModuleSet,
+	WorkspaceGraph,
+}
+import modules.vfs { DiskChanges, FileId, View }
 
-fn (mut s Session) index_workspace(roots []string) ! {
-	source := s.documents.workspace_source
-	scopes := roots.map(SourceRoot.new(it)!)
-	mut uris := source.files(roots)!
-	uris.sort()
-	deduplicate(mut uris)
-	mut catalog := SymbolCatalog{
-		sources:  SourceCatalog{ cap: uris.len }
-		roots:    scopes
-		revision: s.documents.symbols.revision + 1
-		budget:   s.documents.symbols.budget
-	}
-	mut scratch := []u8{}
-	control := s.documents.files.Control
-	for uri in uris {
-		control.check()!
-		catalog.sources.index_file(source, uri, control, mut scratch)!
-	}
-	control.check()!
-	s.documents.symbols = catalog
+struct WorkspaceVersion {
+	structure u64
+	revision  u64
 }
 
-enum SourceUpdate {
-	reload
-	index
-	remove
+fn (d &Documents) workspace_version() WorkspaceVersion {
+	return WorkspaceVersion{d.projects.structure, d.store.changes(0).revision}
 }
 
-struct WorkspaceChanges {
+struct WorkspaceCache {
+	WorkspaceGraph
 mut:
-	files       map[string]SourceUpdate
-	directories map[string]bool
-	rediscover  bool
+	version WorkspaceVersion
+	warmed  int
 }
 
-fn (mut w WorkspaceChanges) observe(event FileEvent, catalog &SymbolCatalog) ! {
-	path := LocalPath.from_uri(event.uri)!
-	uri := path.canonical_uri()!
-	indexed := catalog.contains(uri)
-	w.files[uri] = match true {
-		event.kind == .deleted { SourceUpdate.remove }
-		indexed { .index }
-		else { .reload }
+fn (mut graph WorkspaceCache) validate(mut d Documents) !bool {
+	if graph.version.structure != d.projects.structure { return false }
+	changes := d.store.changes(graph.version.revision)
+	if !changes.complete { return false }
+	for id in changes {
+		uri := d.store.uri(id)!
+		opened := d.store.open_state_changed_since(id, graph.version.revision)
+		if opened && d.folders.len == 0 { return false }
+		previous := graph.headers[uri] or {
+			if opened && graph.admits(uri) { return false }
+			continue
+		}
+		view := d.store.view(id) or {
+			if opened { return false }
+			continue
+		}
+		if d.files.imports(view)!.paths != previous.paths { return false }
 	}
-	if event.kind == .changed && path.is_manifest() {
-		w.rediscover = true
+	graph.version = d.workspace_version()
+	return true
+}
+
+struct WorkspaceRead {
+	graph &WorkspaceCache
+	files CapturedSources
+}
+
+fn (mut d Documents) workspace() !WorkspaceRead {
+	if mut cached := d.graph {
+		if cached.validate(mut d)! { return WorkspaceRead{ graph: cached } }
+	}
+	entries := if d.folders.len > 0 {
+		EntryPoints{ directories: d.folders }
+	} else {
+		uris := d.store.open_files().map(d.store.uri(it)!)
+		EntryPoints{ files: uris }
+	}
+	input := d.workspace_source.resolve(entries, d.files.inputs())!
+	graph := input.graph()!
+	d.files.check()!
+	cache := &WorkspaceCache{
+		WorkspaceGraph: graph
+		version:        d.workspace_version()
+	}
+	d.symbols.retain(graph.local)
+	d.graph = cache
+	return WorkspaceRead{cache, input.files}
+}
+
+fn (mut d Documents) project(initial View) !&Project {
+	d.load_dependencies(initial) or {
+		return Fault{.content_modified, err.msg()}
+	}
+	view := d.project_view(initial.id)!
+	for id, _ in d.lost {
+		if id !in d.projects.modules().owners { continue }
+		d.synchronized(id)!
+	}
+	return d.projects.project(view) or {
+		return Fault{.content_modified, err.msg()}
+	}
+}
+
+fn (d &Documents) project_view(id FileId) !View {
+	d.synchronized(id)!
+	return d.store.view(id) or {
+		return Fault{.content_modified, err.msg()}
+	}
+}
+
+fn (mut d Documents) close_analysis() {
+	if d.store.open_count() > 0 {
+		d.projects.close()
 		return
 	}
-	if event.kind == .changed && indexed { return }
-	if catalog.roots.any(it.contains(uri)) {
-		w.directories[uri.all_before_last('/')] = true
-	} else if event.kind == .changed {
-		return
+	if mut cached := d.graph {
+		if !cached.validate(mut d) or { false } { d.graph = none }
 	}
-	w.rediscover = true
-}
-
-fn (mut w WorkspaceChanges) reconcile(d &Documents) ! {
-	if w.directories.len == 0 { return }
-	directories := w.directories.keys()
-	mut selected := map[string]bool{}
-	for uri in d.workspace_source.select(directories)! { selected[uri] = true }
-	for directory in directories {
-		d.symbols.sources.removed(directory, selected, mut w.files)
-	}
-	for uri, _ in selected {
-		if uri in w.files || !d.symbols.contains(uri) { w.files[uri] = .index }
+	structure := d.projects.structure
+	d.projects = Projects.new(d.files)
+	d.projects.structure = structure
+	d.files.clear()
+	d.store.reset()
+	if mut cached := d.graph {
+		cached.version = d.workspace_version()
 	}
 }
 
-fn (mut w WorkspaceChanges) apply(mut d Documents) ! {
-	w.reconcile(d)!
+fn (mut d Documents) load_dependencies(view View) ! {
+	if !d.projects.needs_discovery(view)! { return }
+	membership := d.dependencies(view.uri)!
+	if d.projects.install(membership) {
+		d.tokens = TokenCache{ budget: d.tokens.budget, clock: d.tokens.clock }
+	}
+	d.projects.discovered(d.store.view(view.id)!)
+}
+
+fn (mut d Documents) dependencies(uri string) !Membership {
+	if mut graph := d.graph {
+		modules := graph.dependencies(uri) or { ModuleSet{} }
+		if modules.len > 0 && graph.validate(mut d)! {
+			inputs := d.bind(modules, {})!
+			return Membership.from([inputs], graph.SourceSelection)
+		}
+	}
+	entries := EntryPoints{ files: [uri] }
+	loaded := d.workspace_source.resolve(entries, d.files.inputs())!
+	membership := Membership.load(mut d.store, loaded)!
+	d.files.seed(loaded.files)
+	return membership
+}
+
+fn (mut d Documents) workspace_project(view View, base &Project) !&Project {
+	read := d.workspace()!
+	if view.uri !in read.graph.headers { return base }
+	context := read.graph.context(view.uri) or {
+		return Fault{.request_failed, 'ambiguous module build context'}
+	}
+	return read.project(context.modules, base, mut d)
+}
+
+fn (read &WorkspaceRead) project(modules ModuleSet, base &Project,
+	mut d Documents) !&Project {
+	inputs := d.bind(modules, read.files)!
+	return d.projects.workspace(inputs, base)
+}
+
+fn (mut d Documents) bind(modules ModuleSet, sources CapturedSources) !ModuleInputs {
 	mut disk := DiskChanges{}
-	mut filters := map[string]SourceFilter{}
-	for uri, update in w.files {
-		if update == .remove { disk[uri] = none }
-		loaded := d.store.id(uri) != none
-		needs_content := update == .index || (update == .reload && loaded)
-		if !needs_content { continue }
-		content := d.workspace_source.read(uri)!
-		if loaded { disk[uri] = content }
-		if update == .reload { continue }
-		filters[uri] = SourceFilter.new(content, d.files.Control)!
+	for group in modules {
+		for uri in group.files {
+			d.files.check()!
+			id := d.store.id(uri) or { FileId(-1) }
+			d.synchronized(id)!
+			if d.store.disk(id) != none || uri in disk { continue }
+			file := sources[uri] or { project.CapturedFile{} }
+			if file.disk == none && d.store.is_open(id) { continue }
+			disk[uri] = file.disk or { d.workspace_source.read(uri)! }
+		}
 	}
+	d.files.check()!
 	d.store.update_disk(disk)!
-	d.symbols.revision++
-	for uri, update in w.files {
-		if update == .reload { continue }
-		d.symbols.remove(uri)
-		d.symbols.sources.update(uri, filters[uri] or { none })
-	}
-	if w.rediscover { d.projects.structure++ }
+	d.files.seed(sources)
+	return modules.inputs(d.store)
 }
 
-fn (mut s Session) refresh_workspace(events []FileEvent) ! {
-	if events.len == 0 { return }
-	mut changes := WorkspaceChanges{}
-	for event in events { changes.observe(event, s.documents.symbols)! }
-	changes.apply(mut s.documents)!
+fn (mut d Documents) refresh_workspace(events []FileEvent) ! {
+	mut touched := map[string]lsp.FileChangeType{}
+	mut topology := false
+	for event in events {
+		path := LocalPath.from_uri(event.uri)!
+		manifest := path.is_manifest()
+		if !manifest && !path.ends_with('.v') { continue }
+		uri := d.workspace_source.canonical(event.uri)!
+		touched[uri] = event.kind
+		topology = topology || manifest || event.kind != .changed
+	}
+	mut changes := DiskChanges{}
+	for uri, kind in touched {
+		if kind == .deleted {
+			changes[uri] = none
+		} else if d.store.loaded(uri) != none {
+			changes[uri] = d.workspace_source.read(uri)!
+		} else if graph := d.graph {
+			topology = topology || uri in graph.headers
+		}
+	}
+	d.store.update_disk(changes)!
+	for uri, _ in touched { d.symbols.remove(uri) }
+	if topology {
+		d.projects.structure++
+		return
+	}
+	mut graph := d.graph or { return }
+	for uri, _ in touched {
+		if uri !in graph.headers { continue }
+		graph.warmed = 0
+		break
+	}
 }

@@ -2,7 +2,7 @@ module analysis
 
 import modules.testkit.semantic
 import modules.hir
-import modules.project { Module }
+import modules.project { Membership, Module }
 import modules.text { Edit }
 import modules.vfs { FileId, Store }
 
@@ -15,7 +15,7 @@ fn test_reference_cache_updates_changed_files_and_preserves_old_results() {
 	mut files := Files.new(store)
 	mut projects := Projects.new(files)
 	inputs := [Module[FileId]{'app', [target, call]}]
-	projects.install(semantic.membership(mut store, inputs)!)
+	projects.install(Membership.from([inputs]))
 	before := projects.project(store.view(target)!)!
 	symbol := before.definition(target, 3)?.target.symbol
 	original := before.declaration_references(symbol)

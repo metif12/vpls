@@ -174,8 +174,7 @@ pub fn (i &Index) declaration_at(owner ItemId, point Span) ?DefinitionLink {
 	item := i.item(owner)?
 	for slot, selection in origin.selections(.declaration) {
 		if !selection.contains(point) { continue }
-		name := item.names[slot]
-		if name == '_' || name.contains('.') { return none }
+		if item.names[slot] == '_' { return none }
 		symbol := SymbolId{.declaration, slot, owner}
 		target := DefinitionTarget{origin.range, symbol, selection}
 		return DefinitionLink{selection, target}

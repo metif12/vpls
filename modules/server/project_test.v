@@ -1,8 +1,7 @@
 module server
 
 import modules.testkit.protocol
-import modules.testkit.semantic
-import modules.project { Module }
+import modules.project { Membership, Module }
 import modules.text { Edit }
 import modules.vfs { FileId, Store }
 
@@ -18,7 +17,6 @@ fn test_project_groups_own_their_order_and_keep_namespaces_separate() {
 	mut session := Session.new(store, session_workspace)
 	session_workspace.groups = groups
 	session.documents.projects.structure++
-	session.index_workspace([])!
 	groups[0] = right
 	for id in [first, second, first] {
 		snapshot := session.documents.project(store.view(id)!)!
@@ -36,7 +34,6 @@ fn test_queries_in_the_same_module_share_the_project_snapshot() {
 	inputs := [Module[FileId]{'main', [a, b]}]
 	session_workspace.groups = [inputs]
 	session.documents.projects.structure++
-	session.index_workspace([])!
 	first := session.documents.project(store.view(a)!)!
 	second := session.documents.project(store.view(b)!)!
 	assert voidptr(first) == voidptr(second)
@@ -55,7 +52,6 @@ fn test_failed_project_revision_does_not_commit_registry_changes() {
 	modules := [Module[FileId]{'app', [id, dependency]}]
 	session_workspace.groups = [modules]
 	session.documents.projects.structure++
-	session.index_workspace([])!
 	before := session.documents.project(store.view(id)!)!
 	edit := Edit{ text: 'fn second() {}' }
 	store.change(uri, 2, [edit], .utf16)!
@@ -82,13 +78,11 @@ fn test_membership_change_reuses_sources_and_removes_dependencies() {
 	inputs := [Module[FileId]{'app', [id]}, Module[FileId]{'dep', [dep]}]
 	session_workspace.groups = [inputs]
 	session.documents.projects.structure++
-	session.index_workspace([])!
 	view := store.view(id)!
 	before := session.documents.project(view)!
 	changed := [Module[FileId]{'app', [id]}]
 	session_workspace.groups = [changed]
 	session.documents.projects.structure++
-	session.index_workspace([])!
 	assert session.documents.projects.cached(id)? == before
 	after := session.documents.project(view)!
 	assert after.revision == before.revision
@@ -109,7 +103,6 @@ fn test_project_refresh_tracks_direct_store_edits_and_preserves_old_inputs() {
 	]
 	session_workspace.groups = [modules]
 	session.documents.projects.structure++
-	session.index_workspace([])!
 	before := session.documents.project(store.view(app)!)!
 	old := before.source(dep)?
 	rows := session.documents.files.symbols(store.view(dep)!)!.items
@@ -133,7 +126,7 @@ fn test_discovery_tracks_structure_and_imports_without_a_path_ledger() {
 	id := store.open(uri, 1, 'import missing')!
 	mut documents := Documents.new(store, protocol.Workspace{ store: store })
 	modules := [Module[FileId]{'/app', [id]}]
-	documents.projects.install(semantic.membership(mut store, modules)!)
+	documents.projects.install(Membership.from([modules]))
 	view := store.view(id)!
 	documents.projects.discovered(view)
 	documents.projects.project(view)!

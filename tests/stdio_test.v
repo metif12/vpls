@@ -979,8 +979,17 @@ fn (f WorkspaceFixture) verify(mut client Client) ! {
 	assert (found as []json2.Any).len == 1
 }
 
-fn test_stdio_root_uri_initialization_retries_after_load_failure() {
+fn test_stdio_workspace_recovers_when_the_root_appears_after_initialize() {
 	root := @VMODROOT + '/build/stdio_retry_${os.getpid()}'
+	mut client := Client.start()
+	defer { client.close() }
+	params := '{"capabilities":{},"rootUri":"file://${root}"}'
+	client.call('initialize', params)!
+	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	failure := client.response()!
+	assert failure['method']!.str() == 'window/logMessage'
+	detail := failure['params']! as map[string]json2.Any
+	assert detail['message']!.str().contains(root)
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(root + '/types.v', 'module main\nstruct Disk {}')!
@@ -988,24 +997,15 @@ fn test_stdio_root_uri_initialization_retries_after_load_failure() {
 	os.symlink('cycle.v', root + '/cycle.v')!
 	corrupt := root + '/invalid.v'
 	os.write_file(corrupt, [u8(0xff)].bytestr())!
-	mut client := Client.start()
-	defer { client.close() }
-	invalid := '{"jsonrpc":"2.0","id":1,"method":"initialize",' +
-		'"params":{"capabilities":{},"rootUri":"file:///absent-vpls"}}'
-	client.send(invalid)
-	response := client.response()!
-	assert 'error' in response, response.str()
-	fault := response['error']! as map[string]json2.Any
-	assert fault['code']!.int() == -32602
-	params := '{"capabilities":{},"rootUri":"file://${root}"}'
-	client.call('initialize', params)!
-	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	method := 'workspace/didChangeWatchedFiles'
+	created := '{"uri":"file://${root}/types.v","type":1}'
+	client.send('{"jsonrpc":"2.0","method":"${method}",' +
+		'"params":{"changes":[${created}]}}')
 	rows := client.symbols('')!
 	assert rows.map(it.name) == ['Disk']
 	os.write_file(corrupt, 'module main\nstruct Recovered {}')!
 	uri := json2.encode('file://' + corrupt)
 	event := '{"uri":${uri},"type":2}'
-	method := 'workspace/didChangeWatchedFiles'
 	client.send('{"jsonrpc":"2.0","method":"${method}",' +
 		'"params":{"changes":[${event}]}}')
 	recovered := client.symbols('')!
@@ -1053,7 +1053,7 @@ fn test_stdio_imports_are_resolved_in_their_own_module() {
 	assert client.process.stderr_slurp() == ''
 }
 
-fn test_stdio_workspace_includes_unimported_nested_modules() {
+fn test_stdio_detached_document_keeps_navigation_and_workspace_scope() {
 	root := @VMODROOT + '/build/stdio_nested_${os.getpid()}'
 	child := root + '/tools-bin/lib'
 	os.mkdir_all(child)!
@@ -1070,15 +1070,14 @@ fn test_stdio_workspace_includes_unimported_nested_modules() {
 	query := '{"query":"Nested"}'
 	before := client.call('workspace/symbol', query)!
 	symbols := json2.decode[[]SymbolInformation](before.json_str())!
-	assert symbols.len == 1
-	assert symbols[0].location.uri == 'file://${child}/types.v'
+	assert symbols.len == 0
 	uri := 'file://${child}/main.v'
 	params := '{"textDocument":{"uri":"${uri}"},' +
 		'"position":{"line":1,"character":14}}'
 	definition := client.call('textDocument/definition', params)!
 	locations := json2.decode[[]Location](definition.json_str())!
 	assert locations.len == 1
-	assert locations[0].uri == symbols[0].location.uri
+	assert locations[0].uri == 'file://${child}/types.v'
 	assert locations[0].range == Range{Position{1, 11}, Position{1, 17}}
 	opened := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
 		'"params":{"textDocument":{"uri":"${uri}","languageId":"v",' +
@@ -1095,17 +1094,19 @@ fn test_stdio_workspace_includes_unimported_nested_modules() {
 		'"contentChanges":[{"text":${overlay_text}}]}}'
 	client.send(changed)
 	overlay := client.call('workspace/symbol', '{"query":"overlay"}')!
-	assert (overlay as []json2.Any).len == 1
+	assert (overlay as []json2.Any).len == 0
 	closed := '{"jsonrpc":"2.0","method":"textDocument/didClose",' +
 		'"params":{"textDocument":{"uri":"${uri}"}}}'
 	client.send(closed)
 	gone := client.call('workspace/symbol', '{"query":"overlay"}')!
 	assert (gone as []json2.Any).len == 0
+	assert client.symbols('Nested')!.len == 0
 	assert client.call('textDocument/definition', params)!.json_str() ==
 		definition.json_str()
 	client.send(opened)
 	restored := client.call('workspace/symbol', query)!
-	assert restored.json_str() == before.json_str()
+	items_after_open := json2.decode[[]SymbolInformation](restored.json_str())!
+	assert items_after_open.len == 0
 	client.shutdown()!
 	assert client.process.stderr_slurp() == ''
 }
@@ -1190,8 +1191,7 @@ fn test_stdio_unsaved_file_preserves_references_after_saving_and_closing() {
 		'"position":{"line":2,"character":24},' +
 		'"context":{"includeDeclaration":true}}'
 	locations := client.document[[]Location]('references', references)!
-	assert locations.len == expected.len
-	assert expected.all(it in locations)
+	assert locations == expected[..2]
 	assert !os.exists(root + '/unindexed/unsaved.v')
 	changed := unsaved.replace('import left', 'import right')
 	change := '{"jsonrpc":"2.0","method":"textDocument/didChange",' +
@@ -1349,6 +1349,7 @@ fn test_stdio_refreshes_tokens_and_hints_after_dependency_edits() {
 	refresh := client.response()!
 	assert refresh['method']!.str() == 'workspace/semanticTokens/refresh'
 	ack := '{"jsonrpc":"2.0","id":${refresh['id']!.json_str()},"result":null}'
+	os.write_file(library, revised + '\n')!
 	client.send(note)
 	hint_refresh := client.response()!
 	assert hint_refresh['method']!.str() == 'workspace/inlayHint/refresh'
@@ -1485,6 +1486,7 @@ fn test_stdio_interface_navigation_across_workspace_modules() {
 		'pub interface Named { Reader\nlabel string }'
 	concrete := 'module impl\npub struct Entry { label string }\n' +
 		'fn (e Entry) read(n int) string { return e.label }'
+	os.write_file(root + '/main.v', 'module main\nimport api\nimport impl')!
 	os.write_file(root + '/api/api.v', spec)!
 	os.write_file(root + '/impl/entry.v', concrete)!
 	url := urllib.URL{ scheme: 'file', path: root }

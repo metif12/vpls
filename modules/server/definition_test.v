@@ -22,7 +22,6 @@ fn test_definition_projects_cross_file_ranges_in_all_encodings() {
 	inputs := [Module[FileId]{'lib', [lib]}, Module[FileId]{'app', [app]}]
 	session_workspace.groups = [inputs]
 	session.documents.projects.structure++
-	session.index_workspace([])!
 	analyzed := session.analysis('untitled:app')!
 	view := store.view(app)!
 	for encoding in [Encoding.utf8, .utf16, .utf32] {
@@ -66,7 +65,6 @@ fn test_definition_rebuilds_visibility_and_retains_old_project_results() {
 	inputs := [Module[FileId]{'app', [app]}, Module[FileId]{'lib', [lib]}]
 	session_workspace.groups = [inputs]
 	session.documents.projects.structure++
-	session.index_workspace([])!
 	view := store.view(app)!
 	before := session.documents.project(view)!
 	offset := content.index('Item')?
@@ -88,13 +86,11 @@ fn test_definition_rebuilds_visibility_and_retains_old_project_results() {
 	absent := [Module[FileId]{'app', [app]}, Module[FileId]{'lib', []}]
 	session_workspace.groups = [absent]
 	session.documents.projects.structure++
-	session.index_workspace([])!
 	missing := definition_request.at(mut session, view.uri, point)
 	assert (missing.outcome as Payload).to_json() == 'null'
 	store.set_disk('file:///lib.v', 'pub struct Item {}')!
 	session_workspace.groups = [inputs]
 	session.documents.projects.structure++
-	session.index_workspace([])!
 	definition_request.at(mut session, view.uri, point)
 	reloaded := session.documents.project(store.view(app)!)!
 	current_link := reloaded.definition(app, offset)?
@@ -113,7 +109,6 @@ fn test_definition_refuses_unsynchronized_dependencies_even_in_cached_world() {
 	inputs := [Module[FileId]{'lib', [lib]}, Module[FileId]{'app', [app]}]
 	session_workspace.groups = [inputs]
 	session.documents.projects.structure++
-	session.index_workspace([])!
 	view := store.view(app)!
 	point := view.text.position(content.index('Item')?, .utf16)!
 	definition_request.at(mut session, view.uri, point)
@@ -130,7 +125,6 @@ fn test_definition_refuses_unsynchronized_dependencies_even_in_cached_world() {
 	independent := Module[FileId]{'app', [app]}
 	other_workspace.groups = [[independent]]
 	other.documents.projects.structure++
-	other.index_workspace([])!
 	assert definition_request.at(mut other, view.uri, point).outcome is Payload
 	repair := '{"jsonrpc":"2.0","method":"textDocument/didChange",' +
 		'"params":{"textDocument":{"uri":"untitled:lib","version":3},' +
@@ -252,7 +246,6 @@ fn test_standalone_documents_do_not_share_implicit_module_membership() {
 	empty_module := Module[FileId]{'empty', []}
 	session_workspace.groups = [[empty_module]]
 	session.documents.projects.structure++
-	session.index_workspace([])!
 	empty := definition_request.at(mut session, view.uri, point)
 	assert (empty.outcome as Payload).to_json() == 'null'
 }
@@ -269,7 +262,6 @@ fn test_unavailable_member_cannot_make_an_ambiguous_type_look_unique() {
 	members := Module[FileId]{'app', [first, second, app]}
 	session_workspace.groups = [[members]]
 	session.documents.projects.structure++
-	session.index_workspace([])!
 	view := store.view(app)!
 	point := view.text.position(content.index('Item')?, .utf16)!
 	ambiguous := definition_request.at(mut session, view.uri, point)
@@ -280,7 +272,6 @@ fn test_unavailable_member_cannot_make_an_ambiguous_type_look_unique() {
 	remaining := Module[FileId]{'app', [first, app]}
 	session_workspace.groups = [[remaining]]
 	session.documents.projects.structure++
-	session.index_workspace([])!
 	resolved := definition_request.at(mut session, view.uri, point)
 	locations := (resolved.outcome as Payload).decode[[]lsp.Location]()!
 	assert locations[0].uri == 'file:///one.v'
@@ -354,7 +345,6 @@ fn test_body_module_and_closure_type_links_use_negotiated_coordinates() {
 	inputs := [Module[FileId]{'lib', [lib]}, Module[FileId]{'app', [app]}]
 	session_workspace.groups = [inputs]
 	session.documents.projects.structure++
-	session.index_workspace([])!
 	view := store.view(app)!
 	for encoding in [Encoding.utf8, .utf16, .utf32] {
 		session.documents.encoding = encoding

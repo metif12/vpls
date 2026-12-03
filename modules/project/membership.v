@@ -1,61 +1,54 @@
 module project
 
-import os
+import modules.ast { ImportSummary }
+import modules.sequence { sort_unique }
 import modules.vfs { DiskChanges, FileId, Store }
 
 pub struct Workspace {
 pub:
-	modules []Module[&CapturedFile] @[required]
+	groups    []ModuleSet @[required]
+	files     CapturedSources
+	selection SourceSelection
+	local     []string
 }
 
-type ModuleCatalog = map[string]Module[&CapturedFile]
-
-pub fn Workspace.combine(groups []Workspace) !Workspace {
-	mut modules := ModuleCatalog{}
-	for group in groups { modules.include(group)! }
-	return Workspace{modules.values()}
+pub fn (input &Workspace) graph() !WorkspaceGraph {
+	mut contexts := []ModuleGraph{cap: input.groups.len}
+	for group in input.groups { contexts << group.graph()! }
+	mut headers := map[string]&ImportSummary{}
+	for uri, file in input.files { headers[uri] = file.imports }
+	mut local := input.local.clone()
+	sort_unique(mut local)
+	return WorkspaceGraph{input.selection, contexts, headers, local}
 }
 
-fn (mut c ModuleCatalog) include(group Workspace) ! {
-	for input in group.modules {
-		path := input.path.identity()
-		previous := c[path] or { input }
-		if previous != input { return error('conflicting module: ${path}') }
-		c[path] = input
-	}
-}
-
-pub fn Workspace.install(mut store Store, workspaces ...Workspace) ! {
-	mut contents := DiskChanges{}
-	for workspace in workspaces {
-		for input in workspace.modules {
-			Workspace.merge(input, mut contents)!
-		}
-	}
-	store.update_disk(contents)!
-}
-
-fn Workspace.merge(input Module[&CapturedFile], mut contents DiskChanges) ! {
-	for file in input.files {
-		uri := file.uri
+fn (sources CapturedSources) merge(mut disk DiskChanges) ! {
+	for uri, file in sources {
 		content := file.disk or { continue }
-		previous := contents[uri] or { content }
-		if previous != content {
-			return error('conflicting source: ${uri}')
-		}
-		contents[uri] = content
+		previous := disk[uri] or { content }
+		if previous != content { return error('conflicting source: ${uri}') }
+		disk[uri] = content
 	}
 }
 
-pub fn (w &Workspace) inputs(store &Store) !ModuleInputs {
-	mut modules := ModuleInputs{ cap: w.modules.len }
-	for input in w.modules {
-		ids := input.files.map(store.id(it.uri) or {
-			return error('workspace not installed')
-		})
-		modules << Module[FileId]{input.path, ids}
+fn (modules ModuleSet) require_sources(store &Store, disk &DiskChanges) ! {
+	for group in modules {
+		for uri in group.files {
+			if uri in disk || store.loaded(uri) != none { continue }
+			return error('missing workspace source: ${uri}')
+		}
 	}
-	return modules
+}
+
+pub fn (modules ModuleSet) inputs(store &Store) !ModuleInputs {
+	mut inputs := ModuleInputs{ cap: modules.len }
+	for group in modules {
+		ids := group.files.map(store.id(it) or {
+			return error('missing workspace source: ${it}')
+		})
+		inputs << Module[FileId]{group.path, ids}
+	}
+	return inputs
 }
 
 pub type ModuleInputs = []Module[vfs.FileId]
@@ -79,6 +72,7 @@ fn ModuleScope.claim(files []FileId, start int, end int,
 
 @[noinit]
 pub struct Membership {
+	SourceSelection
 pub:
 	modules []Module[FileId]       @[required]
 	owners  map[FileId]ModuleScope @[required]
@@ -98,29 +92,31 @@ pub fn (m &Membership) same_module(a FileId, b FileId) bool {
 	return left.root == right.root
 }
 
-pub fn (m &Membership) contains_uri(uri string) !bool {
-	if !uri.starts_with('file:') {
-		return false
+pub fn Membership.load(mut store Store, workspaces ...Workspace) !Membership {
+	mut disk := DiskChanges{}
+	mut contexts := []ModuleSet{}
+	mut selection := SourceSelection{}
+	for workspace in workspaces {
+		workspace.files.merge(mut disk)!
+		contexts << workspace.groups
 	}
-	directory := os.dir(LocalPath.from_uri(uri)!)
-	return m.modules.any(it.path.includes(directory))
+	for modules in contexts { modules.require_sources(store, disk)! }
+	store.update_disk(disk)!
+	if workspaces.len == 1 { selection = workspaces[0].selection }
+	return Membership.from(contexts.map(it.inputs(store)!), selection)
 }
 
-pub fn Membership.load(mut store Store, workspaces ...Workspace) !Membership {
-	Workspace.install(mut store, ...workspaces)!
-	mut capacity := 0
-	for workspace in workspaces {
-		capacity += workspace.modules.len
-	}
-	mut modules := []Module[FileId]{cap: capacity}
+pub fn Membership.from(groups []ModuleInputs, selection SourceSelection) Membership {
 	mut owners := map[FileId]ModuleScope{}
-	for workspace in workspaces {
+	mut modules := ModuleInputs{}
+	for inputs in groups {
 		start := modules.len
-		end := start + workspace.modules.len
-		for input in workspace.inputs(store)! {
-			modules << input
+		end := start + inputs.len
+		for input in inputs {
 			ModuleScope.claim(input.files, start, end, mut owners)
 		}
+		if groups.len == 1 { return Membership{selection, inputs, owners} }
+		modules << inputs
 	}
-	return Membership{modules, owners}
+	return Membership{selection, modules, owners}
 }

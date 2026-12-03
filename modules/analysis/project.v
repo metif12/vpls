@@ -19,7 +19,6 @@ pub struct Project {
 	weight uint
 mut:
 	world       &World
-	owner       FileId = FileId(-1)
 	occurrences ?ReferenceMemo
 pub:
 	revision u64
@@ -105,9 +104,7 @@ pub fn Project.new(revision u64, modules []Module[Source], previous ?&Project) !
 	}
 	prior_world := if prior := previous { ?&World(prior.world) } else { none }
 	world := World.new(modules, prior_world)!
-	owner := if prior := previous { prior.owner } else { FileId(-1) }
 	return &Project{
-		owner:    owner
 		world:    world
 		weight:   size
 		revision: revision
@@ -269,6 +266,11 @@ pub fn (mut p Project) declaration_references(symbol SymbolId) References {
 		symbol:  symbol
 		name:    name
 		entries: entries
+	}
+	if !reuse || symbol.owner.file in ids {
+		target := owner.index().definition(symbol) or { return References{} }
+		file := symbol.owner.file
+		search.entries << Occurrence{file, target.selection, .declaration}
 	}
 	for step, id in ids {
 		if p.world.control.checkpoint(step) {

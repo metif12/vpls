@@ -3,7 +3,7 @@ module main
 import modules.server { Silent }
 import json2
 import modules.lsp
-import modules.rpc { Payload, Notification }
+import modules.rpc { Payload, RemoteError }
 import modules.testkit.protocol { Client }
 import net.urllib
 import os
@@ -51,7 +51,9 @@ fn test_discovered_project_navigation_refresh_and_failed_capture() {
 	broken_url := urllib.URL{ scheme: 'file', path: broken_path }
 	broken := '{"changes":[{"uri":${json2.encode(broken_url.str())},"type":1}]}'
 	result := client.notify('workspace/didChangeWatchedFiles', broken)!
-	assert result is Notification
+	assert result is Silent
+	invalid := client.request('textDocument/definition', params)!
+	assert invalid.outcome is RemoteError
 	assert client.store.view(current_id)! == committed
 	assert before.text.content == committed.text.content
 	os.rm(broken_path)!
@@ -97,4 +99,44 @@ fn test_new_overlay_changes_membership_without_disk_events() {
 	assert client.notify('textDocument/didClose', closed)! is Silent
 	after := client.request('textDocument/definition', params)!
 	assert (after.outcome as Payload).to_json() == 'null'
+}
+
+fn test_manifest_member_changes_update_symbols_and_reverse_dependencies() {
+	base := os.join_path(os.temp_dir(), 'vpls-members-${os.getpid()}')
+	defer { os.rmdir_all(base) or { panic(err) } }
+	root := base + '/app'
+	api := root + '/api'
+	tool := base + '/tools/cli'
+	os.mkdir_all(api)!
+	os.mkdir_all(tool)!
+	manifest := root + '/v.mod'
+	os.write_file(manifest, "Module { workspaces: ['../tools/*'] }")!
+	os.write_file(tool + '/v.mod', "Module { workspaces: ['../../app'] }")!
+	os.write_file(root + '/main.v', 'import api\nfn main() { _ = api.Item{} }')!
+	os.write_file(api + '/api.v', 'module api\npub struct Item {}')!
+	os.write_file(tool + '/cli.v', 'import app.api\nfn tool(x api.Item) {}')!
+	uri := urllib.URL{ scheme: 'file', path: root }.str()
+	member := urllib.URL{ scheme: 'file', path: tool + '/cli.v' }.str()
+	mut client := Client.workspace(uri)!
+	document := uri + '/api/api.v'
+	query := '{"textDocument":{"uri":"${document}"},' +
+		'"position":{"line":1,"character":11},' +
+		'"context":{"includeDeclaration":true}}'
+	method := 'textDocument/references'
+	before := client.request(method, query)!
+	hits := (before.outcome as Payload).decode[[]lsp.Location]()!
+	expected := [document, uri + '/main.v', member].sorted()
+	assert hits.map(it.uri) == expected
+	needle := '{"query":"tool"}'
+	response := client.request('workspace/symbol', needle)!
+	rows := (response.outcome as Payload).decode[[]lsp.SymbolInformation]()!
+	assert rows.map(it.location.uri) == [member]
+	os.write_file(manifest, 'Module {}')!
+	event := '{"changes":[{"uri":"${uri}/v.mod","type":2}]}'
+	client.notify('workspace/didChangeWatchedFiles', event)!
+	after := client.request(method, query)!
+	remaining := (after.outcome as Payload).decode[[]lsp.Location]()!
+	assert remaining == hits.filter(it.uri != member)
+	removed := client.request('workspace/symbol', needle)!
+	assert (removed.outcome as Payload).to_json() == '[]'
 }

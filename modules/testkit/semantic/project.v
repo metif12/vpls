@@ -1,6 +1,5 @@
 module semantic
 
-import net.urllib
 import modules.hir { DefinitionLink }
 import modules.analysis { File, Files, Project, Source }
 import modules.parser { EntryPoint }
@@ -8,7 +7,7 @@ import modules.task { Control }
 import modules.text { Snapshot }
 import modules.lexer { Lexed }
 import modules.vfs { FileId, Store }
-import modules.project { CapturedFile, Membership, Module, Workspace }
+import modules.project { Module }
 
 pub struct ProjectModel {
 pub:
@@ -86,35 +85,4 @@ pub fn file(entry EntryPoint, snapshot &Snapshot, control Control) !File {
 	mut files := Files.new(store)
 	if token := control.token { files.cancel_with(token) }
 	return files.parse(store.view(id)!, entry)
-}
-
-pub fn membership(mut store Store, groups ...[]Module[FileId]) !Membership {
-	workspaces := groups.map(captured(store, it)!)
-	return Membership.load(mut store, ...workspaces)
-}
-
-pub fn captured(store &Store, group []Module[FileId]) !Workspace {
-	mut modules := []Module[&CapturedFile]{cap: group.len}
-	for input in group {
-		mut files := []&CapturedFile{cap: input.files.len}
-		for id in input.files {
-			uri := store.uri(id)!
-			files << &CapturedFile{ uri: uri }
-		}
-		modules << Module[&CapturedFile]{input.path, files}
-	}
-	return Workspace{modules}
-}
-
-pub fn discover(input project.Discovery, roots ...string) !Workspace {
-	mut uris := []string{}
-	for root in roots {
-		url := urllib.URL{ scheme: 'file', path: root + '/query.v' }
-		uris << url.str()
-	}
-	return capture(input, uris)
-}
-
-pub fn capture(input project.Discovery, uris []string) !Workspace {
-	return Workspace.combine(input.discover(uris)!)
 }

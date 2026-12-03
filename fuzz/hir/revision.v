@@ -2,7 +2,7 @@ module main
 
 import modules.testkit.semantic
 import modules.analysis { Files, Project, Projects, Source }
-import modules.project { Module }
+import modules.project { Membership, Module }
 import modules.text { Edit }
 import modules.vfs { FileId, Store }
 import rand
@@ -15,7 +15,7 @@ fn Campaign.project_revisions() ! {
 	files := Files.new(store)
 	mut projects := Projects.new(files)
 	module_input := Module[FileId]{'app', [id]}
-	projects.install(semantic.membership(mut store, [module_input])!)
+	projects.install(Membership.from([[module_input]]))
 	mut registry := analysis.Files.new(store)
 	view := store.view(id)!
 

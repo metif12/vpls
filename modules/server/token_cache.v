@@ -26,47 +26,37 @@ fn (r &TokenReport) cache_cost() uint {
 	return uint(payload) + sizeof(CacheEntry[TokenReport])
 }
 
-struct ReportCache[K, T] {
+struct TokenCache {
 mut:
-	entries map[K]&storage.CacheEntry[T]
-	cache   storage.Cache[T]
+	entries map[FileId]&CacheEntry[TokenReport]
+	cache   storage.Cache[TokenReport]
 	budget  uint = 8 * 1024 * 1024
+	clock   u64
 }
 
-fn (mut c ReportCache[K, T]) remove(key K) {
-	mut entry := c.entries[key] or { return }
+fn (mut c TokenCache) remove(file FileId) {
+	mut entry := c.entries[file] or { return }
 	entry.remove()
-	c.entries.delete(key)
+	c.entries.delete(file)
 }
 
-fn (mut c ReportCache[K, T]) publish(value T) {
-	c.remove(value.key)
-	cost := value.cache_cost()
-	if cost > c.budget { return }
-	c.evict(cost)
-	c.entries[value.key] = c.cache.insert(value)
-}
-
-fn (mut c ReportCache[K, T]) evict(cost uint) {
+fn (mut c TokenCache) evict(cost uint) {
 	for c.cache.cost + cost > c.budget {
 		entry := c.cache.oldest or { break }
 		c.remove(entry.value.key)
 	}
 }
 
-type TokenReports = ReportCache[vfs.FileId, TokenReport]
-
-struct TokenCache {
-	TokenReports
-mut:
-	clock u64
-}
-
 fn (mut c TokenCache) store(file FileId, revision u64,
 	data TokenData) TokenReport {
 	c.clock++
 	report := TokenReport{file, revision, c.clock.str(), data}
-	c.publish(report)
+	c.remove(file)
+	cost := report.cache_cost()
+	if cost <= c.budget {
+		c.evict(cost)
+		c.entries[file] = c.cache.insert(report)
+	}
 	return report
 }
 

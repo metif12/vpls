@@ -11,11 +11,13 @@ fn test_manifest_values_comments_and_layout() {
 		'/app/source/nested': []string{}
 		'/standard':          []string{}
 	}
-	contents := { '/app/v.mod': source }
+	contents := {
+		'/app/v.mod': source
+	}
 	fs := Memory{ directories: listing, contents: contents }
 	search := capture_search(fs, '/app/source/nested', ['/standard'])!
 	assert search.root == '/app'
-	assert search.roots == ['/app/source', '/standard']
+	assert search.paths == ['/app/source', '/standard']
 }
 
 fn test_manifest_boundaries_missing_sources_and_canonical_roots() {
@@ -37,7 +39,7 @@ fn test_manifest_boundaries_missing_sources_and_canonical_roots() {
 	}
 	search := capture_search(fs, '/parent/app/entry', ['/standard', '/alias'])!
 	assert search.root == '/parent/app/entry'
-	assert search.roots == ['/parent/app/entry', '/standard']
+	assert search.paths == ['/parent/app/entry', '/standard']
 	fs.directories['/parent/app'] = ['v.mod', 'entry']
 	fs.contents['/parent/app/v.mod'] = "Module { base_url: 'missing' }"
 	if _ := capture_search(fs, '/parent/app/entry', []) {
@@ -65,8 +67,8 @@ fn test_search_recaptures_manifest_changes_and_checks_root_kinds() {
 	first := capture_search(fs, '/app', [])!
 	fs.contents['/app/v.mod'] = "Module { base_url: 'second' }"
 	second := capture_search(fs, '/app', [])!
-	assert first.roots == ['/app/first']
-	assert second.roots == ['/app/second']
+	assert first.paths == ['/app/first']
+	assert second.paths == ['/app/second']
 	fs.contents['/app/v.mod'] = "Module { base_url: 'v.mod' }"
 	if _ := capture_search(fs, '/app', []) {
 		assert false
@@ -92,15 +94,15 @@ fn test_empty_and_trivia_only_manifests_stop_parent_lookup() {
 		fs := Memory{ directories: listing, contents: contents }
 		search := capture_search(fs, '/app/nested/source', [])!
 		assert search.root == '/app/nested'
-		assert search.roots == ['/app/nested']
+		assert search.paths == ['/app/nested']
 	}
 }
 
-fn capture_search(fs FileSystem, directory string, roots []string) !Search {
+fn capture_search(fs FileSystem, directory string, roots []string) !&Loader {
 	config := BuildConfig.from_platform('linux', 'amd64')!
 	input := Discovery{ fs: fs, config: config, roots: roots }
 	mut capture := Capture{ Discovery: input }
-	return capture.search(directory)
+	return capture.loader(capture.listing(directory)!)
 }
 
 fn test_manifest_normalization_preserves_words_and_field_separators() {

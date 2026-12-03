@@ -38,7 +38,7 @@ fn Campaign.check_module(path string, config BuildConfig) !(int, int) {
 	fs := Disk{}
 	search := []string{}
 	loaded_input := Discovery{ fs: fs, config: config, roots: search }
-	loaded := semantic.discover(loaded_input, path)!
+	loaded := loaded_input.discover(directories: [path])!
 	mut store := &Store{}
 	membership := Membership.load(mut store, loaded)!
 	files := membership.modules[0].files

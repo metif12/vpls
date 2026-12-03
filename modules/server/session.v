@@ -1,19 +1,14 @@
 module server
 
-import modules.lexer { SourceFilter }
 import modules.lsp { ServerCapabilities }
 import modules.rpc { Fault, Message, Notification, Payload, Request, Response, RemoteError }
-import modules.task { Control }
 import modules.vfs
-import modules.project { SourceInputs, Workspace }
+import modules.project { SourceInputs, EntryPoints, Workspace, LocalPath }
 
 pub interface WorkspaceSource {
 	canonical(uri string) !string
-	files(roots []string) ![]string
-	select(directories []string) ![]string
 	read(uri string) !string
-	filter(uri string, control Control, mut scratch []u8) !SourceFilter
-	resolve(uris []string, inputs SourceInputs) ![]Workspace
+	resolve(entries EntryPoints, inputs SourceInputs) !Workspace
 }
 
 enum State {
@@ -203,7 +198,7 @@ fn (mut s Session) configure(params lsp.InitializeParams) !ServerCapabilities {
 	document := client.text_document
 	folding := document.folding_range.options()!
 	tokens := client.tokens()!
-	s.index_workspace(params.roots())!
+	s.documents.folders = params.roots().map(string(LocalPath.from_uri(it)!))
 	s.completion_options = document.completion
 	s.fold_options = folding
 	s.symbols.document = document.document_symbol.options()
@@ -242,16 +237,17 @@ fn (mut s Session) notification(note Notification) Action {
 	}
 	d := &s.documents
 	revision := d.store.changes(0).revision
-	catalog := d.symbols.revision
+	structure := d.projects.structure
 	s.synchronize(note) or {
 		message := lsp.LogMessage{ message: '${note.method}: ${err.msg()}' }
 		return Notification{'window/logMessage', rpc.Payload.from(message)}
 	}
 	if s.refresh.len == 0 { return Silent{} }
 	count := d.store.open_count()
-	watched := d.symbols.revision != catalog
-	other := count > 1 || note.method == 'textDocument/didClose'
 	changed := d.store.changes(revision).revision != revision
+	watched := d.projects.structure != structure || (note.method ==
+		'workspace/didChangeWatchedFiles' && changed)
+	other := count > 1 || note.method == 'textDocument/didClose'
 	if count > 0 && (watched || (other && changed)) {
 		return s.refresh.changed()
 	}

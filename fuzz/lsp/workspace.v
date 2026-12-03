@@ -218,7 +218,8 @@ fn (mut s WorkspaceSequence) verify() ! {
 	current := s.overlay or { s.disk or { '' } }
 	if current.len > 0 {
 		site := s.location(s.uri, current)!
-		if current.contains('import left') {
+		local := os.dir(s.uri) == root
+		if current.contains('import left') && local {
 			left_sites << site
 		}
 		if current.contains('import right') {

@@ -1,6 +1,5 @@
 module resolve
 
-import modules.testkit.semantic
 import modules.project { Module, BuildConfig, Membership, Discovery }
 import modules.task { Cancellation, Control }
 import modules.hir { Index, Registry }
@@ -233,9 +232,8 @@ fn test_resolved_import_retargeting_invalidates_module_inputs() {
 	fs.aliases['/app/dep'] = '/app/left'
 	config := BuildConfig.from_platform('linux', 'amd64')!
 	search := []string{}
-	first_modules := config.inventory(fs, '/app')!
 	first_input := Discovery{ fs: fs, config: config, roots: search }
-	first := semantic.capture(first_input, first_modules)!
+	first := first_input.discover(directories: ['/app'])!
 	mut store := &Store{}
 	membership := Membership.load(mut store, first)!
 	mut registries := map[FileId]Registry{}
@@ -243,7 +241,6 @@ fn test_resolved_import_retargeting_invalidates_module_inputs() {
 	world := World.new(inputs, none)!
 	app := store.id('file:///app/main.v')?
 	left := store.id('file:///app/left/item.v')?
-	right := store.id('file:///app/right/item.v')?
 	original := world.qualified(app, 'dep', 'Item')
 	assert (original as Definition).id.owner.file == left
 	types := world.type_snapshot(app)
@@ -251,10 +248,10 @@ fn test_resolved_import_retargeting_invalidates_module_inputs() {
 	owner := types[0].owner
 	assert world.alias_type(owner)?.nominal()?.owner.file == left
 	fs.aliases['/app/dep'] = '/app/right'
-	second_modules := config.inventory(fs, '/app')!
 	second_input := Discovery{ fs: fs, config: config, roots: search }
-	second := semantic.capture(second_input, second_modules)!
+	second := second_input.discover(directories: ['/app'])!
 	installed := Membership.load(mut store, second)!
+	right := store.id('file:///app/right/item.v')?
 	changed := read_module_inputs(store, installed, mut registries)!
 	revised := World.new(changed, world)!
 	cold := World.new(changed, none)!

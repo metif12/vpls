@@ -1,7 +1,7 @@
 module analysis
 
 import modules.storage { Cache, CacheEntry }
-import modules.project { Membership, Module, ModuleInputs, Workspace }
+import modules.project { Membership, Module, ModuleInputs }
 import modules.vfs { FileId, View }
 
 struct ProjectQuery {
@@ -11,7 +11,7 @@ mut:
 	verified_at u64
 }
 
-fn (mut q ProjectQuery) refresh(mut files Files, check_imports bool) !&Project {
+fn (mut q ProjectQuery) refresh(mut files Files) !&Project {
 	changes := files.store.changes(q.verified_at)
 	revision := changes.revision
 	files.check()!
@@ -28,9 +28,6 @@ fn (mut q ProjectQuery) refresh(mut files Files, check_imports bool) !&Project {
 		previous := q.value.source(id) or { continue }
 		view := files.store.view(id)!
 		if voidptr(view.text) == voidptr(previous.view.text) { continue }
-		if check_imports && !files.imports_unchanged(previous, view)! {
-			return error('workspace imports changed')
-		}
 		sources << files.source(view)!
 	}
 	if sources.len > 0 {
@@ -81,21 +78,15 @@ fn (m &ProjectMemo) cache_cost() uint {
 	return m.query.value.weight
 }
 
-struct CatalogRevision {
-	inventory u64
-	documents u64
-}
-
 @[heap; noinit]
 pub struct Projects {
 	files &Files
 mut:
-	scope      &DependencyScope = &DependencyScope{}
-	workspaces []ProjectQuery
-	catalog    ?CatalogRevision
-	projects   map[FileId]&CacheEntry[ProjectMemo]
-	active     FileId              = FileId(-1)
-	cache      &Cache[ProjectMemo] = &Cache[ProjectMemo]{}
+	scope           &DependencyScope = &DependencyScope{}
+	workspace_query ?ProjectQuery
+	projects        map[FileId]&CacheEntry[ProjectMemo]
+	active          FileId              = FileId(-1)
+	cache           &Cache[ProjectMemo] = &Cache[ProjectMemo]{}
 pub mut:
 	structure u64
 }
@@ -121,6 +112,9 @@ pub fn (mut d Projects) needs_discovery(view View) !bool {
 		d.files.pin(d.owned_inputs())
 	}
 	if scope.structure != d.structure { return true }
+	if scope.file != view.id && !d.files.store.is_open(scope.file) {
+		return true
+	}
 	if scope.verified_at == view.revision { return false }
 	owner := scope.owners[view.id] or { return true }
 	memo := d.projects[owner.root] or { return true }
@@ -130,8 +124,9 @@ pub fn (mut d Projects) needs_discovery(view View) !bool {
 	for id in changes {
 		member := id in scope.owners
 		changed := d.files.store.open_state_changed_since(id, scope.verified_at)
-		if changed && (member || scope.contains_uri(d.files.store.uri(id)!)!) {
-			return true
+		if changed {
+			uri := d.files.store.uri(id)!
+			if member || scope.admits(uri) { return true }
 		}
 		if !member { continue }
 		source := snapshot.source(id) or { return true }
@@ -189,14 +184,13 @@ pub fn (mut d Projects) project(view View) !&Project {
 		previous = entry.value.query.value
 		if voidptr(entry.value.scope) == voidptr(d.scope) {
 			mut query := &entry.value.query
-			value := query.refresh(mut d.files, false)!
+			value := query.refresh(mut d.files)!
 			entry.changed()
 			return value
 		}
 	}
 	inputs := d.project_inputs(view)
-	mut query := d.assemble(inputs, previous)!
-	query.value.owner = root
+	query := d.assemble(inputs, previous)!
 	d.remove(root)
 	mut memo := d.cache.insert(ProjectMemo{root, d.scope, query})
 	memo.pin(true)
@@ -238,7 +232,7 @@ fn (mut d Projects) materialize(group Module[FileId]) !Module[Source] {
 }
 
 pub fn (mut d Projects) close() {
-	d.workspaces = []
+	d.workspace_query = none
 	d.prune(none)
 	if d.active !in d.projects { d.active = FileId(-1) }
 	d.files.retain(d.owned_inputs())
@@ -260,7 +254,7 @@ fn (p &Projects) owned_inputs() map[FileId]bool {
 		snapshot := memo.value.query.value
 		for id in snapshot.world.file_ids() { inputs[id] = true }
 	}
-	for workspace in p.workspaces {
+	if workspace := p.workspace_query {
 		for id in workspace.value.world.file_ids() {
 			inputs[id] = true
 		}
@@ -277,80 +271,19 @@ fn (p &Projects) owned_inputs() map[FileId]bool {
 	return inputs
 }
 
-pub fn (mut d Projects) read(workspaces []Workspace,
-	previous &Project) ![]&Project {
-	Workspace.install(mut d.files.store, ...workspaces)!
-	mut queries := []ProjectQuery{cap: workspaces.len}
-	mut snapshots := []&Project{cap: workspaces.len}
-	for workspace in workspaces {
-		query := d.capture(workspace, previous)!
-		snapshots << query.value
-		queries << query
+pub fn (mut d Projects) workspace(inputs ModuleInputs, base &Project) !&Project {
+	if mut query := d.workspace_query {
+		if query.modules == inputs { return query.refresh(mut d.files) }
 	}
-	d.files.check()!
-	d.workspaces = queries
-	d.catalog = none
+	mut reusable := ?ProjectQuery(none)
+	if entry := d.projects[d.active] {
+		if entry.value.query.modules == inputs { reusable = entry.value.query }
+	}
+	mut query := reusable or { d.assemble(inputs, base)! }
+	value := query.refresh(mut d.files)!
+	d.workspace_query = query
 	d.files.pin(d.owned_inputs())
-	return snapshots
-}
-
-fn (mut d Projects) capture(workspace Workspace, previous &Project) !ProjectQuery {
-	d.files.seed(workspace)!
-	inputs := workspace.inputs(d.files.store)!
-	mut query := d.cached_workspace(inputs) or { d.assemble(inputs, previous)! }
-	query.refresh(mut d.files, false)!
-	return query
-}
-
-pub fn (mut d Projects) workspace(file FileId, inventory u64) ?&Project {
-	if d.workspaces.len != 1 { return none }
-	mut query := &d.workspaces[0]
-	revision := d.files.store.changes(0).revision
-	if d.catalog? != CatalogRevision{inventory, revision} { return none }
-	if !query.value.world.contains(file) { return none }
-	return query.refresh(mut d.files, false) or { none }
-}
-
-pub fn (mut d Projects) catalog_project(groups []Workspace, base &Project,
-	inventory u64) !&Project {
-	workspace := Workspace.combine(groups)!
-	if workspace.modules.len == 0 { return base }
-	Workspace.install(mut d.files.store, workspace)!
-	query := d.capture(workspace, base)!
-	d.files.check()!
-	snapshot := query.value
-	retained := snapshot.source_bytes() + snapshot.weight
-	if retained <= d.files.parsing.limit {
-		d.workspaces = [query]
-		d.catalog = CatalogRevision{inventory, query.verified_at}
-	} else {
-		if d.workspaces.len == 0 { return snapshot }
-		d.workspaces = []
-		d.catalog = none
-	}
-	d.files.pin(d.owned_inputs())
-	return snapshot
-}
-
-fn (d &Projects) cached_workspace(inputs ModuleInputs) ?ProjectQuery {
-	for query in d.workspaces {
-		if query.modules == inputs { return query }
-	}
-	entry := d.projects[d.active] or { return none }
-	query := entry.value.query
-	return if query.modules == inputs { query } else { none }
-}
-
-pub fn (mut d Projects) workspace_snapshots() ![]&Project {
-	mut snapshots := []&Project{cap: d.workspaces.len}
-	for mut query in d.workspaces {
-		snapshots << query.refresh(mut d.files, true)!
-	}
-	return snapshots
-}
-
-pub fn (d &Projects) workspace_contains(id FileId) bool {
-	return d.workspaces.any(it.value.world.contains(id))
+	return value
 }
 
 pub fn (mut p Projects) trim() []string {
@@ -366,7 +299,6 @@ pub fn (mut p Projects) trim() []string {
 		entry := p.cache.oldest or { break }
 		retained -= entry.value.query.retained_bytes(p.files)
 		root := entry.value.root
-		if p.workspaces.any(it.value.owner == root) { p.workspaces = [] }
 		p.remove(root)
 	}
 	p.files.pin(p.owned_inputs())

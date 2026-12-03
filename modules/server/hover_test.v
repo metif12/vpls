@@ -43,7 +43,6 @@ fn test_hover_protocol_negotiates_markup_and_uses_source_unicode_ranges() {
 	inputs := [Module[FileId]{'lib', [lib]}, Module[FileId]{'app', [app]}]
 	session_workspace.groups = [inputs]
 	session.documents.projects.structure++
-	session.index_workspace([])!
 	view := store.view(app)!
 	for encoding in [Encoding.utf8, .utf16, .utf32] {
 		session.documents.encoding = encoding

@@ -3,7 +3,16 @@ module server
 import io
 import sync
 import modules.task { Cancellation }
-import modules.rpc { Codec, Id, Message, Notification, Request, Response }
+import modules.lsp { LogMessage }
+import modules.rpc {
+	Codec,
+	Id,
+	Message,
+	Notification,
+	Payload,
+	Request,
+	Response,
+}
 
 pub interface Connection {
 mut:
@@ -20,6 +29,7 @@ pub mut:
 mut:
 	connection Connection
 	session    &Session
+	failed     ?WorkspaceVersion
 }
 
 pub fn Server.new(connection Connection, codec Codec, session &Session) &Server {
@@ -47,8 +57,29 @@ pub fn (mut s Server) run() !int {
 		if result is Exit {
 			return result.code
 		}
+		s.maintain(mut messages)!
 	}
 	return 1
+}
+
+fn (mut s Server) maintain(mut messages Mailbox) ! {
+	mut d := &s.session.documents
+	if s.session.state != .running || d.folders.len == 0 { return }
+	version := d.workspace_version()
+	if s.failed == ?WorkspaceVersion(version) { return }
+	if graph := d.graph {
+		if graph.version == version && graph.warmed == graph.local.len { return }
+	}
+	token := messages.idle() or { return }
+	d.files.cancel_with(token)
+	defer { d.files.cancel_with(none) }
+	s.session.prime_workspace() or {
+		if token.cancelled() { return }
+		s.failed = version
+		log := LogMessage{ message: 'workspace indexing: ${err}' }
+		note := Notification{'window/logMessage', Payload.from(log)}
+		s.connection.send(note.encode())!
+	}
 }
 
 fn (mut s Server) dispatch(mut messages Mailbox) !DispatchResult {
@@ -113,11 +144,12 @@ struct Mailbox {
 	limit int
 	ready &sync.Semaphore = sync.new_semaphore()
 mut:
-	mutex    sync.Mutex
-	requests map[string]&Cancellation
-	pending  IncomingBatch
-	bytes    int
-	closed   bool
+	mutex      sync.Mutex
+	requests   map[string]&Cancellation
+	background ?&Cancellation
+	pending    IncomingBatch
+	bytes      int
+	closed     bool
 }
 
 fn Mailbox.key(id Id) string {
@@ -189,11 +221,24 @@ fn (mut m Mailbox) enqueue(codec Codec, body string) bool {
 	return !(message is Notification && message.method == 'exit')
 }
 
+fn (mut m Mailbox) idle() ?&Cancellation {
+	m.mutex.lock()
+	defer { m.mutex.unlock() }
+	if m.closed || m.pending.items.len > 0 { return none }
+	token := &Cancellation{}
+	m.background = token
+	return token
+}
+
 fn (mut m Mailbox) put(input Incoming, bytes int) bool {
 	m.mutex.lock()
 	if m.closed {
 		m.mutex.unlock()
 		return false
+	}
+	if mut token := m.background {
+		token.cancel()
+		m.background = none
 	}
 	wake := m.pending.items.len == 0
 	accepted := bytes <= m.limit - m.bytes

@@ -41,7 +41,8 @@ fn Campaign.text_edits() ! {
 		original := model.content
 		folded := Pattern.folded(inserted)
 		lowered := original.to_lower_ascii()
-		assert folded.contains(original) == lowered.contains(folded.text)
+		needle := inserted.to_lower_ascii()
+		assert folded.contains(original) == lowered.contains(needle)
 		content := original[..start.offset] + inserted + original[end.offset..]
 		range := Range{start.position, end.position}
 		edit := if rand.intn(2)! == 0 {

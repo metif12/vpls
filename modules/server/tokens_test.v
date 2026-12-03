@@ -94,7 +94,6 @@ fn test_tokens_rebind_dependencies_and_reject_lost_sync_on_cache_hit() {
 	inputs := [Module[FileId]{'app', [app]}, Module[FileId]{'lib', [lib]}]
 	workspace.groups = [inputs]
 	session.documents.projects.structure++
-	session.index_workspace([])!
 	first := tokens_at(mut session, 'full', 'untitled:app', '')
 	before := (first.outcome as Payload).decode[SemanticTokens]()!
 	edit := Edit{ text: 'pub enum Item { one }' }
@@ -235,14 +234,12 @@ fn test_token_cache_drops_results_when_module_membership_changes() {
 	inputs := [Module[FileId]{'app', [app]}, Module[FileId]{'lib', [lib]}]
 	workspace.groups = [inputs]
 	session.documents.projects.structure++
-	session.index_workspace([])!
 	first := tokens_at(mut session, 'full', 'untitled:app', '')
 	before := (first.outcome as Payload).decode[SemanticTokens]()!
 	revision := store.view(app)!.revision
 	changed := [Module[FileId]{'app', [app]}, Module[FileId]{'other', [lib]}]
 	workspace.groups = [changed]
 	session.documents.projects.structure++
-	session.index_workspace([])!
 	assert store.view(app)!.revision == revision
 	assert session.documents.tokens.entries.len == 1
 	extra := ',"previousResultId":${json2.encode(before.result_id?)}'

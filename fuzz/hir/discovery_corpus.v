@@ -18,7 +18,7 @@ fn Campaign.discovery_corpus(args []string) ! {
 	path := args[0]
 	config := BuildConfig.from_platform('linux', 'amd64')!
 	discovery := Discovery{ fs: Disk{}, config: config, roots: args[1..] }
-	workspace := semantic.discover(discovery, path)!
+	workspace := discovery.discover(directories: [path])!
 	mut store := &Store{}
 	membership := Membership.load(mut store, workspace)!
 	mut inputs := []Module[analysis.Source]{cap: membership.modules.len}
@@ -38,7 +38,7 @@ fn Campaign.discovery_corpus(args []string) ! {
 		assert store.view(id)! == source.view
 		links += model.verify(source)
 	}
-	for input in workspace.modules {
+	for input in membership.modules {
 		resolved := input.path as project.ResolvedModule
 		println('${resolved.targets}')
 	}

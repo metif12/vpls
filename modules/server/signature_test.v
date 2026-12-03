@@ -46,7 +46,6 @@ fn test_signature_positions_and_dependency_snapshots() {
 	modules := [Module[FileId]{'lib', [lib]}, Module[FileId]{'app', [app]}]
 	session_workspace.groups = [modules]
 	session.documents.projects.structure++
-	session.index_workspace([])!
 	view := store.view(app)!
 	for encoding in [Encoding.utf8, .utf16, .utf32] {
 		session.documents.encoding = encoding

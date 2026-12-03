@@ -1,6 +1,5 @@
 module main
 
-import modules.testkit.semantic
 import modules.project { BuildConfig, Membership, Discovery, DirectoryListing }
 import modules.testkit.io { Memory }
 import modules.vfs { Store }
@@ -36,11 +35,11 @@ fn (b Benchmark) workspace(size int) ! {
 	mut capture := Sampling{ batch: b }
 	mut store := &Store{}
 	loaded_input := Discovery{ fs: fs, config: config, roots: search }
-	loaded := semantic.discover(loaded_input, '/lib')!
+	loaded := loaded_input.discover(directories: ['/lib'])!
 	Membership.load(mut store, loaded)!
 	for capture.next() {
 		current_input := Discovery{ fs: fs, config: config, roots: search }
-		current := semantic.discover(current_input, '/lib')!
+		current := current_input.discover(directories: ['/lib'])!
 		membership := Membership.load(mut store, current)!
 		checksum += u64(membership.modules[0].files.len)
 	}

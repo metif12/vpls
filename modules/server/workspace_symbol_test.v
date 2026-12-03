@@ -6,7 +6,6 @@ import modules.analysis { Outline }
 import modules.lsp { SymbolInformation }
 import modules.project { Module }
 import modules.rpc { Codec, Id, Payload, RemoteError, Request, Response }
-import modules.lexer { SourceFilter }
 import modules.text { Encoding, Edit }
 import modules.vfs { FileId, Store }
 
@@ -29,7 +28,6 @@ fn test_workspace_symbols_combine_catalog_and_open_documents_without_bodies() {
 	modules := [Module[FileId]{'app', [z, a]}]
 	session_workspace.groups = [modules]
 	session.documents.projects.structure++
-	session.index_workspace([])!
 	assert protocol.symbols(mut session, 'LiteralOnly')!.len == 0
 	result := workspace_at(mut session, '')
 	items := (result.outcome as Payload).decode[[]SymbolInformation]()!
@@ -51,7 +49,6 @@ fn test_workspace_symbols_combine_catalog_and_open_documents_without_bodies() {
 	assert session.documents.files.len() == 1
 	session_workspace.groups = [[]Module[FileId]{}]
 	session.documents.projects.structure++
-	session.index_workspace([])!
 	assert session.documents.files.len() == 1
 	remaining := protocol.symbols(mut session, '')!
 	assert remaining.map(it.name) == ['Outside']
@@ -99,7 +96,6 @@ fn test_workspace_symbols_invalidate_disk_overlay_and_reject_lost_sources() {
 	input := Module[FileId]{'app', [id]}
 	session_workspace.groups = [[input]]
 	session.documents.projects.structure++
-	session.index_workspace([])!
 	query := ''
 	old := protocol.symbols(mut session, query)!
 	assert old[0].name == 'Disk'
@@ -112,7 +108,7 @@ fn test_workspace_symbols_invalidate_disk_overlay_and_reject_lost_sources() {
 	store.close(uri)!
 	assert protocol.symbols(mut session, query)![0].name == 'Disk'
 	store.set_disk(uri, 'struct Latest {}')!
-	session.refresh_workspace([lsp.FileEvent{uri, .changed}])!
+	session.documents.refresh_workspace([lsp.FileEvent{uri, .changed}])!
 	assert protocol.symbols(mut session, query)![0].name == 'Latest'
 	assert old[0].name == 'Disk'
 	assert Outline.read(before.syntax.tree)!.items[0].name == 'Disk'
@@ -123,7 +119,8 @@ fn test_workspace_symbols_invalidate_disk_overlay_and_reject_lost_sources() {
 	assert (lost.outcome as RemoteError).code == -32801
 	session.documents.lost.clear()
 	store.close(uri)!
-	session.refresh_workspace([lsp.FileEvent{uri, .deleted}])!
+	session_workspace.groups = []
+	session.documents.refresh_workspace([lsp.FileEvent{uri, .deleted}])!
 	missing := workspace_at(mut session, '')
 	assert (missing.outcome as Payload).to_json() == '[]'
 }
@@ -138,7 +135,6 @@ fn test_workspace_symbol_index_replaces_only_changed_rows() {
 	modules := [Module[FileId]{'app', [id, stable]}]
 	session_workspace.groups = [modules]
 	session.documents.projects.structure++
-	session.index_workspace([])!
 	query := ''
 	assert protocol.symbols(mut session, query)!.len == 2
 	rows := session.documents.files.symbols(store.view(stable)!)!.items
@@ -183,17 +179,4 @@ fn test_symbol_index_retires_removed_payloads() {
 		session.documents.files.release(id)
 		assert session.documents.files.len() == 0
 	}
-}
-
-fn test_directory_refresh_only_removes_missing_direct_children() {
-	mut catalog := SourceCatalog{}
-	uris := ['/app/a.v', '/app/k/c.v', '/app/k/s/d.v', '/app/z.v', '/apps/b.v']
-	for uri in uris {
-		catalog.update(uri, SourceFilter.new('')!)
-	}
-	mut changes := map[string]SourceUpdate{}
-	catalog.removed('/app', {
-		'/app/z.v': true
-	}, mut changes)
-	assert changes == { '/app/a.v': SourceUpdate.remove }
 }

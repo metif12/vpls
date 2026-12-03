@@ -5,29 +5,12 @@ import modules.sequence { partition_point }
 import os
 import net.urllib
 
-@[noinit]
-pub struct SourceRoot {
-	prefix string
-}
+type SourceRoot = string
 
-pub fn SourceRoot.new(uri string) !SourceRoot {
-	canonical := LocalPath.from_uri(uri)!.canonical_uri()!
-	return SourceRoot{canonical.trim_right('/') + '/'}
-}
-
-pub fn (r SourceRoot) contains(uri string) bool {
-	if !uri.starts_with(r.prefix) {
-		return false
-	}
-	end := uri.last_index_u8(`/`)
-	if end < r.prefix.len {
-		return true
-	}
-	return SourceRoot.visible(uri[r.prefix.len..end])
-}
-
-fn SourceRoot.visible(path string) bool {
-	return !path.starts_with('.') && !path.contains('/.')
+fn (root SourceRoot) contains(path string) bool {
+	if !path.starts_with(root) { return false }
+	if root.len == path.len || root.ends_with(os.path_separator) { return true }
+	return path[root.len] == os.path_separator[0]
 }
 
 pub type LocalPath = string
@@ -132,16 +115,40 @@ fn (d DirectoryListing) entry(name string) !EntryPath {
 	return EntryPath{name, path, kind}
 }
 
-pub fn (d DirectoryListing) sources(config &BuildConfig) ![]string {
-	mut inventory := SourceInventory{}
-	inventory.collect(d, config, false)!
+fn (dir DirectoryListing) matching_directories(pattern string) ![]string {
+	mut paths := []string{}
+	for name in dir.entries {
+		if !name.match_glob(pattern) { continue }
+		entry := dir.entry(name)!
+		if entry.kind.has(.directory) { paths << entry.resolve(dir.fs)! }
+	}
+	return paths
+}
+
+pub fn (d DirectoryListing) sources(config BuildConfig) ![]string {
+	mut inventory := SourceInventory{ config: config }
+	inventory.collect(d, false)!
 	return inventory.sources()
 }
 
+@[params]
+pub struct SourceSelection {
+	config      ?BuildConfig
+	directories map[string]bool
+}
+
+pub fn (s &SourceSelection) admits(uri string) bool {
+	config := s.config or { return false }
+	path := LocalPath.from_uri(uri) or { return false }
+	return os.dir(path) in s.directories && config.accepts(os.file_name(path))
+}
+
 struct SourceInventory {
-	bounded bool
-	control Control
+	config   BuildConfig @[required]
+	control  Control
+	overlays map[string][]EntryPath
 mut:
+	unsaved map[string]bool
 	visited map[string]bool
 	uris    []string
 	linked  bool
@@ -154,14 +161,13 @@ fn (i &SourceInventory) sources() []string {
 	return unique.keys()
 }
 
-fn (mut i SourceInventory) collect(d DirectoryListing, config &BuildConfig,
-	recursive bool) ![]string {
+fn (mut i SourceInventory) collect(d DirectoryListing, recursive bool) ![]string {
 	i.visited[d.path] = true
 	mut children := []string{}
 	mut files := []EntryPath{}
 	for name in d.entries {
-		source := config.accepts(name)
-		descend := recursive && SourceRoot.visible(name)
+		source := i.config.accepts(name)
+		descend := recursive && !name.starts_with('.')
 		if !source && !descend { continue }
 		entry := d.entry(name) or {
 			if !recursive { return err }
@@ -171,7 +177,12 @@ fn (mut i SourceInventory) collect(d DirectoryListing, config &BuildConfig,
 		if !descend || !entry.kind.has(.directory) { continue }
 		children << entry.resolve(d.fs) or { continue }
 	}
-	config.select_defaults(mut files)
+	for entry in i.overlays[d.path] {
+		if d.contains(entry.name) { continue }
+		files << entry
+		i.unsaved[Directory.uri(entry.path)!] = true
+	}
+	i.config.select_defaults(mut files)
 	i.uris.ensure_cap(i.uris.len + files.len)
 	for entry in files {
 		path := entry.resolve(d.fs) or { continue }
@@ -181,16 +192,15 @@ fn (mut i SourceInventory) collect(d DirectoryListing, config &BuildConfig,
 	return children
 }
 
-fn (mut i SourceInventory) scan(root DirectoryListing, config &BuildConfig,
-	recursive bool) ! {
+fn (mut i SourceInventory) scan(root DirectoryListing, recursive bool) ! {
 	if root.path in i.visited { return }
-	mut pending := i.collect(root, config, recursive)!
+	mut pending := i.collect(root, recursive)!
 	for pending.len > 0 {
 		i.control.check()!
 		path := pending.pop()
 		if path in i.visited { continue }
 		listing := DirectoryListing.at(root.fs, path) or { continue }
-		if i.bounded && listing.contains('v.mod') { continue }
-		pending << i.collect(listing, config, true)!
+		if listing.contains('v.mod') { continue }
+		pending << i.collect(listing, true)!
 	}
 }

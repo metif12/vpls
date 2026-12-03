@@ -5,7 +5,6 @@ import modules.testkit.semantic
 import modules.task { Cancellation, Control }
 import modules.project {
 	BuildConfig,
-	CapturedFile,
 	Discovery,
 	Membership,
 	Module,
@@ -25,6 +24,12 @@ fn region_entry[T](source Source, selection T) ?&CacheEntry[RegionMemo] {
 fn project_source(view View, mut registry analysis.Files) Source {
 	registry.parse(view, .file) or { panic(err) }
 	return registry.source(view) or { panic(err) }
+}
+
+fn (mut projects Projects) snapshot(input Workspace, base &Project) !&Project {
+	membership := Membership.load(mut projects.files.store, input)!
+	projects.files.seed(input.files)
+	return projects.workspace(membership.modules, base)
 }
 
 fn test_syntax_regions_do_not_reconstruct_or_retain_unrelated_bodies() {
@@ -139,16 +144,20 @@ fn test_captured_project_reuses_declarations_and_validates_source_identity() {
 	source := files.source(store.view(id)!)!
 	modules := [Module[Source]{'app', [source]}]
 	before := Project.new(source.view.revision, modules, none)!
-	listing := { '/app': ['item.v'] }
-	contents := { '/app/item.v': content }
+	listing := {
+		'/app': ['item.v']
+	}
+	contents := {
+		'/app/item.v': content
+	}
 	mut fs := Memory{ directories: listing, contents: contents }
 	fs.directories['/'] = fs.directories.keys().map(it.all_after_last('/'))
 	config := BuildConfig.from_platform('linux', 'amd64')!
 	search := []string{}
 	roots := ['/app']
 	workspace_input := Discovery{ fs: fs, config: config, roots: search }
-	workspace := semantic.discover(workspace_input, ...roots)!
-	captured := projects.read([workspace], before)![0]
+	workspace := workspace_input.discover(directories: roots)!
+	captured := projects.snapshot(workspace, before)!
 	retained := captured.source(id)?
 	assert voidptr(retained.index()) == voidptr(source.index())
 	offset := content.last_index('Item')?
@@ -159,38 +168,11 @@ fn test_captured_project_reuses_declarations_and_validates_source_identity() {
 	assert other_id == id
 	fs.contents['/app/item.v'] = 'struct Other {}\nfn use(value Other) {}'
 	updated_input := Discovery{ fs: fs, config: config, roots: search }
-	updated := semantic.discover(updated_input, ...roots)!
-	current := projects.read([updated], before)![0]
+	updated := updated_input.discover(directories: roots)!
+	current := projects.snapshot(updated, before)!
 	assert current.source(id)?.index().surface.items[0].names == ['Other']
 	assert before.source(id)?.view.uri == uri
 	assert before.definition(id, offset)? == expected
-}
-
-fn test_cached_catalog_uses_current_request_and_original_discovery_revision() {
-	mut store := &Store{}
-	mut files := Files.new(store)
-	mut projects := Projects.new(files)
-	uri := 'file:///app/api.v'
-	content := 'interface Reader { read() int }'
-	id := store.open(uri, 1, content)!
-	base := projects.project(store.view(id)!)!
-	file := &CapturedFile{ uri: uri }
-	module_input := Module[&CapturedFile]{'app', [file]}
-	workspace := Workspace{[module_input]}
-	projects.catalog_project([workspace], base, 7)!
-	mut token := &Cancellation{}
-	files.cancel_with(token)
-	cached := projects.workspace(id, 7)?
-	query := cached.implementation_at(id, content.index('Reader')?)?
-	token.cancel()
-	if _ := cached.implementations(query) {
-		assert false, 'ignored request cancellation'
-	}
-	files.cancel_with(none)
-	assert projects.workspace(id, 8) == none
-	store.open('file:///new/caller.v', 1, 'module caller')!
-	projects.workspace_snapshots()!
-	assert projects.workspace(id, 7) == none
 }
 
 fn test_project_links_pair_text_indices_and_module_inputs() {
@@ -691,7 +673,7 @@ fn test_project_queries_validate_actual_inputs_and_preserve_old_snapshots() {
 	mut files := Files.new(store)
 	mut projects := Projects.new(files)
 	inputs := [Module[FileId]{'app', [app]}, Module[FileId]{'dep', [dep]}]
-	projects.install(semantic.membership(mut store, inputs)!)
+	projects.install(Membership.from([inputs]))
 	before := projects.project(store.view(app)!)!
 	point := content.index('cell')?
 	link := before.definition(app, point)?
@@ -816,7 +798,7 @@ fn test_empty_modules_do_not_determine_project_identity() {
 	mut projects := Projects.new(files)
 	empty := Module[FileId]{'empty', []}
 	root := Module[FileId]{'root', [id]}
-	projects.install(semantic.membership(mut store, [empty, root])!)
+	projects.install(Membership.from([[empty, root]]))
 	first := projects.project(store.view(id)!)!
 	second := projects.project(store.view(id)!)!
 	assert voidptr(first) == voidptr(second)
@@ -912,41 +894,41 @@ fn test_workspace_queries_refresh_only_changed_inputs_and_membership() {
 	search := ['/']
 	roots := ['/app', '/dep']
 	workspace_input := Discovery{ fs: fs, config: config, roots: search }
-	workspace := semantic.discover(workspace_input, ...roots)!
+	workspace := workspace_input.discover(directories: roots)!
 	projects.install(Membership.load(mut store, workspace)!)
 	local := projects.project(store.view(app)!)!
-	before := projects.read([workspace], local)![0]
+	before := projects.snapshot(workspace, local)!
 	assert voidptr(before) == voidptr(local)
 	offset := content.index('target')?
 	link := before.definition(app, offset)?
 	assert link.target.symbol.owner.file == dep
-	mut hidden := workspace.modules.clone()
+	mut hidden := workspace.groups[0].clone()
 	original := hidden[1]
-	hidden[1] = Module[&CapturedFile]{'unrelated', original.files}
-	isolated := Workspace{ ...workspace, modules: hidden }
-	if _ := projects.read([isolated], local) {
+	hidden[1] = Module[string]{'unrelated', original.files}
+	isolated := Workspace{ ...workspace, groups: [hidden] }
+	if _ := projects.snapshot(isolated, local) {
 		assert false, 'reused a graph with a missing import target'
 	}
 	assert local.definition(app, offset)? == link
 	store.open('untitled:unrelated', 1, 'fn other() {}')!
-	unchanged := projects.read([workspace], local)![0]
+	unchanged := projects.snapshot(workspace, local)!
 	assert voidptr(unchanged) == voidptr(before)
 	edited := content.replace('{ dep.target()', '{dep.target( )')
 	store.change(app_uri, 2, [Edit{none, edited}], .utf16)!
-	body := projects.read([workspace], local)![0]
+	body := projects.snapshot(workspace, local)!
 	assert body.world.same_declarations(before.world)
 	assert body.definition(app, offset)?.target == link.target
 	fs.contents['/dep/lib.v'] = 'pub fn renamed() {}'
 	changed_input := Discovery{ fs: fs, config: config, roots: search }
-	changed := semantic.discover(changed_input, ...roots)!
-	after := projects.read([changed], local)![0]
+	changed := changed_input.discover(directories: roots)!
+	after := projects.snapshot(changed, local)!
 	assert after.definition(app, offset) == none
 	assert before.definition(app, offset)? == link
 	fs.directories['/dep'] = ['lib.v', 'extra.v']
 	fs.contents['/dep/extra.v'] = 'pub fn target() {}'
 	expanded_input := Discovery{ fs: fs, config: config, roots: search }
-	expanded := semantic.discover(expanded_input, ...roots)!
-	current := projects.read([expanded], local)![0]
+	expanded := expanded_input.discover(directories: roots)!
+	current := projects.snapshot(expanded, local)!
 	extra := store.id('file:///dep/extra.v')?
 	assert current.definition(app, offset)?.target.symbol.owner.file == extra
 	assert after.definition(app, offset) == none
@@ -964,7 +946,7 @@ fn test_project_budget_releases_inactive_graphs_and_preserves_snapshots() {
 	mut projects := Projects.new(files)
 	first := [Module[FileId]{'left', [a, left]}]
 	second := [Module[FileId]{'right', [b, right]}]
-	projects.install(semantic.membership(mut store, first, second)!)
+	projects.install(Membership.from([first, second]))
 	files.budget(4096)
 	before := projects.project(store.view(a)!)!
 	parsed := files.cached(left)?
@@ -1021,7 +1003,7 @@ fn test_module_root_changes_retire_previous_input_owners() {
 	mut files := Files.new(store)
 	mut projects := Projects.new(files)
 	base := [Module[FileId]{'app', [app]}]
-	projects.install(semantic.membership(mut store, base)!)
+	projects.install(Membership.from([base]))
 	before := projects.project(store.view(app)!)!
 	point := content.last_index('value')?
 	expected := before.definition(app, point)?
@@ -1029,12 +1011,12 @@ fn test_module_root_changes_retire_previous_input_owners() {
 		uri := 'file:///app/first${index}.v'
 		first := store.set_disk(uri, 'fn extra() {}')!
 		inputs := [Module[FileId]{'app', [first, app]}]
-		projects.install(semantic.membership(mut store, inputs)!)
+		projects.install(Membership.from([inputs]))
 		added := projects.project(store.view(app)!)!
 		assert added.definition(app, point)? == expected
 		assert projects.projects.len == 1
 		store.remove_disk(uri)
-		projects.install(semantic.membership(mut store, base)!)
+		projects.install(Membership.from([base]))
 		removed := projects.project(store.view(app)!)!
 		assert removed.definition(app, point)? == expected
 		assert projects.projects.len == 1
@@ -1057,7 +1039,7 @@ fn test_project_budget_charges_inputs_no_longer_owned_by_files() {
 	right := [Module[FileId]{'right', [b]}, dependency]
 	mut files := Files.new(store)
 	mut projects := Projects.new(files)
-	projects.install(semantic.membership(mut store, left, right)!)
+	projects.install(Membership.from([left, right]))
 	files.budget(64 * 1024)
 	before := projects.project(store.view(a)!)!
 	point := content.index('target')?
@@ -1087,7 +1069,7 @@ fn test_shared_snapshot_candidates_retire_with_their_actual_owner() {
 	library := Module[FileId]{'library', [shared]}
 	one_group := [one, library]
 	two_group := [two, library]
-	membership := semantic.membership(mut store, one_group, two_group)!
+	membership := Membership.from([one_group, two_group])
 	mut files := Files.new(store)
 	mut projects := Projects.new(files)
 	projects.install(membership)
@@ -1100,7 +1082,7 @@ fn test_shared_snapshot_candidates_retire_with_their_actual_owner() {
 	assert a !in projects.projects
 	right_memo := projects.projects[b] or { panic('missing right memo') }
 	assert right_memo.value.query.value.source(shared) != none
-	projects.install(semantic.membership(mut store, [two])!)
+	projects.install(Membership.from([[two]]))
 	projects.project(store.view(b)!)!
 	right_memo_2 := projects.projects[b] or { panic('missing right memo') }
 	assert right_memo_2.value.query.value.source(shared) == none
@@ -1116,7 +1098,7 @@ fn test_local_query_preserves_inputs_of_the_installed_namespace() {
 	library := Module[FileId]{'library', [dependency]}
 	mut files := Files.new(store)
 	mut projects := Projects.new(files)
-	projects.install(semantic.membership(mut store, [app, library])!)
+	projects.install(Membership.from([[app, library]]))
 	before := projects.project(store.view(a)!)!
 	parsed := files.cached(dependency)?
 	projects.project(store.view(b)!)!
@@ -1153,8 +1135,8 @@ fn test_aggregate_queries_own_inputs_across_interactive_project_switches() {
 	search := ['/']
 	roots := ['/app', '/dep']
 	workspace_input := Discovery{ fs: fs, config: config, roots: search }
-	workspace := semantic.discover(workspace_input, ...roots)!
-	snapshot := projects.read([workspace], local)![0]
+	workspace := workspace_input.discover(directories: roots)!
+	snapshot := projects.snapshot(workspace, local)!
 	offset := content.index('target')?
 	link := snapshot.definition(app, offset) or { panic('aggregate binding') }
 	expected := link.target.symbol
@@ -1164,7 +1146,8 @@ fn test_aggregate_queries_own_inputs_across_interactive_project_switches() {
 	target := projects.project(store.view(dep)!)!
 	declaration := target.definition(dep, 7) or { panic('local declaration') }
 	assert declaration.target.symbol == expected
-	current := projects.workspace_snapshots()![0]
+	inputs := workspace.groups[0].inputs(store)!
+	current := projects.workspace(inputs, local)!
 	updated := current.definition(app, offset) or { panic('aggregate after') }
 	assert updated.target.symbol == expected
 }
@@ -1179,7 +1162,7 @@ fn test_closing_a_member_preserves_identity_owned_by_the_open_module() {
 	mut files := Files.new(store)
 	mut projects := Projects.new(files)
 	input := Module[FileId]{'app', [app, dep]}
-	projects.install(semantic.membership(mut store, [input])!)
+	projects.install(Membership.from([[input]]))
 	before := projects.project(store.view(app)!)!
 	offset := content.index('provided')?
 	binding := before.definition(app, offset) or { panic('member binding') }
@@ -1191,55 +1174,6 @@ fn test_closing_a_member_preserves_identity_owned_by_the_open_module() {
 	assert binding_after.target.symbol == expected
 }
 
-fn test_project_budget_retires_only_workspaces_owned_by_evicted_queries() {
-	for active_workspace in [false, true] {
-		mut store := &Store{}
-		content := 'fn use() {}'
-		large := 'pub fn member() {}\n'.repeat(256)
-		a := store.open('file:///left/main.v', 1, content)!
-		b := store.open('file:///right/main.v', 1, content)!
-		left := store.set_disk('file:///left/lib.v', large)!
-		right := store.set_disk('file:///right/lib.v', large)!
-		mut files := Files.new(store)
-		mut projects := Projects.new(files)
-		first := [Module[FileId]{'left', [a, left]}]
-		second := [Module[FileId]{'right', [b, right]}]
-		projects.install(semantic.membership(mut store, first, second)!)
-		files.budget(4096)
-		before := projects.project(store.view(a)!)!
-		current := projects.project(store.view(b)!)!
-		name := match active_workspace {
-			true { 'right' }
-			false { 'left' }
-		}
-		selected := match active_workspace {
-			true { current }
-			false { before }
-		}
-		root := '/${name}'
-		directories := { root: ['main.v', 'lib.v'] }
-		contents := {
-			'${root}/main.v': content
-			'${root}/lib.v':  large
-		}
-		mut fs := Memory{ directories: directories, contents: contents }
-		fs.directories['/'] = fs.directories.keys().map(it.all_after_last('/'))
-		config := BuildConfig.from_platform('linux', 'amd64')!
-		search := []string{}
-		workspace_input := Discovery{ fs: fs, config: config, roots: search }
-		workspace := semantic.discover(workspace_input, root)!
-		loaded := projects.read([workspace], selected)![0]
-		projects.trim()
-		assert a !in projects.projects
-		assert projects.workspaces.len == int(active_workspace)
-		if !active_workspace {
-			continue
-		}
-		retained := projects.workspace_snapshots()!
-		assert voidptr(retained[0]) == voidptr(loaded)
-	}
-}
-
 fn test_cold_file_eviction_preserves_unrelated_workspace_queries() {
 	content := 'fn target() {}\nfn use() { target() }'
 	mut store := &Store{}
@@ -1247,20 +1181,22 @@ fn test_cold_file_eviction_preserves_unrelated_workspace_queries() {
 	mut files := Files.new(store)
 	mut projects := Projects.new(files)
 	modules := [Module[FileId]{'app', [id]}]
-	projects.install(semantic.membership(mut store, modules)!)
+	projects.install(Membership.from([modules]))
 	previous := projects.project(store.view(id)!)!
 	directories := {
 		'/':    ['app', 'dep', 'lib']
 		'/app': ['main.v']
 	}
-	contents := { '/app/main.v': content }
+	contents := {
+		'/app/main.v': content
+	}
 	mut fs := Memory{ directories: directories, contents: contents }
 	fs.directories['/'] = fs.directories.keys().map(it.all_after_last('/'))
 	config := BuildConfig.from_platform('linux', 'amd64')!
 	search := []string{}
 	workspace_input := Discovery{ fs: fs, config: config, roots: search }
-	workspace := semantic.discover(workspace_input, '/app')!
-	loaded := projects.read([workspace], previous)![0]
+	workspace := workspace_input.discover(directories: ['/app'])!
+	loaded := projects.snapshot(workspace, previous)!
 	point := content.last_index('target')?
 	expected := loaded.definition(id, point)?
 	uri := 'file:///unrelated/cold.v'
@@ -1268,52 +1204,10 @@ fn test_cold_file_eviction_preserves_unrelated_workspace_queries() {
 	files.parse(store.view(cold)!, .file)!
 	files.budget(0)
 	assert projects.trim() == [uri]
-	retained := projects.workspace_snapshots()!
-	assert retained.len == 1
-	assert voidptr(retained[0]) == voidptr(loaded)
-	assert retained[0].definition(id, point)? == expected
-}
-
-fn test_workspace_reuse_preserves_matching_inputs_and_complete_coverage() {
-	content := 'fn target() {}\nfn use() { target() }'
-	mut store := &Store{}
-	a := store.open('file:///left/main.v', 1, content)!
-	b := store.open('file:///right/main.v', 1, content)!
-	mut files := Files.new(store)
-	mut projects := Projects.new(files)
-	left := [Module[FileId]{'left', [a]}]
-	right := [Module[FileId]{'right', [b]}]
-	projects.install(semantic.membership(mut store, left, right)!)
-	before := projects.project(store.view(a)!)!
-	current := projects.project(store.view(b)!)!
-	directories := {
-		'/left':  ['main.v']
-		'/right': ['main.v']
-	}
-	contents := {
-		'/left/main.v':  content
-		'/right/main.v': content
-	}
-	mut fs := Memory{ directories: directories, contents: contents }
-	fs.directories['/'] = fs.directories.keys().map(it.all_after_last('/'))
-	config := BuildConfig.from_platform('linux', 'amd64')!
-	search := []string{}
-	first_input := Discovery{ fs: fs, config: config, roots: search }
-	first := semantic.discover(first_input, '/left')!
-	second_input := Discovery{ fs: fs, config: config, roots: search }
-	second := semantic.discover(second_input, '/right')!
-	saved := projects.read([first], before)![0]
-	loaded := projects.read([first, second], current)!
-	assert voidptr(loaded[0]) == voidptr(saved)
-	assert loaded[1].source(b)?.index() == current.source(b)?.index()
-	assert !loaded[0].world.same_declarations(loaded[1].world)
-	point := content.last_index('target')?
-	expected := loaded[0].definition(a, point)?
-	files.budget(0)
-	projects.trim()
-	assert a !in projects.projects
-	assert projects.workspace_snapshots()!.len == 0
-	assert loaded[0].definition(a, point)? == expected
+	inputs := workspace.groups[0].inputs(store)!
+	retained := projects.workspace(inputs, previous)!
+	assert voidptr(retained) == voidptr(loaded)
+	assert retained.definition(id, point)? == expected
 }
 
 fn test_signature_type_queries_do_not_prepare_function_bodies() {

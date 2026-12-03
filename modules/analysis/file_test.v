@@ -3,7 +3,7 @@ module analysis
 import modules.testkit.tokens
 import modules.testkit.semantic
 import modules.vfs { FileId, Store }
-import modules.project { Module }
+import modules.project { Membership, Module }
 import modules.parser { EntryPoint }
 import modules.text { EditBuffer, Edit, Snapshot }
 import modules.hir { Registry, Span }
@@ -122,7 +122,7 @@ fn test_query_projections_stop_body_changes_and_update_positions() {
 	assert !files.imports_unchanged(original, store.view(id)!)!
 }
 
-fn test_import_validation_uses_the_published_project_snapshot() {
+fn test_snapshot_refresh_observes_changes_and_rejects_released_inputs() {
 	mut store := &Store{}
 	id := store.open('untitled:observed', 1, 'import lib\nfn f() {}')!
 	other := store.open('untitled:unrelated', 1, 'fn other() {}')!
@@ -134,16 +134,15 @@ fn test_import_validation_uses_the_published_project_snapshot() {
 	mut query := entry.value.query
 	updated := Edit{ text: 'fn changed() {}' }
 	store.change(store.uri(other)!, 2, [updated], .utf16)!
-	assert voidptr(query.refresh(mut files, true)!) == voidptr(snapshot)
+	assert voidptr(query.refresh(mut files)!) == voidptr(snapshot)
 	store.change(before.uri, 2, [Edit{ text: 'import changed' }], .utf16)!
-	if _ := query.refresh(mut files, true) {
-		assert false
-	}
-	assert voidptr(query.value) == voidptr(snapshot)
+	current := query.refresh(mut files)!
+	assert current.source(id)?.view.text.content == 'import changed'
+	assert snapshot.source(id)?.view.text.content == before.text.content
 	store.close(before.uri)!
 	store.close(store.uri(other)!)!
 	store.reset()
-	if _ := query.refresh(mut files, true) {
+	if _ := query.refresh(mut files) {
 		assert false
 	}
 }
@@ -274,7 +273,7 @@ fn test_body_accounting_rechecks_released_declaration_owners() {
 	mut files := Files.new(store)
 	mut projects := Projects.new(files)
 	inputs := [Module[FileId]{'app', [app]}, Module[FileId]{'lib', [lib]}]
-	projects.install(semantic.membership(mut store, inputs)!)
+	projects.install(Membership.from([inputs]))
 	before := projects.project(store.view(app)!)!
 	point := content.last_index('value')?
 	expected := before.definition(app, point)?

@@ -79,34 +79,6 @@ pub fn (l &Lexed) closing(start int, opening Kind) int {
 	return l.kinds.len - 1
 }
 
-pub fn Lexed.selects(source string, name string, control Control) !bool {
-	mut scanner := Scanner{ source: source }
-	mut selector := false
-	mut steps := 0
-	for scanner.offset < source.len {
-		if control.checkpoint(steps) {
-			return error('request cancelled')
-		}
-		start, kind := scanner.significant()
-		steps++
-		member := selector && kind.is_word()
-		selector = kind == .dot
-		if !member { continue }
-		word := source.substr_unsafe(start, scanner.offset)
-		if Identifier.unescape(word) == name { return true }
-	}
-	control.check()!
-	return false
-}
-
-pub fn Lexed.after_module(source string) int {
-	mut scanner := Scanner{ source: source }
-	_, header := scanner.significant()
-	if header != .kw_module { return 0 }
-	_, name := scanner.significant()
-	return if name == .identifier { scanner.offset } else { 0 }
-}
-
 pub fn Lexed.leading(source string) int {
 	mut scanner := Scanner{ source: source }
 	start, _ := scanner.significant()

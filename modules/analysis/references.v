@@ -3,7 +3,7 @@ module analysis
 import modules.sequence { partition_point, sort_unique }
 import modules.lexer { Identifier }
 import modules.ast { DeclarationKind }
-import modules.hir { Index, Occurrence, Origin, Span, SymbolId }
+import modules.hir { Occurrence, Origin, Span, SymbolId }
 import modules.vfs { FileId }
 import modules.resolve { BindingSites, NameQuery }
 
@@ -42,7 +42,7 @@ fn (mut r ReferenceSearch) collect(mut project Project, source Source) {
 		if !Identifier.may_occur(span, r.name) {
 			continue
 		}
-		if r.name_only(index, slot, origin, span) { continue }
+		if r.name_only(origin, span) { continue }
 		prepared, memo := source.prepare(region, control) or { continue }
 		query := NameQuery{ source: prepared, name: r.name }
 		sites := memo.value.candidates(query, project.world) or { continue }
@@ -51,18 +51,13 @@ fn (mut r ReferenceSearch) collect(mut project Project, source Source) {
 	}
 }
 
-fn (mut r ReferenceSearch) name_only(index &Index, slot int,
-	origin Origin, text string) bool {
+fn (r &ReferenceSearch) name_only(origin Origin, text string) bool {
 	if r.name == '' || origin.name_count != 1 { return false }
 	name := origin.selection(.declaration, 0) or { return false }
 	at := name.start - origin.range.start
 	if name.end - name.start != r.name.len { return false }
 	if text.index_after_(r.name, 0) != at { return false }
-	if text.index_after_(r.name, at + r.name.len) >= 0 { return false }
-	if index.id(slot) == r.symbol.owner && r.symbol.slot == 0 {
-		r.entries << Occurrence{index.file, name, .declaration}
-	}
-	return true
+	return text.index_after_(r.name, at + r.name.len) < 0
 }
 
 fn (mut r ReferenceSearch) record(file FileId, names BindingSites) {

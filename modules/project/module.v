@@ -1,7 +1,6 @@
 module project
 
-import os
-import modules.task { Control }
+import modules.ast { ImportSummary }
 
 pub struct Module[T] {
 pub:
@@ -16,32 +15,10 @@ pub:
 }
 
 fn (l ModuleLayout) owner(path string) ModuleLayout {
-	if l.contains(path) { return l }
+	if path == l.base || l.subdirs.any(SourceRoot(it).contains(path)) {
+		return l
+	}
 	return ModuleLayout{ base: path }
-}
-
-fn (l ModuleLayout) contains(path string) bool {
-	if path == l.base { return true }
-	for root in l.subdirs {
-		if path == root { return true }
-		if !path.starts_with(root) { continue }
-		suffix := path.substr_unsafe(root.len, path.len)
-		sep := os.path_separator
-		if root.ends_with(sep) || suffix.starts_with(sep) { return true }
-	}
-	return false
-}
-
-fn (l ModuleLayout) inventory(root DirectoryListing, config &BuildConfig,
-	control Control) !SourceInventory {
-	mut result := SourceInventory{ bounded: true, control: control }
-	result.scan(root, config, root.path in l.subdirs)!
-	for path in l.subdirs {
-		if path in result.visited { continue }
-		listing := DirectoryListing.at(root.fs, path)!
-		if !listing.contains('v.mod') { result.scan(listing, config, true)! }
-	}
-	return result
 }
 
 @[noinit]
@@ -60,13 +37,6 @@ pub fn (p ModulePath) identity() string {
 	}
 }
 
-pub fn (p ModulePath) includes(directory string) bool {
-	return match p {
-		string { p == directory }
-		ResolvedModule { p.contains(directory) }
-	}
-}
-
 pub fn (p ModulePath) bind(modules map[string]int) !map[string]int {
 	if p is string {
 		return modules
@@ -80,4 +50,97 @@ pub fn (p ModulePath) bind(modules map[string]int) !map[string]int {
 		bindings[target.module_path] = id
 	}
 	return bindings
+}
+
+type Edges = [][]int
+
+fn (edges Edges) extend(mut queue []int) {
+	mut reached := []bool{len: edges.len}
+	for root in queue { reached[root] = true }
+	for cursor := 0; cursor < queue.len; cursor++ {
+		neighbors := edges[queue[cursor]]
+		for target in neighbors {
+			if reached[target] { continue }
+			reached[target] = true
+			queue << target
+		}
+	}
+}
+
+pub type ModuleSet = []Module[string]
+
+fn ModuleSet.coalesce(groups []ModuleSet) []ModuleSet {
+	if groups.len < 2 { return groups }
+	mut modules := map[string]Module[string]{}
+	for group in groups {
+		for input in group {
+			path := input.path.identity()
+			if path in modules && modules[path] != input { return groups }
+			modules[path] = input
+		}
+	}
+	return [ModuleSet(modules.values())]
+}
+
+fn (modules ModuleSet) graph() !ModuleGraph {
+	mut paths := map[string]int{}
+	mut owners := map[string]int{}
+	for slot, group in modules {
+		paths[group.path.identity()] = slot
+		for uri in group.files { owners[uri] = slot }
+	}
+	mut imports := Edges{ len: modules.len }
+	mut callers := Edges{ len: modules.len }
+	for slot, group in modules {
+		for _, target in group.path.bind(paths)! {
+			imports[slot] << target
+			callers[target] << slot
+		}
+	}
+	return ModuleGraph{owners, imports, callers, modules}
+}
+
+pub struct ModuleGraph {
+	owners  map[string]int
+	imports Edges
+	callers Edges
+pub:
+	modules ModuleSet
+}
+
+pub enum Reachability {
+	dependencies
+	consumers
+}
+
+pub fn (g &ModuleGraph) reachable(uri string, scope Reachability) ?ModuleSet {
+	slot := g.owners[uri] or { return none }
+	mut required := [slot]
+	if scope == .consumers { g.callers.extend(mut required) }
+	g.imports.extend(mut required)
+	required.sort()
+	return required.map(g.modules[it])
+}
+
+pub struct WorkspaceGraph {
+	SourceSelection
+pub:
+	contexts []ModuleGraph
+	headers  map[string]&ImportSummary
+	local    []string
+}
+
+pub fn (g &WorkspaceGraph) context(uri string) ?ModuleGraph {
+	mut selected := ?ModuleGraph(none)
+	for context in g.contexts {
+		if uri !in context.owners { continue }
+		if selected != none { return none }
+		selected = context
+	}
+	return selected
+}
+
+pub fn (g &WorkspaceGraph) dependencies(uri string) ?ModuleSet {
+	context := g.context(uri)?
+	return context.reachable(uri, .dependencies)
 }

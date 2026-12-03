@@ -6,7 +6,11 @@ import modules.hir { Registry }
 import modules.vfs { FileId, Store, View }
 import modules.parser { EntryPoint, Parse, ParseBuffer }
 import modules.ast { ImportSummary }
-import modules.project { CapturedFile, SourceCache, SourceInputs, Workspace }
+import modules.project {
+	SourceCache,
+	SourceInputs,
+	CapturedSources,
+}
 import modules.text
 
 struct FileMemo {
@@ -78,22 +82,17 @@ fn (mut d Files) input(view View) &CacheEntry[FileMemo] {
 	return memo
 }
 
-pub fn (mut d Files) seed(workspace Workspace) ! {
-	for input in workspace.modules {
-		for file in input.files { d.seed_source(file)! }
+pub fn (mut d Files) seed(sources CapturedSources) {
+	for uri, file in sources {
+		parsed := file.syntax or { continue }
+		if d.matching_file(uri, parsed.tree.source) != none { continue }
+		id := d.store.id(uri) or { continue }
+		view := d.store.view(id) or { continue }
+		if view.text.content != parsed.tree.source { continue }
+		mut memo := d.input(view)
+		memo.value.publish(parsed)
+		memo.value.imports = file.imports
 	}
-}
-
-fn (mut d Files) seed_source(file &CapturedFile) ! {
-	parsed := file.syntax or { return }
-	uri := file.uri
-	if d.matching_file(uri, parsed.tree.source) != none { return }
-	id := d.store.id(uri) or { return }
-	view := d.store.view(id)!
-	if view.text.content != parsed.tree.source { return }
-	mut memo := d.input(view)
-	memo.value.publish(parsed)
-	memo.value.imports = file.imports
 }
 
 pub fn (mut d Files) parse(view View, entry EntryPoint) !File {
@@ -284,7 +283,8 @@ pub fn (mut d Files) clear() {
 	d = Files{ store: d.store, Control: d.Control, parsing: d.parsing }
 }
 
-pub fn (mut d Files) disk_outline[T](uri string, source text.Source, mut output T) ! {
+pub fn (mut d Files) disk_outline[T](uri string, source text.Source,
+	captured ?&Parse, mut output T) ! {
 	memo := d.matching_file(uri, source.content)
 	parsed := if entry := memo {
 		d.check()!
@@ -293,6 +293,11 @@ pub fn (mut d Files) disk_outline[T](uri string, source text.Source, mut output 
 			return d.check()
 		}
 		entry.value.parsed or { return error('missing cached syntax') }
+	} else if fresh := captured {
+		if fresh.tree.source != source.content {
+			return error('outline source changed')
+		}
+		fresh
 	} else {
 		d.parsing.source(source.content, .declarations, d.Control)!
 	}

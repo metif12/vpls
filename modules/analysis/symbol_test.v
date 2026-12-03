@@ -8,7 +8,7 @@ import modules.vfs { Store }
 
 fn read_outline(mut files Files, uri string, source text.Source) !Outline {
 	mut output := SymbolRows{}
-	files.disk_outline(uri, source, mut output)!
+	files.disk_outline(uri, source, none, mut output)!
 	return Outline{output}
 }
 

@@ -1,6 +1,5 @@
 module main
 
-import modules.testkit.semantic
 import modules.project {
 	BuildConfig,
 	Membership,
@@ -33,7 +32,7 @@ fn Campaign.discovery() ! {
 	config := BuildConfig.from_platform('linux', 'amd64')!
 	entry := '/app/m0'
 	workspace_input := Discovery{ fs: fs, config: config, roots: search }
-	workspace := semantic.discover(workspace_input, entry)!
+	workspace := workspace_input.discover(directories: [entry])!
 	mut reachable := map[int]bool{}
 	mut target := 0
 	for target < size {
@@ -41,14 +40,6 @@ fn Campaign.discovery() ! {
 		reachable[target] = true
 		target = edges[target]
 	}
-	captured_modules := config.inventory(fs, '/app/m0')!
-	captured_input := Discovery{ fs: fs, config: config, roots: search }
-	captured := semantic.capture(captured_input, captured_modules)!
-	mut auto_store := &Store{}
-	automatic := Membership.load(mut auto_store, captured)!
-	explicit := Membership.load(mut auto_store, workspace)!
-	expected_paths := explicit.modules.map(it.path.identity())
-	assert automatic.modules.map(it.path.identity()) == expected_paths
 	mut store := &Store{}
 	membership := Membership.load(mut store, workspace)!
 	assert membership.modules.len == reachable.len
@@ -60,12 +51,12 @@ fn Campaign.discovery() ! {
 	id := membership.modules[0].files[0]
 	before := store.view(id)!
 	fresh_input := Discovery{ fs: fs, config: config, roots: search }
-	fresh := semantic.discover(fresh_input, entry)!
+	fresh := fresh_input.discover(directories: [entry])!
 	Membership.load(mut store, fresh)!
 	assert store.view(id)! == before
 	fs.contents['/app/m0/item.v'] = 'import m0'
 	updated_input := Discovery{ fs: fs, config: config, roots: search }
-	updated := semantic.discover(updated_input, entry)!
+	updated := updated_input.discover(directories: [entry])!
 	installed := Membership.load(mut store, updated)!
 	assert installed.modules.len == 1
 	assert installed.modules[0].path.identity() == '/app/m0'
@@ -94,9 +85,8 @@ fn Campaign.workspace_capture() ! {
 	fs.aliases[expected.last() + '/cycle'] = '/app'
 	config := BuildConfig.from_platform('linux', 'amd64')!
 	search := []string{}
-	inventory := config.inventory(fs, '/app')!
 	workspace_input := Discovery{ fs: fs, config: config, roots: search }
-	workspace := semantic.capture(workspace_input, inventory)!
+	workspace := workspace_input.discover(directories: expected)!
 	mut store := &Store{}
 	membership := Membership.load(mut store, workspace)!
 	mut actual := membership.modules.map(it.path.identity())
@@ -104,7 +94,7 @@ fn Campaign.workspace_capture() ! {
 	actual.sort()
 	assert actual == expected
 	assert membership.owners.len == size
-	for input in workspace.modules {
+	for input in membership.modules {
 		assert (input.path as project.ResolvedModule).targets.len == 0
 	}
 }

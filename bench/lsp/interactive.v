@@ -21,7 +21,8 @@ fn InteractionInput.fixture(size int) !InteractionInput {
 	directory := 'vpls-interaction-${os.getpid()}-${size}'
 	root := os.join_path(os.temp_dir(), directory)
 	os.mkdir(root)!
-	os.write_file(root + '/v.mod', "Module { name: 'interaction' }")!
+	manifest := "Module { name: 'interaction' workspaces: ['unopened', 'dep*'] }"
+	os.write_file(root + '/v.mod', manifest)!
 	mut imports := []string{}
 	mut declarations := []string{}
 	for slot in 0 .. size {

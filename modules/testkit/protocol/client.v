@@ -1,7 +1,5 @@
 module protocol
 
-import modules.lexer { SourceFilter }
-import modules.task { Control }
 import modules.server { Action, Session }
 import modules.host { Workspaces }
 import json2
@@ -9,7 +7,6 @@ import modules.rpc { Codec, Id, Payload, Response }
 import modules.text { Position }
 import modules.vfs { Store }
 import modules.project
-import modules.testkit.semantic
 
 pub struct DocumentMethod {
 pub:
@@ -108,20 +105,6 @@ pub fn (w &Workspace) canonical(uri string) !string {
 	return uri
 }
 
-pub fn (w &Workspace) files(_ []string) ![]string {
-	mut uris := []string{}
-	for group in w.groups {
-		for input in group {
-			uris << input.files.map(w.store.uri(it)!)
-		}
-	}
-	return uris
-}
-
-pub fn (w &Workspace) select(directories []string) ![]string {
-	return w.files(directories)
-}
-
 pub fn (w &Workspace) read(uri string) !string {
 	if loader := w.loader {
 		return loader.fs.read(project.LocalPath.from_uri(uri)!)
@@ -130,24 +113,28 @@ pub fn (w &Workspace) read(uri string) !string {
 	return w.store.view(id)!.text.content
 }
 
-pub fn (w &Workspace) filter(uri string, control Control, mut scratch []u8) !SourceFilter {
-	return SourceFilter.new(w.read(uri)!, control)
-}
-
-pub fn (w &Workspace) resolve(uris []string,
-	inputs project.SourceInputs) ![]project.Workspace {
+pub fn (w &Workspace) resolve(entries project.EntryPoints,
+	inputs project.SourceInputs) !project.Workspace {
 	if configured := w.loader {
 		loader := project.Discovery{ ...configured, inputs: inputs }
-		return loader.discover(uris)
+		return loader.discover(entries)
 	}
-	if w.groups.len > 0 {
-		return w.groups.map(semantic.captured(w.store, it)!)
+	mut groups := []project.ModuleSet{}
+	mut files := project.CapturedSources{}
+	for group in w.groups {
+		mut modules := project.ModuleSet{}
+		for input in group {
+			uris := input.files.map(w.store.uri(it)!)
+			modules << project.Module[string]{input.path, uris}
+			for uri in uris { files[uri] = project.CapturedFile{} }
+		}
+		groups << modules
 	}
-	mut workspaces := []project.Workspace{cap: uris.len}
-	for uri in uris {
-		id := w.store.id(uri) or { return error('missing source') }
-		group := project.Module[vfs.FileId]{uri, [id]}
-		workspaces << semantic.captured(w.store, [group])!
+	for uri in entries.files {
+		if uri in files { continue }
+		input := project.Module[string]{uri, [uri]}
+		groups << project.ModuleSet([input])
+		files[uri] = project.CapturedFile{}
 	}
-	return workspaces
+	return project.Workspace{ groups: groups, files: files, local: files.keys() }
 }

@@ -11,7 +11,7 @@ import modules.ast {
 }
 import modules.lexer { Identifier }
 import modules.syntax { Element, Kind, Tree, Walk }
-import modules.sequence { partition_point }
+import modules.sequence { SortedStrings, partition_point }
 
 @[flag]
 pub enum Modifiers as u16 {
@@ -280,6 +280,7 @@ pub:
 	top_names         int
 	imports_complete  bool = true
 	imports           []&Import
+	selected          map[string]?&Import
 	container_methods []int
 }
 
@@ -295,6 +296,7 @@ fn Declarations.module_name(tree &Tree) string {
 
 fn Declarations.from(name string, items []Item) SharedDeclarations {
 	mut imports := []&Import{}
+	mut selected := map[string]?&Import{}
 	mut methods := []int{}
 	mut complete := true
 	mut names := 0
@@ -310,6 +312,10 @@ fn Declarations.from(name string, items []Item) SharedDeclarations {
 		if item.imported == none { complete = false }
 		imported := item.imported or { continue }
 		imports << imported
+		for symbol in imported.symbols {
+			unique := symbol !in selected
+			selected[symbol] = if unique { ?&Import(imported) } else { none }
+		}
 		complete = complete && imported.complete
 	}
 	return &Declarations{
@@ -318,6 +324,7 @@ fn Declarations.from(name string, items []Item) SharedDeclarations {
 		top_names:         names
 		imports_complete:  complete
 		imports:           imports
+		selected:          selected
 		container_methods: methods
 	}
 }
@@ -329,10 +336,6 @@ pub struct Surface {
 pub:
 	SharedDeclarations = &Declarations{}
 	origins            []Origin
-}
-
-pub fn (s &Surface) has_namespace(name string) bool {
-	return name != '' && (s.module_name == name || s.imports.any(it.alias == name))
 }
 
 pub fn (s &Surface) region_origin(slot int) ?&Origin {
@@ -434,7 +437,7 @@ pub struct Import {
 pub:
 	path        string
 	alias       string
-	symbols     []string
+	symbols     SortedStrings
 	complete    bool = true
 	conditional bool
 }
@@ -450,47 +453,29 @@ fn Import.lower(node Element, flags Modifiers) ?&Import {
 	path := ImportPath.read(spec)?
 	text := path.name
 	alias := if named := spec.lookup(.import_alias) {
-		mut tokens := named.children()
-		mut name := tokens.token()?
-		if name.token == .kw_as { name = tokens.token()? }
+		mut tokens := named.after(.kw_as)?
+		name := tokens.token()?
 		if name.token != .identifier { return none }
 		Identifier.unescape(name.text())
 	} else {
 		text.all_after_last('.')
 	}
-	symbols := if selected := spec.lookup(.import_symbols) {
-		Import.symbols(selected)
-	} else {
-		[]string{}
-	}
-	return &Import{
+	plain := Import{
 		path:        text
 		alias:       alias
-		symbols:     symbols
-		complete:    Import.complete(spec)
 		conditional: flags.has(.conditional)
 	}
-}
-
-fn Import.symbols(node Element) []string {
-	mut symbols := []string{}
-	for child in node.children() {
+	list := spec.lookup(.import_symbols) or { return &Import{ ...plain } }
+	mut symbols := SortedStrings{}
+	mut complete := true
+	for child in list.children() {
+		if child.kind != .token {
+			complete = false
+			continue
+		}
 		if !child.token.is_word() { continue }
 		symbols << Identifier.unescape(child.text())
 	}
-	return symbols
-}
-
-fn Import.complete(node Element) bool {
-	for child in node.walk() {
-		if child.kind in [.missing, .error] { return false }
-		if child.kind != .token { continue }
-		kind := child.token
-		if kind.is_word() || kind.is_trivia() { continue }
-		match kind {
-			.dot, .comma, .left_brace, .right_brace {}
-			else { return false }
-		}
-	}
-	return true
+	symbols.sort()
+	return &Import{ ...plain, symbols: symbols, complete: complete }
 }

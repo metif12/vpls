@@ -31,6 +31,21 @@ fn test_modules_share_private_declarations_but_imports_are_file_local() {
 	assert world.lookup(FileId(1), 'hidden') is Definition
 }
 
+fn test_selective_imports_and_sibling_declarations_follow_v_lookup() {
+	library := indexed(1, 'pub struct Row {}\npub fn read() {}')
+	caller := indexed(2, 'import lib { Row, read }')
+	sibling := indexed(3, 'struct Row {}\nfn read() {}')
+	lib := Module[&Index]{'lib', [library]}
+	app := Module[&Index]{'app', [caller, sibling]}
+	world := World.new([lib, app], none)!
+	selected := world.lookup(caller.file, 'Row') as Definition
+	function := world.lookup(caller.file, 'read') as Definition
+	local := world.lookup(sibling.file, 'Row') as Definition
+	assert selected.id.owner.file == library.file
+	assert function.id.owner.file == sibling.file
+	assert local.id.owner.file == sibling.file
+}
+
 fn test_module_bindings_exclude_methods_members_and_foreign_names() {
 	source := 'pub struct Item { field int }\n' +
 		'pub enum State { ready }\n' +
@@ -100,10 +115,11 @@ fn test_import_cycles_do_not_reexport_selected_bindings_or_recurse() {
 }
 
 fn test_blank_aliases_escaped_names_and_conflicting_aliases() {
-	one := indexed(1, 'pub fn @match() {}')
+	one := indexed(1, 'pub fn @match() {}\npub struct OnlyOne {}')
 	two := indexed(2, 'pub fn @match() {}')
-	client := indexed(3, 'import one as _\n' +
-		'import one as api { @match }\nimport two as api')
+	imports := ['import one as _', 'import one as api { @match, OnlyOne }',
+		'import two as api { OnlyOne }']
+	client := indexed(3, imports.join('\n'))
 	first := Module[&hir.Index]{'one', [one]}
 	second := Module[&hir.Index]{'two', [two]}
 	app := Module[&hir.Index]{'app', [client]}
@@ -112,6 +128,8 @@ fn test_blank_aliases_escaped_names_and_conflicting_aliases() {
 	assert world.lookup(FileId(3), 'match') is Definition
 	result := world.qualified(FileId(3), 'api', 'match')
 	assert result == ambiguous_name
+	assert world.qualified(client.file, 'api', 'OnlyOne') == ambiguous_name
+	assert world.lookup(client.file, 'OnlyOne') == ambiguous_name
 }
 
 fn test_invalid_module_inputs_are_rejected() {

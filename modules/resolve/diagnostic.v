@@ -20,6 +20,7 @@ pub enum DiagnosticCode {
 	type_mismatch
 	unknown_member
 	unknown_export
+	invalid_import
 	unknown_function
 	unknown_name
 	unknown_type
@@ -152,6 +153,10 @@ fn (target ReferenceTarget) diagnostic(name string,
 	range Span) ?SemanticDiagnostic {
 	match target {
 		MissingName { return target.diagnostic(name, range) }
+		InvalidImport {
+			message := 'use `${target}.${name}` to access this declaration'
+			return SemanticDiagnostic{range, .invalid_import, message}
+		}
 		MissingExport {
 			message := 'module `${target.alias}` has no visible name `${name}`'
 			return SemanticDiagnostic{range, .unknown_export, message}

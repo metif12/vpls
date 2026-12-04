@@ -6,6 +6,7 @@ import modules.lexer { Identifier }
 import modules.resolve {
 	CompletionFilter,
 	CompletionScope,
+	ImportSelection,
 	Namespace,
 	ReferenceCursor,
 }
@@ -44,6 +45,7 @@ enum Hole {
 	value
 	member
 	field
+	import_name
 }
 
 type Anchor = Hole | int | resolve.Namespace
@@ -78,13 +80,18 @@ fn CursorPath.at(root Element, byte int, offset int) ?CursorPath {
 
 fn Anchor.at(node Element, at int) ?Anchor {
 	match node.kind {
+		.import_symbols {
+			if at <= node.start { return none }
+			if at < node.trimmed_end() { return Hole.import_name }
+			if node.lookup(.missing) != none { return Hole.import_name }
+		}
 		.block, .comptime_block { return Hole.value }
 		.named_type, .qualified_type {
 			mut words := node.children()
 			first := words.token()?
-			dot := words.token() or { return Namespace{ types_only: true } }
+			dot := words.token() or { return Namespace{ type_at: node.start } }
 			alias := if at >= dot.end { first.borrowed_text() } else { '' }
-			return Namespace{Identifier.unescape(alias), true}
+			return Namespace{Identifier.unescape(alias), node.start}
 		}
 		.member_expression {
 			sel := Selector.cast(node)?
@@ -112,6 +119,16 @@ fn Anchor.at(node Element, at int) ?Anchor {
 		else {}
 	}
 	return none
+}
+
+fn (p CursorPath) has_arguments(root Element, end int) bool {
+	mut token := p.token
+	if end >= token.end || !token.is_significant_token() {
+		mut rest := root.walk()
+		rest.skip_children(token)
+		token = rest.token() or { return false }
+	}
+	return token.token in [.left_paren, .left_bracket]
 }
 
 fn (p CursorPath) anchor(point int) ?Anchor {
@@ -166,15 +183,9 @@ pub fn CompletionQuery.at(source Source, offset int,
 	text := token.tree.source.substr_unsafe(range.start, offset)
 	anchor := path.anchor(offset)?
 	scope := source.completion_scope(root, range, anchor, control)?
-	mut rest := root.walk()
-	rest.skip_before(range.end)
-	call := if next := rest.token() {
-		next.token !in [.left_paren, .left_bracket]
-	} else {
-		true
-	}
 	prefix := Identifier.unescape(text)
 	escaped := word && token.tree.source[range.start] == `@`
+	call := scope !is ImportSelection && !path.has_arguments(root, range.end)
 	site := CompletionSite{range, escaped, call}
 	return CompletionQuery{site, scope, prefix, source.view}
 }
@@ -182,6 +193,14 @@ pub fn CompletionQuery.at(source Source, offset int,
 fn (s Source) completion_scope(root Element, range Span, anchor Anchor,
 	control Control) ?CompletionScope {
 	if anchor is Namespace { return anchor }
+	if anchor == Anchor(Hole.import_name) {
+		at := range.start - 1
+		index := s.index()
+		owner := index.owner(Span{at, at})?.item
+		source := index.item(owner)?.imported?
+		name := Identifier.unescape(range.text(s.view.text.content))
+		return ImportSelection{source, name}
+	}
 	if anchor is Hole && anchor != .value {
 		cursor := s.recover_completion(range, anchor, control)?
 		return cursor
@@ -228,7 +247,7 @@ pub fn (source Source) completions(offset int, limit int,
 pub fn (q CompletionQuery) complete(project ?&Project,
 	limit int) !Completions {
 	if limit <= 0 { return error('completion limit must be positive') }
-	filter := CompletionFilter{q.prefix, limit}
+	filter := CompletionFilter{ prefix: q.prefix, limit: limit }
 	snapshot := project or {
 		local := q.scope.locals(filter)
 		return Completions{local, q.CompletionSite, none}

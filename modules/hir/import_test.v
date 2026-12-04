@@ -71,7 +71,12 @@ fn test_keyword_module_paths_and_escaped_module_rejection() {
 }
 
 fn test_invalid_selected_tokens_keep_the_import_incomplete() {
-	sources := ['import os { ?read_file }', 'import os { "bad" }']
+	sources := [
+		'import os { ?read_file }',
+		'import os { "bad" }',
+		'import os { read_file. }',
+		'import os { read_file,, }',
+	]
 	for source in sources {
 		assert !import_surface(source).imports[0].complete
 	}

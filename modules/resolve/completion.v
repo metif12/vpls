@@ -1,0 +1,182 @@
+module resolve
+
+import arrays
+import modules.hir { Candidate, Candidates, Import }
+import modules.sequence { sort_unique }
+import modules.vfs { FileId }
+
+pub struct CompletionFilter {
+	types_only bool
+pub:
+	prefix string
+	limit  int
+}
+
+fn (f CompletionFilter) collect[T](keys []string, scope T) ?Candidates {
+	mut items := []Candidate{cap: int_min(keys.len, f.limit)}
+	for i, name in keys {
+		if scope.world.control.checkpoint(i) { return none }
+		item := scope.candidate(name) or { continue }
+		if f.types_only && !item.kind.in_type_position() { continue }
+		if items.len == f.limit { return Candidates{items, true} }
+		items << item
+	}
+	return Candidates{items, false}
+}
+
+fn (f CompletionFilter) members(file FileScope, target ModuleName,
+	edit ?ImportSelection) ?Candidates {
+	mut symbols := file.world.symbols(target.slot)?
+	members := ModuleMembers{file, symbols, target.external, edit}
+	return f.collect(symbols.matching(f.prefix), members)
+}
+
+pub struct Namespace {
+pub:
+	qualifier string
+	type_at   ?int
+}
+
+fn (ns Namespace) context(index &hir.Index) ?TypeContext {
+	at := ns.type_at?
+	owner := index.owner(hir.Span{at, at})?
+	return TypeContext.from(index, owner.item)
+}
+
+fn (ns Namespace) candidates(file FileScope,
+	filter CompletionFilter) ?Candidates {
+	context := ns.context(file.index)
+	names := CompletionFilter{ ...filter, types_only: ns.type_at != none }
+	if ns.qualifier == '' {
+		scope := VisibleNames{file, none, context}
+		return scope.candidates(names)
+	}
+	target := file.namespace(ns.qualifier, context)?
+	return names.members(file, target, none)
+}
+
+pub struct ImportSelection {
+pub:
+	source  &Import @[required]
+	editing string
+}
+
+fn (s ImportSelection) accepts(file FileScope, name string,
+	found Definition) bool {
+	if file.select(name, found) != Resolution(found) { return false }
+	selected := file.index.surface.selected
+	if name !in selected { return true }
+	if name != s.editing { return false }
+	if selected[name] == none { return false }
+	return s.source.symbols.includes(name)
+}
+
+struct ModuleMembers {
+	FileScope
+	symbols  &Scope
+	external bool
+	edit     ?ImportSelection
+}
+
+fn (m ModuleMembers) candidate(name string) ?Candidate {
+	found := m.symbols.resolve(name, m.external)
+	if found !is Definition { return none }
+	if edit := m.edit {
+		if !edit.accepts(m.FileScope, name, found) { return none }
+	}
+	return found.candidate(name)
+}
+
+struct VisibleNames {
+	FileScope
+	local ?ReferenceCursor
+	types ?TypeContext
+}
+
+pub type CompletionScope = ImportSelection | Namespace | ReferenceCursor
+
+pub fn (s CompletionScope) locals(f CompletionFilter) Candidates {
+	if s is ReferenceCursor {
+		return s.body.completions(s.id, f.prefix, f.limit)
+	}
+	return Candidates{}
+}
+
+pub fn (w &World) completions(file FileId, scope CompletionScope,
+	filter CompletionFilter) ?Candidates {
+	caller := w.scope(file)?
+	if scope is ImportSelection {
+		target := caller.module_for(scope.source)
+		if target !is ModuleName { return none }
+		return filter.members(caller, target, scope)
+	}
+	if scope is Namespace { return scope.candidates(caller, filter) }
+	site := scope as ReferenceCursor
+	ref := site.body.reference(site.id)
+	if ref.unqualified() {
+		return VisibleNames{caller, site, none}.candidates(filter)
+	}
+	binder := site.binder(w)?
+	if lookup := binder.member(site.id, ref) {
+		return lookup.candidates(filter)
+	}
+	target := binder.namespace(ref)?
+	return filter.members(caller, target, none)
+}
+
+fn (s VisibleNames) keys(prefix string) []string {
+	mut home := s.world.symbols(s.module) or { return [] }
+	mut keys := []string{}
+	keys << home.matching(prefix)
+	if types := s.types { types.parameter_names(prefix, mut keys) }
+	builtin := s.world.imports.bindings[s.module]['builtin'] or { -1 }
+	if prefix != '' && builtin >= 0 {
+		mut exports := s.world.symbols(builtin) or { return [] }
+		keys << exports.matching(prefix)
+	}
+	for edge in s.index.surface.imports {
+		if edge.conditional { continue }
+		if edge.alias.starts_with(prefix) { keys << edge.alias }
+		keys << edge.symbols.prefixed(prefix)
+	}
+	sort_unique(mut keys)
+	return keys
+}
+
+fn (s VisibleNames) candidate(name string) ?Candidate {
+	if site := s.local {
+		if site.body.visible(site.id, name) != none { return none }
+	}
+	if types := s.types {
+		if id := types.parameter(name) {
+			return Candidate{name, .type_parameter, id}
+		}
+	}
+	found := s.unqualified(name)
+	if found is ModuleName {
+		return Candidate{ name: name, kind: .module_name }
+	}
+	if found !is Definition { return none }
+	return found.candidate(name)
+}
+
+fn (s VisibleNames) candidates(filter CompletionFilter) Candidates {
+	names := if s.index.surface.imports_complete {
+		filter.collect(s.keys(filter.prefix), s) or { return Candidates{} }
+	} else {
+		Candidates{}
+	}
+	local := if site := s.local {
+		site.body.completions(site.id, filter.prefix, filter.limit)
+	} else {
+		Candidates{}
+	}
+	ambient := filter.prefix == ''
+	deferred := ambient && 'builtin' in s.world.imports.bindings[s.module]
+	more := deferred || names.incomplete || local.incomplete
+	if local.candidates.len == 0 { return Candidates{names.candidates, more} }
+	if names.candidates.len == 0 { return Candidates{local.candidates, more} }
+	items := arrays.merge(local.candidates, names.candidates)
+	end := int_min(items.len, filter.limit)
+	return Candidates{items[..end], more || end < items.len}
+}

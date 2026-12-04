@@ -1,11 +1,9 @@
 module resolve
 
-import arrays
 import modules.ast { DeclarationKind }
 import modules.hir {
 	Candidate,
 	CandidateKind,
-	Candidates,
 	SymbolId,
 	Index,
 	Item,
@@ -13,7 +11,7 @@ import modules.hir {
 	Modifiers,
 }
 import modules.lexer { Identifier }
-import modules.sequence { partition_point, sort_unique }
+import modules.sequence { SortedStrings }
 import modules.vfs { FileId }
 
 pub struct Definition {
@@ -25,6 +23,10 @@ pub:
 
 fn (d Definition) is_type() bool {
 	return Nominal.from(d) != none
+}
+
+fn (d Definition) importable() bool {
+	return d.kind == .function || d.is_type()
 }
 
 fn (d Definition) candidate(name string) Candidate {
@@ -41,6 +43,25 @@ fn (d Definition) candidate(name string) Candidate {
 		.global { CandidateKind.variable }
 	}
 	return Candidate{name, kind, d.id}
+}
+
+fn Definition.collect[T](mut s T, index &Index, slot int) {
+	item := index.surface.items[slot]
+	if item.kind == .comptime_for {
+		s.complete = false
+	}
+	if item.modifiers.has(.method) {
+		return
+	}
+	kind := DeclarationKind.from(item.kind) or { return }
+	for ordinal, name in item.names {
+		if name == '_' || name.contains('.') {
+			continue
+		}
+		id := index.declaration(index.id(slot), ordinal) or { continue }
+		definition := Definition{id, kind, item.modifiers}
+		s.append(name, definition)
+	}
 }
 
 pub fn (w &World) check_rename_scope(file FileId, symbol SymbolId,
@@ -68,6 +89,8 @@ pub fn (w &World) check_rename_scope(file FileId, symbol SymbolId,
 	}
 }
 
+type InvalidImport = string
+
 struct MissingExport {
 	alias string
 }
@@ -82,7 +105,11 @@ enum MissingName {
 	function
 }
 
-type ReferenceTarget = hir.SymbolId | MissingExport | MissingMember | MissingName
+type ReferenceTarget = hir.SymbolId
+	| InvalidImport
+	| MissingExport
+	| MissingMember
+	| MissingName
 
 pub enum Unresolved {
 	missing
@@ -90,7 +117,18 @@ pub enum Unresolved {
 	incomplete
 }
 
-pub type Resolution = Definition | Unresolved
+struct ModuleName {
+	name     string
+	slot     int
+	external bool
+}
+
+fn (m ModuleName) member(w &World, name string) Resolution {
+	scope := w.symbols(m.slot) or { return incomplete_scope }
+	return scope.resolve(name, m.external)
+}
+
+pub type Resolution = Definition | ModuleName | Unresolved
 
 fn (r Resolution) merge(other Resolution) Resolution {
 	if r == incomplete_scope || other == incomplete_scope {
@@ -107,25 +145,6 @@ pub const ambiguous_name = Resolution(Unresolved.ambiguous)
 
 pub const incomplete_scope = Resolution(Unresolved.incomplete)
 
-fn Definition.collect[T](mut s T, index &Index, slot int) {
-	item := index.surface.items[slot]
-	if item.kind == .comptime_for {
-		s.complete = false
-	}
-	if item.modifiers.has(.method) {
-		return
-	}
-	kind := DeclarationKind.from(item.kind) or { return }
-	for ordinal, name in item.names {
-		if name == '_' || name.contains('.') {
-			continue
-		}
-		id := index.declaration(index.id(slot), ordinal) or { continue }
-		definition := Definition{id, kind, item.modifiers}
-		s.append(name, definition)
-	}
-}
-
 struct ScopeEntry {
 	Definition
 	next int
@@ -133,7 +152,7 @@ struct ScopeEntry {
 
 struct Scope {
 mut:
-	ordered  []string
+	ordered  SortedStrings
 	methods  map[string][]ItemId
 	heads    map[string]int
 	entries  []ScopeEntry
@@ -172,18 +191,12 @@ fn (s &Scope) resolve(name string, external bool) Resolution {
 	return result
 }
 
-fn (mut s Scope) collect(prefix string, mut keys []string) {
+fn (mut s Scope) matching(prefix string) []string {
 	if s.ordered.len == 0 {
 		s.ordered = s.heads.keys()
 		s.ordered.sort()
 	}
-	before := fn (name string, key string) bool { return name < key }
-	start := partition_point(s.ordered, prefix, before)
-	for i in start .. s.ordered.len {
-		name := s.ordered[i]
-		if !name.starts_with(prefix) { break }
-		keys << name
-	}
+	return s.ordered.prefixed(prefix)
 }
 
 fn (s &Scope) receiver_methods(item &Item) []ItemId {
@@ -205,127 +218,65 @@ fn (s &Scope) declared_type(index &Index, slot int) ?Nominal {
 	return Nominal{owner, kind}
 }
 
-pub struct CompletionFilter {
-pub:
-	prefix string
-	limit  int
+struct FileScope {
+	world  &World
+	module int
+	index  &Index
 }
 
-fn (f CompletionFilter) collect[T](keys []string, scope T) ?Candidates {
-	mut items := []Candidate{cap: int_min(keys.len, f.limit)}
-	for i, name in keys {
-		if scope.world.control.checkpoint(i) { return none }
-		item := scope.candidate(name) or { continue }
-		if items.len == f.limit { return Candidates{items, true} }
-		items << item
+fn (file FileScope) lookup(name string) Resolution {
+	surface := file.index.surface
+	if !surface.imports_complete { return incomplete_scope }
+	mut imported := missing_name
+	if name in surface.selected {
+		edge := surface.selected[name] or { return ambiguous_name }
+		if edge.conditional { return incomplete_scope }
+		imported = file.world.imported(file.module, edge.path, name)
 	}
-	return Candidates{items, false}
+	found := file.select(name, imported)
+	if found != missing_name || name in ['', '_', 'C', 'JS'] { return found }
+	mut qualifier := missing_name
+	if surface.module_name == name {
+		qualifier = ModuleName{name, file.module, false}
+	}
+	for edge in surface.imports {
+		if edge.alias != name { continue }
+		qualifier = qualifier.merge(file.module_for(edge))
+	}
+	return qualifier
 }
 
-pub struct Namespace {
-pub:
-	qualifier  string
-	types_only bool
+fn (file FileScope) namespace(name string, types ?TypeContext) ?ModuleName {
+	if context := types {
+		if context.parameter(name) != none { return none }
+	}
+	found := file.lookup(name)
+	if found is ModuleName { return found }
+	return none
 }
 
-struct VisibleNames {
-	Namespace
-	world &World
-	file  FileScope
-	local ?ReferenceCursor
+fn (file FileScope) module_for(edge &hir.Import) Resolution {
+	if edge.conditional { return incomplete_scope }
+	slot := file.world.imports.bindings[file.module][edge.path] or {
+		return incomplete_scope
+	}
+	return ModuleName{edge.alias, slot, true}
 }
 
-pub type CompletionScope = Namespace | ReferenceCursor
-
-pub fn (s CompletionScope) locals(f CompletionFilter) Candidates {
-	if s is ReferenceCursor {
-		return s.body.completions(s.id, f.prefix, f.limit)
-	}
-	return Candidates{}
+fn (file FileScope) select(name string, imported Resolution) Resolution {
+	scope := file.world.symbols(file.module) or { return incomplete_scope }
+	home := scope.resolve(name, false)
+	if imported !is Definition { return home.merge(imported) }
+	if !imported.importable() { return home }
+	if home !is Definition { return home.merge(imported) }
+	if home.id.owner.file == file.index.file { return ambiguous_name }
+	if home.is_type() && imported.is_type() { return imported }
+	if home.kind == .function && imported.kind == .function { return home }
+	return ambiguous_name
 }
 
-pub fn (w &World) completions(file FileId, scope CompletionScope,
-	filter CompletionFilter) ?Candidates {
-	caller := w.scope(file)?
-	if scope is Namespace {
-		alias := scope.qualifier
-		if alias != '' && w.lookup(file, alias) != missing_name { return none }
-		return VisibleNames{scope, w, caller, none}.candidates(filter)
-	}
-	site := scope as ReferenceCursor
-	ref := site.body.reference(site.id)
-	if ref.unqualified() {
-		return VisibleNames{Namespace{}, w, caller, site}.candidates(filter)
-	}
-	binder := site.binder(w)?
-	if lookup := binder.member(site.id, ref) {
-		return lookup.candidates(filter)
-	}
-	ns := Namespace{ qualifier: binder.namespace(ref)? }
-	return VisibleNames{ns, w, caller, none}.candidates(filter)
-}
-
-fn (s VisibleNames) keys(prefix string) []string {
-	w := s.world
-	mut keys := []string{}
-	if s.qualifier == '' || s.qualifier == s.file.index.surface.module_name {
-		mut home := w.symbols(s.file.module) or { return [] }
-		home.collect(prefix, mut keys)
-	}
-	imports := w.imports.bindings[s.file.module]
-	builtin := imports['builtin'] or { -1 }
-	if prefix != '' && s.qualifier == '' && builtin >= 0 {
-		mut exports := w.symbols(builtin) or { return [] }
-		exports.collect(prefix, mut keys)
-	}
-	for edge in s.file.index.surface.imports {
-		if edge.conditional { continue }
-		if s.qualifier != '' {
-			if edge.alias != s.qualifier { continue }
-			slot := imports[edge.path] or { continue }
-			mut exports := w.symbols(slot) or { return [] }
-			exports.collect(prefix, mut keys)
-			continue
-		}
-		for name in edge.symbols {
-			if name.starts_with(prefix) { keys << name }
-		}
-	}
-	sort_unique(mut keys)
-	return keys
-}
-
-fn (s VisibleNames) candidate(name string) ?Candidate {
-	if site := s.local {
-		if site.body.visible(site.id, name) != none { return none }
-	}
-	found := if s.qualifier == '' {
-		s.world.unqualified(s.file.index.file, name)
-	} else {
-		s.world.resolve_name(s.file, s.qualifier, name)
-	}
-	if found !is Definition { return none }
-	if s.types_only && !found.is_type() { return none }
-	return found.candidate(name)
-}
-
-fn (s VisibleNames) candidates(filter CompletionFilter) Candidates {
-	names := if s.file.index.surface.imports_complete {
-		filter.collect(s.keys(filter.prefix), s) or { return Candidates{} }
-	} else {
-		Candidates{}
-	}
-	local := if site := s.local {
-		site.body.completions(site.id, filter.prefix, filter.limit)
-	} else {
-		Candidates{}
-	}
-	ambient := s.qualifier == '' && filter.prefix == ''
-	deferred := ambient && 'builtin' in s.world.imports.bindings[s.file.module]
-	more := deferred || names.incomplete || local.incomplete
-	if local.candidates.len == 0 { return Candidates{names.candidates, more} }
-	if names.candidates.len == 0 { return Candidates{local.candidates, more} }
-	items := arrays.merge(local.candidates, names.candidates)
-	end := int_min(items.len, filter.limit)
-	return Candidates{items[..end], more || end < items.len}
+fn (file FileScope) unqualified(name string) Resolution {
+	found := file.lookup(name)
+	if found != missing_name { return found }
+	return file.world.imported(file.module, 'builtin', name)
 }

@@ -245,7 +245,7 @@ fn (b &BodyBinder) locals(mut out SourceBinder) {
 	}
 }
 
-fn (b &BodyBinder) namespace(reference Reference) ?string {
+fn (b &BodyBinder) namespace(reference Reference) ?ModuleName {
 	receiver := reference.operand(b.body)?
 	body := b.body
 	id_root := receiver.reference()?
@@ -253,14 +253,16 @@ fn (b &BodyBinder) namespace(reference Reference) ?string {
 	if !receiver.plain() || !root.unqualified() { return none }
 	if reference.kind in [.field, .layout_field] { return none }
 	if body.visible(id_root, root.name) != none { return none }
-	if !b.world.has_namespace(b.context?, root.name) { return none }
-	return root.name
+	file := b.world.scope(body.owner.file)?
+	return file.namespace(root.name, b.context?)
 }
 
 fn (mut b BodyBinder) imported(id ReferenceId, reference Reference) ?ReferenceTarget {
-	alias := b.namespace(reference)?
-	found := b.world.qualified(b.body.owner.file, alias, reference.name)
-	if found == missing_name && reference.name != '' { return MissingExport{alias} }
+	module_name := b.namespace(reference)?
+	found := module_name.member(b.world, reference.name)
+	if found == missing_name && reference.name != '' {
+		return MissingExport{module_name.name}
+	}
 	return b.declaration(id, found, reference.kind)
 }
 
@@ -284,7 +286,6 @@ fn (mut b BodyBinder) module_target(id ReferenceId,
 	if builtin || kind == .signature_type { return none }
 	if name[0].is_capital() && kind != .type_name { return none }
 	if name in ['C', 'JS'] || context.receiver_parameter(name) { return none }
-	if context.index.surface.has_namespace(name) { return none }
 	return match kind {
 		.type_name { MissingName.type_name }
 		.callee { MissingName.function }

@@ -5,12 +5,12 @@ import modules.lsp { CompletionList }
 import modules.project { Module }
 import modules.rpc { Id, Payload, RemoteError, Request }
 import modules.testkit.protocol { Client }
-import modules.text { Edit, EditBuffer, Encoding }
+import modules.text { Edit, EditBuffer, Encoding, Position }
 import modules.vfs { FileId }
 
-fn completion_at(mut client Client, point string) !CompletionList {
+fn completion_at(mut client Client, point Position) !CompletionList {
 	params := '{"textDocument":{"uri":"untitled:completion"},' +
-		'"position":${point}}'
+		'"position":${json2.encode(point)}}'
 	response := client.request('textDocument/completion', params)!
 	return (response.outcome as Payload).decode[CompletionList]()
 }
@@ -33,7 +33,7 @@ fn check_completion_encoding(label string, encoding Encoding) ! {
 	view := client.store.view(id)!
 	start := content.index('vawrong') or { return error('missing name') }
 	point := view.text.position(start + 2, encoding)!
-	report := completion_at(mut client, json2.encode(point))!
+	report := completion_at(mut client, point)!
 	assert report.items.len == 1
 	assert !report.is_incomplete
 	item := report.items[0]
@@ -57,7 +57,7 @@ fn test_completion_limits_refreshes_and_retains_old_results() {
 	id := client.store.open('untitled:completion', 1, content)!
 	offset := content.last_index('item')? + 4
 	snapshot := client.store.view(id)!.text
-	point := json2.encode(snapshot.position(offset, .utf16)!)
+	point := snapshot.position(offset, .utf16)!
 	first := completion_at(mut client, point)!
 	assert first.items.len == 128
 	assert first.items[0].label == 'item000'
@@ -82,8 +82,7 @@ fn test_completion_escapes_keywords_and_omits_unsupported_kind() {
 	content := 'fn f(@type int) { use(@ty) }'
 	client.store.open('untitled:completion', 1, content)!
 	offset := content.index('@ty)')? + 3
-	report := completion_at(mut client,
-		'{"line":0,"character":${offset}}')!
+	report := completion_at(mut client, Position{0, offset})!
 	assert report.items.len == 1
 	item := report.items[0]
 	assert item.label == '@type'
@@ -132,7 +131,7 @@ fn test_completion_isolates_dependency_sync_and_checks_unicode_boundaries() {
 	view := client.store.view(app)!
 	offset := content.index('va)')? + 2
 	point := view.text.position(offset, .utf16)!
-	report := completion_at(mut client, json2.encode(point))!
+	report := completion_at(mut client, point)!
 	assert report.items.len == 1
 	unicode := view.text.position(content.index('😀')?, .utf16)!
 	character := unicode.character + 1
@@ -162,12 +161,44 @@ fn test_completion_filters_escaped_and_unescaped_prefixes() {
 		content := 'fn f(@type int, parameter int) { use(${prefix}) }'
 		client.store.open('untitled:completion', 1, content)!
 		offset := content.index(') }')?
-		point := '{"line":0,"character":${offset}}'
+		point := Position{0, offset}
 		report := completion_at(mut client, point)!
 		assert report.items.len == 1
 		assert report.items[0].label == expected
 		assert report.items[0].filter_text.starts_with(prefix)
 	}
+}
+
+fn test_type_completion_obeys_generic_parameter_scope() {
+	mut client := Client.initialize('{}')!
+	source := [
+		'import lib as API',
+		'fn f[API, Elem](x API.Row, y Elem) {}',
+		'fn g(x API.Row) {}',
+	].join('\n')
+	id := client.store.open('untitled:completion', 1, source)!
+	lib := client.store.set_disk('untitled:lib', 'pub struct Row {}')!
+	client.modules([Module[FileId]{'lib', [lib]}, Module[FileId]{'app', [id]}])
+	snapshot := client.store.view(id)!.text
+	expected := {
+		'x AP':  'API'
+		'y El':  'Elem'
+		'API.R': ''
+	}
+	for site, label in expected {
+		point := snapshot.position(source.index(site)? + site.len, .utf16)!
+		items := completion_at(mut client, point)!.items
+		if label == '' {
+			assert items.len == 0
+			continue
+		}
+		assert items.map(it.label) == [label]
+		assert items[0].kind? == 25
+	}
+	at := source.last_index('API.R')? + 'API.R'.len
+	point := snapshot.position(at, .utf16)!
+	items := completion_at(mut client, point)!.items
+	assert items.map(it.label) == ['Row']
 }
 
 fn test_member_completion_uses_receiver_visibility_and_replaces_full_name() {
@@ -184,7 +215,7 @@ fn test_member_completion_uses_receiver_visibility_and_replaces_full_name() {
 		start := content.index(site)? + 'value.'.len
 		offset := content.index(site)? + site.len
 		point := snapshot.position(offset, .utf16)!
-		report := completion_at(mut client, json2.encode(point))!
+		report := completion_at(mut client, point)!
 		assert report.items.map(it.label) == ['field', 'find']
 		assert report.items[0].kind == ?int(5)
 		assert report.items[1].kind == ?int(2)
@@ -203,6 +234,7 @@ fn test_edits_keep_member_identity_across_recovery_and_inference() {
 	header := 'import lib as api\nfn marker() {}\n' +
 		'fn f(row api.Alias, rows []api.Row) {\n'
 	cases := {
+		'ap|':                                      'api'
 		'row./* gap */ |':                          'field'
 		'api. |\nnext := row':                      'Alias'
 		'unknown. |':                               ''
@@ -228,6 +260,7 @@ fn test_edits_keep_member_identity_across_recovery_and_inference() {
 	lib := client.store.set_disk('untitled:lib', library)!
 	client.modules([Module[FileId]{'lib', [lib]}, Module[FileId]{'app', [app]}])
 	roles := {
+		'api':   9
 		'field': 5
 		'read':  2
 		'Alias': 7
@@ -243,7 +276,7 @@ fn test_edits_keep_member_identity_across_recovery_and_inference() {
 		snapshot := client.store.view(app)!.text
 		offset := header.len + marked.index('|')?
 		point := snapshot.position(offset, .utf16)!
-		items := completion_at(mut client, json2.encode(point))!.items
+		items := completion_at(mut client, point)!.items
 		if name == '' {
 			assert items.len == 0, marked
 			continue
@@ -261,32 +294,48 @@ fn test_callable_completion_inserts_tab_stops_and_resolves_current_docs() {
 	caps := '{"textDocument":{"completion":{"completionItem":${options}}}}'
 	mut client := Client.initialize(caps)!
 	header := 'pub fn fill(mut value []int, left, right int)'
-	library := '// Fill the range.\n' + header + ' {}\npub fn finish() {}'
+	library := [
+		'// Fill the range.',
+		header + ' {}',
+		'pub fn finish() {}',
+		'pub const fixed = 1',
+	].join('\n')
 	lib := client.store.open('untitled:lib', 1, library)!
-	content := 'import lib\nfn main() { lib.fi\nlib.fi /* keep */ () }'
+	content := 'import lib { /* 😀 */ fiWrong, finish }\n' +
+		'fn main() { lib.fi\nlib.fi /* keep */ () }'
 	app := client.store.open('untitled:completion', 1, content)!
 	client.modules([Module[FileId]{'lib', [lib]}, Module[FileId]{'app', [app]}])
 	view := client.store.view(app)!
+	start := content.index('fiWrong')?
+	at := view.text.position(start + 2, .utf16)!
+	selected := completion_at(mut client, at)!
+	assert selected.items.map(it.label) == ['fill']
+	imported := selected.items[0]
+	assert imported.text_edit.new_text == 'fill'
+	replaced := view.text.range(start, start + 'fiWrong'.len, .utf16)!
+	assert imported.text_edit.range == replaced
+	assert imported.insert_text_format == none
 	first := content.index('lib.fi')? + 6
-	point := json2.encode(view.text.position(first, .utf16)!)
+	point := view.text.position(first, .utf16)!
 	list := completion_at(mut client, point)!
-	assert list.items.map(it.label) == ['fill', 'finish']
+	assert list.items.map(it.label) == ['fill', 'finish', 'fixed']
 	item := list.items[0]
 	assert item.insert_text_format? == 2
 	assert item.text_edit.new_text == r'fill(mut ${1:value}, ${2:left}, ${3:right})$0'
 	assert list.items[1].text_edit.new_text == r'finish()$0'
 	assert item.detail == none
 	assert item.documentation == none
-	params := json2.encode(item)
+	assert imported.data == item.data
+	params := json2.encode(imported)
 	client.store.set_disk('untitled:lib', 'pub fn disk_only() {}')!
 	reply := client.request('completionItem/resolve', params)!
 	resolved := (reply.outcome as Payload).decode[lsp.CompletionItem]()!
 	assert resolved.detail? == header
 	assert resolved.documentation?.kind == .markdown
 	assert resolved.documentation?.value == 'Fill the range.'
-	assert resolved.text_edit == item.text_edit
+	assert resolved.text_edit == imported.text_edit
 	last := content.last_index('lib.fi')? + 6
-	existing := json2.encode(view.text.position(last, .utf16)!)
+	existing := view.text.position(last, .utf16)!
 	call := completion_at(mut client, existing)!
 	assert call.items[0].text_edit.new_text == 'fill'
 	client.store.close('untitled:lib')!

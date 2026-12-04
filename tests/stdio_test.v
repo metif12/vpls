@@ -1315,13 +1315,21 @@ fn test_stdio_workspace_recovers_when_the_root_appears_after_initialize() {
 
 fn test_stdio_imports_are_resolved_in_their_own_module() {
 	root := @VMODROOT + '/build/stdio_imports_${os.getpid()}'
+	header := 'import dep as api { }'
+	one := header + '\nfn f(value api.One) {}'
+	two := header + '\nfn f(value api.Two) {}'
+	clash := header + '\nimport other as api\nfn f(value api.One) {}'
+	exported := 'pub struct One {}\npub struct Taken {}\nstruct Hidden {}'
 	files := {
-		'v.mod':           'Module {}'
-		'one/main.v':      'import dep as api\nfn f(value api.One) {}'
-		'one/dep/types.v': 'pub struct One {}'
-		'two/main.v':      'import dep as api\nfn f(value api.Two) {}'
-		'two/dep/types.v': 'pub struct Two {}'
-		'lost/main.v':     'import dep as api\nfn f(value api.One) {}'
+		'v.mod':             'Module {}'
+		'one/main.v':        one + '\nstruct Taken {}'
+		'one/dep/types.v':   exported
+		'two/main.v':        two
+		'two/dep/types.v':   'pub struct Two {}\nstruct Hidden {}'
+		'lost/main.v':       one
+		'clash/main.v':      clash
+		'clash/dep/lib.v':   'pub struct One {}'
+		'clash/other/lib.v': 'pub struct Other {}'
 	}
 	for name, content in files {
 		path := os.join_path_single(root, name)
@@ -1334,16 +1342,41 @@ fn test_stdio_imports_are_resolved_in_their_own_module() {
 	url := urllib.URL{ scheme: 'file', path: root }
 	folder := lsp.WorkspaceFolder{url.str(), 'imports'}
 	client.initialize_workspace([folder], 'utf-16')!
-	position := json2.encode(Position{1, 16})
-	for name in ['one', 'two', 'lost'] {
-		uri := url.str() + '/${name}/main.v'
-		params := '{"textDocument":{"uri":"${uri}"},"position":${position}}'
+	partial := RepositoryDocument{
+		uri:     folder.uri + '/one/main.v'
+		content: 'import dep { '
+	}
+	partial.open(mut client)
+	eof := json2.encode(Position{0, partial.content.len})
+	query := '{"textDocument":{"uri":"${partial.uri}"},"position":${eof}}'
+	options := client.document[CompletionList]('completion', query)!
+	assert options.items.map(it.label) == ['One', 'Taken']
+	client.close_document(partial.uri)
+	inside := json2.encode(Position{0, header.index('}')?})
+	expected := {
+		'one':   ['One']
+		'two':   ['Two']
+		'lost':  []string{}
+		'clash': ['One']
+	}
+	for name, names in expected {
+		path := name + '/main.v'
+		source := files[path]
+		uri := folder.uri + '/' + path
+		doc := '{"textDocument":{"uri":"${uri}"}'
+		selection := doc + ',"position":${inside}}'
+		report := client.document[CompletionList]('completion', selection)!
+		assert report.items.map(it.label) == names, name
+		snapshot := Snapshot.new(source)!
+		member := source.index('api.')? + 'api.'.len + 1
+		point := snapshot.position(member, .utf16)!
+		params := doc + ',"position":${json2.encode(point)}}'
+		members := client.document[CompletionList]('completion', params)!
+		targets := if name == 'clash' { []string{} } else { names }
+		assert members.items.map(it.label) == targets, name
 		reply := client.call('textDocument/definition', params)!
-		missing := reply.json_str() == 'null'
-		assert missing == (name == 'lost')
-		if missing {
-			continue
-		}
+		assert (reply is json2.Null) == (targets.len == 0), name
+		if targets.len == 0 { continue }
 		locations := json2.decode[[]Location](reply.json_str())!
 		assert locations.len == 1
 		assert locations[0].uri == url.str() + '/${name}/dep/types.v'

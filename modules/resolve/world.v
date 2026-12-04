@@ -76,9 +76,7 @@ pub fn (w &World) input[T](file FileId) ?T {
 
 pub fn (w &World) lookup(file FileId, name string) Resolution {
 	scope := w.scope(file) or { return incomplete_scope }
-	if !scope.index.surface.imports_complete { return incomplete_scope }
-	key := Identifier.unescape(name)
-	return w.resolve_name(scope, '', key)
+	return scope.lookup(Identifier.unescape(name))
 }
 
 pub fn (w &World) file_ids(module_file ?FileId) []FileId {
@@ -116,15 +114,10 @@ struct FileSlot {
 	module int
 }
 
-struct FileScope {
-	module int
-	index  &Index
-}
-
 fn (w &World) scope(file FileId) ?FileScope {
 	slot := w.slots[file] or { return none }
 	input := w.inputs.index(slot.input)
-	return FileScope{slot.module, input}
+	return FileScope{w, slot.module, input}
 }
 
 pub fn (w &World) refresh[T](inputs []T) !&World {
@@ -236,35 +229,15 @@ pub fn (w &World) import_file(file FileId, path string) ?FileId {
 }
 
 pub fn (w &World) qualified(file FileId, alias string, name string) Resolution {
-	scope := w.scope(file) or { return incomplete_scope }
-	if !scope.index.surface.imports_complete { return incomplete_scope }
-	qualifier := Identifier.unescape(alias)
-	if qualifier.len == 0 || qualifier == '_' { return missing_name }
-	return w.resolve_name(scope, qualifier, Identifier.unescape(name))
+	base := w.lookup(file, alias)
+	if base is Unresolved { return base }
+	if base !is ModuleName { return incomplete_scope }
+	return base.member(w, Identifier.unescape(name))
 }
 
 fn (w &World) unqualified(file FileId, name string) Resolution {
-	result := w.lookup(file, name)
-	if result != missing_name { return result }
-	scope := w.scope(file) or { return result }
-	return w.imported(scope.module, 'builtin', name)
-}
-
-fn (w &World) resolve_name(file FileScope, alias string,
-	name string) Resolution {
-	mut result := Resolution(missing_name)
-	home := alias == '' || alias == file.index.surface.module_name
-	if home {
-		scope := w.symbols(file.module) or { return incomplete_scope }
-		result = scope.resolve(name, false)
-	}
-	for edge in file.index.surface.imports {
-		if alias.len > 0 && alias != edge.alias { continue }
-		if alias.len == 0 && name !in edge.symbols { continue }
-		if edge.conditional { return incomplete_scope }
-		result = result.merge(w.imported(file.module, edge.path, name))
-	}
-	return result
+	scope := w.scope(file) or { return incomplete_scope }
+	return scope.unqualified(Identifier.unescape(name))
 }
 
 fn (w &World) symbols(slot int) ?&Scope {

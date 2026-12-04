@@ -217,12 +217,13 @@ fn test_semantic_diagnostics_compare_values_and_refresh_imported_signatures() {
 fn test_diagnostics_distinguish_missing_bindings_from_incomplete_receivers() {
 	mut client := Client.start('utf-16')!
 	library := 'pub fn combine(left int, right int) int { return left + right }'
-	lib := client.store.set_disk('untitled:engine', library)!
+	exports := library + '\npub const limit = 1'
+	lib := client.store.set_disk('untitled:engine', exports)!
 	arrays := 'pub struct array { pub: len int }\n' +
 		'pub fn (words []string) joined(sep string) string { return sep }'
 	builtin := client.store.set_disk('untitled:builtin', arrays)!
 	marked := [
-		'import engine as api { ^missing_export }',
+		'import engine as api { ^missing_export, ^limit }',
 		'struct App { value int }',
 		'enum Mode { ready }',
 		'fn f(app App, mode Mode) {',
@@ -238,6 +239,7 @@ fn test_diagnostics_distinguish_missing_bindings_from_incomplete_receivers() {
 		' _ = api.^combine(1, 2, 3)',
 		' _ = app.^value()',
 		' _ = api.combine(1, 2)',
+		' _ = api.limit',
 		' _ = C.unknown()',
 		'}',
 		'fn generic[T](x T) { _ = x.unknown }',
@@ -274,6 +276,7 @@ fn test_diagnostics_distinguish_missing_bindings_from_incomplete_receivers() {
 		'AbsentType':     'unknown_type'
 		'Undeclared':     'unknown_type'
 		'missing_export': 'unknown_export'
+		'limit':          'invalid_import'
 		"'wrong'":        'type_mismatch'
 		'no_field':       'unknown_member'
 		'no_method':      'unknown_member'

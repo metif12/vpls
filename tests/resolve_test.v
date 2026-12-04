@@ -59,7 +59,7 @@ fn test_unloaded_imports_can_be_resolved_without_retaining_a_negative_result() {
 	app := Module[&hir.Index]{'app', [client]}
 	before := World.new([app], none)!
 	assert before.lookup(client_id, 'value') == resolve.incomplete_scope
-	library_id := store.set_disk('file:///a/b/value.v', 'pub const value = 1')!
+	library_id := store.set_disk('file:///a/b/value.v', 'pub fn value() {}')!
 	mut library_registry := Registry{ file: library_id }
 	library := resolve_index(store, library_id, mut library_registry)!
 	input := Module[&hir.Index]{'a.b', [library]}

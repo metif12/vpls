@@ -69,12 +69,14 @@ fn (mut p Parser) import_symbols() {
 		if closing || (boundary && p.peek() == .identifier) {
 			break
 		}
-		word := p.current().is_word()
-		if !word {
-			p.report(.unexpected_token, .identifier)
+		if p.current().is_word() {
+			p.bump()
+			p.take(.comma)
+			continue
 		}
-		p.bump()
-		if word { p.take(.comma) }
+		p.report(.unexpected_token, .identifier)
+		error_node := p.open()
+		p.builder.complete(error_node, .error)
 	}
 	p.expect(.right_brace)
 	p.builder.complete(marker, .import_symbols)

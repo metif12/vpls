@@ -36,6 +36,18 @@ pub fn TypeContext.from(index &Index, owner ItemId) ?TypeContext {
 	return TypeContext{first, nearest, index}
 }
 
+fn (c TypeContext) parameter_names(prefix string, mut keys []string) {
+	mut slot := c.nearest
+	for slot >= 0 {
+		item := c.index.surface.items[slot]
+		slot = item.parent
+		params := item.parameters or { break }
+		for name in params.names {
+			if name.starts_with(prefix) { keys << name }
+		}
+	}
+}
+
 fn (c TypeContext) item() &hir.Item {
 	return &c.index.surface.items[c.slot]
 }

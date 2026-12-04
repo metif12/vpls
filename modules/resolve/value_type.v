@@ -177,15 +177,9 @@ fn (w &World) type_name(context TypeContext, hint TypeName) Resolution {
 		if context.parameter(hint.name) != none { return incomplete_scope }
 		return w.unqualified(file, hint.name)
 	}
-	if !w.has_namespace(context, alias) { return incomplete_scope }
-	return w.qualified(file, alias, hint.name)
-}
-
-fn (w &World) has_namespace(context TypeContext, alias string) bool {
-	if alias in ['C', 'JS', '_'] { return false }
-	if !context.index.surface.has_namespace(alias) { return false }
-	if context.parameter(alias) != none { return false }
-	return w.lookup(context.index.file, alias) == missing_name
+	scope := w.scope(file) or { return incomplete_scope }
+	target := scope.namespace(alias, context) or { return incomplete_scope }
+	return target.member(w, hint.name)
 }
 
 pub struct TypeLabels {
@@ -202,7 +196,6 @@ fn (s &TypeLabels) spelling(owner ItemId, name string) ?string {
 	plain := w.unqualified(file, name)
 	if plain is Definition && plain.id.owner == owner { return name }
 	for edge in s.index.surface.imports {
-		if w.lookup(file, edge.alias) != missing_name { continue }
 		found := w.qualified(file, edge.alias, name)
 		if found !is Definition { continue }
 		target := found as Definition
@@ -304,8 +297,10 @@ fn (w &World) header_binding(context TypeContext,
 		module_id := w.slots[context.index.file].module
 		name := Identifier.unescape(spelling)
 		found := w.imported(module_id, edge.path, name)
-		if found is Definition { return found.id }
-		if found == missing_name && edge.complete && !edge.conditional {
+		if found is Definition && found.importable() { return found.id }
+		if !edge.complete || edge.conditional { return none }
+		if found is Definition { return InvalidImport(edge.alias) }
+		if found == missing_name {
 			return MissingExport{edge.path}
 		}
 		return none

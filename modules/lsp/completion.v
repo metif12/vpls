@@ -48,6 +48,8 @@ pub fn (c CompletionCapabilities) options() CompletionOptions {
 
 pub fn (c CompletionOptions) kind(kind CandidateKind) ?int {
 	value := match kind {
+		.module_name { 9 }
+		.type_parameter { 25 }
 		.structure { 22 }
 		.interface_type { 8 }
 		.enumeration { 13 }

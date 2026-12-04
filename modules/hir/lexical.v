@@ -58,6 +58,8 @@ fn (names LocalNames) group(name string) []ScopedLocal {
 }
 
 pub enum CandidateKind as u8 {
+	type_parameter
+	module_name
 	structure
 	interface_type
 	enumeration
@@ -68,6 +70,14 @@ pub enum CandidateKind as u8 {
 	variable
 	field
 	method
+}
+
+pub fn (kind CandidateKind) in_type_position() bool {
+	return match kind {
+		.structure, .interface_type, .enumeration { true }
+		.module_name, .type_name, .type_parameter { true }
+		else { false }
+	}
 }
 
 pub struct Candidate {

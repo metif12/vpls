@@ -217,7 +217,9 @@ fn (mut s BodyNameSample) embedding_flow() !string {
 fn Campaign.body_names() ! {
 	forms := {
 		'api.make()':                                   'make'
-		'consume(value)':                               'value'
+		'consume(value)':                               'blocked_value'
+		'consume(api.value)':                           'value'
+		'consume(make)':                                'make'
 		'api. /* 中😀 */ @make()':                      '@make'
 		'x := api.Item{}':                              'Item'
 		'x := []api.Item{}':                            'Item'
@@ -301,7 +303,7 @@ fn Campaign.body_names() ! {
 	} else {
 		'\$for field in T.fields { const generated = 1 }\n'
 	}
-	header := prefix + 'import lib as api { value }\n' + generated
+	header := prefix + 'import lib as api { make, value }\n' + generated
 	function := 'fn f[T](seed int, record api.Item, reader api.Reader) {\n'
 	mut sample := BodyNameSample{
 		module_complete: complete

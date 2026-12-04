@@ -76,7 +76,7 @@ fn test_qualified_enum_values_resolve_members_and_unbound_methods() {
 }
 
 fn test_body_module_values_respect_import_visibility_and_ambiguity() {
-	library := 'pub fn run() {}\nfn hidden() {}\npub const answer = 42'
+	library := 'pub fn run() {}\nfn hidden() {}\npub fn answer() {}'
 	content := 'import lib as api { answer }\n' +
 		'const own = 1\nfn f() { api.run()\napi.hidden()\n' +
 		'use(answer, own)\nf()\nC.run()\nJS.run() }'

@@ -84,16 +84,26 @@ pub fn (i &Index) same_declarations(other &Index) bool {
 	return voidptr(i.Generation) == voidptr(other.Generation)
 }
 
-pub fn (i &Index) owner(region Span) ?ItemId {
+@[noinit]
+pub struct RegionOwner {
+pub:
+	item ItemId
+	body BodyId
+}
+
+pub fn (i &Index) owner(region Span) ?RegionOwner {
 	mut slot := i.surface.partition(region.start, true) - 1
-	mut owner := ?ItemId(none)
+	mut nearest, mut outer := -1, -1
 	for slot >= 0 {
 		current := slot
 		slot = i.surface.items[current].parent
 		origin := i.surface.region_origin(current) or { continue }
-		if origin.range.contains(region) { owner = i.id(current) }
+		if !origin.range.contains(region) { continue }
+		if nearest < 0 { nearest = current }
+		outer = current
 	}
-	return owner
+	if nearest < 0 { return none }
+	return RegionOwner{i.id(nearest), BodyId(outer + 1)}
 }
 
 pub fn (i &Index) parameter(owner ItemId, slot int) ?SymbolId {

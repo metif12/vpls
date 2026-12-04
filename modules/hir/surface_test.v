@@ -26,7 +26,7 @@ fn test_body_identity_selects_outer_declarations_with_nested_containers() {
 	}
 	imported := content.index('Entry')?
 	import_id := index.owner(Span{imported, imported})?
-	assert index.item(import_id)?.kind == .import_declaration
+	assert index.item(import_id.item)?.kind == .import_declaration
 	header := content.index('T.fields')?
 	assert index.owner(Span{header, header}) == none
 	cases := {
@@ -39,8 +39,13 @@ fn test_body_identity_selects_outer_declarations_with_nested_containers() {
 	}
 	for fragment, owner in cases {
 		offset := content.index(fragment)?
-		assert index.owner(Span{offset, offset})?.ordinal == int(owners[owner])
+		region := index.owner(Span{offset, offset})?
+		assert region.body == owners[owner]
 	}
+	left := content.index('left int')?
+	field := index.owner(Span{left, left})?
+	assert index.item(field.item)?.names == ['left']
+	assert field.body == owners['Pair']
 	assert index.owner(Span{0, content.len}) == none
 	assert index.owner(Span{content.len, content.len}) == none
 }

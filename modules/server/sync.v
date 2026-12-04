@@ -1,6 +1,6 @@
 module server
 
-import modules.lsp
+import modules.lsp { DocumentVersion }
 import modules.analysis { Files, Projects }
 import modules.rpc {
 	Fault,
@@ -56,6 +56,32 @@ fn (mut d Documents) view(requested string) !View {
 	}
 	id := d.store.set_disk(uri, content)!
 	return d.store.view(id)
+}
+
+fn (d &Documents) snapshot(id FileId, revision u64) !View {
+	view := d.project_view(id)!
+	if revision > view.revision || d.store.changed_since(id, revision) {
+		return Fault{.content_modified, 'document has changed'}
+	}
+	return view
+}
+
+enum DocumentTarget {
+	editor
+	disk
+}
+
+fn (mut d Documents) target(view View, backing DocumentTarget) !DocumentVersion {
+	uri := d.store.document_uri(view.id)!
+	stale := Fault{.content_modified, 'document target has changed'}
+	canonical := d.workspace_source.canonical(uri) or { return stale }
+	if canonical != view.uri { return stale }
+	document := DocumentVersion{uri, view.version}
+	if backing == .editor && view.version != none { return document }
+	content := d.workspace_source.read(canonical) or { return stale }
+	if content == view.text.content { return document }
+	if view.version == none { d.store.set_disk(canonical, content)! }
+	return Fault{.content_modified, 'document differs from the saved file'}
 }
 
 fn (d &Documents) synchronized(id FileId) ! {

@@ -113,6 +113,11 @@ pub fn (w &Workspace) read(uri string) !string {
 	return w.store.view(id)!.text.content
 }
 
+pub fn (w &Workspace) run_file(uri string) !project.RunFile {
+	loader := w.loader or { return error('no configured build target') }
+	return loader.run_file(uri)
+}
+
 pub fn (w &Workspace) resolve(entries project.EntryPoints,
 	inputs project.SourceInputs) !project.Workspace {
 	if configured := w.loader {

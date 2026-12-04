@@ -12,30 +12,40 @@ import modules.ast {
 import modules.lexer { Identifier }
 import modules.syntax { Element, Walk }
 
-enum ScopeBoundary as u8 {
-	inherit
-	isolated
+struct NestedFunction {
+	scope  ScopeId
+	syntax Element
 }
 
 struct LexicalScope {
 	parent   ScopeId
 	boundary ScopeId
+	function int
 }
 
 type LexicalScopes = []LexicalScope
 
-fn (scopes LexicalScopes) boundary(scope ScopeId) ScopeId {
-	if scope == root_scope { return root_scope }
-	return scopes[scope.index - 1].boundary
+fn (scopes LexicalScopes) environment(scope ScopeId) LexicalScope {
+	if scope == root_scope { return LexicalScope{root_scope, root_scope, 0} }
+	return scopes[scope.index - 1]
 }
 
-fn (mut l BodyLowering) scope(parent ScopeId, boundary ScopeBoundary) ScopeId {
+@[params]
+struct ScopeOrigin {
+	isolated bool
+	function ?Element
+}
+
+fn (mut l BodyLowering) scope(parent ScopeId, origin ScopeOrigin) ScopeId {
 	id := ScopeId{l.scopes.len + 1}
-	root := match boundary {
-		.inherit { l.scopes.boundary(parent) }
-		.isolated { id }
+	outer := l.scopes.environment(parent)
+	boundary := if origin.isolated { id } else { outer.boundary }
+	mut function := outer.function
+	if node := origin.function {
+		l.functions << NestedFunction{id, node}
+		function = l.functions.len
 	}
-	l.scopes << LexicalScope{parent, root}
+	l.scopes << LexicalScope{parent, boundary, function}
 	return id
 }
 
@@ -48,12 +58,12 @@ fn (mut l BodyLowering) branch(node Element, scope ScopeId) {
 	mut children := node.children()
 	children.skip_children(guard)
 	block := children.seek(.block) or { return }
-	positive := l.scope(scope, .inherit)
+	positive := l.scope(scope)
 	start := l.locals.len
 	l.bindings(initializer.names, .guard, positive)
 	end := l.locals.len
 	if failure := children.node() {
-		negative := l.scope(scope, .inherit)
+		negative := l.scope(scope)
 		l.locals << Local{'err', negative, l.references.len, .implicit, false}
 		recovery := BodyFrame.region(failure, negative)
 		l.work.frames << recovery
@@ -74,7 +84,7 @@ fn (mut l BodyLowering) handler(node Element, scope ScopeId) ?Element {
 	mut children := node.children()
 	operand := children.node()?
 	block := children.seek(.block)?
-	inner := l.scope(scope, .inherit)
+	inner := l.scope(scope)
 	l.locals << Local{'err', inner, l.references.len, .implicit, false}
 	handler := BodyFrame.region(block, inner)
 	l.work.frames << handler
@@ -84,10 +94,9 @@ fn (mut l BodyLowering) handler(node Element, scope ScopeId) ?Element {
 fn (mut l BodyLowering) closure(node Element, parent ScopeId) {
 	function := Function.cast(node) or { return }
 	block := node.lookup(.block) or { return }
-	signature_scope := l.scope(parent, .inherit)
+	signature_scope := l.scope(parent)
 	l.parameters(node, signature_scope)
-	scope := l.scope(signature_scope, .isolated)
-	l.functions.append(scope.index, node)
+	scope := l.scope(signature_scope, isolated: true, function: node)
 	l.capture_list(node, parent, scope)
 	l.arguments(function, signature_scope, scope)
 	signature := BodyFrame{
@@ -115,8 +124,7 @@ fn (mut l BodyLowering) capture_list(node Element,
 fn (mut l BodyLowering) lambda(node Element, parent ScopeId) {
 	mut children := node.children()
 	parameters := children.seek(.lambda_parameters) or { return }
-	scope := l.scope(parent, .inherit)
-	l.functions.append(scope.index, node)
+	scope := l.scope(parent, function: node)
 	l.bindings(Binding.names(parameters), .parameter, scope)
 	body := children.node() or { return }
 	frame := BodyFrame.region(body, scope)
@@ -139,7 +147,7 @@ fn (mut l BodyLowering) match_subject(node Element, scope ScopeId) {
 }
 
 fn (mut l BodyLowering) match_arm(node Element, parent ScopeId, subject ?ValueOrigin) {
-	scope := l.scope(parent, .inherit)
+	scope := l.scope(parent)
 	arm := ast.VariantPattern.cast(node) or {
 		l.children(node, scope, .value)
 		if value := subject { l.enum_patterns(node, scope, value) }
@@ -186,17 +194,12 @@ fn (mut l BodyLowering) return_value(node Element, scope ScopeId) {
 }
 
 fn (mut l BodyLowering) return_type(scope ScopeId) ?ExpectedType {
-	mut current := scope
-	for current != root_scope {
-		owner := current
-		current = l.scopes[owner.index - 1].parent
-		function := l.functions.get(owner.index) or { continue }
-		result := Children.new[ast.TypeRef](function).only()?
-		typ := ShapedType.lower(result, .nominal)?
-		origin := l.type_value(typ, owner)
-		return ExpectedType(origin)
-	}
-	return FunctionResult{}
+	index := l.scopes.environment(scope).function
+	if index == 0 { return FunctionResult{} }
+	function := l.functions[index - 1]
+	result := Children.new[ast.TypeRef](function.syntax).only()?
+	typ := ShapedType.lower(result, .nominal)?
+	return ExpectedType(l.type_value(typ, function.scope))
 }
 
 fn (mut l BodyLowering) binary(node Element, scope ScopeId) {
@@ -221,7 +224,7 @@ fn (mut l BodyLowering) select_arm(node Element, parent ScopeId) {
 	mut head := node.prefix(.block)
 	mut children := node.children()
 	first := children.node() or { return }
-	scope := l.scope(parent, .inherit)
+	scope := l.scope(parent)
 	received := if first.kind == .local_declaration {
 		initializer := Initializer.cast(first) or { return }
 		head = initializer.values
@@ -253,7 +256,7 @@ fn (mut l BodyLowering) reflection_loop(node Element, parent ScopeId) {
 	mut tokens := block.children()
 	opening := tokens.token() or { return }
 	if opening.token != .left_brace { return }
-	scope := l.scope(parent, .inherit)
+	scope := l.scope(parent)
 	for child in node.children() {
 		if child.kind != .parameter_name { continue }
 		binding := Binding.cast(child) or { continue }
@@ -410,17 +413,14 @@ fn (mut l BodyLowering) specialize(id ReferenceId, arguments Walk) {
 
 fn (mut l BodyLowering) type_declaration(node Element, parent ScopeId) {
 	l.declarations(node, .type_name, parent, none)
-	boundary := match node.kind {
-		.type_declaration, .sum_declaration { ScopeBoundary.inherit }
-		else { ScopeBoundary.isolated }
-	}
-	scope := l.scope(parent, boundary)
+	isolated := node.kind !in [.type_declaration, .sum_declaration]
+	scope := l.scope(parent, isolated: isolated)
 	l.parameters(node, scope)
 	l.children(node, scope, .value)
 }
 
 fn (mut l BodyLowering) aggregate(node Element, parent ScopeId) {
-	scope := l.scope(parent, .isolated)
+	scope := l.scope(parent, isolated: true)
 	l.children(node, scope, .value)
 }
 

@@ -84,7 +84,7 @@ fn (mut b BodyBinder) collect(mut out SourceBinder) {
 		if !matches || target !is SymbolId { continue }
 		symbol := target as SymbolId
 		selection := body.reference_sites.selection(id) or { continue }
-		access := use.kind.occurrence()
+		access := use.occurrence(body)
 		reference := symbol.occurrence(body, access) or { continue }
 		out.sites << NameSite[SymbolReference]{reference, selection}
 	}

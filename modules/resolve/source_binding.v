@@ -3,6 +3,7 @@ module resolve
 import modules.ast { DeclarationKind }
 import modules.hir {
 	Region,
+	Span,
 	Index,
 	ItemId,
 	LocalMatch,
@@ -72,6 +73,16 @@ pub fn (s BindingSites) len() int {
 
 pub fn (s BindingSites) at(index int) hir.NameSite[hir.SymbolReference] {
 	return s.values[index]
+}
+
+pub fn (s BindingSites) within(range Span) BindingSites {
+	if range.start >= range.end { return BindingSites{} }
+	start := NameSite.first_at(s.values, range.start)
+	before := fn (site NameSite[SymbolReference], end int) bool {
+		return site.selection.start < end
+	}
+	end := partition_point(s.values, range.end, before)
+	return BindingSites{s.values[start..end]}
 }
 
 fn BindingSites.order(mut group []NameSite[SymbolReference]) {

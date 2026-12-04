@@ -165,7 +165,7 @@ pub struct Name {
 pub:
 	syntax Element
 	start  int
-	end    int
+	last   lexer.Token
 }
 
 pub fn Name.cast(node Element) ?Name {
@@ -173,8 +173,7 @@ pub fn Name.cast(node Element) ?Name {
 		.declaration_name, .operator_name, .parameter_name {}
 		else { return none }
 	}
-	name, _ := Name.spelling(node)?
-	return name
+	return Name.spelling(node)
 }
 
 pub fn Name.embedded(node Element) ?Element {
@@ -190,26 +189,25 @@ pub fn Name.embedded(node Element) ?Element {
 	return parts[parts.len - 1] or { head.path.root }
 }
 
-pub fn Name.spelling(node Element) ?(Name, Element) {
-	if node.kind == .token {
-		return Name{node.end - node.start, node, node.start, node.end}, node
-	}
-	mut start, mut width := -1, 0
-	mut last := node
-	for token in node.children() {
-		if !token.is_significant_token() { continue }
-		if start < 0 { start = token.start }
+pub fn Name.spelling(node Element) ?Name {
+	mut tokens := node.children()
+	if node.kind == .token { tokens = Walk.single(node) }
+	first := tokens.token()?
+	mut last := first
+	mut width := first.end - first.start
+	for {
+		token := tokens.token() or { break }
 		width += token.end - token.start
 		last = token
 	}
-	if start < 0 { return none }
-	return Name{width, node, start, last.end}, last
+	tail := lexer.Token{last.token, last.start, last.end}
+	return Name{width, node, first.start, tail}
 }
 
 pub fn (n Name) text() string {
 	source := n.syntax.tree.source
-	if n.width == n.end - n.start {
-		return source[n.start..n.end]
+	if n.width == n.last.end - n.start {
+		return source[n.start..n.last.end]
 	}
 	mut name := strings.new_builder(n.width)
 	for token in n.syntax.children() {
@@ -220,10 +218,10 @@ pub fn (n Name) text() string {
 }
 
 pub fn (n Name) borrowed_text() string {
-	if n.width != n.end - n.start {
+	if n.width != n.last.end - n.start {
 		return n.text()
 	}
-	return n.syntax.tree.source.substr_unsafe(n.start, n.end)
+	return n.syntax.tree.source.substr_unsafe(n.start, n.last.end)
 }
 
 @[noinit]

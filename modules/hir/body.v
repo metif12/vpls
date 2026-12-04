@@ -112,8 +112,11 @@ pub enum ReferenceKind as u8 {
 	implicit_member
 }
 
-pub fn (k ReferenceKind) occurrence() OccurrenceKind {
-	return if k == .write { OccurrenceKind.modification } else { .reference }
+pub fn (r Reference) occurrence(body &Body) OccurrenceKind {
+	if r.kind == .write { return .modification }
+	if r.kind != .callee { return .reference }
+	function := body.scopes.environment(r.scope).function
+	return if function == 0 { OccurrenceKind.call } else { .reference }
 }
 
 struct SparseEntry[K, V] {
@@ -191,6 +194,7 @@ fn Body.from(details BodyDetails, owner ItemId, range Span) &Body {
 
 pub fn (b &Body) cache_cost() uint {
 	mut bytes := uint(b.locals.cap) * sizeof(Local)
+	bytes += uint(b.scopes.cap) * sizeof(LexicalScope)
 	bytes += uint(b.references.cap) * sizeof(Reference)
 	bytes += uint(b.operands.cap) * sizeof(ValueOrigin)
 	bytes += uint(b.evidence.cap) * sizeof(ArgumentSource)
@@ -258,7 +262,7 @@ pub fn (body &Body) binding(id ReferenceId, first LocalEntry) ?LocalId {
 	local := body.local(first.id)
 	use := body.reference(id)
 	type_name := local.kind in [.type_name, .type_parameter]
-	boundary := body.scopes.boundary(use.scope)
+	boundary := body.scopes.environment(use.scope).boundary
 	if !type_name && local.scope.index < boundary.index { return none }
 	compatible := use.kind !in [.type_name, .signature_type] || type_name
 	if !compatible || first.duplicate { return none }
@@ -391,13 +395,14 @@ pub:
 	selection Span @[required]
 }
 
-pub fn NameSite.at[T](sites []NameSite[T], offset int) ?NameSite[T] {
-	start := partition_point(sites, offset, fn (site NameSite[T], at int) bool {
+pub fn NameSite.first_at[T](sites []NameSite[T], offset int) int {
+	return partition_point(sites, offset, fn (site NameSite[T], at int) bool {
 		return site.selection.end <= at
 	})
-	if start == sites.len {
-		return none
-	}
-	site := sites[start]
+}
+
+pub fn NameSite.at[T](sites []NameSite[T], offset int) ?NameSite[T] {
+	start := NameSite.first_at(sites, offset)
+	site := sites[start] or { return none }
 	return if offset < site.selection.start { none } else { site }
 }

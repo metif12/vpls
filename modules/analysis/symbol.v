@@ -28,13 +28,14 @@ pub:
 
 fn Symbol.declared(node syntax.Element, kind DeclarationKind,
 	name ast.Name, parent int) Symbol {
+	method := kind == .method && name.syntax.kind == .declaration_name
 	return Symbol{
 		name:            name.borrowed_text()
 		kind:            kind
 		start:           node.start
 		end:             node.end
-		selection_start: name.start
-		selection_end:   name.end
+		selection_start: if method { name.last.start } else { name.start }
+		selection_end:   name.last.end
 		parent:          parent
 	}
 }

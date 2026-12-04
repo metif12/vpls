@@ -231,6 +231,11 @@ fn (mut d Projects) materialize(group Module[FileId]) !Module[Source] {
 	return Module[Source]{group.path, sources}
 }
 
+pub fn (mut d Projects) reset() {
+	d = Projects{ files: d.files, structure: d.structure }
+	d.files.clear()
+}
+
 pub fn (mut d Projects) close() {
 	d.workspace_query = none
 	d.prune(none)

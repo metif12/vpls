@@ -115,7 +115,7 @@ pub fn (p &Project) definition(file FileId, offset int) ?DefinitionLink {
 	if p.world.control.checkpoint(0) { return none }
 	input := p.source(file) or { return none }
 	point := Span{offset, offset}
-	owner := input.index().owner(point)?
+	owner := input.index().owner(point)?.item
 	if link := input.index().declaration_at(owner, point) { return link }
 	if reference := input.header(owner, point) {
 		return p.world.header_definition(reference)
@@ -165,21 +165,9 @@ pub fn (p &Project) implementations(query ImplementationQuery) ![]ItemId {
 	return root.implementations(query.method)
 }
 
-pub struct Destination {
-pub:
-	source Source
-	target DefinitionTarget
-}
-
-pub fn (p &Project) declaration(owner ItemId) ?Destination {
-	source := p.source(owner.file)?
-	target := source.index().declaration_target(owner)?
-	return Destination{source, target}
-}
-
 pub struct TypeDeclaration {
 	HierarchyType
-	Destination
+	Declaration
 }
 
 pub fn (p &Project) type_declaration(owner ItemId) ?TypeDeclaration {
@@ -245,10 +233,8 @@ pub fn (mut p Project) declaration_references(symbol SymbolId) References {
 		entries: entries
 	}
 	if !reuse || symbol.owner.file in ids {
-		site := decl.origin.selection(.declaration, symbol.slot)
-		range := site or { return References{} }
 		file := symbol.owner.file
-		search.entries << Occurrence{file, range, .declaration}
+		search.entries << Occurrence{file, decl.selection, .declaration}
 	}
 	for step, id in ids {
 		if p.world.control.checkpoint(step) {

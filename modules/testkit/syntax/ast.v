@@ -38,7 +38,7 @@ fn (m AstModel) name(name Name) {
 		expected += m.tree.source[token.start..token.end]
 	}
 	assert name.text() == expected
-	assert name.start == start && name.end == end
+	assert name.start == start && name.last.end == end
 	assert name.syntax.start <= start && start < end
 	assert end <= name.syntax.end
 	assert voidptr(name.syntax.tree) == voidptr(m.tree)

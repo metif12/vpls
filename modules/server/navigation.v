@@ -1,9 +1,9 @@
 module server
 
 import modules.hir { DefinitionLink }
-import modules.analysis { Destination, Project, Source }
+import modules.analysis { Declaration, Destination, Project, Source }
 import modules.lsp {
-	HierarchyItem,
+	HierarchyFormat,
 	Location,
 	LocationLink,
 	MarkupContent,
@@ -13,7 +13,7 @@ import modules.lsp {
 import modules.rpc { ArrayOutput, Fault, Payload, Request }
 import modules.text { Encoding, Range }
 import modules.resolve { HierarchyDirection }
-import modules.vfs { FileId }
+import modules.vfs { FileId, Store }
 
 struct ProjectPosition {
 	project &Project
@@ -43,7 +43,7 @@ fn (mut s Session) position[T](params T) !DocumentPosition {
 }
 
 fn (p DocumentPosition) location(link DefinitionLink, source Source, links bool) !Payload {
-	hit := Destination{source, link.target}
+	hit := Destination{link.target, source}
 	if !links {
 		location := Location.from(hit, p.encoding)!
 		return Payload.from([location]!)
@@ -94,7 +94,7 @@ fn (mut s Session) implementations(request Request) !Payload {
 	query := base.implementation_at(point.view.id, point.offset) or {
 		return Payload.from([]Location{})
 	}
-	project := s.documents.workspace_project(point.view, base)!
+	project := s.documents.workspace_project(point.view.uri, base, none)!
 	encoding := point.encoding
 	mut origin := ?Range(none)
 	if s.implementation_links {
@@ -105,46 +105,99 @@ fn (mut s Session) implementations(request Request) !Payload {
 		s.documents.files.check()!
 		hit := project.declaration(id) or { continue }
 		start := origin or {
-			out.write(Location.from(hit, encoding)!)
+			out.write(Location.from(hit.Destination, encoding)!)
 			continue
 		}
-		out.write(LocationLink.from(hit, start, encoding)!)
+		out.write(LocationLink.from(hit.Destination, start, encoding)!)
 	}
 	return out.finish()
+}
+
+const prepare_calls_method = 'textDocument/prepareCallHierarchy'
+const incoming_calls_method = 'callHierarchy/incomingCalls'
+const supertypes_method = 'typeHierarchy/supertypes'
+
+fn (at ProjectPosition) hierarchy_root(calls bool) ?Declaration {
+	project := at.project
+	if calls {
+		link := project.definition(at.file, at.offset)?
+		return project.call_hierarchy(link.target.symbol)?.Declaration
+	}
+	return project.hierarchy_type(at.file, at.offset)?.Declaration
 }
 
 fn (mut s Session) prepare_hierarchy(request Request) !Payload {
 	params := request.arguments[PositionParams]()!
 	point := s.position(params)!
-	project := s.documents.project(point.view)!
-	typ := project.hierarchy_type(point.view.id, point.offset) or {
-		return Payload{}
-	}
-	item := HierarchyItem.from(typ, point.encoding, point.view.uri)!
-	return Payload.from([item])
+	at := point.resolve(mut s.documents)!
+	calls := request.method == prepare_calls_method
+	decl := at.hierarchy_root(calls) or { return Payload{} }
+	control := s.documents.files.Control
+	format := HierarchyFormat{point.encoding, point.view.uri, control}
+	return Payload.from([format.item(decl)!])
 }
 
-fn (mut s Session) hierarchy(request Request) !Payload {
+struct HierarchyQuery {
+	HierarchyFormat
+	base &Project
+	node lsp.HierarchyItem
+	uri  string
+}
+
+fn (mut d Documents) hierarchy(request Request) !HierarchyQuery {
 	params := request.arguments[lsp.HierarchyParams]()!
-	item := params.validated() or {
-		return Fault{.invalid_params, err.msg()}
+	item := params.validated() or { return Fault{.invalid_params, err.msg()} }
+	anchor := d.view(item.data or { item.uri })!
+	format := HierarchyFormat{d.encoding, anchor.uri, d.files.Control}
+	uri := d.uri(item.uri)!
+	return HierarchyQuery{format, d.project(anchor)!, item, uri}
+}
+
+fn (q HierarchyQuery) resolve(project &Project, store &Store) ?Declaration {
+	source := project.source(store.id(q.uri)?)?
+	node := q.node
+	offset := source.view.text.offset(node.selection.start, q.encoding) or {
+		return none
 	}
-	anchor := item.data
-	view := s.documents.view(anchor)!
-	base := s.documents.project(view)!
-	project := s.documents.workspace_project(view, base)!
-	uri := s.documents.uri(item.uri)!
-	id := s.documents.store.id(uri) or { return Payload{} }
-	source := project.source(id) or { return Payload{} }
-	encoding := s.documents.encoding
-	root := item.resolve(project, source, encoding) or { return Payload{} }
-	supers := request.method == 'typeHierarchy/supertypes'
+	decl := source.declaration_at(offset)?
+	current := q.item(decl) or { return none }
+	if current.HierarchySymbol != node.HierarchySymbol { return none }
+	if current.range != node.range { return none }
+	return if current.selection == node.selection { decl } else { none }
+}
+
+fn (mut s Session) related_calls(request Request) !Payload {
+	mut d := &s.documents
+	query := d.hierarchy(request)!
+	deps := ModuleReach{query.uri, .dependencies}
+	mut project := d.workspace_project(query.anchor, query.base, deps)!
+	mut decl := query.resolve(project, d.store) or { return Payload{} }
+	incoming := request.method == incoming_calls_method
+	if incoming && !decl.item.module_local() {
+		reach := ModuleReach{query.uri, .consumers}
+		project = d.workspace_project(query.anchor, project, reach)!
+		decl = query.resolve(project, d.store) or { return Payload{} }
+	}
+	root := project.call_hierarchy(decl.symbol) or { return Payload{} }
+	if incoming {
+		return query.calls[lsp.IncomingCall](root.incoming()!)
+	}
+	return query.calls[lsp.OutgoingCall](root.outgoing()!)
+}
+
+fn (mut s Session) related_types(request Request) !Payload {
+	mut d := &s.documents
+	query := d.hierarchy(request)!
+	project := d.workspace_project(query.anchor, query.base, none)!
+	decl := query.resolve(project, d.store) or { return Payload{} }
+	root := project.type_declaration(decl.symbol.owner) or { return Payload{} }
+	supers := request.method == supertypes_method
 	direction := if supers { HierarchyDirection.supertypes } else { .subtypes }
 	mut items := ArrayOutput{}
 	for owner in root.related(direction)! {
-		s.documents.files.check()!
-		decl := project.type_declaration(owner) or { continue }
-		items.write(HierarchyItem.from(decl, encoding, anchor)!)
+		d.files.check()!
+		target := project.declaration(owner) or { continue }
+		items.write(query.item(target)!)
 	}
 	return items.finish()
 }

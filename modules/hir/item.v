@@ -1,6 +1,7 @@
 module hir
 
 import modules.ast {
+	DeclarationKind,
 	Children,
 	GenericParameter,
 	Passing,
@@ -70,6 +71,17 @@ pub fn (a Item) == (b Item) bool {
 	if a.typ != b.typ { return false }
 	left, right := a.SharedItemFacts, b.SharedItemFacts
 	return voidptr(left) == voidptr(right) || *left == *right
+}
+
+pub fn (i &Item) is_function() bool {
+	kind := DeclarationKind.from(i.kind) or { return false }
+	return kind in [.function, .method]
+}
+
+pub fn (i &Item) declaration_kind() ?DeclarationKind {
+	kind := DeclarationKind.from(i.kind)?
+	if kind == .function && i.modifiers.has(.method) { return .method }
+	return kind
 }
 
 pub fn (i &Item) shares_namespace(other &Item) bool {

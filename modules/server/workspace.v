@@ -8,6 +8,7 @@ import modules.project {
 	EntryPoints,
 	LocalPath,
 	Membership,
+	Reachability,
 	ModuleInputs,
 	ModuleSet,
 	WorkspaceGraph,
@@ -108,10 +109,7 @@ fn (mut d Documents) close_analysis() {
 	if mut cached := d.graph {
 		if !cached.validate(mut d) or { false } { d.graph = none }
 	}
-	structure := d.projects.structure
-	d.projects = Projects.new(d.files)
-	d.projects.structure = structure
-	d.files.clear()
+	d.projects.reset()
 	d.store.reset()
 	if mut cached := d.graph {
 		cached.version = d.workspace_version()
@@ -142,13 +140,29 @@ fn (mut d Documents) dependencies(uri string) !Membership {
 	return membership
 }
 
-fn (mut d Documents) workspace_project(view View, base &Project) !&Project {
+struct ModuleReach {
+	uri       string
+	direction Reachability
+}
+
+fn (mut d Documents) workspace_project(anchor string, base &Project,
+	reach ?ModuleReach) !&Project {
+	if focus := reach {
+		file := d.store.id(focus.uri) or { FileId(-1) }
+		local := focus.direction == .dependencies
+		if local && base.source(file) != none { return base }
+	}
 	read := d.workspace()!
-	if view.uri !in read.graph.headers { return base }
-	context := read.graph.context(view.uri) or {
+	if anchor !in read.graph.headers { return base }
+	context := read.graph.context(anchor) or {
 		return Fault{.request_failed, 'ambiguous module build context'}
 	}
-	return read.project(context.modules, base, mut d)
+	modules := if focus := reach {
+		context.reachable(focus.uri, focus.direction) or { return base }
+	} else {
+		context.modules
+	}
+	return read.project(modules, base, mut d)
 }
 
 fn (read &WorkspaceRead) project(modules ModuleSet, base &Project,

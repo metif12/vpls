@@ -131,12 +131,17 @@ fn test_close_releases_cached_analysis_without_invalidating_readers() {
 	mut store := &Store{}
 	id := store.open('untitled:a', 1, 'fn f() {')!
 	mut documents := Documents.new(store, protocol.Workspace{ store: store })
-	before := documents.files.parse(store.view(id)!, .file)!
+	view := store.view(id)!
+	cache := documents.projects
+	project := documents.project(view)!
+	before := documents.files.parse(view, .file)!
 	identifier := lsp.DocumentIdentifier{ uri: 'untitled:a' }
 	params := Payload.from(lsp.DocumentParams{ text_document: identifier })
 	note := rpc.Notification{'textDocument/didClose', params}
 	documents.synchronize(note)!
 	assert documents.files.len() == 0
+	assert cache.cached(id) == none
+	assert project.source(id)?.view.text == before.text
 	if _ := documents.view('untitled:a') {
 		assert false
 	} else {

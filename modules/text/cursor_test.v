@@ -52,10 +52,10 @@ fn (s &Snapshot) check_cursor(encoding Encoding) ! {
 fn test_cursor_failure_preserves_ascii_and_line_state() {
 	source := Snapshot.new('a\n中😀\r\nz')!
 	mut cursor := source.cursor(.utf16)
-	if _ := cursor.advance(4) {
+	if _ := cursor.range(2, 4) {
 		assert false
 	}
-	assert cursor.advance(2)! == Position{1, 0}
+	assert cursor.range(0, 2)! == source.range(0, 2, .utf16)!
 	assert cursor.advance(5)! == Position{1, 1}
 	if _ := cursor.advance(10) {
 		assert false

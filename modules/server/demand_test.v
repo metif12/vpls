@@ -203,6 +203,27 @@ fn test_unrelated_unsynchronized_document_does_not_block_dependency_query() {
 	assert documents.files.cached(other) == none
 }
 
+fn test_private_callers_survive_cache_release_and_an_unsynchronized_importer() {
+	fixture := DemandFixture.new()!
+	defer { os.rmdir_all(fixture.root) or { panic(err) } }
+	path := fixture.root + '/dep/item.v'
+	code := 'module dep\nfn leaf() {}\npub fn entry() { leaf() }'
+	os.write_file(path, code)!
+	mut client := protocol.Client.workspace('file://' + fixture.root)!
+	importer := client.store.open(fixture.uri, 1, fixture.main)!
+	client.session.documents.lost[importer] = 2
+	prepare := protocol.DocumentMethod{ name: 'prepareCallHierarchy' }
+	uri := 'file://' + path
+	reply := prepare.at(mut client.session, uri, text.Position{1, 3})
+	nodes := (reply.outcome as Payload).decode[[]lsp.HierarchyItem]()!
+	assert nodes.len == 1
+	client.session.documents.files.release(client.store.id(uri)?)
+	item := Payload.from(nodes[0]).to_json()
+	calls := client.request('callHierarchy/incomingCalls', '{"item":${item}}')!
+	groups := (calls.outcome as Payload).decode[[]lsp.IncomingCall]()!
+	assert groups.map(it.from.name) == ['entry']
+}
+
 fn test_querying_dependency_discards_importers_from_interactive_closure() {
 	fixture := DemandFixture.new()!
 	defer { os.rmdir_all(fixture.root) or { panic(err) } }

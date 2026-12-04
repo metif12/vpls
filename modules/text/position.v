@@ -62,3 +62,13 @@ pub fn (mut s PositionCursor) advance(offset int) !Position {
 	s.offset = offset
 	return s.position
 }
+
+pub fn (mut c PositionCursor) range(start int, end int) !Range {
+	before := c
+	first := c.advance(start)!
+	last := c.advance(end) or {
+		c = before
+		return err
+	}
+	return Range{first, last}
+}

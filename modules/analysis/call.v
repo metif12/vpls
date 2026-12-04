@@ -3,6 +3,7 @@ module analysis
 import modules.ast { Call, Function, Invocation }
 import modules.hir { Inlay, Item, Span }
 import modules.task { Control }
+import modules.text
 import modules.resolve { TypeLabels }
 import modules.syntax { Element }
 import modules.vfs { FileId, View }
@@ -45,7 +46,7 @@ fn (mut slots ParameterList) add(group ast.Parameter, base int) {
 	first := slots.len
 	writable := group.syntax.after(.kw_mut) != none
 	for name in ast.Children.new[ast.Name](group.syntax) {
-		label := Span{name.start - base, name.end - base}
+		label := Span{name.start - base, name.last.end - base}
 		slots << FormalParameter{label, name.borrowed_text(), writable}
 	}
 	if slots.len > first + 1 { return }
@@ -59,7 +60,7 @@ fn (mut slots ParameterList) add(group ast.Parameter, base int) {
 }
 
 pub fn (d Declaration) parameters() ?ParameterList {
-	if d.item.kind !in [.function_declaration, .interface_method] { return none }
+	if !d.item.is_function() { return none }
 	tree := d.source.queries.syntax.tree
 	node := d.origin.range.exact(tree, d.item.kind)?
 	function := Function.cast(node)?
@@ -152,5 +153,78 @@ fn (mut h InlayHints) collect(call Invocation, params ParameterList, range Span)
 		param := params[arg.slot]
 		if !param.labels(child) { continue }
 		h.items << Inlay{child.start, param.name, .parameter}
+	}
+}
+
+@[noinit]
+pub struct CallHierarchy {
+	Declaration
+	project &Project
+}
+
+pub fn (p &Project) call_hierarchy(symbol hir.SymbolId) ?CallHierarchy {
+	decl := p.declared(symbol)?
+	if !decl.item.is_function() { return none }
+	return CallHierarchy{decl, p}
+}
+
+pub fn (h CallHierarchy) outgoing() ![]CallGroup {
+	world := h.project.world
+	bound := h.source.bind(h.range, world)!
+	mut slots := map[&Item]int{}
+	mut groups := []CallGroup{}
+	sites := bound.names.within(h.range)
+	for i in 0 .. sites.len() {
+		if world.control.checkpoint(i) { return error('request cancelled') }
+		site := sites.at(i)
+		if site.id.kind != .call { continue }
+		target := h.project.declared(site.id.symbol) or { continue }
+		if !target.item.is_function() { continue }
+		if slot := slots[target.item] {
+			groups[slot].sites << site.selection
+			continue
+		}
+		slots[target.item] = groups.len
+		groups << CallGroup{target, h.source.view.text, [site.selection]}
+	}
+	return groups
+}
+
+pub fn (h CallHierarchy) incoming() ![]CallGroup {
+	found := h.project.declaration_references(h.symbol)
+	control := h.project.world.control
+	control.check()!
+	mut callers := []CallGroup{}
+	for file in found.by_file() {
+		source := h.project.source(file[0].file) or { continue }
+		source.collect_callers(file, control, mut callers)!
+	}
+	return callers
+}
+
+pub struct CallGroup {
+pub:
+	function Declaration
+	document &text.Snapshot @[required]
+pub mut:
+	sites []Span
+}
+
+fn (s Source) collect_callers(uses []hir.Occurrence, control Control,
+	mut callers []CallGroup) ! {
+	index := s.index()
+	mut enclosing := Span{}
+	for i, use in uses {
+		if control.checkpoint(i) { return error('request cancelled') }
+		if use.kind != .call { continue }
+		if enclosing.contains(use.range) {
+			callers.last().sites << use.range
+			continue
+		}
+		owner := index.owner(use.range) or { continue }
+		caller := s.declaration(owner.item.ordinal, 0) or { continue }
+		if !caller.item.is_function() { continue }
+		enclosing = caller.range
+		callers << CallGroup{caller, s.view.text, [use.range]}
 	}
 }

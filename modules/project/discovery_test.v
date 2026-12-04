@@ -31,23 +31,22 @@ fn test_import_inputs_are_snapshots_and_missing_directories_are_rechecked() {
 	mut store := &Store{}
 	store.set_disk(uri, text)!
 	inputs := SourceInputs{ cache: cache, store: store }
-	discovery := Discovery{fs, config, search, inputs, []}
+	env := BuildEnvironment{&fs, config, search}
+	discovery := Discovery{env, inputs, []}
 	missing := discovery.discover(directories: ['/app'])!
 	assert missing.files[uri]!.syntax == none
 	assert module_imports(missing, '/app') == {}
 	fs.directories['/app'] << 'missing'
 	fs.directories['/app/missing'] = ['item.v']
 	fs.contents['/app/missing/item.v'] = 'pub struct Found {}'
-	created_input := Discovery{fs, config, search, inputs, []}
-	created := created_input.discover(directories: ['/app'])!
+	created := discovery.discover(directories: ['/app'])!
 	assert module_imports(created, '/app') == {
 		'missing': '/app/missing'
 	}
 	fs.contents['/app/main.v'] = 'import local'
-	retained_input := Discovery{fs, config, search, inputs, []}
-	retained := retained_input.discover(directories: ['/app'])!
+	retained := discovery.discover(directories: ['/app'])!
 	assert retained.files[uri]!.disk? == text
-	changed_input := Discovery{fs, config, search, SourceInputs{}, []}
+	changed_input := Discovery{ BuildEnvironment: env }
 	changed := changed_input.discover(directories: ['/app'])!
 	assert module_imports(changed, '/app') == {
 		'local': '/app/local'
@@ -359,7 +358,8 @@ import missing'
 	store.set_disk(uri, captured)!
 	store.open(uri, 1, overlay)!
 	inputs := SourceInputs{ store: store, overlays: store.overlays() }
-	workspace_input := Discovery{fs, config, search, inputs, []}
+	env := BuildEnvironment{fs, config, search}
+	workspace_input := Discovery{env, inputs, []}
 	workspace := workspace_input.discover(directories: ['/app'])!
 	assert workspace.files[uri]!.disk? == captured
 	assert module_imports(workspace, '/app') == {}
@@ -526,7 +526,8 @@ fn test_discovery_routes_overlays_to_their_own_directory_once() {
 	mut store := &Store{}
 	for uri, content in overlays { store.open(uri, 1, content)! }
 	inputs := SourceInputs{ store: store, overlays: store.overlays() }
-	loaded_input := Discovery{fs, config, search, inputs, []}
+	env := BuildEnvironment{fs, config, search}
+	loaded_input := Discovery{env, inputs, []}
 	loaded := loaded_input.discover(directories: ['/app'])!
 	expected := ['file:///app/main.v', 'file:///app/scratch.v']
 	assert loaded.groups[0].len == 2

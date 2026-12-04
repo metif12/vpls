@@ -1,12 +1,20 @@
 module lsp
 
+import json2
 import modules.text { Encoding }
 
 pub struct InitializeParams {
 pub:
+	options           string = 'null'    @[json: 'initializationOptions'; raw]
 	capabilities      ClientCapabilities @[required]
 	root_uri          ?string            @[json: 'rootUri']
 	workspace_folders ?[]WorkspaceFolder @[json: 'workspaceFolders']
+}
+
+pub fn (p InitializeParams) runnable_command() string {
+	if p.options == 'null' { return '' }
+	options := json2.decode[RunnableOptions](p.options) or { return '' }
+	return options.command
 }
 
 pub struct WorkspaceFolder {
@@ -109,31 +117,39 @@ pub:
 	server_info  ServerInfo @[json: 'serverInfo']
 }
 
+pub struct ResolveProvider {
+pub:
+	resolve_provider bool @[json: 'resolveProvider']
+}
+
 pub struct ServerCapabilities {
 pub:
 	workspace           ?WorkspaceServerCapabilities
-	position_encoding   string             @[json: 'positionEncoding']
-	text_document_sync  SyncOptions        @[json: 'textDocumentSync']
-	semantic_tokens     ?SemanticProvider  @[json: 'semanticTokensProvider']
-	diagnostic_provider ?DiagnosticOptions @[json: 'diagnosticProvider']
-	signature_help      SignatureProvider  @[json: 'signatureHelpProvider']
-	code_actions        ?CodeActionOptions @[json: 'codeActionProvider']
-	rename              RenameOptions      @[json: 'renameProvider']
-	completion          CompletionProvider @[json: 'completionProvider']
+	position_encoding   string                 @[json: 'positionEncoding']
+	text_document_sync  SyncOptions            @[json: 'textDocumentSync']
+	semantic_tokens     ?SemanticProvider      @[json: 'semanticTokensProvider']
+	diagnostic_provider ?DiagnosticOptions     @[json: 'diagnosticProvider']
+	signature_help      SignatureProvider      @[json: 'signatureHelpProvider']
+	code_lens           ?ResolveProvider       @[json: 'codeLensProvider']
+	execute_command     ?ExecuteCommandOptions @[json: 'executeCommandProvider']
+	code_actions        ?CodeActionOptions     @[json: 'codeActionProvider']
+	rename              RenameOptions          @[json: 'renameProvider']
+	completion          CompletionProvider     @[json: 'completionProvider']
 
-	hover               bool = true         @[json: 'hoverProvider']
-	definition          bool = true         @[json: 'definitionProvider']
-	type_definition     bool = true         @[json: 'typeDefinitionProvider']
-	implementation      bool = true         @[json: 'implementationProvider']
-	type_hierarchy      bool = true         @[json: 'typeHierarchyProvider']
-	inlay_hints         bool = true         @[json: 'inlayHintProvider']
-	document_links      DocumentLinkOptions @[json: 'documentLinkProvider']
-	references          bool = true         @[json: 'referencesProvider']
-	document_highlights bool = true         @[json: 'documentHighlightProvider']
-	workspace_symbols   bool = true         @[json: 'workspaceSymbolProvider']
-	document_symbols    bool = true         @[json: 'documentSymbolProvider']
-	selection_ranges    bool = true         @[json: 'selectionRangeProvider']
-	folding_ranges      bool = true         @[json: 'foldingRangeProvider']
+	hover               bool = true     @[json: 'hoverProvider']
+	definition          bool = true     @[json: 'definitionProvider']
+	type_definition     bool = true     @[json: 'typeDefinitionProvider']
+	implementation      bool = true     @[json: 'implementationProvider']
+	call_hierarchy      bool = true     @[json: 'callHierarchyProvider']
+	type_hierarchy      bool = true     @[json: 'typeHierarchyProvider']
+	inlay_hints         bool = true     @[json: 'inlayHintProvider']
+	document_links      ResolveProvider @[json: 'documentLinkProvider']
+	references          bool = true     @[json: 'referencesProvider']
+	document_highlights bool = true     @[json: 'documentHighlightProvider']
+	workspace_symbols   bool = true     @[json: 'workspaceSymbolProvider']
+	document_symbols    bool = true     @[json: 'documentSymbolProvider']
+	selection_ranges    bool = true     @[json: 'selectionRangeProvider']
+	folding_ranges      bool = true     @[json: 'foldingRangeProvider']
 }
 
 pub struct WorkspaceServerCapabilities {

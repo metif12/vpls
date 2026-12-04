@@ -56,10 +56,8 @@ fn (s &SourceInputs) capture(uri string, disk ?string) !CapturedFile {
 }
 
 pub struct Discovery {
+	BuildEnvironment
 pub:
-	fs       FileSystem  @[required]
-	config   BuildConfig @[required]
-	roots    []string    @[required]
 	inputs   SourceInputs
 	implicit []Directory
 }

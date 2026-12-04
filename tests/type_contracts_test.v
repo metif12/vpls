@@ -213,6 +213,7 @@ fn test_type_binding_targets_and_reference_handles_are_not_interchangeable() {
 		'view.fragments[0] = view.fragments[0]',
 	].join('\n')
 	element_write := 'b.names.values[0] = b.names.values[0]'
+	window := 'mut sites := b.names.within(hir.Span{})'
 	cases := [
 		Contract{valid, ''},
 		Contract{storage, 'immutable'},
@@ -222,6 +223,7 @@ fn test_type_binding_targets_and_reference_handles_are_not_interchangeable() {
 		Contract{'b.names.clear()', 'unknown method'},
 		Contract{'mut entries := b.names\nentries[0] = entries[0]', 'index'},
 		Contract{element_write, 'not public'},
+		Contract{window + '\nsites[0] = sites[0]', 'index'},
 		Contract{'_ = hir.DefinitionTarget{}', 'must be initialized'},
 		Contract{'_ = b.definition_at(fragment.owner)', 'int'},
 		Contract{'_ = hir.DefinitionLink{}', 'must be initialized'},

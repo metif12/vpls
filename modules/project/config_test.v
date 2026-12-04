@@ -144,3 +144,24 @@ fn test_entry_selection_filters_kinds_before_default_overrides() {
 	expected := ['file:///src/a_default.v', 'file:///target.v']
 	assert listing.sources(config)! == expected
 }
+
+fn test_runnables_follow_the_workspace_filesystem_and_target() {
+	names := ['worker_linux_test.v', 'worker_windows_test.v', 'entry_default.v']
+	mut disk := &Memory{}
+	disk.directories['/src'] = names
+	config := BuildConfig.from_platform('windows', 'amd64')!
+	source := BuildEnvironment{disk, config, []}
+	test := 'file:///src/worker_windows_test.v'
+	fallback := 'file:///src/entry_default.v'
+	assert source.run_file(test)!.mode == .test
+	assert source.run_file(fallback)!.mode == .program
+	if _ := source.run_file('file:///src/worker_linux_test.v') {
+		assert false
+	}
+	disk.directories['/src'] << 'entry_windows.v'
+	disk.aliases['/src/entry_windows.v'] = '/src/worker_windows_test.v'
+	for uri in [test, fallback] {
+		_ := source.run_file(uri) or { continue }
+		assert false, uri
+	}
+}

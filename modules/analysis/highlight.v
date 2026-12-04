@@ -1,11 +1,10 @@
 module analysis
 
-import modules.hir { Item, LocalKind, Span, SymbolReference }
-import modules.ast { DeclarationKind }
+import modules.hir { Item, LocalKind, Region, Span, SymbolReference }
 import modules.vfs { FileId }
 import modules.lexer
 import modules.syntax { Element }
-import modules.resolve { SourceBindings }
+import modules.resolve { BindingSites }
 
 pub enum HighlightKind as u8 {
 	none
@@ -38,8 +37,7 @@ fn HighlightKind.local(kind LocalKind) HighlightKind {
 
 fn HighlightKind.item(item &Item) HighlightKind {
 	if item.kind == .embedded_type { return .property }
-	kind := DeclarationKind.from(item.kind) or { return .none }
-	if kind == .function && item.modifiers.has(.method) { return .method }
+	kind := item.declaration_kind() or { return .none }
 	return match kind {
 		.function { .function }
 		.method { .method }
@@ -85,7 +83,8 @@ pub:
 @[noinit]
 struct HighlightQuery {
 	project &Project
-	source  SourceBindings
+	source  &Region
+	names   BindingSites
 mut:
 	next int
 }
@@ -108,7 +107,9 @@ pub fn (p &Project) highlights[T](file FileId, range Span, mut output T) ! {
 
 fn (region BoundRange) highlight[T](mut output T) ! {
 	range := region.range
-	mut query := HighlightQuery{region.project, region.source, 0}
+	source := region.source
+	names := source.names.within(range)
+	mut query := HighlightQuery{region.project, source.semantics, names, 0}
 	mut walk := region.root.walk()
 	walk.skip_before(range.start)
 	control := region.project.world.control
@@ -127,9 +128,8 @@ fn (mut q HighlightQuery) highlight(token Element) Highlight {
 	kind := HighlightKind.lexical(token.token)
 	fallback := Highlight{ range: range, kind: kind }
 	if kind !in [.none, .keyword] || token.token.is_trivia() { return fallback }
-	names := q.source.names
-	for q.next < names.len() {
-		site := names.at(q.next)
+	for q.next < q.names.len() {
+		site := q.names.at(q.next)
 		selection := site.selection
 		if selection.end <= token.start {
 			q.next++
@@ -145,7 +145,7 @@ fn (q &HighlightQuery) classify(site SymbolReference, range Span) Highlight {
 	mut modifiers := match site.kind {
 		.declaration { HighlightModifiers.declaration }
 		.modification { HighlightModifiers.modification }
-		.reference { HighlightModifiers.zero() }
+		.reference, .call { HighlightModifiers.zero() }
 	}
 	if site.mutable { modifiers.set(.mutable) }
 	symbol := site.symbol
@@ -154,11 +154,11 @@ fn (q &HighlightQuery) classify(site SymbolReference, range Span) Highlight {
 		return Highlight{range, .type_parameter, modifiers}
 	}
 	if symbol.kind == .local {
-		local := q.source.semantics.local(symbol) or { return unknown }
+		local := q.source.local(symbol) or { return unknown }
 		kind := HighlightKind.local(local.source.local(local.id).kind)
 		return Highlight{range, kind, modifiers}
 	}
-	mut index := q.source.semantics.index
+	mut index := q.source.index
 	if index.file != symbol.owner.file {
 		source := q.project.source(symbol.owner.file) or { return unknown }
 		index = source.index()

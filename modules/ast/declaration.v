@@ -81,6 +81,11 @@ pub fn (f Function) parameters() Children[Parameter] {
 	return Children.new[Parameter](list)
 }
 
+pub enum RunMode as u8 {
+	program
+	test
+}
+
 @[noinit]
 pub struct Parameter {
 pub:

@@ -509,7 +509,7 @@ fn (q ImplementationQuery) offsets(snapshot &Project) ![]int {
 	mut offsets := []int{}
 	for id in snapshot.implementations(q)! {
 		hit := snapshot.declaration(id) or { return error('stale target') }
-		offsets << hit.target.selection.start
+		offsets << hit.selection.start
 	}
 	return offsets
 }
@@ -586,13 +586,13 @@ fn test_interface_relationships_follow_snapshot_and_signature_edits() {
 	point := api.index('Lens')?
 	old := before.hierarchy_type(declaration, point)?
 	camera := before.hierarchy_type(concrete, source.index('Camera')?)?
-	assert old.related(.subtypes)! == [camera.target.symbol.owner]
+	assert old.related(.subtypes)! == [camera.symbol.owner]
 	updated := source.replace('(c Camera)', '(mut c Camera)')
 	store.change('untitled:camera', 2, [Edit{ text: updated }], .utf16)!
 	current := files.source(store.view(concrete)!)!
 	after := before.refresh(current.view.revision, [current])!
 	query := before.implementation_at(declaration, point)?
 	assert query.offsets(after)!.len == 0
-	assert old.related(.subtypes)! == [camera.target.symbol.owner]
+	assert old.related(.subtypes)! == [camera.symbol.owner]
 	assert query.offsets(before)!.len == 1
 }

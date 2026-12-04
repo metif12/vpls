@@ -79,7 +79,7 @@ fn (p &Project) check_sites(file FileId, content string,
 	starts.sort()
 	wanted.sort()
 	assert starts == wanted, query
-	uses := p.references(file, offset).items.filter(it.kind == .reference)
+	uses := references.items.filter(it.kind in [.reference, .call])
 	assert uses.len == int_max(0, references.items.len - 1), query
 	assert references.in_file(FileId(999)).items.len == 0
 }

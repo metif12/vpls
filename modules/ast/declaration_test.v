@@ -59,7 +59,7 @@ fn test_name_view_preserves_selection_and_normalizes_internal_trivia() {
 	mut names := Children.new[Name](first)
 	name := names.next()?
 	assert name.text() == 'C.puts'
-	assert source[name.start..name.end] == 'C. /*中*/ puts'
+	assert source[name.start..name.last.end] == 'C. /*中*/ puts'
 	assert name.syntax.text() == 'C. /*中*/ puts'
 	second := declarations.node()?
 	mut missing := Children.new[Name](second)

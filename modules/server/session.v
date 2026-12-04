@@ -3,11 +3,18 @@ module server
 import modules.lsp { ServerCapabilities }
 import modules.rpc { Fault, Message, Notification, Payload, Request, Response, RemoteError }
 import modules.vfs
-import modules.project { SourceInputs, EntryPoints, Workspace, LocalPath }
+import modules.project {
+	EntryPoints,
+	LocalPath,
+	RunFile,
+	SourceInputs,
+	Workspace,
+}
 
 pub interface WorkspaceSource {
 	canonical(uri string) !string
 	read(uri string) !string
+	run_file(uri string) !RunFile
 	resolve(entries EntryPoints, inputs SourceInputs) !Workspace
 }
 
@@ -79,6 +86,7 @@ mut:
 	watch_files           bool
 	versioned_edits       bool
 	quick_fixes           bool
+	runnable_command      string
 	completion_options    lsp.CompletionOptions
 }
 
@@ -143,10 +151,15 @@ const request_handlers = map[string]RequestHandler{
 	'textDocument/definition':           Session.definition
 	'textDocument/typeDefinition':       Session.definition
 	'textDocument/implementation':       Session.implementations
+	prepare_calls_method:                Session.prepare_hierarchy
 	'textDocument/prepareTypeHierarchy': Session.prepare_hierarchy
-	'typeHierarchy/supertypes':          Session.hierarchy
-	'typeHierarchy/subtypes':            Session.hierarchy
+	incoming_calls_method:               Session.related_calls
+	'callHierarchy/outgoingCalls':       Session.related_calls
+	supertypes_method:                   Session.related_types
+	'typeHierarchy/subtypes':            Session.related_types
 	'textDocument/references':           Session.references
+	'textDocument/codeLens':             Session.code_lenses
+	'workspace/executeCommand':          Session.execute_command
 	'textDocument/codeAction':           Session.code_actions
 	'textDocument/prepareRename':        Session.prepare_rename
 	'textDocument/rename':               Session.rename
@@ -223,8 +236,12 @@ fn (mut s Session) configure(params lsp.InitializeParams) !ServerCapabilities {
 	if client.workspace.inlay_hint.refresh_support {
 		s.refresh[hint_refresh] = .negotiated
 	}
+	s.runnable_command = params.runnable_command()
+	lenses := s.runnable_command != ''
 	return ServerCapabilities{
 		...client.negotiate()
+		code_lens:       if lenses { lsp.ResolveProvider{} } else { none }
+		execute_command: if lenses { lsp.ExecuteCommandOptions{} } else { none }
 		semantic_tokens: tokens.provider
 		workspace:       lsp.WorkspaceServerCapabilities{}
 	}

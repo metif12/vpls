@@ -159,11 +159,21 @@ pub enum ReturnForm as u8 {
 
 fn ReturnForm.from(node Element) ReturnForm {
 	view := Children.new[ast.TypeRef](node).only() or { return .procedure }
-	result := view.syntax
-	if result.kind !in [.result_type, .option_type] { return .typed }
-	if Children.new[ast.TypeRef](result).first() != none { return .typed }
-	if result.kind == .result_type { return .fallible_void }
-	return .optional_void
+	mut result := view.syntax
+	form := match result.kind {
+		.result_type { ReturnForm.fallible_void }
+		.option_type { ReturnForm.optional_void }
+		else { ReturnForm.procedure }
+	}
+	if form != .procedure {
+		inner := Children.new[ast.TypeRef](result).first() or { return form }
+		if form == .optional_void { return .typed }
+		result = inner.syntax
+	}
+	if result.kind != .named_type { return .typed }
+	mut tokens := result.children()
+	name := tokens.token() or { return .unverified }
+	return if name.matches('void') { form } else { .typed }
 }
 
 pub struct Formal {

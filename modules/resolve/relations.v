@@ -1,6 +1,5 @@
 module resolve
 
-import modules.ast { DeclarationKind }
 import arrays
 import modules.hir { ItemId, SymbolId }
 import modules.lexer { Identifier }
@@ -101,18 +100,13 @@ fn (c &TypeCatalog) candidates(contract &InterfaceContract) []int {
 pub struct HierarchyType {
 	world &World
 	typ   Nominal
-pub:
-	name string
-	kind DeclarationKind
 }
 
 pub fn (w &World) hierarchy_type(owner ItemId) ?HierarchyType {
 	file := w.scope(owner.file)?
 	slot := file.index.slot(owner)?
 	typ := w.symbols(file.module).declared_type(file.index, slot)?
-	item := &file.index.surface.items[slot]
-	kind := DeclarationKind.from(item.kind)?
-	return HierarchyType{w, typ, item.names[0], kind}
+	return HierarchyType{w, typ}
 }
 
 pub fn (root HierarchyType) implementations(method ?ItemId) ![]ItemId {

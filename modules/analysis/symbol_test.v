@@ -56,8 +56,7 @@ fn test_symbols_and_semantics_share_declarations_with_exact_static_names() {
 	rows := files.symbols(view)!.items
 	assert rows.map(it.name) == ['Box', 'Box.new']
 	selected := rows[1]
-	assert content[selected.selection_start..selected.selection_end] ==
-		'Box. /* owner */ new'
+	assert content[selected.selection_start..selected.selection_end] == 'new'
 	memo := files.files[id] or { panic('missing file cache') }
 	assert memo.value.queries == none
 	source := files.source(view)!

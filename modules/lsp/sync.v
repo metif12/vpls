@@ -50,6 +50,12 @@ pub:
 	uri string @[required]
 }
 
+pub struct DocumentVersion {
+pub:
+	uri     string
+	version ?i32 @[json_null]
+}
+
 pub struct VersionedDocument {
 	number string @[json: 'version'; raw]
 pub:

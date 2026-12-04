@@ -2,7 +2,7 @@ module analysis
 
 import modules.task { Cancellation, Control }
 import modules.storage { Cache, CacheEntry }
-import modules.hir { Registry }
+import modules.hir { Registry, Runnables }
 import modules.vfs { FileId, Store, View }
 import modules.parser { EntryPoint, Parse, ParseBuffer }
 import modules.ast { ImportSummary }
@@ -15,16 +15,19 @@ import modules.text
 
 struct FileMemo {
 mut:
-	registry Registry
-	view     View
-	parsed   ?&Parse
-	queries  ?&Regions
-	imports  ?&ImportSummary
-	outline  ?Outline
+	registry  Registry
+	view      View
+	parsed    ?&Parse
+	queries   ?&Regions
+	imports   ?&ImportSummary
+	outline   ?Outline
+	runnables ?&Runnables
 }
 
 fn (m &FileMemo) cache_cost() uint {
-	return uint(m.view.text.content.len) + 1
+	bytes := uint(m.view.text.content.len) + 1
+	entries := m.runnables or { return bytes }
+	return bytes + uint(entries.sites.cap) * sizeof(entries.sites[0])
 }
 
 fn (mut m FileMemo) publish(file &Parse) {
@@ -74,6 +77,7 @@ fn (mut d Files) input(view View) &CacheEntry[FileMemo] {
 	memo.value.view = view
 	memo.value.imports = none
 	memo.value.outline = none
+	memo.value.runnables = none
 	if mut queries := memo.value.queries {
 		queries.detach()
 		memo.value.queries = none
@@ -148,6 +152,16 @@ pub fn (mut d Files) imports(view View) !&ImportSummary {
 	summary := ImportSummary.read(file.syntax.tree.root())
 	memo.value.imports = summary
 	return summary
+}
+
+pub fn (mut d Files) runnables(view View) !&Runnables {
+	mut memo := d.input(view)
+	if entries := memo.value.runnables { return entries }
+	file := d.parse_cached(mut memo, .declarations)!
+	entries := Runnables.read(file.syntax.tree, d.Control)!
+	memo.value.runnables = entries
+	memo.changed()
+	return entries
 }
 
 pub fn (mut d Files) symbols(view View) !Outline {
@@ -277,7 +291,7 @@ pub fn (mut d Files) cancel_with(token ?&Cancellation) {
 	d.Control = Control{ token: token }
 }
 
-pub fn (mut d Files) clear() {
+fn (mut d Files) clear() {
 	d.parsing.clear()
 	for id in d.files.keys() { d.release(id) }
 	d = Files{ store: d.store, Control: d.Control, parsing: d.parsing }

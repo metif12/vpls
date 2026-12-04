@@ -20,6 +20,7 @@ pub:
 
 pub enum OccurrenceKind as u8 {
 	reference
+	call
 	declaration
 	modification
 }
@@ -115,7 +116,7 @@ pub fn (site LocalSource) occurrences(control Control) !LocalOccurrences {
 		}
 		original := body.original(resolved) or { continue }
 		if original != site.id { continue }
-		items << Occurrence{file, selection, use.kind.occurrence()}
+		items << Occurrence{file, selection, use.occurrence(body)}
 	}
 	sort_unique(mut items)
 	return LocalOccurrences{incomplete, items}

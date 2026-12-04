@@ -1,6 +1,8 @@
 module lsp
 
-import modules.analysis { Destination }
+import modules.analysis { CallGroup, Declaration, Destination }
+import modules.rpc { ArrayOutput, Payload }
+import modules.task { Control }
 import modules.text { Encoding, Range }
 import modules.hir { OccurrenceKind }
 
@@ -28,7 +30,7 @@ pub fn (a Location) < (b Location) bool {
 }
 
 pub fn Location.from(hit Destination, encoding Encoding) !Location {
-	selection := hit.source.range(hit.target.selection, encoding)!
+	selection := hit.source.range(hit.selection, encoding)!
 	return Location{hit.source.view.uri, selection}
 }
 
@@ -42,13 +44,89 @@ pub:
 
 pub fn LocationLink.from(hit Destination, origin Range, encoding Encoding) !LocationLink {
 	selected := Location.from(hit, encoding)!
-	range := hit.source.range(hit.target.range, encoding)!
+	range := hit.source.range(hit.range, encoding)!
 	return LocationLink{origin, selected.uri, range, selected.range}
 }
 
-pub struct DocumentLinkOptions {
+pub struct HierarchySymbol {
 pub:
-	resolve_provider bool @[json: 'resolveProvider']
+	name string @[required]
+	kind int    @[required]
+	uri  string @[required]
+}
+
+pub struct HierarchyEntry[R] {
+	HierarchySymbol
+pub:
+	range     R @[required]
+	selection R @[json: 'selectionRange'; required]
+	data      ?string
+	detail    ?string
+}
+
+pub type HierarchyItem = HierarchyEntry[text.Range]
+
+pub struct HierarchyFormat {
+pub:
+	encoding Encoding
+	anchor   string
+	control  Control
+}
+
+pub fn (f HierarchyFormat) item(decl Declaration) !HierarchyItem {
+	source := decl.source
+	kind := decl.item.declaration_kind() or { return error('unknown symbol') }
+	code := int(symbol_preferences[int(kind)].preferred)
+	name := decl.item.names[decl.symbol.slot]
+	symbol := HierarchySymbol{name, code, source.view.uri}
+	range := source.range(decl.range, f.encoding)!
+	selection := source.range(decl.selection, f.encoding)!
+	detail := decl.origin.signature.text(source.view.text.content)
+	return HierarchyItem{symbol, range, selection, f.anchor, detail}
+}
+
+pub fn (f HierarchyFormat) calls[T](groups []CallGroup) !Payload {
+	mut items := ArrayOutput{}
+	items.reserve[T](groups.len)
+	for group in groups {
+		item := f.item(group.function)!
+		ranges := f.ranges(group)!
+		items.write(T{item, ranges})
+	}
+	return items.finish()
+}
+
+fn (f HierarchyFormat) ranges(group CallGroup) ![]Range {
+	mut ranges := []Range{cap: group.sites.len}
+	mut cursor := group.document.cursor(f.encoding)
+	for i, site in group.sites {
+		if f.control.checkpoint(i) { return error('request cancelled') }
+		ranges << cursor.range(site.start, site.end)!
+	}
+	return ranges
+}
+
+pub struct IncomingCall {
+pub:
+	from        HierarchyItem
+	from_ranges []Range @[json: 'fromRanges']
+}
+
+pub struct OutgoingCall {
+pub:
+	to          HierarchyItem
+	from_ranges []Range @[json: 'fromRanges']
+}
+
+pub struct HierarchyParams {
+	item HierarchyEntry[InputRange] @[required]
+}
+
+pub fn (p HierarchyParams) validated() !HierarchyItem {
+	i := p.item
+	range := i.range.range()!
+	selection := i.selection.range()!
+	return HierarchyItem{i.HierarchySymbol, range, selection, i.data, i.detail}
 }
 
 pub struct DocumentLink {
@@ -66,7 +144,7 @@ pub:
 pub fn DocumentHighlight.from(range Range, access OccurrenceKind) DocumentHighlight {
 	kind := match access {
 		.declaration { 1 }
-		.reference { 2 }
+		.reference, .call { 2 }
 		.modification { 3 }
 	}
 	return DocumentHighlight{range, kind}
@@ -103,15 +181,9 @@ pub:
 	new_text string @[json: 'newText']
 }
 
-pub struct EditDocument {
-pub:
-	uri     string
-	version ?i32 @[json_null]
-}
-
 pub struct TextDocumentEdit {
 pub:
-	text_document EditDocument @[json: 'textDocument']
+	text_document DocumentVersion @[json: 'textDocument']
 	edits         []TextEdit
 }
 

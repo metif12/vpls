@@ -115,17 +115,17 @@ fn (mut s Session) rename_edit(plan WorkspaceRename) !Payload {
 	for id, change in plan.files {
 		ranges := change.ranges
 		view := s.documents.project_view(id)!
-		uri := s.documents.store.document_uri(id)!
+		document := s.documents.target(view, .editor)!
 		mut edits := []TextEdit{cap: ranges.len}
+		mut cursor := view.text.cursor(encoding)
 		for span in ranges {
-			range := view.text.range(span.start, span.end, encoding)!
+			range := cursor.range(span.start, span.end)!
 			edits << TextEdit{range, plan.name.text}
 		}
 		if !s.versioned_edits {
-			changes[uri] = edits
+			changes[document.uri] = edits
 			continue
 		}
-		document := lsp.EditDocument{uri, view.version}
 		documents << lsp.TextDocumentEdit{document, edits}
 	}
 	if !s.versioned_edits { return Payload.from(lsp.SimpleWorkspaceEdit{changes}) }
@@ -154,9 +154,8 @@ fn (mut s Session) resolve_completion(request Request) !Payload {
 	mut item := request.arguments[lsp.CompletionItem]()!
 	anchor := item.data or { return Payload.from(item) }
 	d := &s.documents
-	view := d.project_view(anchor.file)!
+	view := d.snapshot(anchor.file, anchor.revision)!
 	stale := Fault{.content_modified, 'completion declaration has changed'}
-	if d.store.changed_since(anchor.file, anchor.revision) { return stale }
 	source := s.documents.files.source(view)!
 	decl := source.declaration(anchor.ordinal, anchor.slot) or { return stale }
 	item.describe(decl, s.completion_options, .resolve)
@@ -181,7 +180,7 @@ fn (mut s Session) code_actions(request Request) !Payload {
 		return Payload.from(actions)
 	}
 	view := s.documents.view(params.text_document.uri)!
-	version := view.version or { return Payload.from(actions) }
+	if view.version == none { return Payload.from(actions) }
 	encoding := s.documents.encoding
 	span := params.range.span(view.text, encoding)!
 	file := s.documents.files.parse(view, .file)!
@@ -192,8 +191,7 @@ fn (mut s Session) code_actions(request Request) !Payload {
 		selection := view.text.range(fix.at, fix.at, encoding)!
 		edits << TextEdit{selection, fix.byte.ascii_str()}
 	}
-	uri := s.documents.store.document_uri(view.id)!
-	doc := lsp.EditDocument{uri, version}
+	doc := s.documents.target(view, .editor)!
 	change := lsp.TextDocumentEdit{doc, edits}
 	edit := lsp.WorkspaceEdit{[change]}
 	title := if fixes.len == 1 {

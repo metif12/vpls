@@ -1,7 +1,9 @@
 module main
 
+import os
+import net.urllib
 import json2
-import modules.lsp { PrepareRenameResult, WorkspaceEdit }
+import modules.lsp { PrepareRenameResult, SimpleWorkspaceEdit, WorkspaceEdit }
 import modules.project { Module }
 import modules.rpc { Id, Payload, RemoteError, Request, Response }
 import modules.testkit.protocol { Client }
@@ -238,4 +240,31 @@ fn test_selective_import_rename_cannot_make_an_existing_call_ambiguous() {
 	point := '{"line":0,"character":13}'
 	reply := rename_at(mut client, 'textDocument/rename', point, 'show')!
 	assert (reply.outcome as RemoteError).code == -32803
+}
+
+fn test_cross_file_rename_refreshes_closed_targets_before_retry() {
+	root := os.join_path(os.temp_dir(), 'vpls-rename-${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or { panic(err) } }
+	os.write_file(root + '/v.mod', 'Module {}')!
+	os.write_file(root + '/main.v', 'fn main() { worker() }')!
+	path := root + '/lib.v'
+	source := 'fn worker() {}'
+	os.write_file(path, source)!
+	url := urllib.URL{ scheme: 'file', path: root }
+	uri := url.str()
+	mut client := Client.workspace(uri)!
+	params := '{"textDocument":{"uri":"${uri}/main.v"},' +
+		'"position":{"line":0,"character":12},"newName":"updated"}'
+	method := 'textDocument/rename'
+	first := client.request(method, params)!
+	assert first.outcome is Payload
+	os.write_file(path, '\n\n' + source)!
+	stale := client.request(method, params)!
+	assert (stale.outcome as RemoteError).code == -32801
+	retry := client.request(method, params)!
+	edit := (retry.outcome as Payload).decode[SimpleWorkspaceEdit]()!
+	changes := edit.changes[uri + '/lib.v']
+	assert changes.len == 1
+	assert changes[0].range.start.line == 2
 }

@@ -46,7 +46,7 @@ fn Benchmark.parameter_size(parameter Parameter) ?int {
 	mut checksum := int(parameter.typ()?.syntax.kind)
 	mut names := ast.Children.new[ast.Name](parameter.syntax)
 	for name in names {
-		checksum += name.end - name.start
+		checksum += name.last.end - name.start
 	}
 	return checksum
 }

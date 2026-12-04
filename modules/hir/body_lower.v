@@ -68,7 +68,7 @@ struct BodyLowering {
 	BodyDetails
 mut:
 	work      &BodyBuffer
-	functions SparseMap[int, Element]
+	functions []NestedFunction
 }
 
 fn (mut l BodyLowering) declarations(node Element,
@@ -78,7 +78,7 @@ fn (mut l BodyLowering) declarations(node Element,
 	mutable := node.after(.kw_mut) != none
 	names := ast.Children.new[ast.Name](node)
 	for name in names {
-		span := Span{name.start, name.end}
+		span := Span{name.start, name.last.end}
 		origin := LocalOrigin{span, signature, mutable}
 		l.declare(name.borrowed_text(), origin, kind, scope)
 	}
@@ -170,7 +170,7 @@ fn (mut l BodyLowering) children(node Element, scope ScopeId,
 }
 
 fn (mut l BodyLowering) scoped(node Element, parent ScopeId) {
-	l.children(node, l.scope(parent, .inherit), .value)
+	l.children(node, l.scope(parent), .value)
 }
 
 fn (mut l BodyLowering) run(region Element) bool {

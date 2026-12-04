@@ -4,7 +4,7 @@ import modules.text { Encoding, Range }
 import modules.rpc { ArrayOutput, Payload }
 import math.bits
 import modules.ast { DeclarationKind }
-import modules.analysis { Project, Source, Symbol, TypeDeclaration }
+import modules.analysis { Symbol }
 import modules.lexer { Pattern }
 import modules.vfs { View }
 
@@ -87,61 +87,6 @@ fn (p SymbolPreference) select(mask u32, first u8) u8 {
 	if mask & (u32(1) << (p.preferred - 1)) != 0 { return p.preferred }
 	if mask & (u32(1) << (p.fallback - 1)) != 0 { return p.fallback }
 	return first
-}
-
-pub struct HierarchySymbol {
-pub:
-	name string @[required]
-	kind int    @[required]
-	uri  string @[required]
-}
-
-pub struct HierarchyItem {
-	HierarchySymbol
-pub:
-	range     Range @[required]
-	selection Range @[json: 'selectionRange'; required]
-	data      string
-}
-
-pub fn HierarchyItem.from(decl TypeDeclaration, encoding Encoding,
-	document string) !HierarchyItem {
-	target := decl.target
-	source := decl.source
-	code := int(symbol_preferences[int(decl.kind)].preferred)
-	header := HierarchySymbol{decl.name, code, source.view.uri}
-	range := source.range(target.range, encoding)!
-	selection := source.range(target.selection, encoding)!
-	return HierarchyItem{header, range, selection, document}
-}
-
-pub fn (item HierarchyItem) resolve(project &Project, source Source,
-	encoding Encoding) ?TypeDeclaration {
-	view := source.view
-	start := item.selection.start
-	offset := view.text.offset(start, encoding) or { return none }
-	decl := project.hierarchy_type(view.id, offset)?
-	current := HierarchyItem.from(decl, encoding, item.data) or { return none }
-	return if current == item { decl } else { none }
-}
-
-struct InputHierarchyItem {
-	HierarchySymbol
-	range     InputRange @[required]
-	selection InputRange @[json: 'selectionRange'; required]
-	data      ?string
-}
-
-pub struct HierarchyParams {
-	item InputHierarchyItem @[required]
-}
-
-pub fn (params HierarchyParams) validated() !HierarchyItem {
-	item := params.item
-	range := item.range.range()!
-	selection := item.selection.range()!
-	anchor := item.data or { item.uri }
-	return HierarchyItem{item.HierarchySymbol, range, selection, anchor}
 }
 
 pub struct SymbolInformation {

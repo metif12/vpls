@@ -122,6 +122,14 @@ fn (mut c Client) call(method string, params string) !json2.Any {
 	return response['result'] or { return error(response.str()) }
 }
 
+fn (mut c Client) expect_fault(method string, params string, code i32) ! {
+	packet := '"method":"${method}","params":${params}'
+	c.send('{"jsonrpc":"2.0","id":9,${packet}}')
+	reply := c.response()!
+	fault := reply['error']! as map[string]json2.Any
+	assert fault['code']!.int() == code
+}
+
 fn (mut c Client) symbols(query string) ![]SymbolInformation {
 	params := json2.encode(lsp.WorkspaceSymbolParams{query})
 	reply := c.call('workspace/symbol', params)!
@@ -1436,7 +1444,7 @@ fn test_stdio_quickfix_applies_only_verified_versioned_delimiters() {
 	action := actions[0]
 	assert action.kind == 'quickfix'
 	change := action.edit.document_changes[0]
-	assert change.text_document == lsp.EditDocument{doc.uri, 1}
+	assert change.text_document == lsp.DocumentVersion{doc.uri, 1}
 	input := Snapshot.new(doc.content)!
 	at := doc.content.index('1 }')? + 1
 	insertion := input.range(at, at, .utf16)!
@@ -1524,5 +1532,125 @@ fn test_stdio_interface_navigation_across_workspace_modules() {
 	document.open(mut client)!
 	changed := client.call('typeHierarchy/subtypes', stale)!
 	assert changed is json2.Null
+	client.shutdown()!
+}
+
+fn test_stdio_call_hierarchy_groups_direct_calls_across_files() {
+	root := os.join_path(os.temp_dir(), 'vpls-calls-${os.getpid()}')
+	defer { os.rmdir_all(root) or {} }
+	os.mkdir_all(root + '/api')!
+	os.write_file(root + '/v.mod', "Module { name: 'calls' }")!
+	api := 'module api\npub fn leaf() { leaf() }\npub struct Engine {}\n' +
+		'pub fn (e Engine) work() {}'
+	content := [
+		'module main',
+		'import api',
+		'fn caller(e api.Engine) {',
+		' /* 😀 */ api.leaf()',
+		' api.leaf()',
+		' cb := api.leaf',
+		' cb()',
+		' delayed := fn () { api.leaf() }',
+		' e.work()',
+		'}',
+	].join('\n')
+	os.write_file(root + '/api/api.v', api)!
+	os.write_file(root + '/main.v', content)!
+	url := urllib.URL{ scheme: 'file', path: root }
+	base := url.str()
+	mut client := Client.start()
+	defer { client.close() }
+	client.initialize_repository(base)!
+	uri := base + '/api/api.v'
+	query := '{"textDocument":{"uri":"${uri}"},' +
+		'"position":{"line":1,"character":7}}'
+	prepared := client.document[[]HierarchyItem]('prepareCallHierarchy', query)!
+	assert prepared.len == 1
+	leaf := prepared[0]
+	assert leaf.name == 'leaf' && leaf.uri == uri && leaf.kind == 12
+	params := '{"item":${json2.encode(leaf)}}'
+	reply := client.call('callHierarchy/incomingCalls', params)!
+	incoming := json2.decode[[]lsp.IncomingCall](reply.json_str())!
+	assert incoming.len == 2
+	callers := incoming.filter(it.from.name == 'caller')
+	assert callers.len == 1
+	caller := callers[0]
+	assert caller.from.uri == base + '/main.v'
+	direct := [
+		Range{Position{3, 14}, Position{3, 18}},
+		Range{Position{4, 5}, Position{4, 9}},
+	]
+	assert caller.from_ranges == direct
+	self := incoming.filter(it.from.name == 'leaf')
+	assert self.len == 1
+	assert self[0].from_ranges == [Range{Position{1, 16}, Position{1, 20}}]
+	next := '{"item":${json2.encode(caller.from)}}'
+	result := client.call('callHierarchy/outgoingCalls', next)!
+	outgoing := json2.decode[[]lsp.OutgoingCall](result.json_str())!
+	assert outgoing.map(it.to.name) == ['leaf', 'work']
+	assert outgoing[0].from_ranges == direct
+	assert outgoing[1].to.kind == 6
+	assert outgoing[1].to.detail? == 'pub fn (e Engine) work()'
+	assert outgoing[1].from_ranges == [Range{Position{8, 3}, Position{8, 7}}]
+	doc := RepositoryDocument{ uri: uri, content: '\n' + api }
+	doc.open(mut client)!
+	assert client.call('callHierarchy/incomingCalls', params)! is json2.Null
+	client.shutdown()!
+}
+
+fn test_stdio_runnable_plans_are_bound_to_the_saved_declaration() {
+	root := os.join_path(os.temp_dir(), 'vpls lens #${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	path := root + '/worker_test.v'
+	content := 'module main\nfn /* 😀 */ test_worker() ! {}\n'
+	os.write_file(path, content)!
+	link := root + '/open_test.v'
+	os.symlink(path, link)!
+	url := urllib.URL{ scheme: 'file', path: link }
+	mut doc := RepositoryDocument{ uri: url.str(), content: content }
+	mut client := Client.start()
+	defer { client.close() }
+	options := '"initializationOptions":{"runnableCommand":"editor.run"}'
+	initialized := client.call('initialize', '{"capabilities":{},${options}}')!
+	providers := json2.decode[InitializeResult](initialized.json_str())!
+	assert providers.capabilities.code_lens != none
+	resolver := lsp.resolve_runnable
+	assert providers.capabilities.execute_command?.commands == [resolver]
+	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	doc.open(mut client)!
+	params := json2.encode(lsp.DocumentParams{lsp.DocumentIdentifier{doc.uri}})
+	lenses := client.document[[]lsp.CodeLens]('codeLens', params)!
+	assert lenses.len == 1
+	lens := lenses[0]
+	assert lens.range == Range{Position{1, 12}, Position{1, 23}}
+	assert lens.command.command == 'editor.run'
+	args := lsp.ExecuteRunnableParams{resolver, lens.command.arguments}
+	request := json2.encode(args)
+	method := 'workspace/executeCommand'
+	resolved := client.call(method, request)!
+	plan := json2.decode[lsp.RunPlan](resolved.json_str())!
+	assert plan.document.uri == doc.uri
+	assert plan.document.version? == 1
+	assert plan.cwd == root
+	assert plan.args == ['-run-only', 'test_worker', path]
+	alias := root + '/regular.v'
+	os.symlink(path, alias)!
+	assert client.document[[]lsp.CodeLens]('codeLens', params)!.len == 0
+	os.rm(alias)!
+	other := root + '/other_test.v'
+	os.write_file(other, content)!
+	os.rm(link)!
+	os.symlink(other, link)!
+	assert client.document[[]lsp.CodeLens]('codeLens', params)!.len == 0
+	client.expect_fault(method, request, -32801)!
+	os.rm(link)!
+	os.symlink(path, link)!
+	doc.change([Edit{ text: content + '\n' }], mut client)!
+	updated := client.document[[]lsp.CodeLens]('codeLens', params)!
+	for command in [lens.command, updated[0].command] {
+		pending := lsp.ExecuteRunnableParams{resolver, command.arguments}
+		client.expect_fault(method, json2.encode(pending), -32801)!
+	}
 	client.shutdown()!
 }

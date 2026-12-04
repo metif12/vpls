@@ -75,7 +75,7 @@ fn (mut l BodyLowering) argument_scope(call ast.Invocation,
 	if argument.kind in [.function_expression, .lambda_expression] {
 		return parent
 	}
-	scope := l.scope(parent, .inherit)
+	scope := l.scope(parent)
 	for name in names {
 		l.locals << Local{name, scope, l.references.len, .contextual, false}
 	}
@@ -595,7 +595,7 @@ fn (mut l BodyLowering) array_entry(node Element, parent ScopeId) {
 	if !element && !label.matches('len') && !label.matches('cap') { return }
 	colon := values.token() or { return }
 	if colon.token != .colon { return }
-	scope := if element { l.scope(parent, .inherit) } else { parent }
+	scope := if element { l.scope(parent) } else { parent }
 	if element {
 		l.locals << Local{'index', scope, l.references.len, .implicit, false}
 	}

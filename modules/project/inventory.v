@@ -125,6 +125,30 @@ fn (dir DirectoryListing) matching_directories(pattern string) ![]string {
 	return paths
 }
 
+struct DirectorySources {
+mut:
+	files    []EntryPath
+	children []string
+}
+
+fn (d DirectoryListing) scan(c BuildConfig, recursive bool) !DirectorySources {
+	mut children := []string{}
+	mut files := []EntryPath{}
+	for name in d.entries {
+		source := c.accepts(name)
+		descend := recursive && !name.starts_with('.')
+		if !source && !descend { continue }
+		entry := d.entry(name) or {
+			if !recursive { return err }
+			continue
+		}
+		if source && entry.kind.has(.file) { files << entry }
+		if !descend || !entry.kind.has(.directory) { continue }
+		children << entry.resolve(d.fs) or { continue }
+	}
+	return DirectorySources{files, children}
+}
+
 pub fn (d DirectoryListing) sources(config BuildConfig) ![]string {
 	mut inventory := SourceInventory{ config: config }
 	inventory.collect(d, false)!
@@ -163,33 +187,20 @@ fn (i &SourceInventory) sources() []string {
 
 fn (mut i SourceInventory) collect(d DirectoryListing, recursive bool) ![]string {
 	i.visited[d.path] = true
-	mut children := []string{}
-	mut files := []EntryPath{}
-	for name in d.entries {
-		source := i.config.accepts(name)
-		descend := recursive && !name.starts_with('.')
-		if !source && !descend { continue }
-		entry := d.entry(name) or {
-			if !recursive { return err }
-			continue
-		}
-		if source && entry.kind.has(.file) { files << entry }
-		if !descend || !entry.kind.has(.directory) { continue }
-		children << entry.resolve(d.fs) or { continue }
-	}
+	mut selected := d.scan(i.config, recursive)!
 	for entry in i.overlays[d.path] {
 		if d.contains(entry.name) { continue }
-		files << entry
+		selected.files << entry
 		i.unsaved[Directory.uri(entry.path)!] = true
 	}
-	i.config.select_defaults(mut files)
-	i.uris.ensure_cap(i.uris.len + files.len)
-	for entry in files {
+	i.config.select_defaults(mut selected.files)
+	i.uris.ensure_cap(i.uris.len + selected.files.len)
+	for entry in selected.files {
 		path := entry.resolve(d.fs) or { continue }
 		i.uris << Directory.uri(path)!
 		i.linked = i.linked || entry.kind.has(.link)
 	}
-	return children
+	return selected.children
 }
 
 fn (mut i SourceInventory) scan(root DirectoryListing, recursive bool) ! {

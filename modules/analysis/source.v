@@ -50,8 +50,9 @@ fn (s Source) query_id(target RegionTarget) !BodyId {
 	}
 	if whole { return BodyId(0) }
 	at := if start == length && start > 0 { start - 1 } else { start }
-	owner := s.index().owner(Span{at, end}) or { return BodyId(0) }
-	return BodyId(owner.ordinal)
+	index := s.index()
+	owner := index.owner(Span{at, end}) or { return BodyId(0) }
+	return owner.body
 }
 
 fn (s Source) select_region(id BodyId) Element {
@@ -89,8 +90,9 @@ pub fn (source Source) local(offset int, control Control) ?Resolved {
 		return none
 	}
 	point := Span{offset, offset}
-	owner := source.index().owner(point)?
-	regions := [BodyId(owner.ordinal), BodyId(0)]!
+	index := source.index()
+	owner := index.owner(point)?
+	regions := [owner.body, BodyId(0)]!
 	for id in regions {
 		memo := source.queries.cached(id) or { continue }
 		bound := memo.value.bound or { continue }
@@ -98,8 +100,8 @@ pub fn (source Source) local(offset int, control Control) ?Resolved {
 		return Resolved{local, source}
 	}
 
-	if source.index().declaration_at(owner, point) != none { return none }
-	if source.header(owner, point) != none { return none }
+	if index.declaration_at(owner.item, point) != none { return none }
+	if source.header(owner.item, point) != none { return none }
 	prepared, _ := source.prepare(point, control) or { return none }
 	for body in prepared.bodies {
 		origin := prepared.index.origin(body.owner) or { continue }

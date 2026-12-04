@@ -1,31 +1,63 @@
 module analysis
 
-import modules.hir { Item, LocalMatch, Origin, Span, SymbolId }
+import modules.hir {
+	DefinitionTarget,
+	Item,
+	ItemId,
+	LocalMatch,
+	Origin,
+	Span,
+	SymbolId,
+}
 import modules.vfs { FileId }
+
+pub struct Destination {
+	DefinitionTarget
+pub:
+	source Source
+}
 
 @[noinit]
 pub struct Declaration {
+	Destination
 pub:
-	source Source
-	symbol SymbolId
 	item   &Item
 	origin &Origin
 }
 
+fn Declaration.from(source Source, target DefinitionTarget) Declaration {
+	surface := source.index().surface
+	slot := target.symbol.owner.ordinal - 1
+	hit := Destination{target, source}
+	return Declaration{hit, &surface.items[slot], &surface.origins[slot]}
+}
+
 pub fn (s Source) declaration(ordinal int, slot int) ?Declaration {
 	index := s.index()
-	items := index.surface.items
-	if ordinal <= 0 || ordinal > items.len { return none }
-	at := ordinal - 1
-	symbol := index.declaration(index.id(at), slot)?
-	return Declaration{s, symbol, &items[at], &index.surface.origins[at]}
+	if ordinal <= 0 || ordinal > index.surface.items.len { return none }
+	owner := index.id(ordinal - 1)
+	target := index.definition(index.declaration(owner, slot)?)?
+	return Declaration.from(s, target)
+}
+
+pub fn (s Source) declaration_at(offset int) ?Declaration {
+	point := Span{offset, offset}
+	index := s.index()
+	owner := index.owner(point)?
+	link := index.declaration_at(owner.item, point)?
+	return Declaration.from(s, link.target)
+}
+
+pub fn (p &Project) declaration(owner ItemId) ?Declaration {
+	source := p.source(owner.file)?
+	target := source.index().declaration_target(owner)?
+	return Declaration.from(source, target)
 }
 
 pub fn (p &Project) declared(symbol SymbolId) ?Declaration {
 	if symbol.kind != .declaration { return none }
 	source := p.source(symbol.owner.file)?
-	source.index().slot(symbol.owner)?
-	return source.declaration(symbol.owner.ordinal, symbol.slot)
+	return Declaration.from(source, source.index().definition(symbol)?)
 }
 
 pub enum SignatureExtent {
@@ -93,7 +125,7 @@ pub fn (p &Project) hover(file FileId, offset int) ?Hover {
 	symbol := link.target.symbol
 	source := p.source(symbol.owner.file)?
 	if symbol.kind == .declaration {
-		decl := source.declaration(symbol.owner.ordinal, symbol.slot)?
+		decl := Declaration.from(source, link.target)
 		module_name := source.index().surface.module_name
 		path := p.world.import_path(file, symbol.owner.file) or { module_name }
 		return Hover{decl.describe(.members), link.source, path}

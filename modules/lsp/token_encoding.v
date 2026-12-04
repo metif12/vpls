@@ -40,15 +40,15 @@ fn (mut e TokenEncoder) segment(start int, end int, kind u32, flags u32) ! {
 	if start == end {
 		return
 	}
-	position := e.cursor.advance(start)!
-	finish := e.cursor.advance(end)!
+	range := e.cursor.range(start, end)!
+	position := range.start
 	line := position.line - e.previous.line
 	column := if line == 0 {
 		position.character - e.previous.character
 	} else {
 		position.character
 	}
-	length := finish.character - position.character
+	length := range.end.character - position.character
 	if line > max_i32 || column > max_i32 || length > max_i32 {
 		return error('semantic token exceeds protocol integer range')
 	}

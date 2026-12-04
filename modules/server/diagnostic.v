@@ -7,9 +7,10 @@ import modules.lsp {
 	PublishDiagnosticsParams,
 	WorkspaceDocumentReport,
 }
-import modules.project { ModuleInputs }
-import modules.rpc { ArrayOutput, Notification, Payload, Request }
+import modules.rpc { ArrayOutput, Frame, Notification, Payload }
 import modules.resolve { SemanticDiagnostic }
+import modules.project { ModuleSet }
+import modules.task { Control }
 import modules.vfs { FileId, View }
 
 type DiagnosticContext = &Project | &WorkspaceRead
@@ -21,7 +22,7 @@ fn (context DiagnosticContext) project(view View, mut d Documents) ?&Project {
 	return read.focus(view, mut d) or { none }
 }
 
-fn (mut s Session) diagnostic(request Request) !Payload {
+fn (mut s Session) diagnostic(request Call) !Payload {
 	params := request.arguments[lsp.DiagnosticParams]()!
 	params.validate()!
 	mut d := &s.documents
@@ -80,7 +81,7 @@ fn (mut p DiagnosticPublisher) withdraw(id FileId) {
 	p.sent.delete(id)
 }
 
-fn (mut p DiagnosticPublisher) update(mut d Documents, mut wire Connection) ! {
+fn (mut p DiagnosticPublisher) update(mut d Documents, mut wire Outbox) ! {
 	for p.withdrawn.len > 0 {
 		if d.files.checkpoint(0) { return }
 		clear := PublishDiagnosticsParams{p.withdrawn.last(), none, []}
@@ -92,7 +93,7 @@ fn (mut p DiagnosticPublisher) update(mut d Documents, mut wire Connection) ! {
 	if !d.files.checkpoint(0) { p.checked = d.workspace_version() }
 }
 
-fn (mut p DiagnosticPublisher) publish(mut d Documents, mut wire Connection) ! {
+fn (mut p DiagnosticPublisher) publish(mut d Documents, mut wire Outbox) ! {
 	read := d.workspace() or { WorkspaceRead{} }
 	for id in d.store.open_files() {
 		if d.files.checkpoint(0) { return }
@@ -118,26 +119,43 @@ fn (mut p DiagnosticPublisher) publish(mut d Documents, mut wire Connection) ! {
 	}
 }
 
-fn (mut s Session) workspace_diagnostics(request Request) !Payload {
+fn (mut s Session) workspace_diagnostics(request Call) !Payload {
 	params := request.arguments[lsp.WorkspaceDiagnosticParams]()!
 	params.validate()!
 	mut d := &s.documents
 	read := d.workspace()!
-	mut reports := DiagnosticReports{}
+	stream := ReportStream.open(request.RequestContext, params.progress())
+	mut reports := DiagnosticReports{ stream: stream }
 	for prior in params.previous { reports.previous[prior.uri] = prior.value }
-	result := reports.pull(read, mut d)!
 	s.refresh.observe(diagnostic_refresh, .workspace | .document)
-	return result
+	return reports.pull(read, mut d)
 }
 
-struct DiagnosticGroup {
+const diagnostic_batch_size = 32
+
+struct ReportStream {
+	Control
+	frame Frame
 mut:
-	uris   []string
-	inputs ModuleInputs
+	output    &Outbox
+	remaining int
+}
+
+fn ReportStream.open(context RequestContext, frame ?Frame) ?&ReportStream {
+	return &ReportStream{context.Control, frame?, context.output?, 1}
+}
+
+fn (mut s ReportStream) flush(mut items ArrayOutput) ! {
+	if items.buffer.len == 0 { return }
+	parts := s.frame.fragments(items.finish())
+	s.check()!
+	s.output.send(...parts)!
+	s.remaining = diagnostic_batch_size
 }
 
 struct DiagnosticReports {
 mut:
+	stream   ?&ReportStream
 	previous map[string]string
 	items    ArrayOutput
 }
@@ -145,43 +163,56 @@ mut:
 fn (mut r DiagnosticReports) pull(read WorkspaceRead,
 	mut d Documents) !Payload {
 	graph := read.graph
-	mut groups := map[int]DiagnosticGroup{}
+	mut groups := [][]string{len: graph.contexts.len}
+	mut sets := []ModuleSet{cap: groups.len}
 	mut individual := []string{}
 	for uri in graph.local {
 		slot := graph.membership(uri).context() or {
 			individual << uri
 			continue
 		}
-		groups[slot].uris << uri
+		if groups[slot].len == 0 { sets << graph.contexts[slot].modules }
+		groups[slot] << uri
 	}
-	for slot, mut group in groups {
-		group.inputs = read.bind(graph.contexts[slot].modules, mut d)!
-	}
-	d.files.seed(read.files)
+	read.load(sets, mut d)!
 	for id in d.store.open_files() {
 		uri := d.store.uri(id)!
 		if !graph.local.includes(uri) { individual << uri }
 	}
-	for uri in individual { r.document(uri, &read, mut d)! }
-	for _, group in groups {
-		snapshot := d.projects.workspace(group.inputs, none)!
-		for uri in group.uris { r.document(uri, snapshot, mut d)! }
+	r.collect(individual, &read, mut d)!
+	for slot, uris in groups {
+		if uris.len == 0 { continue }
+		modules := graph.contexts[slot].modules
+		inputs := modules.inputs(d.store)!
+		snapshot := d.projects.workspace(inputs, none)!
+		r.collect(uris, snapshot, mut d)!
 	}
 	empty := DiagnosticReport.new('', [])
 	for uri, _ in r.previous {
 		d.files.check()!
 		document := DocumentVersion{ uri: uri }
-		r.items.write(WorkspaceDocumentReport{document, empty})
+		r.write(WorkspaceDocumentReport{document, empty})!
 	}
+	if mut stream := r.stream { stream.flush(mut r.items)! }
 	return r.items.finish().field('items')
 }
 
-fn (mut r DiagnosticReports) document(uri string, context DiagnosticContext,
+fn (mut r DiagnosticReports) collect(uris []string, context DiagnosticContext,
 	mut d Documents) ! {
-	view := d.view(uri)!
-	key := d.store.document_uri(view.id)!
-	report := d.report(view, context, r.previous[key])!
-	document := DocumentVersion{key, view.version}
-	r.items.write(WorkspaceDocumentReport{document, report})
-	r.previous.delete(key)
+	for uri in uris {
+		view := d.view(uri)!
+		key := d.store.document_uri(view.id)!
+		report := d.report(view, context, r.previous[key])!
+		document := DocumentVersion{key, view.version}
+		r.write(WorkspaceDocumentReport{document, report})!
+		r.previous.delete(key)
+	}
+}
+
+fn (mut r DiagnosticReports) write(item WorkspaceDocumentReport) ! {
+	r.items.write(item)
+	mut stream := r.stream or { return }
+	stream.remaining--
+	if stream.remaining > 0 && !r.items.full() { return }
+	stream.flush(mut r.items)!
 }

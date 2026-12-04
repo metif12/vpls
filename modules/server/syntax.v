@@ -8,14 +8,14 @@ import modules.lsp {
 	SelectionRangeParams,
 	SelectionRanges,
 }
-import modules.rpc { ArrayOutput, Fault, Payload, Request }
+import modules.rpc { ArrayOutput, Fault, Payload }
 
 fn (mut s Session) analysis(uri string) !File {
 	view := s.documents.view(uri)!
 	return s.documents.files.parse(view, .file)
 }
 
-fn (mut s Session) folding_ranges(request Request) !Payload {
+fn (mut s Session) folding_ranges(request Call) !Payload {
 	params := request.arguments[FoldingRangeParams]()!
 	file := s.analysis(params.text_document.uri)!
 	limit := s.fold_options.limit
@@ -61,7 +61,7 @@ fn (s &Session) folding_range(file &File, fold Folding) !FoldingRange {
 	}
 }
 
-fn (mut s Session) selection_ranges(request Request) !Payload {
+fn (mut s Session) selection_ranges(request Call) !Payload {
 	params := request.arguments[SelectionRangeParams]()!
 	file := s.analysis(params.text_document.uri)!
 	encoding := s.documents.encoding

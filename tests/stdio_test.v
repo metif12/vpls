@@ -6,7 +6,7 @@ import os
 import strconv
 import time
 import modules.text { EditBuffer, Edit, Position, Range, Snapshot }
-import modules.rpc { Codec, Notification }
+import modules.rpc { Codec, Id, Notification, Payload, Request }
 import modules.testkit.tokens { SemanticTokens }
 import modules.lsp {
 	CodeAction,
@@ -143,19 +143,20 @@ fn (mut c Client) initialize_repository(root string) ! {
 	c.initialize(params + '}')!
 }
 
+fn (mut c Client) request(method string, params string) {
+	body := if params == '' { none } else { Payload.fragments(params) }
+	c.send(Request{Id(i32(42)), method, body}.encode())
+}
+
 fn (mut c Client) call(method string, params string) !json2.Any {
-	arguments := if params == '' { '' } else { ',\n "params": ${params}' }
-	packet := '{ "jsonrpc": "2.0", "id": 42, "method": "${method}"' +
-		'${arguments} }'
-	c.send(packet)
+	c.request(method, params)
 	response := c.response()!
 	assert 'error' !in response, response.str()
 	return response['result'] or { return error(response.str()) }
 }
 
 fn (mut c Client) expect_fault(method string, params string, code i32) ! {
-	packet := '"method":"${method}","params":${params}'
-	c.send('{"jsonrpc":"2.0","id":9,${packet}}')
+	c.request(method, params)
 	reply := c.response()!
 	fault := reply['error']! as map[string]json2.Any
 	assert fault['code']!.int() == code
@@ -754,21 +755,43 @@ struct WorkspaceReport {
 
 type DiagnosticFiles = map[string]lsp.WorkspaceDocumentReport
 
-fn (previous DiagnosticFiles) pull(mut client Client) !DiagnosticFiles {
-	mut ids := []lsp.PreviousResultId{cap: previous.len}
-	for uri, item in previous {
+struct DiagnosticProgress {
+	token Id
+	value WorkspaceReport
+}
+
+fn (prior DiagnosticFiles) pull(token ?Id, mut client Client) !DiagnosticFiles {
+	mut ids := []lsp.PreviousResultId{cap: prior.len}
+	for uri, item in prior {
 		if item.result_id == '' { continue }
 		ids << lsp.PreviousResultId{uri, item.result_id}
 	}
-	params := lsp.WorkspaceDiagnosticParams{ previous: ids }
-	reply := client.call('workspace/diagnostic', json2.encode(params))!
-	report := json2.decode[WorkspaceReport](reply.json_str())!
+	params := lsp.WorkspaceDiagnosticParams{ previous: ids, partial: token }
+	client.request('workspace/diagnostic', json2.encode(params))
 	mut files := DiagnosticFiles{}
+	mut reply := client.response()!
+	for 'method' in reply {
+		assert reply['method']!.str() == '$/progress' && 'id' !in reply
+		raw := reply['params']!.json_str()
+		partial := json2.decode[DiagnosticProgress](raw)!
+		assert partial.token == token?
+		assert partial.value.items.len > 0
+		files.collect(partial.value)
+		reply = client.response()!
+	}
+	assert reply['id']!.int() == 42
+	raw := reply['result']!.json_str()
+	report := json2.decode[WorkspaceReport](raw)!
+	assert token == none || report.items.len == 0
+	files.collect(report)
+	return files
+}
+
+fn (mut files DiagnosticFiles) collect(report WorkspaceReport) {
 	for item in report.items {
 		assert item.uri !in files
 		files[item.uri] = item
 	}
-	return files
 }
 
 fn test_stdio_workspace_pull_tracks_disk_overlays_and_removed_folders() {
@@ -790,37 +813,44 @@ fn test_stdio_workspace_pull_tracks_disk_overlays_and_removed_folders() {
 	mut client := Client.start()
 	defer { client.close() }
 	client.initialize_workspace([app, extra], 'utf-16')!
-	first := DiagnosticFiles{}.pull(mut client)!
+	first := DiagnosticFiles{}.pull(none, mut client)!
+	token := Id('workspace "中"')
+	streamed := DiagnosticFiles{}.pull(token, mut client)!
+	assert streamed == first
 	assert first.len == 3
 	assert first[doc.uri].version == none
 	issues := first[caller].items?
 	assert issues.map(it.code) == ['semantic.type_mismatch']
 	assert issues[0].range == Range{Position{2, 21}, Position{2, 26}}
 	assert first[retired].items?[0].code == 'parser.expected_token'
-	second := first.pull(mut client)!
+	second := first.pull(Id(i32(0)), mut client)!
 	for _, item in second {
 		assert item.kind == .unchanged && item.items == none
 	}
 	doc.open(mut client)
 	doc.change([Edit{ text: lib.replace('return 1', 'return 2') }], mut client)!
-	body := second.pull(mut client)!
+	body := second.pull(none, mut client)!
 	assert body[doc.uri].version? == 2
 	assert body[caller].kind == .unchanged
 	signature := lib.replace('arg int', 'arg string')
 	doc.change([Edit{ text: signature }], mut client)!
-	updated := body.pull(mut client)!
+	updated := body.pull(none, mut client)!
 	assert updated[caller].kind == .full
 	assert updated[caller].items?.len == 0
 	client.close_document(doc.uri)
-	restored := updated.pull(mut client)!
+	restored := updated.pull(none, mut client)!
 	assert restored[caller].items? == issues
 	client.folders([], [extra])
-	removed := restored.pull(mut client)!
+	removed := restored.pull(token, mut client)!
 	clear := removed[retired]
 	assert clear.kind == .full && clear.items?.len == 0
 	assert clear.result_id == '' && clear.version == none
-	assert retired !in removed.pull(mut client)!
+	assert retired !in removed.pull(none, mut client)!
 	client.expect_fault('workspace/diagnostic', '{}', -32602)!
+	for invalid in ['true', '{}', '1.5', '2147483648'] {
+		params := '{"previousResultIds":[],"partialResultToken":${invalid}}'
+		client.expect_fault('workspace/diagnostic', params, -32602)!
+	}
 	client.shutdown()!
 }
 
@@ -867,10 +897,8 @@ fn test_stdio_push_rechecks_open_callers_after_dependency_changes() {
 	client.shutdown()!
 }
 
-fn test_stdio_shared_dependency_diagnostics_respect_build_contexts() {
-	root := os.join_path(os.temp_dir(), 'vpls-shared-diagnostic-${os.getpid()}')
+fn create_shared_workspace(root string) !WorkspaceFolder {
 	os.mkdir_all(root + '/shared')!
-	defer { os.rmdir_all(root) or {} }
 	base := (urllib.URL{ scheme: 'file', path: root }).str()
 	shared := 'module shared\nimport dep\npub fn use() { dep.take(1) }'
 	os.write_file(root + '/shared/api.v', shared)!
@@ -885,6 +913,37 @@ fn test_stdio_shared_dependency_diagnostics_respect_build_contexts() {
 		caller := 'module main\nimport shared\nfn main() { shared.use() }'
 		os.write_file(path + '/main.v', caller)!
 	}
+	return WorkspaceFolder{base, 'all'}
+}
+
+fn test_stdio_failed_workspace_pull_reloads_all_contexts_on_retry() {
+	root := os.join_path(os.temp_dir(), 'vpls-diagnostic-retry-${os.getpid()}')
+	defer { os.rmdir_all(root) or {} }
+	folder := create_shared_workspace(root)!
+	mut client := Client.start()
+	defer { client.close() }
+	client.initialize_workspace([folder], 'utf-16')!
+	assert client.symbols('use')!.len > 0
+	dep := root + '/string/dep/api.v'
+	saved := os.read_file(dep)!
+	os.rm(dep)!
+	params := '{"previousResultIds":[],"partialResultToken":0}'
+	client.expect_fault('workspace/diagnostic', params, -32603)!
+	source := "module main\nfn broken() int { return 'bad' }"
+	os.write_file(root + '/int/main.v', source)!
+	os.write_file(dep, saved)!
+	files := DiagnosticFiles{}.pull(Id(i32(0)), mut client)!
+	issues := files[folder.uri + '/int/main.v'].items?
+	assert issues.map(it.code) == ['semantic.type_mismatch']
+	client.shutdown()!
+}
+
+fn test_stdio_shared_dependency_diagnostics_respect_build_contexts() {
+	root := os.join_path(os.temp_dir(), 'vpls-shared-diagnostic-${os.getpid()}')
+	defer { os.rmdir_all(root) or {} }
+	all := create_shared_workspace(root)!
+	base := all.uri
+	shared := os.read_file(root + '/shared/api.v')!
 	mut client := Client.start()
 	defer { client.close() }
 	member := WorkspaceFolder{base + '/string', 'string'}
@@ -898,17 +957,17 @@ fn test_stdio_shared_dependency_diagnostics_respect_build_contexts() {
 	assert signature.contents.value.contains('pub fn take(arg string)')
 	unique := client.document[DiagnosticReport]('diagnostic', params)!
 	assert unique.items?.map(it.code) == ['semantic.type_mismatch']
-	client.folders([WorkspaceFolder{base, 'all'}], [member])
+	client.folders([all], [member])
 	cold := client.document[DiagnosticReport]('diagnostic', params)!
 	assert cold.items?.len == 0
 	doc := RepositoryDocument{ uri: uri, content: shared + '\nfn broken() {' }
 	doc.open(mut client)
 	first := client.document[DiagnosticReport]('diagnostic', params)!
 	assert first.items?.map(it.code) == ['parser.expected_token']
-	workspace := DiagnosticFiles{}.pull(mut client)!
+	workspace := DiagnosticFiles{}.pull(none, mut client)!
 	assert workspace.len == 5
 	assert workspace[uri].items? == first.items?
-	repeat := workspace.pull(mut client)!
+	repeat := workspace.pull(none, mut client)!
 	for _, file in repeat {
 		assert file.kind == .unchanged
 	}

@@ -1,6 +1,6 @@
 module protocol
 
-import modules.server { Action, Session }
+import modules.server { Action, RequestContext, Session }
 import modules.host { Workspaces }
 import json2
 import modules.rpc { Codec, Id, Payload, Response }
@@ -81,10 +81,11 @@ pub fn (mut c Client) notify(method string, params string) !Action {
 	return c.session.handle(Codec{}.decode(body)!)
 }
 
-pub fn (mut c Client) request(method string, params string) !Response {
+pub fn (mut c Client) request(method string, params string,
+	context RequestContext) !Response {
 	name := json2.encode(method)
 	body := '{"jsonrpc":"2.0","id":1,"method":${name},"params":${params}}'
-	return c.session.handle(Codec{}.decode(body)!) as Response
+	return c.session.handle(Codec{}.decode(body)!, context) as Response
 }
 
 pub fn (mut c Client) modules(groups ...[]project.Module[vfs.FileId]) {

@@ -55,16 +55,23 @@ pub fn Payload.from[T](value T) Payload {
 
 pub fn (p Payload) field(name string) Payload {
 	prefix := '{' + json2.encode(name) + ':'
-	return Payload{p.enclosed(prefix, '}')}
+	frame := Frame{prefix, '}'}
+	return Payload{frame.fragments(p)}
 }
 
-fn (p Payload) enclosed(prefix string, suffix string) []string {
-	if p.text is string { return [prefix, p.text, suffix] }
+pub struct Frame {
+pub:
+	prefix string
+	suffix string
+}
+
+pub fn (f Frame) fragments(p Payload) []string {
+	if p.text is string { return [f.prefix, p.text, f.suffix] }
 	body := p.text as []string
 	mut parts := []string{cap: body.len + 2}
-	parts << prefix
+	parts << f.prefix
 	parts << body
-	parts << suffix
+	parts << f.suffix
 	return parts
 }
 
@@ -88,6 +95,10 @@ mut:
 }
 
 const output_chunk_bytes = 64 * 1024
+
+pub fn (a &ArrayOutput) full() bool {
+	return a.chunks.len > 0 || a.buffer.len >= output_chunk_bytes
+}
 
 pub fn (mut a ArrayOutput) reserve[T](count int) {
 	width := int(sizeof(T))
@@ -161,6 +172,11 @@ pub fn (n Notification) encode() string {
 	return Notification.packet[Payload](n.method, n.params)
 }
 
+pub fn Notification.frame(method string, params Frame) Frame {
+	header := '{"jsonrpc":"2.0","method":' + json2.encode(method)
+	return Frame{header + ',"params":' + params.prefix, params.suffix + '}'}
+}
+
 pub fn Notification.packet[T](method string, params ?T) string {
 	packet := CallPacket[T]{ method: method, params: params }
 	return json2.encode(packet)
@@ -207,7 +223,7 @@ pub fn (r Response) fragments() []string {
 	payload := r.outcome as Payload
 	id := if value := r.id { json2.encode(value) } else { 'null' }
 	header := '{"jsonrpc":"2.0","id":' + id + ',"result":'
-	return payload.enclosed(header, '}')
+	return Frame{header, '}'}.fragments(payload)
 }
 
 pub fn (r Response) encode() string {

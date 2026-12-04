@@ -5,14 +5,14 @@ import modules.hir { Occurrence, Span }
 import modules.sequence { sort_unique }
 import modules.text { Encoding }
 import modules.lsp { DocumentHighlight, Location, PositionParams }
-import modules.rpc { Payload, Request }
+import modules.rpc { Payload }
 
-fn (mut s Session) references(request Request) !Payload {
+fn (mut s Session) references(request Call) !Payload {
 	params := request.arguments[lsp.ReferenceParams]()!
 	point := s.position(params)!
 	include := params.context.include_declaration
 	options := ReferenceOptions{include, s.documents.encoding}
-	control := s.documents.files.Control
+	control := request.Control
 	if local := point.Source.local(point.offset, control) {
 		found := local.site.occurrences(control)!
 		mut locations := []Location{cap: found.items.len}
@@ -24,10 +24,10 @@ fn (mut s Session) references(request Request) !Payload {
 	return Payload.from(report)
 }
 
-fn (mut s Session) document_highlights(request Request) !Payload {
+fn (mut s Session) document_highlights(request Call) !Payload {
 	params := request.arguments[PositionParams]()!
 	point := s.position(params)!
-	control := s.documents.files.Control
+	control := request.Control
 	source := point.Source
 	items := if local := source.local(point.offset, control) {
 		local.site.occurrences(control)!.items

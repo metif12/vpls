@@ -7,7 +7,7 @@ import modules.lexer { Pattern }
 import modules.project { CapturedFile, CapturedSources }
 import modules.analysis { Symbol }
 import modules.lsp { Location, SymbolDocument, SymbolInformation }
-import modules.rpc { ArrayOutput, Payload, Request }
+import modules.rpc { ArrayOutput, Payload }
 import modules.text { Position, Range }
 
 interface SearchableSymbols {
@@ -167,7 +167,7 @@ fn (d &Documents) disk_source(uri string, id FileId, captured ?string) !text.Sou
 	return text.Source.new(content)
 }
 
-fn (mut s Session) document_symbols(request Request) !Payload {
+fn (mut s Session) document_symbols(request Call) !Payload {
 	params := request.arguments[lsp.DocumentSymbolParams]()!
 	view := s.documents.view(params.text_document.uri)!
 	rows := s.documents.files.symbols(view)!.items
@@ -176,7 +176,7 @@ fn (mut s Session) document_symbols(request Request) !Payload {
 	return report.encode()
 }
 
-fn (mut s Session) workspace_symbols(request Request) !Payload {
+fn (mut s Session) workspace_symbols(request Call) !Payload {
 	params := request.arguments[lsp.WorkspaceSymbolParams]()!
 	query := Pattern.folded(params.query)
 	if s.symbols.workspace.is_empty() {

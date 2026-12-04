@@ -20,22 +20,36 @@ mut:
 	stop()
 }
 
+struct Outbox {
+mut:
+	wire    Connection
+	failure ?IError
+}
+
+fn (mut out Outbox) send(parts ...string) ! {
+	if failed := out.failure { return failed }
+	out.wire.send(...parts) or {
+		out.failure = err
+		return err
+	}
+}
+
 @[heap; noinit]
 pub struct Server {
+	Outbox
 	codec Codec
 pub mut:
 	max_pending_bytes int = 64 * 1024 * 1024
 mut:
-	connection Connection
-	session    &Session
-	failed     ?WorkspaceVersion
+	session &Session
+	failed  ?WorkspaceVersion
 }
 
 pub fn Server.new(connection Connection, codec Codec, session &Session) &Server {
 	return &Server{
-		connection: connection
-		codec:      codec
-		session:    session
+		Outbox:  Outbox{ wire: connection }
+		codec:   codec
+		session: session
 	}
 }
 
@@ -44,10 +58,10 @@ pub fn (mut s Server) run() !int {
 		return error('invalid pending byte budget')
 	}
 	mut messages := &Mailbox{ limit: s.max_pending_bytes }
-	receiver := spawn messages.read(s.codec, s.connection)
+	receiver := spawn messages.read(s.codec, s.wire)
 	defer {
 		messages.stop()
-		s.connection.stop()
+		s.wire.stop()
 		receiver.wait()
 		messages.ready.destroy()
 	}
@@ -72,14 +86,14 @@ fn (mut s Server) maintain(mut messages Mailbox) ! {
 	d.files.cancel_with(token)
 	defer { d.files.cancel_with(none) }
 	if mut publisher := publications {
-		publisher.update(mut d, mut s.connection)!
+		publisher.update(mut d, mut s.Outbox)!
 	}
 	if !warm || token.cancelled() { return }
 	s.session.prime_workspace() or {
 		if token.cancelled() { return }
 		s.failed = version
 		log := LogMessage{ message: 'workspace indexing: ${err}' }
-		s.connection.send(Notification.packet('window/logMessage', log))!
+		s.send(Notification.packet('window/logMessage', log))!
 	}
 }
 
@@ -101,18 +115,18 @@ fn (mut s Server) process(input Incoming,
 		if input.fatal && input.error is io.Eof { return Exit{1} }
 		if input.fatal { return input.error }
 		response := Response.failure(none, input.error)
-		s.connection.send(...response.fragments())!
+		s.send(...response.fragments())!
 		return Silent{}
 	}
 	scheduled := input as Scheduled
 	message := scheduled.message
-	s.session.documents.files.cancel_with(scheduled.token)
-	action := s.session.handle(message)
+	context := RequestContext{ token: scheduled.token, output: &s.Outbox }
+	action := s.session.handle(message, context)
 	messages.finish(scheduled)
 	match action {
-		Request { s.connection.send(action.encode())! }
-		Notification { s.connection.send(action.encode())! }
-		Response { s.connection.send(...action.fragments())! }
+		Request { s.send(action.encode())! }
+		Notification { s.send(action.encode())! }
+		Response { s.send(...action.fragments())! }
 		Exit { return action }
 		Silent {}
 	}
@@ -189,7 +203,7 @@ fn (mut r Mailbox) close_requests() {
 	r.requests.clear()
 }
 
-fn (mut m Mailbox) read(codec Codec, input Connection) {
+fn (mut m Mailbox) read[T](codec Codec, input T) {
 	mut connection := input
 	for {
 		body := connection.receive() or {

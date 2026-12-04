@@ -9,7 +9,6 @@ import modules.project {
 	LocalPath,
 	Membership,
 	Reachability,
-	ModuleInputs,
 	ModuleSet,
 	WorkspaceGraph,
 }
@@ -145,8 +144,8 @@ fn (read &WorkspaceRead) load_dependencies(view View, mut d Documents) ! {
 
 fn (read &WorkspaceRead) membership(uri string, mut d Documents) !Membership {
 	if modules := read.graph.dependencies(uri) {
-		inputs := read.bind(modules, mut d)!
-		d.files.seed(read.files)
+		read.load([modules], mut d)!
+		inputs := modules.inputs(d.store)!
 		return Membership.from([inputs], read.graph.SourceSelection)
 	}
 	entries := EntryPoints{ files: [uri] }
@@ -183,28 +182,35 @@ fn (mut d Documents) workspace_project(anchor string, base &Project,
 
 fn (read &WorkspaceRead) project(modules ModuleSet, base &Project,
 	mut d Documents) !&Project {
-	inputs := read.bind(modules, mut d)!
-	d.files.seed(read.files)
+	read.load([modules], mut d)!
+	inputs := modules.inputs(d.store)!
 	return d.projects.workspace(inputs, base)
 }
 
-fn (read &WorkspaceRead) bind(modules ModuleSet,
-	mut d Documents) !ModuleInputs {
+fn (read &WorkspaceRead) load(sets []ModuleSet, mut d Documents) ! {
 	mut disk := DiskChanges{}
-	for group in modules {
-		for uri in group.files {
-			d.files.check()!
-			id := d.store.id(uri) or { FileId(-1) }
-			d.synchronized(id)!
-			if d.store.disk(id) != none || uri in disk { continue }
-			file := read.files[uri] or { project.CapturedFile{} }
-			if file.disk == none && d.store.is_open(id) { continue }
-			disk[uri] = file.disk or { d.workspace_source.read(uri)! }
+	for modules in sets {
+		for group in modules {
+			read.stage(group.files, mut disk, mut d)!
 		}
 	}
 	d.files.check()!
 	d.store.update_disk(disk)!
-	return modules.inputs(d.store)
+	d.files.seed(read.files)
+}
+
+fn (read &WorkspaceRead) stage(uris []string, mut disk DiskChanges,
+	mut d Documents) ! {
+	for uri in uris {
+		d.files.check()!
+		if uri in disk { continue }
+		id := d.store.id(uri) or { FileId(-1) }
+		d.synchronized(id)!
+		if d.store.disk(id) != none { continue }
+		file := read.files[uri] or { project.CapturedFile{} }
+		if file.disk == none && d.store.is_open(id) { continue }
+		disk[uri] = file.disk or { d.workspace_source.read(uri)! }
+	}
 }
 
 fn (mut d Documents) change_folders(payload Payload) ! {

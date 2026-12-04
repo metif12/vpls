@@ -10,7 +10,7 @@ import modules.lsp {
 	MarkupKind,
 	PositionParams,
 }
-import modules.rpc { ArrayOutput, Fault, Payload, Request }
+import modules.rpc { ArrayOutput, Fault, Payload }
 import modules.text { Encoding, Range }
 import modules.resolve { HierarchyDirection }
 import modules.vfs { FileId, Store }
@@ -53,7 +53,7 @@ fn (p DocumentPosition) location(link DefinitionLink, source Source, links bool)
 	return Payload.from([location]!)
 }
 
-fn (mut s Session) document_links(request Request) !Payload {
+fn (mut s Session) document_links(request Call) !Payload {
 	params := request.arguments[lsp.DocumentParams]()!
 	view := s.documents.view(params.text_document.uri)!
 	project := s.documents.project(view)!
@@ -67,17 +67,16 @@ fn (mut s Session) document_links(request Request) !Payload {
 	return Payload.from(links)
 }
 
-fn (mut s Session) definition(request Request) !Payload {
+fn (mut s Session) definition(request Call) !Payload {
 	params := request.arguments[PositionParams]()!
 	point := s.position(params)!
 	mut links := s.definition_links
 	source := point.Source
-	control := s.documents.files.Control
 	mut lookup := Project.definition
 	if request.method == 'textDocument/typeDefinition' {
 		lookup = Project.type_definition
 		links = s.type_definition_links
-	} else if local := source.local(point.offset, control) {
+	} else if local := source.local(point.offset, request.Control) {
 		return point.location(local.link, source, links)
 	}
 	at := point.resolve(mut s.documents)!
@@ -87,7 +86,7 @@ fn (mut s Session) definition(request Request) !Payload {
 	return point.location(link, target, links)
 }
 
-fn (mut s Session) implementations(request Request) !Payload {
+fn (mut s Session) implementations(request Call) !Payload {
 	params := request.arguments[PositionParams]()!
 	point := s.position(params)!
 	base := s.documents.project(point.view)!
@@ -102,7 +101,7 @@ fn (mut s Session) implementations(request Request) !Payload {
 	}
 	mut out := ArrayOutput{}
 	for id in project.implementations(query)! {
-		s.documents.files.check()!
+		request.check()!
 		hit := project.declaration(id) or { continue }
 		start := origin or {
 			out.write(Location.from(hit.Destination, encoding)!)
@@ -126,14 +125,13 @@ fn (at ProjectPosition) hierarchy_root(calls bool) ?Declaration {
 	return project.hierarchy_type(at.file, at.offset)?.Declaration
 }
 
-fn (mut s Session) prepare_hierarchy(request Request) !Payload {
+fn (mut s Session) prepare_hierarchy(request Call) !Payload {
 	params := request.arguments[PositionParams]()!
 	point := s.position(params)!
 	at := point.resolve(mut s.documents)!
 	calls := request.method == prepare_calls_method
 	decl := at.hierarchy_root(calls) or { return Payload{} }
-	control := s.documents.files.Control
-	format := HierarchyFormat{point.encoding, point.view.uri, control}
+	format := HierarchyFormat{point.encoding, point.view.uri, request.Control}
 	return Payload.from([format.item(decl)!])
 }
 
@@ -144,11 +142,11 @@ struct HierarchyQuery {
 	uri  string
 }
 
-fn (mut d Documents) hierarchy(request Request) !HierarchyQuery {
+fn (mut d Documents) hierarchy(request Call) !HierarchyQuery {
 	params := request.arguments[lsp.HierarchyParams]()!
 	item := params.validated() or { return Fault{.invalid_params, err.msg()} }
 	anchor := d.view(item.data or { item.uri })!
-	format := HierarchyFormat{d.encoding, anchor.uri, d.files.Control}
+	format := HierarchyFormat{d.encoding, anchor.uri, request.Control}
 	uri := d.uri(item.uri)!
 	return HierarchyQuery{format, d.project(anchor)!, item, uri}
 }
@@ -166,7 +164,7 @@ fn (q HierarchyQuery) resolve(project &Project, store &Store) ?Declaration {
 	return if current.selection == node.selection { decl } else { none }
 }
 
-fn (mut s Session) related_calls(request Request) !Payload {
+fn (mut s Session) related_calls(request Call) !Payload {
 	mut d := &s.documents
 	query := d.hierarchy(request)!
 	deps := ModuleReach{query.uri, .dependencies}
@@ -185,7 +183,7 @@ fn (mut s Session) related_calls(request Request) !Payload {
 	return query.calls[lsp.OutgoingCall](root.outgoing()!)
 }
 
-fn (mut s Session) related_types(request Request) !Payload {
+fn (mut s Session) related_types(request Call) !Payload {
 	mut d := &s.documents
 	query := d.hierarchy(request)!
 	project := d.workspace_project(query.anchor, query.base, none)!
@@ -195,18 +193,18 @@ fn (mut s Session) related_types(request Request) !Payload {
 	direction := if supers { HierarchyDirection.supertypes } else { .subtypes }
 	mut items := ArrayOutput{}
 	for owner in root.related(direction)! {
-		d.files.check()!
+		request.check()!
 		target := project.declaration(owner) or { continue }
 		items.write(query.item(target)!)
 	}
 	return items.finish()
 }
 
-fn (mut s Session) hover(request Request) !Payload {
+fn (mut s Session) hover(request Call) !Payload {
 	params := request.arguments[PositionParams]()!
 	point := s.position(params)!
 	format := s.hover_format
-	if local := point.Source.local(point.offset, s.documents.files.Control) {
+	if local := point.Source.local(point.offset, request.Control) {
 		typ := if local.site.has_explicit_type() {
 			?string(none)
 		} else if project := s.documents.project(point.view) {
@@ -228,13 +226,12 @@ fn (p DocumentPosition) hover_report(hover analysis.Hover,
 	return Payload.from(lsp.Hover{contents, range})
 }
 
-fn (mut s Session) signature_help(request Request) !Payload {
+fn (mut s Session) signature_help(request Call) !Payload {
 	params := request.arguments[PositionParams]()!
 	point := s.position(params)!
 
 	source := point.Source
-	control := s.documents.files.Control
-	site := source.call(point.offset, control) or { return Payload{} }
+	site := source.call(point.offset, request.Control) or { return Payload{} }
 	query := point.resolve(mut s.documents)!
 	signature := query.project.signature(site) or {
 		return Payload{}
@@ -242,7 +239,7 @@ fn (mut s Session) signature_help(request Request) !Payload {
 	return Payload.from(s.signature_options.report(signature))
 }
 
-fn (mut s Session) inlay_hints(request Request) !Payload {
+fn (mut s Session) inlay_hints(request Call) !Payload {
 	params := request.arguments[lsp.DocumentRangeParams]()!
 	view := s.documents.view(params.text_document.uri)!
 	encoding := s.documents.encoding

@@ -10,6 +10,7 @@ import modules.rpc {
 	Request,
 	Response,
 }
+import modules.task { Control }
 import modules.vfs
 import modules.project {
 	EntryPoints,
@@ -125,32 +126,46 @@ pub:
 
 pub type Action = Exit | Silent | rpc.Notification | rpc.Request | rpc.Response
 
-pub fn (mut s Session) handle(message Message) Action {
-	defer { s.documents.trim() }
+@[params]
+pub struct RequestContext {
+	Control
+	output ?&Outbox
+}
+
+struct Call {
+	Request
+	RequestContext
+}
+
+fn (call Call) execute(mut s Session) Response {
+	cancelled := Fault{.request_cancelled, 'request cancelled'}
+	call.check() or { return Response.failure(call.id, cancelled) }
+	response := if payload := s.request(call) {
+		Response{call.id, payload}
+	} else {
+		Response.failure(call.id, err)
+	}
+	call.check() or { return Response.failure(call.id, cancelled) }
+	return response
+}
+
+pub fn (mut s Session) handle(message Message, context RequestContext) Action {
+	s.documents.files.cancel_with(context.token)
+	defer {
+		s.documents.files.cancel_with(none)
+		s.documents.trim()
+	}
 	return match message {
-		Request { s.execute(message) }
+		Request {
+			call := Call{message, context}
+			call.execute(mut s)
+		}
 		Notification { s.notification(message) }
 		Response { s.acknowledged(message) }
 	}
 }
 
-fn (mut s Session) execute(request Request) Response {
-	cancelled := Fault{.request_cancelled, 'request cancelled'}
-	s.documents.files.check() or {
-		return Response.failure(request.id, cancelled)
-	}
-	response := if payload := s.request(request) {
-		Response{request.id, payload}
-	} else {
-		Response.failure(request.id, err)
-	}
-	s.documents.files.check() or {
-		return Response.failure(request.id, cancelled)
-	}
-	return response
-}
-
-type RequestHandler = fn (mut Session, Request) !Payload
+type RequestHandler = fn (mut Session, Call) !Payload
 
 const request_handlers = map[string]RequestHandler{
 	'textDocument/diagnostic':           Session.diagnostic
@@ -186,9 +201,9 @@ const request_handlers = map[string]RequestHandler{
 	'textDocument/documentHighlight':    Session.document_highlights
 }
 
-fn (mut s Session) request(request Request) !Payload {
+fn (mut s Session) request(request Call) !Payload {
 	if request.method == 'initialize' {
-		return s.initialize(request)
+		return s.initialize(request.Request)
 	}
 	if s.state == .uninitialized || s.state == .initializing {
 		return Fault{.not_initialized, 'server is not initialized'}

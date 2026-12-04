@@ -11,7 +11,7 @@ import modules.lexer { Identifier }
 import modules.hir { Span }
 import modules.vfs { FileId }
 import modules.lsp { PositionParams, TextEdit }
-import modules.rpc { Fault, Payload, Request }
+import modules.rpc { Fault, Payload }
 
 type RenameBinding = WorkspaceDeclaration | analysis.RenameTarget
 
@@ -29,7 +29,7 @@ fn (p DocumentPosition) rename_target(mut d Documents) !RenameBinding {
 	return target
 }
 
-fn (mut s Session) prepare_rename(request Request) !Payload {
+fn (mut s Session) prepare_rename(request Call) !Payload {
 	params := request.arguments[PositionParams]()!
 	point := s.position(params)!
 	selected := point.rename_target(mut s.documents)!
@@ -42,7 +42,7 @@ fn (mut s Session) prepare_rename(request Request) !Payload {
 	return Payload.from(lsp.PrepareRenameResult{range, name})
 }
 
-fn (mut s Session) rename(request Request) !Payload {
+fn (mut s Session) rename(request Call) !Payload {
 	params := request.arguments[lsp.RenameParams]()!
 	name := Identifier.new(params.new_name) or {
 		return Fault{.invalid_params, err.msg()}
@@ -132,14 +132,14 @@ fn (mut s Session) rename_edit(plan WorkspaceRename) !Payload {
 	return Payload.from(lsp.WorkspaceEdit{documents})
 }
 
-fn (mut s Session) completion(request Request) !Payload {
+fn (mut s Session) completion(request Call) !Payload {
 	fault := Fault{.invalid_params, 'expected completion parameters'}
 	params := request.arguments[lsp.CompletionParams]()!
 	params.validate() or { return fault }
 	point := s.position(params)!
 
 	source := point.Source
-	control := s.documents.files.Control
+	control := request.Control
 	query := CompletionQuery.at(source, point.offset, control) or {
 		control.check()!
 		return Payload.from(lsp.CompletionList{})
@@ -150,7 +150,7 @@ fn (mut s Session) completion(request Request) !Payload {
 	return Payload.from(report)
 }
 
-fn (mut s Session) resolve_completion(request Request) !Payload {
+fn (mut s Session) resolve_completion(request Call) !Payload {
 	mut item := request.arguments[lsp.CompletionItem]()!
 	anchor := item.data or { return Payload.from(item) }
 	d := &s.documents
@@ -173,7 +173,7 @@ fn (mut d Documents) complete(query CompletionQuery) !Completions {
 	return query.complete(project, limit)
 }
 
-fn (mut s Session) code_actions(request Request) !Payload {
+fn (mut s Session) code_actions(request Call) !Payload {
 	params := request.arguments[lsp.CodeActionParams]()!
 	mut actions := []lsp.CodeAction{}
 	if !s.quick_fixes || !params.context.quickfixes() {
@@ -184,7 +184,7 @@ fn (mut s Session) code_actions(request Request) !Payload {
 	encoding := s.documents.encoding
 	span := params.range.span(view.text, encoding)!
 	file := s.documents.files.parse(view, .file)!
-	fixes := file.closing_delimiters(span, s.documents.files.Control)!
+	fixes := file.closing_delimiters(span, request.Control)!
 	if fixes.len == 0 { return Payload.from(actions) }
 	mut edits := []TextEdit{cap: fixes.len}
 	for fix in fixes {

@@ -1,9 +1,9 @@
 module server
 
 import modules.lsp { CodeLens, RunnableAnchor, RunnableCommand }
-import modules.rpc { ArrayOutput, Fault, Payload, Request }
+import modules.rpc { ArrayOutput, Fault, Payload }
 
-fn (mut s Session) code_lenses(request Request) !Payload {
+fn (mut s Session) code_lenses(request Call) !Payload {
 	params := request.arguments[lsp.DocumentParams]()!
 	mut output := ArrayOutput{}
 	if s.runnable_command == '' { return output.finish() }
@@ -27,7 +27,7 @@ fn (mut s Session) code_lenses(request Request) !Payload {
 	return output.finish()
 }
 
-fn (mut s Session) execute_command(request Request) !Payload {
+fn (mut s Session) execute_command(request Call) !Payload {
 	params := request.arguments[lsp.ExecuteRunnableParams]()!
 	if s.runnable_command == '' || params.command != lsp.resolve_runnable {
 		return Fault{.invalid_params, 'unknown command'}

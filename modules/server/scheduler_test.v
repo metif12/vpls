@@ -48,15 +48,13 @@ fn test_cancelled_queries_respond_without_publishing_partial_results() {
 	session.state = .running
 	mut token := &Cancellation{}
 	token.cancel()
-	session.documents.files.cancel_with(token)
 	params := '{"textDocument":{"uri":"untitled:cancelled"}}'
 	body := '{"jsonrpc":"2.0","id":7,"method":"textDocument/documentSymbol",' +
 		'"params":${params}}'
 	request := Codec{}.decode(body)!
-	cancelled := session.handle(request) as Response
+	cancelled := session.handle(request, token: token) as Response
 	assert (cancelled.outcome as RemoteError).code == -32800
 	assert session.documents.files.cached(id) == none
-	session.documents.files.cancel_with(&Cancellation{})
 	completed := session.handle(request) as Response
 	assert completed.outcome is Payload
 	assert session.documents.files.cached(id) != none
@@ -90,65 +88,26 @@ fn test_cancellation_distinguishes_id_types_and_reused_requests() {
 	assert inbox.requests.len == 0
 }
 
-fn test_receiver_processes_cancellation_independently_of_dispatch() {
-	mut wire := &SchedulerWire{}
-	mut messages := &Mailbox{ limit: 4096 }
-	defer { messages.ready.destroy() }
-	messages.read(Codec{}, wire)
-	batch := messages.take().items
-	first := batch[0] as Scheduled
-	request := first.message as Request
-	assert request.id == Id(i32(1))
-	assert first.token?.cancelled()
-	last := batch[1] as Scheduled
-	assert (last.message as Notification).method == 'exit'
-	assert batch.len == 2
-}
-
-struct SchedulerWire {
-mut:
-	cursor int
-}
-
-fn (mut w SchedulerWire) receive() !string {
-	messages := [
-		'{"jsonrpc":"2.0","id":1,"method":"workspace/symbol",' +
-			'"params":{"query":""}}',
-		'{"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":1}}',
-		'{"jsonrpc":"2.0","method":"exit"}',
-	]
-	message := messages[w.cursor] or { return error('unexpected read') }
-	w.cursor++
-	return message
-}
-
-fn (mut w SchedulerWire) send(parts ...string) ! {
-	return error('receiver cannot write ${parts.len} response fragments')
-}
-
-fn (mut w SchedulerWire) stop() {
-	w.cursor = 3
-}
-
 fn test_receiver_cancels_beyond_the_previous_channel_capacity() {
-	mut wire := &QueuedWire{}
+	mut wire := &QueuedRequests{}
 	mut messages := &Mailbox{ limit: 16384 }
 	defer { messages.ready.destroy() }
 	messages.read(Codec{}, wire)
 	batch := messages.take().items
 	assert batch.len == 101
 	first := batch[0] as Scheduled
+	assert (first.message as Request).id == Id(i32(0))
 	assert first.token?.cancelled()
 	last := batch[100] as Scheduled
 	assert (last.message as Notification).method == 'exit'
 }
 
-struct QueuedWire {
+struct QueuedRequests {
 mut:
 	cursor int
 }
 
-fn (mut w QueuedWire) receive() !string {
+fn (mut w QueuedRequests) receive() !string {
 	index := w.cursor
 	w.cursor++
 	if index < 100 {
@@ -159,14 +118,6 @@ fn (mut w QueuedWire) receive() !string {
 		return Notification{'$/cancelRequest', params}.encode()
 	}
 	return Notification{'exit', none}.encode()
-}
-
-fn (mut w QueuedWire) send(parts ...string) ! {
-	return error('receiver cannot write ${parts.len} response fragments')
-}
-
-fn (mut w QueuedWire) stop() {
-	w.cursor = 101
 }
 
 fn test_pending_byte_budget_terminates_without_blocking_intake() {
@@ -203,8 +154,11 @@ fn test_pending_budget_includes_the_dispatched_batch() {
 
 @[heap]
 struct BlockingWire {
+	request  string
+	cancel   ?&Cancellation
 	released chan bool = chan bool{cap: 1}
 mut:
+	writes  []string
 	opened  bool
 	stopped bool
 }
@@ -212,15 +166,18 @@ mut:
 fn (mut w BlockingWire) receive() !string {
 	if !w.opened {
 		w.opened = true
-		return '{"jsonrpc":"2.0","id":1,"method":"initialize",' +
-			'"params":{"capabilities":{}}}'
+		return w.request
 	}
 	_ := <-w.released
 	return error('receiver stopped')
 }
 
 fn (mut w BlockingWire) send(parts ...string) ! {
-	assert parts.len > 0
+	w.writes << parts.join('')
+	if mut token := w.cancel {
+		token.cancel()
+		return
+	}
 	return error('write failed')
 }
 
@@ -230,15 +187,45 @@ fn (mut w BlockingWire) stop() {
 }
 
 fn test_dispatch_failure_stops_and_joins_the_blocked_receiver() {
-	wire := &BlockingWire{}
-	store := &Store{}
-	session := Session.new(store, protocol.Workspace{ store: store })
-	mut app := Server.new(wire, Codec{}, session)
+	existing := '{"uri":"untitled:removed","value":"old"}'
+	params := '{"previousResultIds":[${existing}],"partialResultToken":7}'
+	args := Payload.fragments(params)
+	request := Request{Id(i32(1)), 'workspace/diagnostic', args}
+	wire := &BlockingWire{ request: request.encode() }
+	client := protocol.Client.start('utf-8')!
+	mut app := Server.new(wire, Codec{}, client.session)
 	if _ := app.run() {
 		assert false
 	} else {
 		assert err.msg() == 'write failed'
 	}
-	assert wire.stopped
-	assert wire.released.len == 0
+	assert wire.stopped && wire.released.len == 0
+	assert wire.writes.len == 1
+	note := Codec{}.decode(wire.writes[0])! as Notification
+	assert note.method == '$/progress'
+}
+
+fn test_workspace_diagnostic_cancel_after_first_report_allows_retry() {
+	document := '"textDocument":{"diagnostic":{}}'
+	workspace := '"workspace":{"diagnostics":{"refreshSupport":true}}'
+	mut client := protocol.Client.initialize('{${document},${workspace}}')!
+	token := &Cancellation{}
+	wire := &BlockingWire{ cancel: token }
+	output := &Outbox{ wire: wire }
+	for uri in ['untitled:first', 'untitled:second'] {
+		client.store.open(uri, 1, 'fn broken() {')!
+	}
+	params := '{"previousResultIds":[],"partialResultToken":1}'
+	context := RequestContext{ token: token, output: output }
+	cancelled := client.request('workspace/diagnostic', params, context)!
+	assert (cancelled.outcome as RemoteError).code == -32800
+	assert wire.writes.len == 1
+	change := '{"changes":[{"uri":"file:///new.v","type":1}]}'
+	refresh := client.notify('workspace/didChangeWatchedFiles', change)!
+	assert (refresh as Request).method == 'workspace/diagnostic/refresh'
+	query := '{"previousResultIds":[]}'
+	repeated := client.request('workspace/diagnostic', query)!
+	files := (repeated.outcome as Payload).to_json()
+	assert files.contains('untitled:first') && files.contains('untitled:second')
+	assert wire.writes.len == 1
 }

@@ -1,7 +1,8 @@
 module lsp
 
 import modules.text { Range, Encoding, Snapshot }
-import modules.rpc { Fault }
+import json2
+import modules.rpc { Fault, Frame, Id, Notification }
 import modules.resolve
 import modules.analysis { File }
 
@@ -42,6 +43,13 @@ pub struct WorkspaceDiagnosticParams {
 	DiagnosticRegistration
 pub:
 	previous []PreviousResultId @[json: 'previousResultIds'; required]
+	partial  ?Id                @[json: 'partialResultToken']
+}
+
+pub fn (p WorkspaceDiagnosticParams) progress() ?Frame {
+	token := json2.encode(p.partial?)
+	params := Frame{'{"token":' + token + ',"value":{"items":', '}}'}
+	return Notification.frame('$/progress', params)
 }
 
 pub struct PreviousResultId {

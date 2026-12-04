@@ -25,8 +25,8 @@ const token_range_method = 'textDocument/semanticTokens/range'
 
 const token_delta_method = 'textDocument/semanticTokens/full/delta'
 
-fn (mut s Session) token_report(request Request) !Payload {
-	query := TokenRequest.decode(request)!
+fn (mut s Session) token_report(request Call) !Payload {
+	query := TokenRequest.decode(request.Request)!
 	provider := s.token_options.provider or {
 		return Fault{.invalid_request, 'semantic tokens were not negotiated'}
 	}

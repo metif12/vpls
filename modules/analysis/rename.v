@@ -1,6 +1,5 @@
 module analysis
 
-import strings
 import modules.hir { TypeClass, Occurrence, Span, LocalRename, SymbolId }
 import modules.task { Control }
 import modules.lexer { Identifier }
@@ -171,19 +170,19 @@ fn (p &Project) rename_coverage(source Source, decl Declaration, sites []Occurre
 fn (mut p RenamePreview) edit(source Source, sites []Occurrence, control Control) ! {
 	if sites.len == 0 { return }
 	content := source.view.text.content
-	mut out := strings.new_builder(content.len)
+	mut gaps := []string{cap: sites.len + 1}
+	delta := p.updated.len - p.original.len
 	mut end := 0
-	for site in sites {
+	for slot, site in sites {
 		range := site.range
 		if range.start < end { return error('overlapping rename sites') }
-		before := content.substr_unsafe(range.start, range.end)
-		if before != p.original { return error('rename spelling changed') }
-		out.write_string(content.substr_unsafe(end, range.start))
-		start := out.len
-		out.write_string(p.updated)
-		p.expected << Occurrence{source.view.id, Span{start, out.len}, site.kind}
+		if range.text(content) != p.original { return error('rename spelling changed') }
+		gaps << content.substr_unsafe(end, range.start)
+		start := range.start + slot * delta
+		renamed := Span{start, start + p.updated.len}
+		p.expected << Occurrence{source.view.id, renamed, site.kind}
 		end = range.end
 	}
-	out.write_string(content.substr_unsafe(end, content.len))
-	p.inputs << source.revise(out.str(), control)!
+	gaps << content.substr_unsafe(end, content.len)
+	p.inputs << source.revise(gaps.join(p.updated), control)!
 }

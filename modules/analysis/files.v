@@ -2,7 +2,7 @@ module analysis
 
 import modules.task { Cancellation, Control }
 import modules.storage { Cache, CacheEntry }
-import modules.hir { Registry }
+import modules.hir { Registry, Span }
 import modules.vfs { FileId, Store, View }
 import modules.parser { EntryPoint, Parse, ParseBuffer }
 import modules.ast { ImportSummary }
@@ -21,10 +21,14 @@ mut:
 	queries  ?&Regions
 	imports  ?&ImportSummary
 	outline  ?Outline
+	repairs  [2]&DelimiterPlan = [no_delimiters, no_delimiters]!
 }
 
 fn (m &FileMemo) cache_cost() uint {
-	bytes := uint(m.view.text.content.len) + 1
+	mut bytes := uint(m.view.text.content.len) + 1
+	for plan in m.repairs {
+		bytes += uint(plan.edits.cap) * sizeof(ClosingDelimiter)
+	}
 	outline := m.outline or { return bytes }
 	rows := uint(outline.items.cap) * sizeof(Symbol)
 	return bytes + rows + uint(outline.entries.cap) * sizeof(int)
@@ -81,12 +85,11 @@ fn (mut d Files) input(view View) &CacheEntry[FileMemo] {
 	memo.pin(pinned)
 	memo.touch()
 	if voidptr(memo.value.view.text) == voidptr(view.text) { return memo }
-	memo.value.view = view
-	memo.value.imports = none
-	memo.value.outline = none
-	if mut queries := memo.value.queries {
-		queries.detach()
-		memo.value.queries = none
+	if mut queries := memo.value.queries { queries.detach() }
+	memo.value = FileMemo{
+		view:     view
+		registry: memo.value.registry
+		parsed:   memo.value.parsed
 	}
 	memo.changed()
 	return memo
@@ -150,6 +153,22 @@ fn (mut d Files) parse_cached(mut memo CacheEntry[FileMemo],
 	d.check()!
 	memo.value.publish(parsed)
 	return File{view.text, parsed}
+}
+
+pub fn (mut d Files) delimiter_fix(view View, range Span) !Delimiters {
+	mut memo := d.input(view)
+	parsed := d.parse_cached(mut memo, .file)!.syntax
+	slots := DiagnosticSlots.within(parsed.diagnostics, range)
+	if slots.first == slots.end { return no_delimiters.edits }
+	whole := DiagnosticSlots{0, parsed.diagnostics.len}
+	key := int(slots == whole)
+	cached := memo.value.repairs[key]
+	if cached.slots == slots { return cached.edits }
+	plan := slots.verify(parsed, mut d.parsing, d.Control)!
+	d.check()!
+	memo.value.repairs[key] = plan
+	memo.changed()
+	return plan.edits
 }
 
 pub fn (mut d Files) source(view View) !Source {

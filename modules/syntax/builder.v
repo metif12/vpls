@@ -10,12 +10,19 @@ pub struct Marker {
 
 @[noinit]
 pub struct Completed {
-	index int @[required]
-	start int @[required]
+	marker Marker @[required]
+pub:
+	kind Kind
+}
+
+pub enum TreeOutput {
+	record
+	discard
 }
 
 pub struct Builder {
 mut:
+	output  TreeOutput
 	entries Packed
 	pending []int
 	offset  int
@@ -23,6 +30,7 @@ mut:
 }
 
 pub fn (mut b Builder) reserve(capacity int) {
+	if b.output == .discard { return }
 	if b.entries.entries.cap == 0 {
 		b.entries.entries = []u64{cap: capacity}
 		return
@@ -34,7 +42,8 @@ pub fn (b &Builder) capacity() uint {
 	return b.entries.capacity() + uint(b.pending.cap) * sizeof(int)
 }
 
-pub fn (mut b Builder) reset() {
+pub fn (mut b Builder) reset(output TreeOutput) {
+	b.output = output
 	b.entries.entries.clear()
 	b.entries.overflow.clear()
 	b.pending.clear()
@@ -48,40 +57,28 @@ pub fn (mut b Builder) start() Marker {
 }
 
 pub fn (mut b Builder) complete(marker Marker, kind Kind) Completed {
-	index := b.entries.entries.len
-	count := index - marker.index + 1
-	entry := NativeEntry{kind, .eof, b.offset - marker.start, count}
-	b.entries.append(entry)
 	b.open--
-	return Completed{index, marker.start}
+	if b.output == .record {
+		count := b.entries.entries.len - marker.index + 1
+		entry := NativeEntry{kind, .eof, b.offset - marker.start, count}
+		b.entries.append(entry)
+	}
+	return Completed{marker, kind}
 }
 
 pub fn (mut b Builder) precede(left Completed) Marker {
-	entry := b.entries.at(left.index)
 	b.open++
-	return Marker{left.index + 1 - entry.next, left.start}
-}
-
-pub fn (b &Builder) kind(node Completed) Kind {
-	return b.entries.at(node.index).kind
-}
-
-pub fn (b &Builder) first_token(node Completed) lexer.Kind {
-	entry := b.entries.at(node.index)
-	return b.entries.at(node.index + 1 - entry.next).token
-}
-
-pub fn (mut b Builder) rename(node Completed, kind Kind) {
-	entry := b.entries.at(node.index)
-	b.entries.replace(node.index, NativeEntry{ ...entry, kind: kind })
+	return left.marker
 }
 
 pub fn (mut b Builder) token(kind lexer.Kind, width int) {
+	if b.output == .discard { return }
 	b.offset += width
 	b.entries.append(NativeEntry{.token, kind, width, 1})
 }
 
 pub fn (mut b Builder) unparsed_body(width int) {
+	if b.output == .discard { return }
 	b.offset += width
 	b.entries.append(NativeEntry{.unparsed_body, .eof, width, 1})
 }

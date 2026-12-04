@@ -5,7 +5,7 @@ import modules.syntax { Marker }
 
 fn test_reuse_discards_abandoned_frames_and_recovery_state() {
 	mut p := Parser{ entry: .expression }
-	p.reset(Lexed.new('old\nvalue'))
+	p.reset(Lexed.new('old\nvalue'), .record)
 	root := p.builder.start()
 	p.bump()
 	p.peek()
@@ -16,7 +16,7 @@ fn test_reuse_discards_abandoned_frames_and_recovery_state() {
 	assert p.pending.len > 0
 	assert p.diagnostics.len > 0
 	source := 'next(1)'
-	parsed := p.parse(Lexed.new(source))!
+	parsed := p.parse[&Parse](Lexed.new(source))!
 	fresh := EntryPoint.expression.source(source)!
 	assert (parsed.tree).root().same_syntax((fresh.tree).root())
 	assert parsed.diagnostics == fresh.diagnostics
@@ -25,7 +25,7 @@ fn test_reuse_discards_abandoned_frames_and_recovery_state() {
 
 fn (mut p Parser) verify_received_name(marker Marker) Dispatch {
 	left := p.completed()
-	assert p.builder.kind(left) == .name
+	assert left.kind == .name
 	assert p.current() == .eof
 	return p.complete(marker, .group_expression)
 }
@@ -33,11 +33,10 @@ fn (mut p Parser) verify_received_name(marker Marker) Dispatch {
 fn test_parser_release_preserves_trees_and_resets_the_builder() {
 	input := Lexed.new('fn first() { one() }')
 	mut p := Parser{ entry: .file }
-	p.reset(input)
-	p.run()!
+	p.recognize(input, .record)!
 	first := p.builder.build(input.source)!
 	p = Parser{ entry: .file }
-	p.reset(Lexed.new(''))
+	p.reset(Lexed.new(''), .record)
 	root := p.builder.start()
 	p.builder.token(.eof, 0)
 	p.builder.complete(root, .root)
@@ -45,7 +44,7 @@ fn test_parser_release_preserves_trees_and_resets_the_builder() {
 	assert empty.root().end == 0
 	assert p.pending.len == 0
 	p = Parser{ entry: .file }
-	p.reset(Lexed.new(''))
+	p.reset(Lexed.new(''), .record)
 	gc_collect()
 	mut nodes := first.root().children()
 	assert nodes.node()?.kind == .function_declaration

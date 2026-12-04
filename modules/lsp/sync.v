@@ -3,6 +3,7 @@ module lsp
 import json2
 import modules.rpc { Integer, Fault }
 import modules.hir { Span }
+import modules.vfs { FileId }
 import modules.text { Edit, Encoding, Snapshot }
 
 pub struct InputPosition {
@@ -48,6 +49,12 @@ pub fn (r InputRange) span(snapshot &Snapshot, encoding Encoding) !Span {
 pub struct DocumentIdentifier {
 pub:
 	uri string @[required]
+}
+
+pub struct FileAnchor {
+pub:
+	file     FileId @[required]
+	revision u64    @[required]
 }
 
 pub struct DocumentVersion {

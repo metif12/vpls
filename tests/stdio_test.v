@@ -10,6 +10,7 @@ import modules.rpc { Codec, Id, Notification, Payload, Request }
 import modules.testkit.tokens { SemanticTokens }
 import modules.lsp {
 	CodeAction,
+	CodeActionOptions,
 	CompletionList,
 	DocumentLink,
 	DiagnosticReport,
@@ -126,6 +127,18 @@ fn (mut c Client) initialize(params string) !map[string]json2.Any {
 	capabilities := reply['capabilities']! as map[string]json2.Any
 	c.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
 	return capabilities
+}
+
+fn (mut c Client) actions(kinds []string, deferred bool) !CodeActionOptions {
+	values := '{"valueSet":${json2.encode(kinds)}}'
+	literals := '"codeActionLiteralSupport":{"codeActionKind":${values}}'
+	resolve := '"resolveSupport":{"properties":["edit"]}'
+	options := '{${literals},${resolve},"dataSupport":${deferred}}'
+	document := '"textDocument":{"diagnostic":{},"codeAction":${options}}'
+	workspace := '"workspace":{"workspaceEdit":{"documentChanges":true}}'
+	caps := c.initialize('{"capabilities":{${document},${workspace}}}')!
+	provider := caps['codeActionProvider']!
+	return json2.decode[CodeActionOptions](provider.json_str())
 }
 
 fn (mut c Client) initialize_repository(root string) ! {
@@ -1692,15 +1705,9 @@ fn test_stdio_import_links_and_argument_hints_follow_the_resolved_module() {
 fn test_stdio_quickfix_applies_only_verified_versioned_delimiters() {
 	mut client := Client.start()
 	defer { client.close() }
-	kinds := '{"codeActionKind":{"valueSet":["quickfix"]}}'
-	literals := '"codeActionLiteralSupport":' + kinds
-	caps := '{"textDocument":{"codeAction":{${literals}},"diagnostic":{}},' +
-		'"workspace":{"workspaceEdit":{"documentChanges":true}}}'
-	capabilities := '{"capabilities":${caps}}'
-	init := client.call('initialize', capabilities)!
-	options := json2.decode[InitializeResult](init.json_str())!
-	assert options.capabilities.code_actions?.kinds == ['quickfix']
-	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	provider := client.actions(['quickfix'], false)!
+	assert !provider.resolve_provider
+	assert provider.kinds == [lsp.quickfix]
 	mut doc := RepositoryDocument{
 		uri:     'untitled:fix.v'
 		content: 'fn first() { /* 😀 */ println(1 }\nfn next() { mut x := }'
@@ -1716,8 +1723,8 @@ fn test_stdio_quickfix_applies_only_verified_versioned_delimiters() {
 	actions := client.document[[]CodeAction]('codeAction', query)!
 	assert actions.len == 1
 	action := actions[0]
-	assert action.kind == 'quickfix'
-	change := action.edit.document_changes[0]
+	assert action.kind == lsp.quickfix && action.data == none
+	change := action.edit?.document_changes[0]
 	assert change.text_document == lsp.DocumentVersion{doc.uri, 1}
 	input := Snapshot.new(doc.content)!
 	at := doc.content.index('1 }')? + 1
@@ -1728,6 +1735,53 @@ fn test_stdio_quickfix_applies_only_verified_versioned_delimiters() {
 	assert current.items? == items[1..]
 	stale := client.call('textDocument/codeAction', query)!
 	assert (stale as []json2.Any).len == 0
+	client.shutdown()!
+}
+
+fn test_stdio_fix_all_resolves_the_verified_edits_for_one_document_version() {
+	mut client := Client.start()
+	defer { client.close() }
+	provider := client.actions(['quickfix', 'source'], true)!
+	assert provider.resolve_provider
+	assert provider.kinds == [lsp.quickfix, lsp.fix_all]
+	mut doc := RepositoryDocument{
+		uri:     'untitled:batch.v'
+		content: "fn one() { println('😀'); println(1 }\nfn two() { println(2 }"
+	}
+	doc.open(mut client)
+	snapshot := Snapshot.new(doc.content)!
+	at := doc.content.index('1 }')? + 1
+	selection := snapshot.range(at + 1, at + 1, .utf16)!
+	point := snapshot.range(at, at, .utf16)!
+	last := doc.content.index('2 }')? + 1
+	tail := snapshot.range(last, last, .utf16)!
+	document := '"textDocument":{"uri":"${doc.uri}"}'
+	area := '${document},"range":${json2.encode(selection)}'
+	context := '"context":{"diagnostics":[],"only":["quickfix","source.fixAll"]}'
+	params := '{${area},${context}}'
+	listed := client.document[[]CodeAction]('codeAction', params)!
+	assert listed.map(it.kind) == [lsp.quickfix, lsp.fix_all]
+	assert listed.all(it.edit == none && it.data != none)
+	fix := lsp.TextEdit{point, ')'}
+	bulk := [fix, lsp.TextEdit{tail, ')'}]
+	expected := {
+		lsp.quickfix: [fix]
+		lsp.fix_all:  bulk
+	}
+	for action in listed {
+		reply := client.call('codeAction/resolve', json2.encode(action))!
+		resolved := json2.decode[CodeAction](reply.json_str())!
+		change := resolved.edit?.document_changes[0]
+		assert resolved.data == action.data
+		assert resolved.title == action.title && resolved.kind == action.kind
+		assert change.text_document == lsp.DocumentVersion{doc.uri, 1}
+		assert change.edits == expected[action.kind]
+	}
+	edits := bulk.reverse().map(Edit{it.range, it.new_text})
+	doc.change(edits, mut client)!
+	client.expect_fault('codeAction/resolve', json2.encode(listed[1]), -32801)!
+	report := client.document[DiagnosticReport]('diagnostic', '{${document}}')!
+	assert report.items?.len == 0
 	client.shutdown()!
 }
 

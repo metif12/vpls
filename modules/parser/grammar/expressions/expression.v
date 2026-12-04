@@ -166,7 +166,7 @@ fn (tail ExpressionTail) resume(mut p Parser) Dispatch {
 		.unsigned_shift, .caret { true }
 		else { false }
 	}
-	if current == .left_paren && p.builder.kind(left) == .name {
+	if current == .left_paren && left.kind == .name {
 		first := p.significant_after(p.cursor)
 		next := p.significant_after(first)
 		continued = p.input.kinds[next] == .colon
@@ -226,7 +226,7 @@ fn (mut p Parser) postfix(expr Expression, left Completed) Dispatch {
 	}
 	if kind == .left_brace {
 		if expr.rules.has(.pattern) { return p.emit(left) }
-		previous := p.builder.kind(left)
+		previous := left.kind
 		if previous !in [.name, .member_expression, .bracket_application] {
 			return p.emit(left)
 		}

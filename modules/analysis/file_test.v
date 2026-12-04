@@ -660,3 +660,26 @@ fn test_retention_changes_transfer_file_cost_without_double_charging() {
 	entry := files.files[id] or { panic('missing changed file') }
 	assert files.recency.cost == entry.value.cache_cost()
 }
+
+fn test_delimiter_fixes_verify_selection_and_document_on_each_snapshot() {
+	mut store := &Store{}
+	mut files := Files.new(store)
+	uri := 'untitled:repair'
+	source := 'fn one() { call(1 }\nfn two() { §'
+	id := store.open(uri, 1, source)!
+	view := store.view(id)!
+	fixes := files.delimiter_fix(view, Span{0, source.len})!
+	assert fixes.map(it.text) == [')', '}']
+	assert fixes[1].at == source.len
+
+	updated := source + ' //'
+	store.change(uri, 2, [Edit{ text: updated }], .utf16)!
+	current := store.view(id)!
+	file := Span{0, updated.len}
+	assert files.delimiter_fix(current, file)!.len == 0
+	at := source.index('1 }')? + 2
+	local := files.delimiter_fix(current, Span{at, at})!
+	assert local.map(it.text) == [')']
+	assert local[0].at == at - 1
+	assert files.delimiter_fix(current, file)!.len == 0
+}

@@ -61,11 +61,6 @@ fn (mut p Packed) append(value NativeEntry) {
 	p.entries << p.encode(value)
 }
 
-@[inline]
-fn (mut p Packed) replace(index int, value NativeEntry) {
-	p.entries[index] = p.encode(value)
-}
-
 fn (p &Packed) capacity() uint {
 	return uint(p.entries.cap) * uint(sizeof(p.entries[0])) +
 		uint(p.overflow.cap) * uint(sizeof(p.overflow[0]))

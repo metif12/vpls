@@ -1,6 +1,6 @@
 module server
 
-import modules.lsp { DocumentVersion }
+import modules.lsp { DocumentVersion, FileAnchor }
 import modules.project { WorkspaceRoots }
 import modules.analysis { Files, Projects }
 import modules.rpc {
@@ -71,9 +71,10 @@ fn (mut d Documents) load_disk(uri string) !FileId {
 	return d.store.set_disk(uri, content)
 }
 
-fn (d &Documents) snapshot(id FileId, revision u64) !View {
-	view := d.project_view(id)!
-	if revision > view.revision || d.store.changed_since(id, revision) {
+fn (d &Documents) snapshot(anchor FileAnchor) !View {
+	view := d.project_view(anchor.file)!
+	stale := d.store.changed_since(anchor.file, anchor.revision)
+	if stale || anchor.revision > view.revision {
 		return Fault{.content_modified, 'document has changed'}
 	}
 	return view

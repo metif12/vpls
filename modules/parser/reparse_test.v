@@ -58,11 +58,12 @@ fn test_parse_workspace_bounds_exclusive_arrays_without_retaining_inputs() {
 		'map[string]int':       .type_expression
 	}
 	for content, entry in contents {
+		report := buffer.read[Diagnostics](content, entry)!
 		parsed := buffer.source(content, entry)!
 		cold := entry.source(content)!
 		assert (parsed.tree).root().same_syntax((cold.tree).root())
-		assert parsed.lexical == cold.lexical
-		assert parsed.diagnostics == cold.diagnostics
+		assert report == cold.Diagnostics
+		assert parsed.Diagnostics == report
 		assert buffer.capacity() > 0
 	}
 	buffer.budget(0)

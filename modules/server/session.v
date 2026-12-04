@@ -106,7 +106,7 @@ mut:
 	signature_options     lsp.SignatureOptions
 	watch_files           bool
 	versioned_edits       bool
-	quick_fixes           bool
+	action_options        lsp.CodeActionOptions
 	lenses                lsp.LensOptions
 	completion_options    lsp.CompletionOptions
 }
@@ -198,6 +198,7 @@ const request_handlers = map[string]RequestHandler{
 	'textDocument/codeLens':             Session.code_lenses
 	'workspace/executeCommand':          Session.execute_command
 	'textDocument/codeAction':           Session.code_actions
+	'codeAction/resolve':                Session.resolve_action
 	'textDocument/prepareRename':        Session.prepare_rename
 	'textDocument/rename':               Session.rename
 	'textDocument/documentHighlight':    Session.document_highlights
@@ -235,7 +236,7 @@ fn (mut s Session) initialize(request Request) !Payload {
 	capabilities := s.configure(initialized) or {
 		return Fault{.invalid_params, err.msg()}
 	}
-	s.quick_fixes = capabilities.code_actions != none
+	s.action_options = capabilities.code_actions or { lsp.CodeActionOptions{} }
 	watch := initialized.capabilities.workspace.watched_files
 	s.watch_files = watch.dynamic_registration
 	info := lsp.ServerInfo{'vpls', '0.1.0'}

@@ -4,13 +4,22 @@ import modules.analysis {
 	Completions,
 	CompletionQuery,
 	Declaration,
+	Delimiters,
 	Project,
 	RenameTarget,
 }
 import modules.lexer { Identifier }
 import modules.hir { Span }
-import modules.vfs { FileId }
-import modules.lsp { PositionParams, TextEdit }
+import modules.text { Range }
+import modules.vfs { FileId, View }
+import modules.lsp {
+	ActionAnchor,
+	CodeAction,
+	FileAnchor,
+	PositionParams,
+	TextEdit,
+	WorkspaceEdit,
+}
 import modules.rpc { Fault, Payload }
 
 type RenameBinding = WorkspaceDeclaration | analysis.RenameTarget
@@ -129,7 +138,7 @@ fn (mut s Session) rename_edit(plan WorkspaceRename) !Payload {
 		documents << lsp.TextDocumentEdit{document, edits}
 	}
 	if !s.versioned_edits { return Payload.from(lsp.SimpleWorkspaceEdit{changes}) }
-	return Payload.from(lsp.WorkspaceEdit{documents})
+	return Payload.from(WorkspaceEdit{documents})
 }
 
 fn (mut s Session) completion(request Call) !Payload {
@@ -154,7 +163,7 @@ fn (mut s Session) resolve_completion(request Call) !Payload {
 	mut item := request.arguments[lsp.CompletionItem]()!
 	anchor := item.data or { return Payload.from(item) }
 	d := &s.documents
-	view := d.snapshot(anchor.file, anchor.revision)!
+	view := d.snapshot(anchor.source)!
 	stale := Fault{.content_modified, 'completion declaration has changed'}
 	source := s.documents.files.source(view)!
 	decl := source.declaration(anchor.ordinal, anchor.slot) or { return stale }
@@ -175,30 +184,61 @@ fn (mut d Documents) complete(query CompletionQuery) !Completions {
 
 fn (mut s Session) code_actions(request Call) !Payload {
 	params := request.arguments[lsp.CodeActionParams]()!
-	mut actions := []lsp.CodeAction{}
-	if !s.quick_fixes || !params.context.quickfixes() {
-		return Payload.from(actions)
+	mut actions := []CodeAction{}
+	options := s.action_options
+	kinds := params.context.requested(options.kinds)
+	if kinds.len == 0 { return Payload.from(actions) }
+	mut d := &s.documents
+	uri := d.uri(params.text_document.uri)!
+	id := d.store.id(uri) or { return Payload.from(actions) }
+	if !d.store.is_open(id) { return Payload.from(actions) }
+	view := d.project_view(id)!
+	selection := params.range.span(view.text, d.encoding)!
+	file := FileAnchor{view.id, view.revision}
+	for kind in kinds {
+		span := kind.scope(selection, view.text.content.len)
+		fixes := d.files.delimiter_fix(view, span)!
+		anchor := ActionAnchor{file, span.start, span.end}
+		action := CodeAction.repair(kind, fixes, anchor) or { continue }
+		if options.resolve_provider {
+			actions << action
+			continue
+		}
+		edit := d.delimiter_edit(view, fixes)!
+		actions << CodeAction{ ...action, edit: edit, data: none }
 	}
-	view := s.documents.view(params.text_document.uri)!
-	if view.version == none { return Payload.from(actions) }
-	encoding := s.documents.encoding
-	span := params.range.span(view.text, encoding)!
-	file := s.documents.files.parse(view, .file)!
-	fixes := file.closing_delimiters(span, request.Control)!
-	if fixes.len == 0 { return Payload.from(actions) }
-	mut edits := []TextEdit{cap: fixes.len}
-	for fix in fixes {
-		selection := view.text.range(fix.at, fix.at, encoding)!
-		edits << TextEdit{selection, fix.byte.ascii_str()}
-	}
-	doc := s.documents.target(view, .editor)!
-	change := lsp.TextDocumentEdit{doc, edits}
-	edit := lsp.WorkspaceEdit{[change]}
-	title := if fixes.len == 1 {
-		"Insert '${edits[0].new_text}'"
-	} else {
-		'Insert missing closing delimiters'
-	}
-	actions << lsp.CodeAction{ title: title, edit: edit }
 	return Payload.from(actions)
+}
+
+fn (mut s Session) resolve_action(request Call) !Payload {
+	action := request.arguments[CodeAction]()!
+	invalid := Fault{.invalid_params, 'invalid code action'}
+	options := s.action_options
+	if !options.resolve_provider { return invalid }
+	if action.kind !in options.kinds { return invalid }
+	data := action.data or { return invalid }
+	mut d := &s.documents
+	view := d.snapshot(data.source)!
+	if view.version == none { return invalid }
+	span := Span{data.start, data.end}
+	view.text.range(span.start, span.end, .utf8) or { return invalid }
+	if action.kind.scope(span, view.text.content.len) != span { return invalid }
+	fixes := d.files.delimiter_fix(view, span)!
+	offer := CodeAction.repair(action.kind, fixes, data) or { return invalid }
+	if offer.title != action.title { return invalid }
+	edit := d.delimiter_edit(view, fixes)!
+	return Payload.from(CodeAction{ ...offer, edit: edit })
+}
+
+fn (mut d Documents) delimiter_edit(view View, fixes Delimiters) !WorkspaceEdit {
+	document := d.target(view, .editor)!
+	mut edits := []TextEdit{cap: fixes.len}
+	mut cursor := view.text.cursor(d.encoding)
+	for fix in fixes {
+		point := cursor.advance(fix.at)!
+		range := Range{point, point}
+		edits << TextEdit{range, fix.text}
+	}
+	change := lsp.TextDocumentEdit{document, edits}
+	return WorkspaceEdit{[change]}
 }

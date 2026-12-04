@@ -2,7 +2,7 @@ module parser
 
 import modules.task { Control }
 import modules.lexer { Lexed, TokenBuffer }
-import modules.syntax { Builder, Element, Marker, Tree }
+import modules.syntax { Builder, Element, Marker, Tree, TreeOutput }
 import modules.text
 
 struct Node {
@@ -20,7 +20,7 @@ pub enum EntryPoint as u8 {
 pub fn (entry EntryPoint) parse(input &Lexed) !&Parse {
 	input.control.check()!
 	mut p := Parser{ entry: entry }
-	return p.parse(input)
+	return p.parse[&Parse](input)
 }
 
 pub fn (entry EntryPoint) source(source string, control Control) !&Parse {
@@ -53,22 +53,27 @@ pub fn (issue Diagnostic) message() string {
 	}
 }
 
-@[heap; noinit]
-pub struct Parse {
+pub struct Diagnostics {
 pub:
-	entry       EntryPoint
-	tree        &Tree
 	lexical     []lexer.Diagnostic
 	diagnostics []Diagnostic
 }
 
-pub fn (p &Parse) clean() bool {
-	return p.lexical.len == 0 && p.diagnostics.len == 0
+pub fn (d &Diagnostics) clean() bool {
+	return d.lexical.len == 0 && d.diagnostics.len == 0
 }
 
-pub fn (p &Parse) overlaps(start int, end int) bool {
-	return p.lexical.any(it.start <= end && it.end >= start)
-		|| p.diagnostics.any(it.start <= end && it.end >= start)
+pub fn (d &Diagnostics) overlaps(start int, end int) bool {
+	return d.lexical.any(it.start <= end && it.end >= start)
+		|| d.diagnostics.any(it.start <= end && it.end >= start)
+}
+
+@[heap; noinit]
+pub struct Parse {
+	Diagnostics
+pub:
+	entry EntryPoint
+	tree  &Tree
 }
 
 pub fn (p &Parse) declaration_in(decl Element) ?Element {
@@ -102,12 +107,17 @@ pub fn (b &ParseBuffer) capacity() uint {
 
 pub fn (mut b ParseBuffer) source(source string, entry EntryPoint,
 	control Control) !&Parse {
+	return b.read[&Parse](source, entry, control)
+}
+
+pub fn (mut b ParseBuffer) read[T](source string, entry EntryPoint,
+	control Control) !T {
 	b.parser.entry = entry
 	defer {
 		b.parser.TokenCursor = TokenCursor{ input: lexer.empty_input }
 		b.budget(b.limit)
 	}
-	return b.tokens.with_tokens[&Parse, Parser](source, control, mut b.parser)
+	return b.tokens.with_tokens[T, Parser](source, control, mut b.parser)
 }
 
 pub fn (mut b ParseBuffer) revise(previous &Parse, source string,
@@ -131,7 +141,8 @@ pub fn (mut b ParseBuffer) revise(previous &Parse, source string,
 	control.check()!
 	lexical := change.relocate(previous.lexical)
 	diagnostics := change.relocate(previous.diagnostics)
-	return &Parse{previous.entry, tree, lexical, diagnostics}
+	issues := Diagnostics{lexical, diagnostics}
+	return &Parse{issues, previous.entry, tree}
 }
 
 struct Parser {
@@ -151,28 +162,30 @@ fn (w &Parser) capacity() uint {
 	return w.builder.capacity() + tasks + issues
 }
 
-fn (mut p Parser) reset(input &Lexed) {
+fn (mut p Parser) reset(input &Lexed, output TreeOutput) {
 	p.TokenCursor = TokenCursor{ input: input }
 	p.result = none
 	p.line_break = false
-	p.builder.reset()
+	p.builder.reset(output)
 	capacity := if p.entry == .declarations { 0 } else { input.kinds.len * 2 }
 	p.builder.reserve(capacity)
 	p.pending.clear()
 	p.diagnostics.clear()
 }
 
-fn (mut p Parser) parse(input &Lexed) !&Parse {
-	p.reset(input)
-	p.run()!
-	tree := p.builder.build(p.input.source)!
-	diagnostics := p.diagnostics[..p.diagnostics.len].clone()
-	return &Parse{p.entry, tree, p.input.diagnostics, diagnostics}
+fn (mut p Parser) parse[T](input &Lexed) !T {
+	$if T is Diagnostics {
+		return p.recognize(input, .discard)
+	} $else {
+		issues := p.recognize(input, .record)!
+		tree := p.builder.build(input.source)!
+		return &Parse{issues, p.entry, tree}
+	}
 }
 
-fn (mut p Parser) run() ! {
-	input := p.input
+fn (mut p Parser) recognize(input &Lexed, output TreeOutput) !Diagnostics {
 	input.control.check()!
+	p.reset(input, output)
 	root := p.builder.start()
 	p.trivia()
 	first := match p.entry {
@@ -193,6 +206,8 @@ fn (mut p Parser) run() ! {
 	input.control.check()!
 	p.bump()
 	p.builder.complete(root, .root)
+	issues := p.diagnostics[..p.diagnostics.len].clone()
+	return Diagnostics{input.diagnostics, issues}
 }
 
 fn (p &Parser) completed() syntax.Completed {

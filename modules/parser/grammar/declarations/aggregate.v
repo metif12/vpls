@@ -141,7 +141,7 @@ fn (mut p Parser) member_form(owner Kind) MemberForm {
 	method := owner == .interface_declaration
 	if next == .left_paren && method { return .method }
 	if next != .left_bracket { return .field }
-	end := p.bracket_end(p.next)
+	end := p.paired(p.next)
 	after := p.next_on_line(end) or { lexer.Kind.eof }
 	if after == .left_paren && method { return .method }
 	if after == .eof || !p.type_operand_at(p.next) { return .embedded }

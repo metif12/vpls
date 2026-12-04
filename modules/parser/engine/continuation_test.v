@@ -104,7 +104,7 @@ fn verify_recovery_steps(source string) {
 	input := Lexed.new(source)
 	for entry in [EntryPoint.file, .expression, .type_expression]! {
 		mut p := Parser{ entry: entry }
-		p.reset(input)
+		p.reset(input, .record)
 		root := p.builder.start()
 		p.trivia()
 		list := Sequence{ marker: root, kind: .root }

@@ -1,7 +1,6 @@
 module lsp
 
 import strings
-import modules.vfs { FileId }
 import modules.rpc { Integer }
 import modules.hir { Candidate, CandidateKind }
 import modules.analysis { Completions, ParameterList }
@@ -19,11 +18,6 @@ pub:
 	snippets bool           @[json: 'snippetSupport']
 	formats  ?[]string      @[json: 'documentationFormat']
 	resolve  ResolveSupport @[json: 'resolveSupport']
-}
-
-pub struct ResolveSupport {
-pub:
-	properties []string
 }
 
 pub enum CompletionPhase {
@@ -97,10 +91,9 @@ pub mut:
 
 pub struct CompletionAnchor {
 pub:
-	file     FileId
-	revision u64
-	ordinal  int
-	slot     int
+	source  FileAnchor @[required]
+	ordinal int        @[required]
+	slot    int        @[required]
 }
 
 pub fn (c CompletionOptions) report(found Completions,
@@ -161,7 +154,8 @@ pub fn (mut i CompletionItem) describe(decl analysis.Declaration,
 	if phase == .list && (!detail || !docs) {
 		view := decl.source.view
 		id := decl.symbol
-		i.data = CompletionAnchor{view.id, view.revision, id.owner.ordinal, id.slot}
+		file := FileAnchor{view.id, view.revision}
+		i.data = CompletionAnchor{file, id.owner.ordinal, id.slot}
 	}
 	if !detail && !docs { return }
 	description := decl.describe(.header)

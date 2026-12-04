@@ -67,25 +67,11 @@ fn (mut p Parser) type_parameter() Dispatch {
 	if modifier {
 		p.bump()
 	}
-	named := p.current() == .identifier && p.type_head(p.cursor) == .named_type
-	if named && p.peek() == .left_bracket && p.type_operand_at(p.next) {
-		binding := p.open()
-		candidate := p.builder.complete(binding, .named_type)
-		p.result = candidate
-		return p.parameter_end(marker)
-	}
-	return p.then(TypeMode.normal, marker, Parser.parameter_end)
+	mode := if p.current() == .identifier { TypeMode.parameter } else { .normal }
+	return p.wrap(Node{marker, .parameter}, mode)
 }
 
-fn (mut p Parser) parameter_end(marker Marker) Dispatch {
-	candidate := p.completed()
-	previous := p.builder.kind(candidate)
-	first := p.builder.first_token(candidate)
-	named := previous == .named_type && first == .identifier
-	has_type := !p.line_break && p.type_start()
-	if !named || !has_type {
-		return p.complete(marker, .parameter)
-	}
-	p.builder.rename(candidate, .parameter_name)
-	return p.wrap(Node{marker, .parameter}, TypeMode.normal)
+fn (mut p Parser) parameter_type_follows() bool {
+	if !p.type_start() { return false }
+	return p.current() != .left_bracket || p.type_operand_at(p.cursor)
 }

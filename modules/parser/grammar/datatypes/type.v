@@ -23,6 +23,7 @@ fn (operand TypeOperand) resume(mut p Parser) Dispatch {
 enum TypeMode as u8 {
 	normal
 	literal
+	parameter
 }
 
 fn (mode TypeMode) resume(mut p Parser) Dispatch {
@@ -130,16 +131,20 @@ fn (mut p Parser) type_prefix(node Node, mode TypeMode) Dispatch {
 fn (mut p Parser) type_name(marker Marker, mode TypeMode) Dispatch {
 	kind := p.type_head(p.cursor)
 	if kind in [.channel_type, .thread_type] {
-		return p.type_prefix(Node{marker, kind}, mode)
+		inner := if mode == .parameter { TypeMode.normal } else { mode }
+		return p.type_prefix(Node{marker, kind}, inner)
 	}
 	p.bump()
-	if kind == .map_type && !p.take(.left_bracket) {
-		return p.complete(marker, .named_type)
-	}
-	if kind == .map_type {
+	if kind == .map_type && p.take(.left_bracket) {
 		operand := TypeOperand{marker, .map_type, .normal}
 		return p.wrap(operand, TypeMode.normal)
 	}
+	if mode == .parameter && p.parameter_type_follows() {
+		if p.line_break { return p.complete(marker, .named_type) }
+		p.builder.complete(marker, .parameter_name)
+		return TypeMode.normal
+	}
+	if kind == .map_type { return p.complete(marker, .named_type) }
 	name := match p.current() {
 		.dot { Kind.qualified_type }
 		else { Kind.named_type }

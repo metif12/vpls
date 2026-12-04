@@ -66,19 +66,6 @@ pub fn (l &Lexed) token(index int) Token {
 	}
 }
 
-pub fn (l &Lexed) closing(start int, opening Kind) int {
-	end := opening.closer() or { panic('expected an opening token') }
-	mut depth := 1
-	for slot in start .. l.kinds.len {
-		kind := l.kinds[slot]
-		bracket := end == .right_bracket && kind.is_bracket()
-		nested := kind == opening || bracket
-		depth += int(nested) - int(kind == end)
-		if depth == 0 { return slot }
-	}
-	return l.kinds.len - 1
-}
-
 pub fn Lexed.leading(source string, accepts fn (Kind) bool,
 	control Control) !int {
 	mut scan := Scanner{ source: source }
@@ -108,7 +95,7 @@ pub fn (b &TokenBuffer) capacity() uint {
 
 pub fn (mut b TokenBuffer) with_tokens[T, R](source string, control Control,
 	mut reader R) !T {
-	return reader.parse(b.scan(source, control))
+	return reader.parse[T](b.scan(source, control))
 }
 
 fn (mut b TokenBuffer) scan(source string, control Control) &Lexed {

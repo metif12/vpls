@@ -1,6 +1,6 @@
 module parser
 
-import modules.lexer { Lexed }
+import modules.lexer { Kind, Lexed }
 import modules.syntax { Marker }
 
 @[noinit]
@@ -9,11 +9,60 @@ mut:
 	input  &Lexed @[required]
 	cursor int
 	next   int
-	braces []int
+	pairs  []int
 }
 
 fn (p &TokenCursor) current() lexer.Kind {
 	return p.input.kinds[p.cursor]
+}
+
+fn (mut p TokenCursor) paired(index int) int {
+	if p.pairs.len > 0 { return p.pairs[index] }
+	opening := p.input.kinds[index]
+	return p.closing(index, opening)
+}
+
+fn (mut p TokenCursor) closing(index int, opening Kind) int {
+	kinds := p.input.kinds
+	eof := kinds.len - 1
+	end := opening.closer() or { panic('expected an opening token') }
+	mut slot := index + 1
+	for slot < eof {
+		if p.input.control.checkpoint(slot) { return eof }
+		kind := kinds[slot]
+		if kind == end { return slot }
+		bracket := end == .right_bracket && kind.is_bracket()
+		if kind != opening && !bracket {
+			slot++
+			continue
+		}
+		if p.pairs.len == 0 {
+			p.pairs = p.delimiter_pairs() or { return eof }
+		}
+		slot = p.pairs[slot] + 1
+	}
+	return eof
+}
+
+fn (p &TokenCursor) delimiter_pairs() ?[]int {
+	input := p.input
+	eof := input.kinds.len - 1
+	mut pending := [256]int{init: eof}
+	mut links := []int{len: input.kinds.len}
+	links[eof] = eof
+	for slot := eof - 1; slot >= 0; slot-- {
+		if input.control.checkpoint(slot) { return none }
+		kind := input.kinds[slot]
+		end := kind.closer() or {
+			links[slot] = pending[int(kind)]
+			pending[int(kind)] = slot
+			continue
+		}
+		close := pending[int(end)]
+		links[slot] = close
+		pending[int(end)] = links[close]
+	}
+	return links
 }
 
 fn (p &TokenCursor) significant_after(index int) int {

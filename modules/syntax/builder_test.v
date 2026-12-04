@@ -3,7 +3,7 @@ module syntax
 import modules.lexer
 
 fn forward_names(mut builder Builder, count int) !&Tree {
-	builder.reset()
+	builder.reset(.record)
 	root := builder.start()
 	for _ in 0 .. count {
 		marker := builder.start()
@@ -46,9 +46,6 @@ fn test_builder_handles_survive_growth_and_insertions() {
 		builder.complete(builder.start(), .missing)
 	}
 	outer := builder.precede(left)
-	builder.rename(left, .named_type)
-	assert builder.kind(left) == .named_type
-	assert builder.first_token(left) == .identifier
 	builder.complete(outer, .group_expression)
 	builder.token(.eof, 0)
 	builder.complete(root, .root)
@@ -59,7 +56,7 @@ fn test_builder_handles_survive_growth_and_insertions() {
 	group := children.next()?
 	assert group.kind == .group_expression
 	mut members := group.children()
-	assert members.next()?.kind == .named_type
+	assert members.next()?.kind == left.kind
 }
 
 fn test_unparsed_body_is_a_non_token_leaf_with_exact_width() {
@@ -180,7 +177,7 @@ fn test_builder_rejects_unclosed_markers_forests_and_invalid_leaves() {
 		assert false
 	}
 	for width in [-1, 0, 2] {
-		builder.reset()
+		builder.reset(.record)
 		marker := builder.start()
 		builder.token(.identifier, width)
 		builder.token(.eof, 0)
@@ -189,7 +186,7 @@ fn test_builder_rejects_unclosed_markers_forests_and_invalid_leaves() {
 			assert false
 		}
 	}
-	builder.reset()
+	builder.reset(.record)
 	outer := builder.start()
 	missing := builder.start()
 	builder.token(.eof, 0)

@@ -5,6 +5,7 @@ import modules.hir { DeclarationRole }
 import modules.lsp {
 	CodeLens,
 	DeferredLens,
+	FileAnchor,
 	LensData,
 	LensKind,
 	LensLocations,
@@ -51,8 +52,9 @@ fn (f &FileLenses) encode(outline Outline, mut d Documents) !Payload {
 	}
 	run, debug := f.run, f.debug
 	title := if f.entry == .test { 'Run test' } else { 'Run' }
-	impl := LensData{f.id, f.revision, .implementation}
-	ref := LensData{f.id, f.revision, .reference}
+	file := FileAnchor{f.id, f.revision}
+	impl := LensData{file, .implementation}
+	ref := LensData{file, .reference}
 	mut cursor := f.text.cursor(d.encoding)
 	mut output := ArrayOutput{}
 	for i in 0 .. count {
@@ -100,7 +102,7 @@ fn (mut s Session) resolve_lens(request Call) !Payload {
 	range := lens.range.range() or { return invalid }
 	data := lens.data or { return request.params or { return invalid } }
 	mut d := &s.documents
-	view := d.snapshot(data.file, data.revision)!
+	view := d.snapshot(data.source)!
 	offset := view.text.offset(range.start, d.encoding) or { return invalid }
 	outline := d.files.symbols(view)!
 	row := outline.at(offset) or { return invalid }
@@ -133,7 +135,7 @@ fn (mut s Session) execute_command(request Call) !Payload {
 fn (mut d Documents) run_plan(anchor RunnableAnchor) !lsp.RunPlan {
 	stale := Fault{.content_modified, 'runnable document has changed'}
 	id := d.store.id(anchor.uri) or { return stale }
-	view := d.snapshot(id, anchor.revision)!
+	view := d.snapshot(FileAnchor{id, anchor.revision})!
 	document := d.target(view, .disk)!
 	run := d.workspace_source.run_file(view.uri) or {
 		return Fault{.request_failed, err.msg()}

@@ -18,7 +18,7 @@ fn (mut p Parser) if_condition(marker Marker) Dispatch {
 		return p.then(SeriesTail(series), marker, Parser.if_condition)
 	}
 	if p.line_break || p.current() != .declare {
-		if p.builder.kind(condition) in [.guard_bindings, .guard_binding] {
+		if condition.kind in [.guard_bindings, .guard_binding] {
 			p.expect(.declare)
 		}
 		return p.advance()

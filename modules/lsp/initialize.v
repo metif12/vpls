@@ -121,6 +121,11 @@ pub:
 	server_info  ServerInfo @[json: 'serverInfo']
 }
 
+pub struct ResolveSupport {
+pub:
+	properties []string
+}
+
 pub struct ResolveProvider {
 pub:
 	resolve_provider bool @[json: 'resolveProvider']
@@ -179,7 +184,7 @@ pub fn (c ClientCapabilities) negotiate() ServerCapabilities {
 		.utf16 { 'utf-16' }
 		.utf32 { 'utf-32' }
 	}
-	actions := c.text_document.code_action.options(c.workspace.workspace_edit)
+	actions := CodeActionOptions.negotiate(c)
 	folders := WorkspaceFolderSupport{true, c.workspace.folders}
 	return ServerCapabilities{
 		workspace:           WorkspaceServerCapabilities{folders}

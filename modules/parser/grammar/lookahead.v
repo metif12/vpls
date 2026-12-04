@@ -2,16 +2,16 @@ module parser
 
 import modules.syntax { Kind }
 
-fn (p &TokenCursor) attributes_end() int {
+fn (mut p TokenCursor) attributes_end() int {
 	mut index := p.cursor
 	for p.input.kinds[index] == .attribute_start {
-		end := p.bracket_end(index)
+		end := p.paired(index)
 		index = p.significant_after(end)
 	}
 	return index
 }
 
-fn (p &TokenCursor) outer_attributes() bool {
+fn (mut p TokenCursor) outer_attributes() bool {
 	if p.current() != .attribute_start {
 		return false
 	}
@@ -27,13 +27,8 @@ fn (p &TokenCursor) outer_attributes() bool {
 	return p.input.kinds[next] == .assign
 }
 
-fn (p &TokenCursor) bracket_end(index int) int {
-	opening := p.input.kinds[index]
-	return p.input.closing(index + 1, opening)
-}
-
 fn (mut p TokenCursor) generic_before_literal() bool {
-	end := p.bracket_end(p.cursor)
+	end := p.paired(p.cursor)
 	next := p.significant_after(end)
 	if p.input.kinds[next] != .left_brace {
 		return p.input.kinds[next] in [.left_bracket, .left_paren]
@@ -52,7 +47,7 @@ fn (p &TokenCursor) type_head(index int) Kind {
 	}
 }
 
-fn (p &TokenCursor) definite_type(index int) bool {
+fn (mut p TokenCursor) definite_type(index int) bool {
 	current := p.input.kinds[index]
 	if current == .kw_shared {
 		next := p.significant_after(index)
@@ -67,13 +62,13 @@ fn (p &TokenCursor) definite_type(index int) bool {
 	}
 }
 
-fn (p &TokenCursor) type_operand_at(index int) bool {
+fn (mut p TokenCursor) type_operand_at(index int) bool {
 	mut next := index
 	for {
 		kind := p.input.kinds[next]
 		prefix := kind in [.bang, .question, .ampersand, .logical_and]
 		if !prefix && kind != .left_bracket { break }
-		if !prefix { next = p.bracket_end(next) }
+		if !prefix { next = p.paired(next) }
 		next = p.significant_after(next)
 	}
 	return match p.input.kinds[next] {
@@ -94,7 +89,7 @@ fn (mut p TokenCursor) constructor_head(open int) bool {
 	}
 	attached := !p.input.kinds[open - 1].is_trivia()
 	if !attached && kind != .right_brace { return false }
-	end := if kind == .right_brace { first } else { p.closing_brace(open) }
+	end := if kind == .right_brace { first } else { p.paired(open) }
 	following := p.significant_after(end)
 	after := p.input.kinds[following]
 	binding := Binding.infix(p.operator(following))
@@ -103,29 +98,6 @@ fn (mut p TokenCursor) constructor_head(open int) bool {
 	}
 	postfix := after in [.left_bracket, .gated_left_bracket, .bang, .question]
 	return attached && postfix && following == end + 1
-}
-
-fn (mut p TokenCursor) closing_brace(open int) int {
-	if p.braces.len > 0 { return p.braces[open] }
-	kinds := p.input.kinds
-	eof := kinds.len - 1
-	for i in open + 1 .. kinds.len {
-		kind := kinds[i]
-		if kind in [.right_brace, .eof] { return i }
-		if kind == .left_brace { break }
-		if p.input.control.checkpoint(i) { return eof }
-	}
-	p.braces = []int{len: kinds.len}
-	p.braces[eof] = eof
-	mut closing := eof
-	for i := eof - 1; i >= 0; i-- {
-		if p.input.control.checkpoint(i) { return eof }
-		kind := kinds[i]
-		if kind !in [.left_brace, .right_brace] { continue }
-		p.braces[i] = closing
-		closing = if kind == .right_brace { i } else { p.braces[closing] }
-	}
-	return p.braces[open]
 }
 
 fn (p &TokenCursor) map_literal_start() bool {
@@ -146,7 +118,7 @@ fn (mut p TokenCursor) contextual_call() bool {
 	if next !in [.left_bracket, .left_paren] {
 		return false
 	}
-	end := p.bracket_end(p.next)
+	end := p.paired(p.next)
 	following := p.significant_after(end)
 	kind := p.input.kinds[following]
 	return match next {

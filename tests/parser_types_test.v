@@ -44,7 +44,7 @@ fn test_parser_type_contracts() {
 		'return p.complete(state, .group_expression) }\n' +
 		'fn test_contract() {\n' +
 		'mut p := Parser{entry: .file}\n' +
-		"p.reset(Lexed.new('x'))\n"
+		"p.reset(Lexed.new('x'), .record)\n"
 	probe := directory + '/contract_test.v'
 	output := directory + '/contract'
 	mut command := [@VEXE, '-cc', 'clang', '-gc', 'none', '-nocache']

@@ -1,6 +1,5 @@
 module analysis
 
-import strings
 import modules.ast { Selector }
 import modules.hir { Candidates, Span }
 import modules.lexer { Identifier }
@@ -203,12 +202,11 @@ fn (s Source) recover_completion(range Span, hole Hole,
 	origin := index.surface.region_origin(int(id) - 1)?.range
 	name := if hole == .field { 'completion: 0' } else { 'completion' }
 	text := s.view.text.content
-	mut input := strings.new_builder(origin.end - origin.start + name.len)
-	input.write_string(text.substr_unsafe(origin.start, range.start))
-	input.write_string(name)
-	input.write_string(text.substr_unsafe(range.end, origin.end))
+	left := text.substr_unsafe(origin.start, range.start)
+	right := text.substr_unsafe(range.end, origin.end)
+	input := [left, right].join(name)
 	mut buffer := s.queries.parsing
-	parsed := buffer.source(input.str(), .file, control) or { return none }
+	parsed := buffer.source(input, .file, control) or { return none }
 	at := range.start - origin.start
 	body := index.fragment_body(parsed.tree.root(), origin.start, at, control)?
 	return ReferenceCursor.at(body, at)

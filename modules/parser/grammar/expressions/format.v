@@ -1,18 +1,16 @@
 module parser
 
 import modules.syntax { Marker }
-import modules.lexer { Lexed }
 
 struct Format {
-	input &Lexed
-	end   int
+	end int
 mut:
 	cursor int
 	index  int
 }
 
-fn (mut f Format) valid() bool {
-	text := f.input.source
+fn (mut f Format) valid(mut p TokenCursor) bool {
+	text := p.input.source
 	for f.cursor < f.end {
 		if !text[f.cursor].is_space() { break }
 		f.cursor++
@@ -27,24 +25,24 @@ fn (mut f Format) valid() bool {
 		flags |= flag
 		f.cursor++
 	}
-	if !f.number() { return false }
+	if !f.number(mut p) { return false }
 	if f.cursor < f.end && text[f.cursor] == `.` {
 		f.cursor++
 		start := f.cursor
-		if !f.number() || f.cursor == start { return false }
+		if !f.number(mut p) || f.cursor == start { return false }
 	}
 	if f.cursor == f.end { return true }
 	typ := text[f.cursor]
 	return f.cursor + 1 == f.end && (typ.is_letter() || typ == `_`)
 }
 
-fn (mut f Format) number() bool {
-	text := f.input.source
+fn (mut f Format) number(mut p TokenCursor) bool {
+	text := p.input.source
 	if f.cursor < f.end && text[f.cursor] == `0` { f.cursor++ }
 	if f.cursor < f.end && text[f.cursor] == `(` {
-		for f.input.token(f.index).start < f.cursor { f.index++ }
-		f.index = f.input.closing(f.index + 1, .left_paren)
-		token := f.input.token(f.index)
+		for p.input.token(f.index).start < f.cursor { f.index++ }
+		f.index = p.closing(f.index, .left_paren)
+		token := p.input.token(f.index)
 		f.cursor = token.end
 		return token.kind == .right_paren && f.cursor <= f.end
 	}
@@ -55,15 +53,14 @@ fn (mut f Format) number() bool {
 fn (mut p Parser) format_spec() Dispatch {
 	marker := p.builder.start()
 	start := p.input.token(p.cursor).end
-	index := p.input.closing(p.cursor + 1, .interpolation_start)
+	index := p.closing(p.cursor, .interpolation_start)
 	end := p.input.token(index).start
 	mut format := Format{
-		input:  p.input
 		cursor: start
 		end:    end
 		index:  p.cursor + 1
 	}
-	if !format.valid() {
+	if !format.valid(mut p.TokenCursor) {
 		p.diagnostics << Diagnostic{.invalid_format, .eof, start, end}
 	}
 	p.bump()

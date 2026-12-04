@@ -3,7 +3,6 @@ module lsp
 import modules.ast { DeclarationKind }
 import modules.project { CompilerInvocation }
 import modules.text { Position, Range }
-import modules.vfs { FileId }
 
 pub const resolve_runnable = 'vpls.resolveRunnable'
 
@@ -45,9 +44,8 @@ pub enum LensKind {
 
 pub struct LensData {
 pub:
-	file     FileId   @[required]
-	revision u64      @[required]
-	kind     LensKind @[required]
+	source FileAnchor @[required]
+	kind   LensKind   @[required]
 }
 
 pub struct DeferredLens[R] {

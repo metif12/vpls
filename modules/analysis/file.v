@@ -4,11 +4,8 @@ import modules.syntax { Element, Walk }
 import modules.lexer { Kind }
 import modules.hir { Span }
 import modules.vfs { FileId }
-import modules.parser { Parse, EntryPoint }
+import modules.parser { Parse }
 import modules.resolve { SemanticDiagnostic }
-import modules.task { Control }
-import modules.sequence { partition_point }
-import strings
 import modules.text { Snapshot }
 
 @[noinit]
@@ -26,86 +23,6 @@ pub fn (p &Project) diagnostics(id FileId, file &File) ![]SemanticDiagnostic {
 	mut damaged := file.syntax.lexical.map(Span{it.start, it.end})
 	damaged << file.syntax.diagnostics.map(Span{it.start, it.end})
 	return p.world.diagnostics(id, file.syntax.tree.root(), mut damaged)
-}
-
-@[noinit]
-pub struct ClosingDelimiter {
-pub:
-	at   int
-	byte u8
-}
-
-fn (f &File) missing_delimiter(issue parser.Diagnostic, range Span) ?ClosingDelimiter {
-	if issue.start < range.start || issue.start > range.end { return none }
-	if issue.code != .expected_token { return none }
-	byte := match issue.expected {
-		.right_paren { `)` }
-		.right_bracket { `]` }
-		.right_brace { `}` }
-		else { return none }
-	}
-	source := f.text.content
-	mut at := issue.start
-	for at > 0 {
-		if source[at - 1] !in [` `, `\t`] { break }
-		at--
-	}
-	left := at > 0 && source[at - 1] !in [`\r`, `\n`]
-	if !left || issue.start == source.len { at = issue.start }
-	return ClosingDelimiter{at, byte}
-}
-
-type Delimiters = []ClosingDelimiter
-
-fn (edits Delimiters) insert(original string) string {
-	mut source := strings.new_builder(original.len + edits.len)
-	mut start := 0
-	for edit in edits {
-		source.write_string(original.substr_unsafe(start, edit.at))
-		source.write_u8(edit.byte)
-		start = edit.at
-	}
-	source.write_string(original.substr_unsafe(start, original.len))
-	return source.str()
-}
-
-fn (edits Delimiters) shifted(offset int) int {
-	before := fn (edit ClosingDelimiter, at int) bool { return edit.at <= at }
-	return offset + partition_point(edits, offset, before)
-}
-
-pub fn (f &File) closing_delimiters(range Span, control Control) ![]ClosingDelimiter {
-	mut edits := Delimiters{}
-	issues := f.syntax.diagnostics
-	for i, issue in issues {
-		if control.checkpoint(i) { return error('request cancelled') }
-		fix := f.missing_delimiter(issue, range) or { continue }
-		edits << fix
-	}
-	if edits.len == 0 { return [] }
-	revised := EntryPoint.file.source(edits.insert(f.text.content), control)!
-	if revised.diagnostics.len != issues.len - edits.len { return [] }
-	if revised.lexical.len != f.syntax.lexical.len { return [] }
-	mut fixed := 0
-	for i, old in issues {
-		if control.checkpoint(i) { return error('request cancelled') }
-		if f.missing_delimiter(old, range) != none {
-			fixed++
-			continue
-		}
-		issue := revised.diagnostics[i - fixed]
-		if issue.code != old.code { return [] }
-		if issue.expected != old.expected { return [] }
-		if issue.start != old.start + fixed { return [] }
-		if issue.end != old.end + fixed { return [] }
-	}
-	for i, old in f.syntax.lexical {
-		issue := revised.lexical[i]
-		if issue.code != old.code { return [] }
-		if issue.start != edits.shifted(old.start) { return [] }
-		if issue.end != edits.shifted(old.end) { return [] }
-	}
-	return edits
 }
 
 pub fn (f &File) folds() ![]Folding {

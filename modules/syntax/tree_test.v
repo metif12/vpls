@@ -162,7 +162,7 @@ fn test_chained_parents_preserve_input_and_child_order() {
 	builder.token(.eof, 0)
 	builder.complete(root_marker, .root)
 	tree := builder.build('a+b+c')!
-	builder.reset()
+	builder.reset(.record)
 	assert tree.root().kind == .root
 	mut root := tree.root().children()
 	outer := root.next()?

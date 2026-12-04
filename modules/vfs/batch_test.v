@@ -18,6 +18,7 @@ fn test_disk_batch_changes_one_revision_and_preserves_snapshots() {
 	assert store.view(a)!.text.content == 'new a'
 	assert before.text.content == 'old a'
 	assert store.view(b)!.text == overlay.text
+	assert !store.changed_since(b, overlay.revision)
 	assert store.id('file:///c')? == c
 	if _ := store.view(c) {
 		assert false

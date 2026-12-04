@@ -6,7 +6,7 @@ import os
 import strconv
 import time
 import modules.text { EditBuffer, Edit, Position, Range, Snapshot }
-import modules.rpc { Notification, Payload }
+import modules.rpc { Codec, Notification }
 import modules.testkit.tokens { SemanticTokens }
 import modules.lsp {
 	CodeAction,
@@ -17,6 +17,7 @@ import modules.lsp {
 	InitializeResult,
 	InlayHint,
 	Location,
+	PublishDiagnosticsParams,
 	SignatureHelp,
 	SymbolInformation,
 	WorkspaceEdit,
@@ -47,6 +48,27 @@ fn (mut c Client) send(body string) {
 }
 
 fn (mut c Client) response() !map[string]json2.Any {
+	mut message := c.message()!
+	for {
+		method := message['method'] or { break }
+		if method.str() != lsp.publish_diagnostics { break }
+		message = c.message()!
+	}
+	return message
+}
+
+fn (mut c Client) publication() !PublishDiagnosticsParams {
+	note := Codec{}.decode(c.frame()!)! as Notification
+	assert note.method == lsp.publish_diagnostics
+	params := note.params or { return error('missing published diagnostics') }
+	return params.decode[PublishDiagnosticsParams]()
+}
+
+fn (mut c Client) message() !map[string]json2.Any {
+	return json2.decode[map[string]json2.Any](c.frame()!)
+}
+
+fn (mut c Client) frame() !string {
 	watch := time.new_stopwatch()
 	for !c.pending.contains('\r\n\r\n') {
 		c.read(watch)!
@@ -60,7 +82,7 @@ fn (mut c Client) response() !map[string]json2.Any {
 	}
 	body := c.pending[start..end]
 	c.pending = c.pending[end..]
-	return json2.decode[map[string]json2.Any](body)!
+	return body
 }
 
 fn (mut c Client) read(watch time.StopWatch) ! {
@@ -99,6 +121,13 @@ fn (mut c Client) close() {
 	c.process.close()
 }
 
+fn (mut c Client) initialize(params string) !map[string]json2.Any {
+	reply := c.call('initialize', params)! as map[string]json2.Any
+	capabilities := reply['capabilities']! as map[string]json2.Any
+	c.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	return capabilities
+}
+
 fn (mut c Client) initialize_repository(root string) ! {
 	semantic := '"semanticTokens":{"requests":{"full":true,' +
 		'"range":true},"tokenTypes":["keyword","function","variable",' +
@@ -111,8 +140,7 @@ fn (mut c Client) initialize_repository(root string) ! {
 	if root != '' {
 		params += ',"rootUri":${json2.encode(root)}'
 	}
-	c.call('initialize', params + '}')!
-	c.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	c.initialize(params + '}')!
 }
 
 fn (mut c Client) call(method string, params string) !json2.Any {
@@ -162,8 +190,7 @@ fn (mut client Client) initialize_workspace(folders []WorkspaceFolder,
 }
 
 fn (mut c Client) notify[T](method string, data T) {
-	note := Notification{method, Payload.from(data)}
-	c.send(note.encode())
+	c.send(Notification.packet(method, data))
 }
 
 fn (mut c Client) close_document(uri string) {
@@ -230,15 +257,13 @@ mut:
 	version int = 1
 }
 
-fn (d RepositoryDocument) open(mut client Client) ! {
+fn (d RepositoryDocument) open(mut client Client) {
 	content := json2.encode(d.content)
 	uri := json2.encode(d.uri)
 	params := '{"textDocument":{"uri":${uri},"languageId":"v",' +
 		'"version":1,"text":${content}}}'
 	client.send('{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
 		'"params":${params}}')
-	client.call('textDocument/documentSymbol', '{"textDocument":' +
-		'{"uri":${uri}}}')!
 }
 
 fn (d RepositoryDocument) references(mut client Client) ! {
@@ -355,7 +380,7 @@ fn (d RepositoryDocument) compare_cold(mut client Client) ! {
 	mut cold := Client.start()
 	defer { cold.close() }
 	cold.initialize_repository('')!
-	d.open(mut cold)!
+	d.open(mut cold)
 	uri := json2.encode(d.uri)
 	params := '{"textDocument":{"uri":${uri}}}'
 	methods := ['textDocument/documentSymbol', 'textDocument/foldingRange']
@@ -404,8 +429,7 @@ fn test_repository_sources_have_no_syntax_diagnostics() {
 	mut client := Client.start()
 	defer { client.close() }
 	capabilities := '{"textDocument":{"diagnostic":{}}}'
-	client.call('initialize', '{"capabilities":${capabilities}}')!
-	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	client.initialize('{"capabilities":${capabilities}}')!
 	mut paths := [os.join_path(@VMODROOT, 'main.v')]
 	for directory in ['modules', 'tests', 'fuzz', 'bench'] {
 		paths << os.walk_ext(os.join_path(@VMODROOT, directory), '.v')
@@ -455,7 +479,7 @@ fn test_stdio_complete_repository_query_sequence() {
 		content := os.read_file(directory + '/' + path)! + probe
 		uri := root + '/' + path
 		document := RepositoryDocument{ uri: uri, content: content }
-		document.open(mut client)!
+		document.open(mut client)
 		documents << document
 	}
 	for document in documents {
@@ -496,7 +520,7 @@ fn test_stdio_symlink_overlay_keeps_one_file_identity() {
 	client.initialize_workspace([folder], 'utf-16')!
 	content := 'fn unsaved() {}\nfn use() { unsaved() }'
 	opened := RepositoryDocument{ uri: uri, content: content }
-	opened.open(mut client)!
+	opened.open(mut client)
 	params := '{"textDocument":{"uri":${json2.encode(uri)}},' +
 		'"position":{"line":1,"character":11},' +
 		'"context":{"includeDeclaration":true}}'
@@ -621,18 +645,12 @@ fn test_stdio_signature_help_edits_close_and_reopen() {
 fn test_stdio_document_sync_errors_are_notifications() {
 	mut client := Client.start()
 	defer { client.close() }
-	init := '{"jsonrpc":"2.0","id":1,"method":"initialize",' +
-		'"params":{"capabilities":{}}}'
-	client.send(init)
-	client.response()!
-	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
-	open := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
-		'"params":{"textDocument":{"uri":"untitled:x","languageId":"v",' +
-		'"version":1,"text":"😀"}}}'
-	client.send(open)
-	client.send('{"jsonrpc":"2.0","id":2,"method":"barrier"}')
-	barrier := client.response()!
-	assert barrier['id']!.int() == 2
+	client.initialize('{"capabilities":{}}')!
+	mut doc := RepositoryDocument{ uri: 'untitled:x', content: '😀' }
+	doc.open(mut client)
+	first := client.publication()!
+	assert first.uri == 'untitled:x' && first.version == none
+	assert first.diagnostics.len > 0
 	invalid := '{"jsonrpc":"2.0","method":"textDocument/didChange",' +
 		'"params":{"textDocument":{"uri":"untitled:x","version":2},' +
 		'"contentChanges":[{}]}}'
@@ -642,6 +660,13 @@ fn test_stdio_document_sync_errors_are_notifications() {
 	assert 'id' !in notification
 	params := notification['params']! as map[string]json2.Any
 	assert params['type']!.int() == 1
+	clear := client.publication()!
+	assert clear.uri == first.uri && clear.diagnostics.len == 0
+	doc.version = 2
+	doc.change([Edit{ text: 'fn f() {' }], mut client)!
+	recovered := client.publication()!
+	assert recovered.uri == first.uri && recovered.version == none
+	assert recovered.diagnostics.map(it.code) == ['parser.expected_token']
 	client.shutdown()!
 }
 
@@ -695,25 +720,18 @@ fn test_stdio_hierarchical_symbols_and_edits() {
 fn test_stdio_diagnostics_full_and_unchanged() {
 	mut client := Client.start()
 	defer { client.close() }
-	init := '{"jsonrpc":"2.0","id":1,"method":"initialize",' +
-		'"params":{"capabilities":{"textDocument":{"diagnostic":{}}}}}'
-	client.send(init)
-	initialized := client.response()!
-	result := initialized['result']! as map[string]json2.Any
-	capabilities := result['capabilities']! as map[string]json2.Any
-	provider := capabilities['diagnosticProvider']! as map[string]json2.Any
-	assert provider['identifier']! as string == 'vpls'
+	support := '{"diagnostic":{},"publishDiagnostics":{"versionSupport":true}}'
+	caps := client.initialize('{"capabilities":{"textDocument":${support}}}')!
+	provider := caps['diagnosticProvider']! as map[string]json2.Any
+	assert provider['identifier']!.str() == 'vpls'
 	assert provider['interFileDependencies']!.bool()
 	assert provider['workspaceDiagnostics']!.bool()
-	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
-	open := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
-		'"params":{"textDocument":{"uri":"untitled:x","languageId":"v",' +
-		'"version":1,"text":"fn f() {"}}}'
-	client.send(open)
+	doc := RepositoryDocument{ uri: 'untitled:x', content: 'fn f() {' }
+	doc.open(mut client)
 	pull := '{"jsonrpc":"2.0","id":2,"method":"textDocument/diagnostic",' +
 		'"params":{"textDocument":{"uri":"untitled:x"}}}'
 	client.send(pull)
-	first := client.response()!
+	first := client.message()!
 	full := first['result']! as map[string]json2.Any
 	assert full['kind']! as string == 'full'
 	assert (full['items']! as []json2.Any).len == 1
@@ -722,7 +740,7 @@ fn test_stdio_diagnostics_full_and_unchanged() {
 		'"params":{"textDocument":{"uri":"untitled:x"},' +
 		'"previousResultId":${id}}}'
 	client.send(repeat)
-	second := client.response()!
+	second := client.message()!
 	unchanged := second['result']! as map[string]json2.Any
 	assert unchanged['kind']! as string == 'unchanged'
 	assert 'items' !in unchanged
@@ -783,7 +801,7 @@ fn test_stdio_workspace_pull_tracks_disk_overlays_and_removed_folders() {
 	for _, item in second {
 		assert item.kind == .unchanged && item.items == none
 	}
-	doc.open(mut client)!
+	doc.open(mut client)
 	doc.change([Edit{ text: lib.replace('return 1', 'return 2') }], mut client)!
 	body := second.pull(mut client)!
 	assert body[doc.uri].version? == 2
@@ -803,6 +821,49 @@ fn test_stdio_workspace_pull_tracks_disk_overlays_and_removed_folders() {
 	assert clear.result_id == '' && clear.version == none
 	assert retired !in removed.pull(mut client)!
 	client.expect_fault('workspace/diagnostic', '{}', -32602)!
+	client.shutdown()!
+}
+
+fn test_stdio_push_rechecks_open_callers_after_dependency_changes() {
+	root := os.join_path(os.temp_dir(), 'vpls-publish-${os.getpid()}')
+	os.mkdir_all(root + '/dep')!
+	defer { os.rmdir_all(root) or {} }
+	base := (urllib.URL{ scheme: 'file', path: root }).str()
+	source := "module main\nimport dep\nfn main() { dep.take('bad') }"
+	library := 'module dep\npub fn take(arg int) {}'
+	path := root + '/dep/lib.v'
+	os.write_file(path, library)!
+	os.write_file(root + '/main.v', source)!
+	mut client := Client.start()
+	defer { client.close() }
+	support := '{"publishDiagnostics":{"versionSupport":true}}'
+	params := '{"rootUri":${json2.encode(base)},' +
+		'"capabilities":{"textDocument":${support}}}'
+	client.initialize(params)!
+	uri := base + '/m%61in.v'
+	mut doc := RepositoryDocument{ uri: uri, content: source }
+	doc.open(mut client)
+	initial := client.publication()!
+	assert initial.uri == uri && initial.version? == 1
+	assert initial.diagnostics.map(it.code) == ['semantic.type_mismatch']
+	os.write_file(path, library.replace('arg int', 'arg string'))!
+	event := '{"uri":${json2.encode(base + '/dep/lib.v')},"type":2}'
+	client.send('{"jsonrpc":"2.0","method":"workspace/didChangeWatchedFiles",' +
+		'"params":{"changes":[${event}]}}')
+	fixed := client.publication()!
+	assert fixed.uri == uri && fixed.version? == 1
+	assert fixed.diagnostics.len == 0
+	doc.change([Edit{ text: source.replace("'bad'", '42') }], mut client)!
+	changed := client.publication()!
+	assert changed.uri == uri && changed.version? == 2
+	assert changed.diagnostics.map(it.code) == ['semantic.type_mismatch']
+	doc.change([], mut client)!
+	current := client.publication()!
+	assert current.version? == 3 && current.diagnostics == changed.diagnostics
+	client.close_document(uri)
+	closed := client.publication()!
+	assert closed.uri == uri && closed.version == none
+	assert closed.diagnostics.len == 0
 	client.shutdown()!
 }
 
@@ -841,7 +902,7 @@ fn test_stdio_shared_dependency_diagnostics_respect_build_contexts() {
 	cold := client.document[DiagnosticReport]('diagnostic', params)!
 	assert cold.items?.len == 0
 	doc := RepositoryDocument{ uri: uri, content: shared + '\nfn broken() {' }
-	doc.open(mut client)!
+	doc.open(mut client)
 	first := client.document[DiagnosticReport]('diagnostic', params)!
 	assert first.items?.map(it.code) == ['parser.expected_token']
 	workspace := DiagnosticFiles{}.pull(mut client)!
@@ -857,11 +918,7 @@ fn test_stdio_shared_dependency_diagnostics_respect_build_contexts() {
 fn test_stdio_selection_ranges_follow_incremental_edits() {
 	mut client := Client.start()
 	defer { client.close() }
-	init := '{"jsonrpc":"2.0","id":1,"method":"initialize",' +
-		'"params":{"capabilities":{}}}'
-	client.send(init)
-	client.response()!
-	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	client.initialize('{"capabilities":{}}')!
 	open := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
 		'"params":{"textDocument":{"uri":"untitled:x","languageId":"v",' +
 		'"version":1,"text":"fn f(){foo}"}}}'
@@ -935,14 +992,8 @@ fn test_stdio_navigation_links_follow_edits_and_close() {
 fn test_stdio_workspace_symbol_search_spans_open_documents() {
 	mut client := Client.start()
 	defer { client.close() }
-	init := '{"jsonrpc":"2.0","id":1,"method":"initialize",' +
-		'"params":{"capabilities":{}}}'
-	client.send(init)
-	initialized := client.response()!
-	result := initialized['result']! as map[string]json2.Any
-	capabilities := result['capabilities']! as map[string]json2.Any
-	assert capabilities['workspaceSymbolProvider']!.bool()
-	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	caps := client.initialize('{"capabilities":{}}')!
+	assert caps['workspaceSymbolProvider']!.bool()
 	for name in ['Second', 'First'] {
 		document := '{"uri":"untitled:${name}","languageId":"v",' +
 			'"version":1,"text":"struct ${name} {}"}'
@@ -973,15 +1024,9 @@ fn test_stdio_local_rename_returns_versioned_edits() {
 	defer { client.close() }
 	capabilities := '{"textDocument":{"rename":{"prepareSupport":true}},' +
 		'"workspace":{"workspaceEdit":{"documentChanges":true}}}'
-	init := '{"jsonrpc":"2.0","id":1,"method":"initialize",' +
-		'"params":{"capabilities":${capabilities}}}'
-	client.send(init)
-	initialized := client.response()!
-	result := initialized['result']! as map[string]json2.Any
-	providers := result['capabilities']! as map[string]json2.Any
-	rename := providers['renameProvider']! as map[string]json2.Any
+	caps := client.initialize('{"capabilities":${capabilities}}')!
+	rename := caps['renameProvider']! as map[string]json2.Any
 	assert rename['prepareProvider']!.bool()
-	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
 	content := json2.encode('fn f(x int) { use(x) }')
 	open := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
 		'"params":{"textDocument":{"uri":"untitled:rename",' +
@@ -1015,15 +1060,9 @@ fn test_stdio_local_rename_returns_versioned_edits() {
 fn test_stdio_completion_projects_local_edits() {
 	mut client := Client.start()
 	defer { client.close() }
-	init := '{"jsonrpc":"2.0","id":1,"method":"initialize",' +
-		'"params":{"capabilities":{}}}'
-	client.send(init)
-	initialized := client.response()!
-	result := initialized['result']! as map[string]json2.Any
-	providers := result['capabilities']! as map[string]json2.Any
-	completion := providers['completionProvider']! as map[string]json2.Any
+	caps := client.initialize('{"capabilities":{}}')!
+	completion := caps['completionProvider']! as map[string]json2.Any
 	assert completion['resolveProvider']!.bool()
-	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
 	open := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
 		'"params":{"textDocument":{"uri":"untitled:completion",' +
 		'"languageId":"v","version":1,' +
@@ -1136,7 +1175,7 @@ fn test_stdio_folder_changes_preserve_overlays_and_reread_returning_files() {
 	uri := one.uri + '/main.v'
 	overlay := 'module main\nstruct Overlay {}'
 	doc := RepositoryDocument{ uri: uri, content: overlay }
-	doc.open(mut client)!
+	doc.open(mut client)
 	assert client.symbols('Overlay')!.len == 1
 	assert client.symbols('FirstMember')!.len == old_files.len
 	types := one.uri + '/types.v'
@@ -1157,7 +1196,7 @@ fn test_stdio_folder_changes_preserve_overlays_and_reread_returning_files() {
 	assert client.symbols('First')!.len == 0
 	saved := 'module main\nstruct Saved {}'
 	target := RepositoryDocument{ uri: types, content: saved }
-	target.open(mut client)!
+	target.open(mut client)
 	assert client.symbols('Saved')!.len == 1
 	os.write_file(root + '/one/types.v', saved)!
 	client.close_document(types)
@@ -1174,8 +1213,7 @@ fn test_stdio_workspace_recovers_when_the_root_appears_after_initialize() {
 	mut client := Client.start()
 	defer { client.close() }
 	params := '{"capabilities":{},"rootUri":"file://${root}"}'
-	client.call('initialize', params)!
-	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	client.initialize(params)!
 	failure := client.response()!
 	assert failure['method']!.str() == 'window/logMessage'
 	detail := failure['params']! as map[string]json2.Any
@@ -1511,10 +1549,9 @@ fn test_stdio_refreshes_tokens_and_hints_after_dependency_edits() {
 	mut client := Client.start()
 	defer { client.close() }
 	init := '{"rootUri":"${uri}","capabilities":{${options}}}'
-	client.call('initialize', init)!
-	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	client.initialize(init)!
 	document := RepositoryDocument{ uri: uri + '/main.v', content: app }
-	document.open(mut client)!
+	document.open(mut client)
 	params := '{"textDocument":{"uri":"${document.uri}"}}'
 	prior := client.document[SemanticTokens]('semanticTokens/full', params)!
 	assert prior.data.len == 5
@@ -1572,7 +1609,7 @@ fn test_stdio_import_links_and_argument_hints_follow_the_resolved_module() {
 	defer { client.close() }
 	client.initialize_workspace([folder], 'utf-16')!
 	doc := RepositoryDocument{ uri: uri + '/main.v', content: content }
-	doc.open(mut client)!
+	doc.open(mut client)
 	params := '{"textDocument":{"uri":"${doc.uri}"}}'
 	links := client.document[[]DocumentLink]('documentLink', params)!
 	path := Range{Position{1, 7}, Position{1, 10}}
@@ -1609,7 +1646,7 @@ fn test_stdio_quickfix_applies_only_verified_versioned_delimiters() {
 		uri:     'untitled:fix.v'
 		content: 'fn first() { /* 😀 */ println(1 }\nfn next() { mut x := }'
 	}
-	doc.open(mut client)!
+	doc.open(mut client)
 	params := '{"textDocument":{"uri":"${doc.uri}"}}'
 	report := client.document[DiagnosticReport]('diagnostic', params)!
 	items := report.items?
@@ -1642,10 +1679,9 @@ fn test_stdio_expected_enum_completion_and_instantiated_type_hints() {
 		' value := echo(echo(p))\n paint(.bl)\n println(value.x)\n}'
 	mut client := Client.start()
 	defer { client.close() }
-	client.call('initialize', '{"capabilities":{}}')!
-	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	client.initialize('{"capabilities":{}}')!
 	doc := RepositoryDocument{ uri: 'untitled:inference.v', content: content }
-	doc.open(mut client)!
+	doc.open(mut client)
 	args := '{"textDocument":{"uri":"${doc.uri}"}'
 	query := args + ',"position":{"line":7,"character":10}}'
 	list := client.document[CompletionList]('completion', query)!
@@ -1707,7 +1743,7 @@ fn test_stdio_interface_navigation_across_workspace_modules() {
 	}
 	stale := '{"item":${json2.encode(items[0])}}'
 	document := RepositoryDocument{ uri: doc, content: '\n' + spec }
-	document.open(mut client)!
+	document.open(mut client)
 	changed := client.call('typeHierarchy/subtypes', stale)!
 	assert changed is json2.Null
 	client.shutdown()!
@@ -1771,7 +1807,7 @@ fn test_stdio_call_hierarchy_groups_direct_calls_across_files() {
 	assert outgoing[1].to.detail? == 'pub fn (e Engine) work()'
 	assert outgoing[1].from_ranges == [Range{Position{8, 3}, Position{8, 7}}]
 	doc := RepositoryDocument{ uri: uri, content: '\n' + api }
-	doc.open(mut client)!
+	doc.open(mut client)
 	assert client.call('callHierarchy/incomingCalls', params)! is json2.Null
 	client.shutdown()!
 }
@@ -1796,7 +1832,7 @@ fn test_stdio_runnable_plans_are_bound_to_the_saved_declaration() {
 	resolver := lsp.resolve_runnable
 	assert providers.capabilities.execute_command?.commands == [resolver]
 	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
-	doc.open(mut client)!
+	doc.open(mut client)
 	params := json2.encode(lsp.DocumentParams{lsp.DocumentIdentifier{doc.uri}})
 	lenses := client.document[[]lsp.CodeLens]('codeLens', params)!
 	assert lenses.len == 1

@@ -251,7 +251,10 @@ fn (mut s Session) configure(params lsp.InitializeParams) !ServerCapabilities {
 	if refresh && tokens.provider != none {
 		s.refresh[token_refresh] = Subscription{}
 	}
-	if document.diagnostic != none && client.workspace.diagnostics.refresh_support {
+	if document.diagnostic == none {
+		versioned := document.diagnostic_push.version_support
+		s.documents.publisher = &DiagnosticPublisher{ versioned: versioned }
+	} else if client.workspace.diagnostics.refresh_support {
 		s.refresh[diagnostic_refresh] = Subscription{}
 	}
 	if client.workspace.inlay_hint.refresh_support {

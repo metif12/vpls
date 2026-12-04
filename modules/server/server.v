@@ -9,7 +9,6 @@ import modules.rpc {
 	Id,
 	Message,
 	Notification,
-	Payload,
 	Request,
 	Response,
 }
@@ -63,22 +62,24 @@ pub fn (mut s Server) run() !int {
 }
 
 fn (mut s Server) maintain(mut messages Mailbox) ! {
+	if s.session.state != .running { return }
 	mut d := &s.session.documents
-	if s.session.state != .running || d.folders.len == 0 { return }
 	version := d.workspace_version()
-	if s.failed == ?WorkspaceVersion(version) { return }
-	if graph := d.graph {
-		if graph.version == version && graph.warmed == graph.local.len { return }
-	}
+	warm := d.needs_warmup(version) && s.failed != ?WorkspaceVersion(version)
+	publications := d.publications(version)
+	if !warm && publications == none { return }
 	token := messages.idle() or { return }
 	d.files.cancel_with(token)
 	defer { d.files.cancel_with(none) }
+	if mut publisher := publications {
+		publisher.update(mut d, mut s.connection)!
+	}
+	if !warm || token.cancelled() { return }
 	s.session.prime_workspace() or {
 		if token.cancelled() { return }
 		s.failed = version
 		log := LogMessage{ message: 'workspace indexing: ${err}' }
-		note := Notification{'window/logMessage', Payload.from(log)}
-		s.connection.send(note.encode())!
+		s.connection.send(Notification.packet('window/logMessage', log))!
 	}
 }
 

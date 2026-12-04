@@ -1,15 +1,16 @@
 module server
 
-import modules.analysis { Inspection, Project }
+import modules.analysis { Project }
 import modules.lsp {
 	DiagnosticReport,
 	DocumentVersion,
+	PublishDiagnosticsParams,
 	WorkspaceDocumentReport,
 }
 import modules.project { ModuleInputs }
-import modules.rpc { ArrayOutput, Payload, Request }
+import modules.rpc { ArrayOutput, Notification, Payload, Request }
 import modules.resolve { SemanticDiagnostic }
-import modules.vfs { View }
+import modules.vfs { FileId, View }
 
 type DiagnosticContext = &Project | &WorkspaceRead
 
@@ -25,17 +26,16 @@ fn (mut s Session) diagnostic(request Request) !Payload {
 	params.validate()!
 	mut d := &s.documents
 	view := d.view(params.text_document.uri)!
-	input := d.files.inspect(view)!
 	read := d.workspace() or { WorkspaceRead{} }
 	previous := params.previous_result_id or { '' }
-	report := d.report(input, &read, previous)!
+	report := d.report(view, &read, previous)!
 	s.refresh.observe(diagnostic_refresh, .document)
 	return Payload.from(report)
 }
 
-fn (mut d Documents) report(input &Inspection, context DiagnosticContext,
+fn (mut d Documents) report(view View, context DiagnosticContext,
 	previous string) !DiagnosticReport {
-	view := input.view
+	input := d.files.inspect(view)!
 	snapshot := context.project(view, mut d)
 	d.files.check()!
 	scope := if context is &Project { 'w' } else { 'd' }
@@ -50,6 +50,72 @@ fn (mut d Documents) report(input &Inspection, context DiagnosticContext,
 		[]SemanticDiagnostic{}
 	}
 	return DiagnosticReport.full(file, d.encoding, id, issues)
+}
+
+fn (d &Documents) publications(at WorkspaceVersion) ?&DiagnosticPublisher {
+	p := d.publisher?
+	if p.checked == ?WorkspaceVersion(at) { return none }
+	if d.store.open_count() == 0 && p.withdrawn.len == 0 { return none }
+	return p
+}
+
+struct Publication {
+	uri       string
+	version   ?i32
+	result_id string
+}
+
+struct DiagnosticPublisher {
+	versioned bool
+mut:
+	sent      map[FileId]Publication
+	withdrawn []string
+	checked   ?WorkspaceVersion
+}
+
+fn (mut p DiagnosticPublisher) withdraw(id FileId) {
+	p.checked = none
+	prior := p.sent[id] or { return }
+	p.withdrawn << prior.uri
+	p.sent.delete(id)
+}
+
+fn (mut p DiagnosticPublisher) update(mut d Documents, mut wire Connection) ! {
+	for p.withdrawn.len > 0 {
+		if d.files.checkpoint(0) { return }
+		clear := PublishDiagnosticsParams{p.withdrawn.last(), none, []}
+		wire.send(Notification.packet(lsp.publish_diagnostics, clear))!
+		p.withdrawn.delete_last()
+	}
+	if d.store.open_count() > 0 { p.publish(mut d, mut wire)! }
+	d.trim()
+	if !d.files.checkpoint(0) { p.checked = d.workspace_version() }
+}
+
+fn (mut p DiagnosticPublisher) publish(mut d Documents, mut wire Connection) ! {
+	read := d.workspace() or { WorkspaceRead{} }
+	for id in d.store.open_files() {
+		if d.files.checkpoint(0) { return }
+		if id in d.lost { continue }
+		view := d.store.view(id)!
+		uri := d.store.document_uri(id)!
+		version := if p.versioned { view.version } else { none }
+		prior := p.sent[id]
+		previous := if prior.version == version { prior.result_id } else { '' }
+		report := d.report(view, &read, previous) or {
+			if d.files.checkpoint(0) { return }
+			detail := 'diagnostics for ${uri}: ${err}'
+			log := lsp.LogMessage{ message: detail }
+			wire.send(Notification.packet('window/logMessage', log))!
+			continue
+		}
+		items := report.items or { continue }
+		params := PublishDiagnosticsParams{uri, version, items}
+		packet := Notification.packet(lsp.publish_diagnostics, params)
+		if d.files.checkpoint(0) { return }
+		wire.send(packet)!
+		p.sent[id] = Publication{uri, version, report.result_id}
+	}
 }
 
 fn (mut s Session) workspace_diagnostics(request Request) !Payload {
@@ -114,8 +180,7 @@ fn (mut r DiagnosticReports) document(uri string, context DiagnosticContext,
 	mut d Documents) ! {
 	view := d.view(uri)!
 	key := d.store.document_uri(view.id)!
-	input := d.files.inspect(view)!
-	report := d.report(input, context, r.previous[key])!
+	report := d.report(view, context, r.previous[key])!
 	document := DocumentVersion{key, view.version}
 	r.items.write(WorkspaceDocumentReport{document, report})
 	r.previous.delete(key)

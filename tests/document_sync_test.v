@@ -1,7 +1,7 @@
 module main
 
 import modules.server { Silent }
-import modules.rpc { Code, Id, Notification, RemoteError, Request }
+import modules.rpc { Code, Id, Notification, Payload, RemoteError, Request }
 import modules.testkit.protocol { Client }
 
 fn test_document_sync_converts_negotiated_coordinates() {
@@ -44,13 +44,18 @@ fn test_invalid_batches_and_stale_versions_preserve_document() {
 		'"contentChanges":[{"text":"stale"}]}'
 	assert client.notify('textDocument/didChange', stale)! is Notification
 	assert client.store.view(id)! == before
+	duplicate := '{"textDocument":{"uri":"untitled:x","version":10},' +
+		'"contentChanges":[{}]}'
+	assert client.notify('textDocument/didChange', duplicate)! is Notification
+	params := '{"textDocument":{"uri":"untitled:x"}}'
+	current := client.request('textDocument/diagnostic', params)!
+	assert current.outcome is Payload
 	change := '{"textDocument":{"uri":"untitled:x","version":11},' +
 		'"contentChanges":[{"text":"😀"},{"range":' +
 		'{"start":{"line":0,"character":1},' +
 		'"end":{"line":0,"character":2}},"text":"x"}]}'
 	rejected := client.notify('textDocument/didChange', change)! as Notification
 	assert rejected.method == 'window/logMessage'
-	params := '{"textDocument":{"uri":"untitled:x"}}'
 	response := client.request('textDocument/diagnostic', params)!
 	failure := response.outcome as RemoteError
 	assert failure.code == int(Code.content_modified)

@@ -21,7 +21,7 @@ struct WorkspaceVersion {
 }
 
 fn (d &Documents) workspace_version() WorkspaceVersion {
-	return WorkspaceVersion{d.projects.structure, d.store.changes(0).revision}
+	return WorkspaceVersion{d.projects.structure, d.store.visible_revision()}
 }
 
 fn (d &Documents) refresh_scope(before WorkspaceVersion) ?RefreshScope {
@@ -33,6 +33,12 @@ fn (d &Documents) refresh_scope(before WorkspaceVersion) ?RefreshScope {
 		if count > 1 || !d.store.is_open(id) { return .document }
 	}
 	return .workspace
+}
+
+fn (d &Documents) needs_warmup(version WorkspaceVersion) bool {
+	if d.folders.len == 0 { return false }
+	graph := d.graph or { return true }
+	return graph.version != version || graph.warmed < graph.local.len
 }
 
 struct WorkspaceCache {
@@ -249,8 +255,10 @@ fn (mut d Documents) refresh_workspace(events []FileEvent) ! {
 	}
 	mut graph := d.graph or { return }
 	for uri, _ in touched {
-		if uri !in graph.files { continue }
+		if !graph.local.includes(uri) { continue }
+		id := d.store.id(uri) or { FileId(-1) }
+		if d.store.is_open(id) { continue }
 		graph.warmed = 0
-		break
+		return
 	}
 }

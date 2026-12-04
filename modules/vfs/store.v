@@ -162,6 +162,11 @@ pub fn (s &Store) is_open(id FileId) bool {
 	return entry.overlay != none
 }
 
+pub fn (s &Store) visible_revision() u64 {
+	if s.latest < 0 { return s.cleared_at }
+	return s.files[s.latest].changed
+}
+
 pub fn (s &Store) changes(since u64) Changes {
 	return Changes{s.revision, since >= s.cleared_at, s, since, s.latest}
 }
@@ -249,14 +254,21 @@ pub fn (mut s Store) close(uri string) !FileId {
 	return id
 }
 
+fn (mut s Store) replace_disk(id FileId, snapshot ?&Snapshot, revision u64) {
+	mut entry := &s.files[int(id) - s.base]
+	entry.disk = snapshot
+	s.revision = revision
+	if entry.overlay != none { return }
+	s.record(id)
+}
+
 pub fn (mut s Store) set_disk(uri string, content string) !FileId {
 	if uri.len == 0 { return error('empty document URI') }
 	entry := s.input(uri)
 	if entry.matching_disk(content) != none { return s.ids[uri] }
 	snapshot := entry.overlay_snapshot(content)!
 	id := s.intern(uri)
-	s.files[int(id) - s.base].disk = snapshot
-	s.publish(id)
+	s.replace_disk(id, snapshot, s.revision + 1)
 	return id
 }
 
@@ -269,12 +281,10 @@ pub fn (mut s Store) retain_disk[T](scope T) {
 		return
 	}
 	revision := s.revision + 1
-	for slot, mut entry in s.files {
+	for slot in 0 .. s.files.len {
+		entry := &s.files[slot]
 		if entry.disk == none || scope.includes(entry.uri) { continue }
-		entry.disk = none
-		if entry.overlay != none { continue }
-		s.revision = revision
-		s.record(FileId(s.base + slot))
+		s.replace_disk(FileId(s.base + slot), none, revision)
 	}
 }
 
@@ -283,8 +293,7 @@ pub fn (mut s Store) remove_disk(uri string) {
 	if s.files[int(id) - s.base].disk == none {
 		return
 	}
-	s.files[int(id) - s.base].disk = none
-	s.publish(id)
+	s.replace_disk(id, none, s.revision + 1)
 }
 
 fn (mut s Store) intern(uri string) FileId {
@@ -333,14 +342,10 @@ pub fn (mut s Store) update_disk(changes DiskChanges) ! {
 		if entry.matching_disk(content) != none { continue }
 		updates << DiskUpdate{uri, entry.overlay_snapshot(content)!}
 	}
-	if updates.len == 0 {
-		return
-	}
-	s.revision++
+	revision := s.revision + 1
 	for update in updates {
 		id := s.intern(update.uri)
-		s.files[int(id) - s.base].disk = update.text
-		s.record(id)
+		s.replace_disk(id, update.text, revision)
 	}
 }
 

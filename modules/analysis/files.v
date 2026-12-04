@@ -108,8 +108,8 @@ pub fn (mut d Files) parse(view View, entry EntryPoint) !File {
 @[noinit]
 pub struct Inspection {
 	parsed ?&Parse
+	text   &text.Snapshot
 pub:
-	view       View
 	changed_at u64
 }
 
@@ -120,14 +120,14 @@ pub fn (mut d Files) inspect(view View) !Inspection {
 	} else {
 		none
 	}
-	return Inspection{parsed, view, memo.value.view.revision}
+	return Inspection{parsed, view.text, memo.value.view.revision}
 }
 
 pub fn (i Inspection) file(mut files Files) !File {
 	parsed := i.parsed or {
-		files.parsing.source(i.view.text.content, .file, files.Control)!
+		files.parsing.source(i.text.content, .file, files.Control)!
 	}
-	return File{i.view.text, parsed}
+	return File{i.text, parsed}
 }
 
 fn (mut d Files) parse_cached(mut memo CacheEntry[FileMemo],

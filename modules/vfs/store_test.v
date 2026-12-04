@@ -110,6 +110,10 @@ fn test_overlay_masks_disk_until_close() {
 	assert store.disk(id)?.content == 'external change'
 	assert disk.content == 'disk'
 	assert store.view(id)!.text == opened.text
+	assert store.visible_revision() == opened.revision
+	store.remove_disk(opened.uri)
+	assert !store.changed_since(id, opened.revision)
+	store.set_disk(opened.uri, 'external change')!
 	store.close('file:///main.v')!
 	closed := store.view(id)!
 	assert closed.version == none

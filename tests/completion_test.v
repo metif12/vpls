@@ -262,7 +262,7 @@ fn test_callable_completion_inserts_tab_stops_and_resolves_current_docs() {
 	mut client := Client.initialize(caps)!
 	header := 'pub fn fill(mut value []int, left, right int)'
 	library := '// Fill the range.\n' + header + ' {}\npub fn finish() {}'
-	lib := client.store.set_disk('untitled:lib', library)!
+	lib := client.store.open('untitled:lib', 1, library)!
 	content := 'import lib\nfn main() { lib.fi\nlib.fi /* keep */ () }'
 	app := client.store.open('untitled:completion', 1, content)!
 	client.modules([Module[FileId]{'lib', [lib]}, Module[FileId]{'app', [app]}])
@@ -278,6 +278,7 @@ fn test_callable_completion_inserts_tab_stops_and_resolves_current_docs() {
 	assert item.detail == none
 	assert item.documentation == none
 	params := json2.encode(item)
+	client.store.set_disk('untitled:lib', 'pub fn disk_only() {}')!
 	reply := client.request('completionItem/resolve', params)!
 	resolved := (reply.outcome as Payload).decode[lsp.CompletionItem]()!
 	assert resolved.detail? == header
@@ -288,7 +289,7 @@ fn test_callable_completion_inserts_tab_stops_and_resolves_current_docs() {
 	existing := json2.encode(view.text.position(last, .utf16)!)
 	call := completion_at(mut client, existing)!
 	assert call.items[0].text_edit.new_text == 'fill'
-	client.store.set_disk('untitled:lib', '// Changed.\n' + library)!
+	client.store.close('untitled:lib')!
 	stale := client.request('completionItem/resolve', params)!
 	assert (stale.outcome as RemoteError).code == -32801
 }

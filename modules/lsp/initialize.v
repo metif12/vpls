@@ -76,6 +76,7 @@ pub:
 	rename          RenameCapabilities
 	code_action     CodeActionCapabilities @[json: 'codeAction']
 	diagnostic      ?DynamicRegistration
+	diagnostic_push PublishDiagnosticsCapabilities @[json: 'publishDiagnostics']
 	completion      CompletionCapabilities
 	definition      DefinitionCapabilities
 	type_definition DefinitionCapabilities @[json: 'typeDefinition']

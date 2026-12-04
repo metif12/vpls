@@ -6,6 +6,7 @@ import modules.resolve
 import modules.analysis { File }
 
 pub const diagnostic_identifier = 'vpls'
+pub const publish_diagnostics = 'textDocument/publishDiagnostics'
 
 pub struct DiagnosticOptions {
 pub:
@@ -56,6 +57,18 @@ pub:
 	code     string
 	source   string = 'vpls'
 	message  string
+}
+
+pub struct PublishDiagnosticsCapabilities {
+pub:
+	version_support bool @[json: 'versionSupport']
+}
+
+pub struct PublishDiagnosticsParams {
+pub:
+	uri         string @[required]
+	version     ?i32
+	diagnostics []Diagnostic @[required]
 }
 
 pub enum ReportKind {

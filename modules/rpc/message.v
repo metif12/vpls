@@ -135,15 +135,19 @@ pub fn (r Request) arguments[T]() !T {
 	return Fault{.invalid_params, 'invalid ${r.method} parameters'}
 }
 
-struct CallPacket {
+struct CallPacket[T] {
 	jsonrpc string = '2.0'
 	id      ?Id
 	method  string
-	params  ?Payload
+	params  ?T
 }
 
 pub fn (r Request) encode() string {
-	packet := CallPacket{ id: r.id, method: r.method, params: r.params }
+	packet := CallPacket[Payload]{
+		id:     r.id
+		method: r.method
+		params: r.params
+	}
 	return json2.encode(packet)
 }
 
@@ -154,7 +158,12 @@ pub:
 }
 
 pub fn (n Notification) encode() string {
-	return json2.encode(CallPacket{ method: n.method, params: n.params })
+	return Notification.packet[Payload](n.method, n.params)
+}
+
+pub fn Notification.packet[T](method string, params ?T) string {
+	packet := CallPacket[T]{ method: method, params: params }
+	return json2.encode(packet)
 }
 
 pub type Outcome = Payload | RemoteError

@@ -27,15 +27,16 @@ const sync_handlers = map[string]SyncHandler{
 struct Documents {
 	workspace_source WorkspaceSource
 mut:
-	store    &vfs.Store
-	encoding Encoding = .utf16
-	lost     map[FileId]i32
-	files    &Files
-	projects &Projects
-	tokens   TokenCache
-	symbols  SymbolCatalog
-	folders  WorkspaceRoots
-	graph    ?&WorkspaceCache
+	store     &vfs.Store
+	encoding  Encoding = .utf16
+	lost      map[FileId]i32
+	files     &Files
+	projects  &Projects
+	tokens    TokenCache
+	symbols   SymbolCatalog
+	folders   WorkspaceRoots
+	publisher ?&DiagnosticPublisher
+	graph     ?&WorkspaceCache
 }
 
 fn Documents.new(store &vfs.Store, source WorkspaceSource) Documents {
@@ -123,6 +124,11 @@ fn (mut d Documents) open(payload Payload) ! {
 	d.lost.delete(id)
 }
 
+fn (mut d Documents) suspend(id FileId) {
+	d.tokens.remove(id)
+	if mut publisher := d.publisher { publisher.withdraw(id) }
+}
+
 fn (mut d Documents) close(payload Payload) ! {
 	params := payload.decode[lsp.DocumentParams]()!
 	uri := d.uri(params.text_document.uri)!
@@ -132,7 +138,7 @@ fn (mut d Documents) close(payload Payload) ! {
 fn (mut d Documents) close_file(uri string) ! {
 	id := d.store.close(uri)!
 	d.lost.delete(id)
-	d.tokens.remove(id)
+	d.suspend(id)
 	if uri.starts_with('file:') {
 		d.load_disk(uri) or { d.store.remove_disk(uri) }
 	}
@@ -149,52 +155,42 @@ fn (mut d Documents) close_file(uri string) ! {
 }
 
 fn (mut d Documents) change(payload Payload) ! {
-	params := payload.decode[lsp.DidChangeParams]() or {
-		return d.reject_change(payload, err)
+	d.apply_change(payload) or {
+		failure := err
+		header := payload.decode[lsp.VersionedParams]() or { return failure }
+		d.reject_change(header.text_document)
+		return failure
 	}
-	id := d.store.id(params.text_document.uri) or {
-		return error('unknown document')
-	}
-	committed := d.store.version(id)!
-	observed := d.lost[id] or { committed }
-	version := params.text_document.version() or {
-		d.lost[id] = observed
-		d.files.release(id)
-		return err
-	}
+}
+
+fn (mut d Documents) apply_change(payload Payload) ! {
+	params := payload.decode[lsp.DidChangeParams]()!
+	document := params.text_document
+	id := d.store.id(document.uri) or { return error('unknown document') }
+	version := document.version()!
+	observed := d.lost[id] or { d.store.version(id)! }
 	if version <= observed { return error('document version must increase') }
-	d.apply_change(id, version, params) or {
-		d.lost[id] = version
-		d.files.release(id)
-		return err
-	}
+	edits := params.edits()!
+	full := edits.len > 0 && edits[0].range == none
+	if !full { d.synchronized(id)! }
+	d.store.change(document.uri, version, edits, d.encoding)!
 	d.lost.delete(id)
 }
 
-fn (mut d Documents) apply_change(id FileId, version i32,
-	params lsp.DidChangeParams) ! {
-	edits := params.edits()!
-	full := edits.len > 0 && edits[0].range == none
-	if id in d.lost && !full {
-		return error('document needs full synchronization')
-	}
-	d.store.change(params.text_document.uri, version, edits, d.encoding)!
-}
-
-fn (mut d Documents) reject_change(payload Payload, failure IError) ! {
-	params := payload.decode[lsp.VersionedParams]() or { return failure }
-	document := params.text_document
-	uri := d.uri(document.uri) or { return failure }
-	id := d.store.id(uri) or { return failure }
-	committed := d.store.version(id) or { return failure }
+fn (mut d Documents) reject_change(document lsp.VersionedDocument) {
+	id := d.store.id(document.uri) or { return }
+	committed := d.store.version(id) or { return }
 	observed := d.lost[id] or { committed }
-	version := document.version() or { observed }
-	if version < observed {
-		return failure
+	mut last := observed
+	if version := document.version() {
+		if version <= observed { return }
+		last = version
 	}
-	d.lost[id] = version
-	d.files.release(id)
-	return failure
+	if id !in d.lost {
+		d.files.release(id)
+		d.suspend(id)
+	}
+	d.lost[id] = last
 }
 
 fn (mut d Documents) trim() {

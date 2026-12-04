@@ -2,8 +2,6 @@ module resolve
 
 import modules.ast { DeclarationKind }
 import modules.hir {
-	Candidate,
-	CandidateKind,
 	SymbolId,
 	Index,
 	Item,
@@ -21,28 +19,12 @@ pub:
 	modifiers Modifiers
 }
 
-fn (d Definition) is_type() bool {
+pub fn (d Definition) is_type() bool {
 	return Nominal.from(d) != none
 }
 
 fn (d Definition) importable() bool {
 	return d.kind == .function || d.is_type()
-}
-
-fn (d Definition) candidate(name string) Candidate {
-	kind := match d.kind {
-		.method { CandidateKind.method }
-		.enum_member, .variant { CandidateKind.enum_member }
-		.function { CandidateKind.function }
-		.field { CandidateKind.field }
-		.structure, .union_type { CandidateKind.structure }
-		.type_alias, .sum_type { CandidateKind.type_name }
-		.enumeration { CandidateKind.enumeration }
-		.interface_type { CandidateKind.interface_type }
-		.constant { CandidateKind.constant }
-		.global { CandidateKind.variable }
-	}
-	return Candidate{name, kind, d.id}
 }
 
 fn Definition.collect[T](mut s T, index &Index, slot int) {
@@ -241,7 +223,9 @@ fn (file FileScope) lookup(name string) Resolution {
 	}
 	for edge in surface.imports {
 		if edge.alias != name { continue }
-		qualifier = qualifier.merge(file.module_for(edge))
+		target := file.module_for(edge)
+		if target == qualifier { continue }
+		qualifier = qualifier.merge(target)
 	}
 	return qualifier
 }

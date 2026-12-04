@@ -135,6 +135,86 @@ fn test_open_modules_keep_independent_discovery_and_project_queries() {
 	assert documents.projects.cached(first) != none
 }
 
+fn test_auto_import_tracks_transitive_cycles_across_directories() {
+	fixture := DemandFixture.new()!
+	defer { os.rmdir_all(fixture.root) or { panic(err) } }
+	base := 'file://' + fixture.root
+	mut session := fixture.session()!
+	session.completion_options = lsp.CompletionOptions{
+		auto_import:   true
+		label_details: true
+	}
+	mut store := session.documents.store
+	main := 'module main\nfn probe(x ProbeResult) {}'
+	store.open(fixture.uri, 1, main)!
+	caller := base + '/caller/item.v'
+	body := 'module caller\nfn probe(x ProbeResult) {}'
+	store.open(caller, 1, body)!
+	other := base + '/other/item.v'
+	lib := 'module other\nimport dep\npub struct ProbeResult {}'
+	store.open(other, 1, lib)!
+	dep := base + '/dep/item.v'
+	clean := 'module dep\nstruct Private {}'
+	store.open(dep, 1, clean)!
+	method := protocol.DocumentMethod{ name: 'completion' }
+	point := text.Position{1, 'fn probe(x ProbeResult'.len}
+	cycle := 'module dep\nimport caller\nstruct Private {}'
+	headers := [clean, cycle, clean]
+	name := 'ProbeResult'
+	for i, header in headers {
+		store.change(dep, i + 2, [Edit{ text: header }], .utf16)!
+		for uri in [caller, fixture.uri] {
+			reply := method.at(mut session, uri, point)
+			payload := reply.outcome as Payload
+			list := payload.decode[lsp.CompletionList]()!
+			hits := list.items.filter(it.label == name)
+			allowed := uri == fixture.uri || header == clean
+			assert hits.len == int(allowed)
+		}
+	}
+}
+
+fn test_deferred_import_resolves_after_eviction_and_rechecks_the_file() {
+	fixture := DemandFixture.new()!
+	defer { os.rmdir_all(fixture.root) or { panic(err) } }
+	path := fixture.root + '/other/item.v'
+	lib := 'module other\npub struct DeferredImport {}'
+	os.write_file(path, lib)!
+	mut session := fixture.session()!
+	session.completion_options = lsp.CompletionOptions{
+		auto_import:   true
+		label_details: true
+		detail:        .resolve
+		docs:          .resolve
+	}
+	mut d := &session.documents
+	source := 'module main\nfn probe(x DeferredImport) {}'
+	d.store.open(fixture.uri, 1, source)!
+	method := protocol.DocumentMethod{ name: 'completion' }
+	point := text.Position{1, 'fn probe(x DeferredImport'.len}
+	reply := method.at(mut session, fixture.uri, point)
+	list := (reply.outcome as Payload).decode[lsp.CompletionList]()!
+	offers := list.items.filter(it.label == 'DeferredImport')
+	assert offers.len == 1
+	uri := 'file://' + path
+	assert d.store.loaded(uri) == none
+	params := Payload.from(offers[0])
+	method_name := 'completionItem/resolve'
+	resolve := rpc.Request{rpc.Id(i32(1)), method_name, params}
+	d.files.budget(0)
+	for _ in 0 .. 2 {
+		response := session.handle(resolve) as Response
+		payload := response.outcome as Payload
+		item := payload.decode[lsp.CompletionItem]()!
+		assert item.detail?.contains('struct DeferredImport')
+		assert item.extra_edits?.len == 1
+		assert d.store.loaded(uri) == none
+	}
+	os.write_file(path, lib.replace('{}', '{ value int }'))!
+	stale := session.handle(resolve) as Response
+	assert (stale.outcome as rpc.RemoteError).code == -32801
+}
+
 fn test_import_edits_refresh_closure_and_close_restores_disk() {
 	fixture := DemandFixture.new()!
 	defer { os.rmdir_all(fixture.root) or { panic(err) } }
@@ -428,7 +508,7 @@ fn test_primed_graph_supplies_interactive_dependencies_after_detached_open() {
 	provider := ObservedWorkspace{Workspaces.system()!, &WorkspaceReads{}}
 	mut session := Session.new(&Store{}, provider)
 	session.documents.folders = fixture.folders()!
-	session.prime_workspace()!
+	session.prime_workspace(none)!
 	graph := session.documents.graph?
 	assert graph.warmed == graph.local.len
 	assert fixture.uri in session.documents.symbols.entries

@@ -1,6 +1,7 @@
 module resolve
 
 import arrays
+import modules.ast
 import modules.hir { Candidate, Candidates, Import }
 import modules.sequence { sort_unique }
 import modules.vfs { FileId }
@@ -84,7 +85,7 @@ fn (m ModuleMembers) candidate(name string) ?Candidate {
 	if edit := m.edit {
 		if !edit.accepts(m.FileScope, name, found) { return none }
 	}
-	return found.candidate(name)
+	return Candidate.declared(name, found.kind, found.id)
 }
 
 struct VisibleNames {
@@ -157,7 +158,7 @@ fn (s VisibleNames) candidate(name string) ?Candidate {
 		return Candidate{ name: name, kind: .module_name }
 	}
 	if found !is Definition { return none }
-	return found.candidate(name)
+	return Candidate.declared(name, found.kind, found.id)
 }
 
 fn (s VisibleNames) candidates(filter CompletionFilter) Candidates {
@@ -179,4 +180,92 @@ fn (s VisibleNames) candidates(filter CompletionFilter) Candidates {
 	items := arrays.merge(local.candidates, names.candidates)
 	end := int_min(items.len, filter.limit)
 	return Candidates{items[..end], more || end < items.len}
+}
+
+pub struct ImportSearch {
+	VisibleNames
+pub:
+	qualifier  string
+	types_only bool
+}
+
+pub fn (w &World) import_search(file FileId,
+	scope CompletionScope) ?ImportSearch {
+	caller := w.scope(file)?
+	if !caller.index.surface.imports_complete { return none }
+	if scope is ImportSelection { return none }
+	if scope is Namespace {
+		types := scope.context(caller.index)
+		typed := scope.type_at != none
+		visible := VisibleNames{caller, none, types}
+		return ImportSearch{visible, scope.qualifier, typed}
+	}
+	site := scope as ReferenceCursor
+	ref := site.body.reference(site.id)
+	visible := VisibleNames{caller, site, none}
+	if ref.unqualified() { return ImportSearch{visible, '', false} }
+	operand := ref.operand(site.body)?
+	base := operand.reference()?
+	receiver := site.body.reference(base)
+	if !operand.plain() || !receiver.unqualified() { return none }
+	if ref.kind in [.field, .layout_field] { return none }
+	root := ReferenceCursor{site.body, base}
+	receiver_scope := VisibleNames{caller, root, none}
+	return ImportSearch{receiver_scope, receiver.name, false}
+}
+
+fn (s VisibleNames) shadows(name string) bool {
+	if site := s.local {
+		if site.body.visible(site.id, name) != none { return true }
+	}
+	context := s.types or { return false }
+	return context.parameter(name) != none
+}
+
+fn (s ImportSearch) available(name string) bool {
+	if s.shadows(name) { return false }
+	if s.lookup(name) != missing_name { return false }
+	if 'builtin' !in s.world.imports.bindings[s.module] { return true }
+	return s.world.imported(s.module, 'builtin', name) == missing_name
+}
+
+pub struct ImportBinding {
+pub:
+	alias     string
+	selective bool
+}
+
+pub fn (s ImportSearch) accepts_query(name string, exact bool) bool {
+	if s.qualifier != '' { return s.available(s.qualifier) }
+	return name != '' && (!exact || s.available(name))
+}
+
+pub fn (s ImportSearch) binding(path string, name string,
+	kind ast.DeclarationKind) ?ImportBinding {
+	typ := NominalKind.from(kind) != none
+	if s.types_only && !typ { return none }
+	base := path.all_after_last('.')
+	qualified := s.qualifier != ''
+	if qualified && base != s.qualifier { return none }
+	if !qualified && !s.available(name) { return none }
+	symbol := typ || kind == .function
+	selectable := symbol && !qualified && name != base
+	for edge in s.index.surface.imports {
+		if edge.path != path { continue }
+		if qualified { return none }
+		if edge.conditional || edge.alias == '_' { return none }
+		if s.shadows(edge.alias) { return none }
+		module_name := s.lookup(edge.alias)
+		if module_name !is ModuleName { return none }
+		return ImportBinding{module_name.name, selectable}
+	}
+	binding := ImportBinding{base, selectable}
+	if qualified || s.available(base) { return binding }
+	parts := path.split('.')
+	for start := parts.len - 2; start >= 0; start-- {
+		alias := parts[start..].join('_')
+		if !s.available(alias) { continue }
+		return ImportBinding{alias, false}
+	}
+	return none
 }

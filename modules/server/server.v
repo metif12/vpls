@@ -79,7 +79,9 @@ fn (mut s Server) maintain(mut messages Mailbox) ! {
 	if s.session.state != .running { return }
 	mut d := &s.session.documents
 	version := d.workspace_version()
-	warm := d.needs_warmup(version) && s.failed != ?WorkspaceVersion(version)
+	imports := s.session.pending_imports()
+	stale := d.needs_warmup(version) || imports != none
+	warm := stale && s.failed != ?WorkspaceVersion(version)
 	publications := d.publications(version)
 	if !warm && publications == none { return }
 	token := messages.idle() or { return }
@@ -89,7 +91,7 @@ fn (mut s Server) maintain(mut messages Mailbox) ! {
 		publisher.update(mut d, mut s.Outbox)!
 	}
 	if !warm || token.cancelled() { return }
-	s.session.prime_workspace() or {
+	s.session.prime_workspace(imports) or {
 		if token.cancelled() { return }
 		s.failed = version
 		log := LogMessage{ message: 'workspace indexing: ${err}' }

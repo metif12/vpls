@@ -144,3 +144,23 @@ pub fn (w &Workspace) resolve(entries project.EntryPoints,
 	}
 	return project.Workspace{ groups: groups, files: files, local: files.keys() }
 }
+
+pub fn (w &Workspace) imports(uri string,
+	inputs project.ImportInputs) !project.ImportLookup {
+	if loader := w.loader { return loader.imports(uri, inputs) }
+	mut paths := project.ImportPaths{}
+	caller := w.store.id(uri) or { return paths }
+	mut modules := []project.Module[vfs.FileId]{}
+	for group in w.groups {
+		if group.any(caller in it.files) { modules << group }
+	}
+	for item in modules {
+		if caller in item.files { continue }
+		path := item.path.identity()
+		for file in item.files {
+			source := w.store.uri(file)!
+			paths.files[source] << path
+		}
+	}
+	return paths
+}

@@ -214,12 +214,12 @@ fn test_multi_root_references_preserve_contextual_imports_in_a_shared_module() {
 
 	uri := 'file://' + folders[0] + '/main.v'
 	result := rename_in_workspace(mut session, uri, Position{1, 17}, 'visit')
-	edit := (result.outcome as Payload).decode[lsp.SimpleWorkspaceEdit]()!
+	edit := (result.outcome as Payload).decode[lsp.WorkspaceEdit]()!
 	mut files := folders.map('file://' + it + '/main.v')
 	files << 'file://' + shared + '/item.v'
-	assert edit.changes.keys().sorted() == files.sorted()
+	assert edit.changes?.keys().sorted() == files.sorted()
 	for file in files {
-		ranges := edit.changes[file]
+		ranges := edit.changes?[file]
 		assert ranges.len == 1
 		assert ranges[0].new_text == 'visit'
 	}

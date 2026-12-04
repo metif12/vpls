@@ -14,6 +14,8 @@ import modules.task { Control }
 import modules.vfs
 import modules.project {
 	EntryPoints,
+	ImportInputs,
+	ImportLookup,
 	RunFile,
 	SourceInputs,
 	Workspace,
@@ -23,6 +25,7 @@ pub interface WorkspaceSource {
 	canonical(uri string) !string
 	read(uri string) !string
 	run_file(uri string) !RunFile
+	imports(uri string, inputs ImportInputs) !ImportLookup
 	resolve(entries EntryPoints, inputs SourceInputs) !Workspace
 }
 

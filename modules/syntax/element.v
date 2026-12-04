@@ -14,6 +14,13 @@ pub:
 	end   int
 }
 
+pub fn (root Element) module_name() string {
+	header := root.lookup(.module_declaration) or { return '' }
+	mut tokens := header.after(.kw_module) or { return '' }
+	name := tokens.token() or { return '' }
+	return name.borrowed_text()
+}
+
 pub fn (list Element) has_attribute(name string) bool {
 	mut attrs := list.children()
 	for {
@@ -41,6 +48,17 @@ pub fn (e Element) is_significant_token() bool {
 
 pub fn (e Element) trimmed_end() int {
 	return e.trivia().offset
+}
+
+pub fn (e Element) line_end() int {
+	trailing := e.trivia()
+	mut end := trailing.offset
+	for token in trailing {
+		breaks := token.borrowed_text().contains_any('\r\n')
+		if breaks && token.token == .whitespace { break }
+		end = token.end
+	}
+	return end
 }
 
 pub fn (e Element) trailing(start int, end int) ?(Walk, int) {

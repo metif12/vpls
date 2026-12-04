@@ -981,6 +981,30 @@ fn test_project_budget_releases_inactive_graphs_and_preserves_snapshots() {
 	assert files.cached(left) != none
 }
 
+fn test_dependency_focus_keeps_the_open_parent_until_eviction() {
+	mut store := &Store{}
+	decls := []string{len: 512, init: 'fn f_${index}() {}'}
+	app := store.open('untitled:app', 1, decls.join('\n'))!
+	dep := store.open('untitled:dep', 1, 'pub struct Item {}')!
+	mut files := Files.new(store)
+	mut projects := Projects.new(files)
+	files.budget(4096)
+	library := Module[FileId]{'lib', [dep]}
+	parent := [Module[FileId]{'app', [app]}, library]
+	projects.install(Membership.from([parent]))
+	before := projects.project(store.view(app)!)!
+	projects.install(Membership.from([[library]]))
+	focused := projects.project(store.view(dep)!)!
+	assert focused.source(app) == none
+	projects.trim()
+	assert voidptr(projects.cached(app)?) == voidptr(before)
+	files.budget(0)
+	projects.trim()
+	assert projects.cached(app) == none
+	assert voidptr(projects.cached(dep)?) == voidptr(focused)
+	assert before.source(dep) != none
+}
+
 fn test_body_dependencies_retain_only_the_member_scope_that_was_read() {
 	fields := []string{len: 8192, init: 'field${index} int'}
 	unrelated := 'struct Unrelated {\n' + fields.join('\n') + '\n}\n'

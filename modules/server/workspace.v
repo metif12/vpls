@@ -221,6 +221,7 @@ fn (mut d Documents) change_folders(payload Payload) ! {
 	d.store.retain_disk(change)
 	d.symbols.retain(change)
 	d.projects.retain_open()
+	d.imports = ImportCatalog{}
 	d.folders = change.after
 	d.graph = none
 	d.projects.structure++
@@ -253,8 +254,13 @@ fn (mut d Documents) refresh_workspace(events []FileEvent) ! {
 		}
 	}
 	d.store.update_disk(changes)!
-	for uri, _ in touched { d.symbols.remove(uri) }
+	for uri, _ in touched {
+		d.symbols.remove(uri)
+		if d.imports.revision == 0 { continue }
+		if uri.ends_with('.v') { d.imports.dirty[uri] = true }
+	}
 	if topology {
+		d.imports.scopes.clear()
 		d.projects.structure++
 		return
 	}

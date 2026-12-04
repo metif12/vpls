@@ -53,6 +53,17 @@ fn DeclarationKind.syntax_kinds() [256]?DeclarationKind {
 	return kinds
 }
 
+pub fn (kind DeclarationKind) needs_initialization(node Element) bool {
+	if kind == .constant {
+		mut values := node.after(.assign) or { return true }
+		value := values.node() or { return true }
+		return value.kind != .literal
+	}
+	if kind != .function { return false }
+	name := Children.new[Name](node).first() or { return true }
+	return name.borrowed_text() in ['init', 'cleanup']
+}
+
 @[noinit]
 pub struct Function {
 pub:

@@ -202,6 +202,19 @@ fn (s &Snapshot) line_at(offset int) int {
 	return s.prefix.len + partition_point(s.suffix, offset, before) - 1
 }
 
+pub struct Line {
+pub:
+	start int
+	end   int
+	next  int
+}
+
+pub fn (s &Snapshot) line_containing(offset int) ?Line {
+	if offset < 0 || offset > s.content.len { return none }
+	row := s.line_at(offset)
+	return Line{s.line(row), s.line_end(row), s.line(row + 1)}
+}
+
 pub fn (s &Snapshot) next_line(start int) !int {
 	Source.boundary(s.content, start)!
 	next := s.line_at(start) + 1

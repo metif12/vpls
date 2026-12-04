@@ -21,6 +21,11 @@ pub fn Identifier.new(text string) !Identifier {
 	return Identifier{text, name}
 }
 
+pub fn Identifier.escape(name string) string {
+	if Kind.word(name).is_keyword() { return '@' + name }
+	return name
+}
+
 pub fn Identifier.unescape(text string) string {
 	return if text.starts_with('@') {
 		text.substr_unsafe(1, text.len)

@@ -34,6 +34,7 @@ mut:
 	projects  &Projects
 	tokens    TokenCache
 	symbols   SymbolCatalog
+	imports   ImportCatalog
 	folders   WorkspaceRoots
 	publisher ?&DiagnosticPublisher
 	graph     ?&WorkspaceCache
@@ -149,6 +150,7 @@ fn (mut d Documents) close_file(uri string) ! {
 	}
 	d.projects.retain_open()
 	if !last { return }
+	d.imports = ImportCatalog{}
 	d.store.reset()
 	if mut cached := d.graph {
 		cached.version = d.workspace_version()

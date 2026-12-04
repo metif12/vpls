@@ -16,6 +16,8 @@ import modules.vfs { View }
 
 pub struct CompletionSite {
 pub:
+	view        View
+	offset      int
 	range       Span
 	escaped     bool
 	append_call bool
@@ -62,23 +64,31 @@ fn CursorPath.at(root Element, byte int, offset int) ?CursorPath {
 	mut condition := false
 	for {
 		node := walk.enclosing(byte, byte)?
-		if node.kind in opaque_nodes { return none }
-		match node.kind {
-			.declaration_name, .parameter_name { return none }
-			.comptime_if { condition = true }
-			.comptime_block { condition = false }
-			.token {
-				if condition { return none }
-				return CursorPath{node, site}
-			}
-			else {}
-		}
+		kind := node.kind
+		named := kind in [.declaration_name, .parameter_name]
+		if named || kind in opaque_nodes { return none }
+		if kind == .comptime_if { condition = true }
+		if kind == .comptime_block { condition = false }
+		if kind == .token && condition { return none }
+		if kind == .token { return CursorPath{node, site} }
 		if anchor := Anchor.at(node, offset) { site = anchor }
 	}
 	return none
 }
 
 fn Anchor.at(node Element, at int) ?Anchor {
+	if node.kind == .field_initializer {
+		mut parts := node.children()
+		if name := parts.token() {
+			if !name.token.is_word() { return Hole.value }
+			if at <= name.end { return name.start }
+			return Hole.value
+		}
+		if value := node.children().only_node() {
+			if value.kind == .name { return Hole.field }
+		}
+		return Hole.value
+	}
 	match node.kind {
 		.import_symbols {
 			if at <= node.start { return none }
@@ -106,15 +116,6 @@ fn Anchor.at(node Element, at int) ?Anchor {
 			mut children := fields.children()
 			part := children.enclosing(at, at)?
 			if part.kind == .token { return Hole.field }
-		}
-		.field_initializer {
-			mut parts := node.children()
-			if name := parts.token() {
-				if name.token.is_word() && at <= name.end { return name.start }
-				return Hole.value
-			}
-			value := node.children().only_node() or { return Hole.value }
-			return if value.kind == .name { Hole.field } else { Hole.value }
 		}
 		else {}
 	}
@@ -166,10 +167,9 @@ fn CursorPath.select(root Element, offset int) ?CursorPath {
 
 pub struct CompletionQuery {
 	CompletionSite
-	scope  CompletionScope
-	prefix string
+	scope CompletionScope
 pub:
-	view View
+	prefix string
 }
 
 pub fn CompletionQuery.at(source Source, offset int,
@@ -186,8 +186,8 @@ pub fn CompletionQuery.at(source Source, offset int,
 	prefix := Identifier.unescape(text)
 	escaped := word && token.tree.source[range.start] == `@`
 	call := scope !is ImportSelection && !path.has_arguments(root, range.end)
-	site := CompletionSite{range, escaped, call}
-	return CompletionQuery{site, scope, prefix, source.view}
+	site := CompletionSite{source.view, offset, range, escaped, call}
+	return CompletionQuery{site, scope, prefix}
 }
 
 fn (s Source) completion_scope(root Element, range Span, anchor Anchor,
@@ -238,7 +238,12 @@ pub fn (source Source) completions(offset int, limit int,
 	if limit <= 0 { return error('completion limit must be positive') }
 	query := CompletionQuery.at(source, offset, control) or {
 		control.check()!
-		site := CompletionSite{ range: Span{offset, offset} }
+		span := Span{offset, offset}
+		site := CompletionSite{
+			view:   source.view
+			offset: offset
+			range:  span
+		}
 		return Completions{ CompletionSite: site }
 	}
 	return query.complete(none, limit)
@@ -261,4 +266,24 @@ pub fn (q CompletionQuery) complete(project ?&Project,
 	names := w.completions(q.view.id, q.scope, filter) or { Candidates{} }
 	w.control.check()!
 	return Completions{names, q.CompletionSite, snapshot}
+}
+
+pub fn (s Source) import_targets(selection Span,
+	control Control) []CompletionQuery {
+	root := s.region(selection, control) or { return [] }
+	path := CursorPath.select(root, selection.start) or { return [] }
+	word := path.token
+	if !word.token.is_word() || selection.end > word.end { return [] }
+	mut queries := []CompletionQuery{cap: 2}
+	direct := CompletionQuery.at(s, word.end, control)
+	if direct != none { queries << direct }
+	mut rest := root.walk()
+	rest.skip_children(word)
+	dot := rest.token() or { return queries }
+	if dot.token != .dot { return queries }
+	member := rest.token() or { return queries }
+	if !member.token.is_word() { return queries }
+	qualified := CompletionQuery.at(s, member.end, control)
+	if qualified != none { queries << qualified }
+	return queries
 }

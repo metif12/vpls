@@ -27,7 +27,7 @@ pub enum Modifiers as u16 {
 	incomplete
 }
 
-fn Modifiers.read(node Element) Modifiers {
+pub fn Modifiers.read(node Element) Modifiers {
 	mut flags := Modifiers.zero()
 	variant := node.kind == .sum_variant
 	access := node.kind in [.member_section, .field_declaration]
@@ -91,9 +91,9 @@ pub fn DeclarationRole.of(node Element, name string, direct bool) DeclarationRol
 		return if role == .test { role } else { .ordinary }
 	}
 	if form != .procedure { return .ordinary }
-	if role == .test || Declarations.module_name(node.tree) in ['', 'main'] {
-		return role
-	}
+	if role == .test { return role }
+	module_name := node.tree.root().module_name()
+	if module_name in ['', 'main'] { return role }
 	return .ordinary
 }
 
@@ -284,16 +284,6 @@ pub:
 	container_methods []int
 }
 
-fn Declarations.module_name(tree &Tree) string {
-	root := tree.root()
-	mut nodes := root.children()
-	header := nodes.node() or { return '' }
-	if header.kind != .module_declaration { return '' }
-	mut tokens := header.after(.kw_module) or { return '' }
-	name := tokens.token() or { return '' }
-	return name.borrowed_text()
-}
-
 fn Declarations.from(name string, items []Item) SharedDeclarations {
 	mut imports := []&Import{}
 	mut selected := map[string]?&Import{}
@@ -379,7 +369,7 @@ pub fn Surface.lower(tree &Tree) Surface {
 	}
 	root := Scope{ parent: -1, walk: element.children() }
 	lowering.walk(root)
-	name := Declarations.module_name(tree)
+	name := element.module_name()
 	return Surface{Declarations.from(name, lowering.items), lowering.origins}
 }
 
@@ -391,7 +381,7 @@ pub fn (s &Surface) revise(before &Tree, after &Tree) Surface {
 	lowering.walk(root)
 	origins := lowering.revised(s.origins, lowering.origins)
 	items := lowering.revised(s.items, lowering.items)
-	name := Declarations.module_name(after)
+	name := after.root().module_name()
 	same_items := items.data == s.items.data && items.len == s.items.len
 	if same_items && name == s.module_name {
 		return Surface{s.SharedDeclarations, origins}

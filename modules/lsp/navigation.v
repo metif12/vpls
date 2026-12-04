@@ -201,13 +201,23 @@ pub:
 }
 
 pub struct WorkspaceEdit {
-pub:
-	document_changes []TextDocumentEdit @[json: 'documentChanges']
+pub mut:
+	documents []TextDocumentEdit @[json: 'documentChanges'; omitempty]
+	changes   ?map[string][]TextEdit
 }
 
-pub struct SimpleWorkspaceEdit {
-pub:
-	changes map[string][]TextEdit
+pub fn WorkspaceEdit.new(versioned bool) WorkspaceEdit {
+	if versioned { return WorkspaceEdit{} }
+	return WorkspaceEdit{ changes: map[string][]TextEdit{} }
+}
+
+pub fn (mut w WorkspaceEdit) add(document DocumentVersion,
+	edits []TextEdit) {
+	if mut changes := w.changes {
+		changes[document.uri] = edits
+		return
+	}
+	w.documents << TextDocumentEdit{document, edits}
 }
 
 pub struct WorkspaceEditCapabilities {

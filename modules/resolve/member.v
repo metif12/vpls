@@ -332,7 +332,9 @@ fn (m &MemberLookup) enum_methods() []string {
 
 fn (m &MemberLookup) candidate(name string) ?Candidate {
 	selected := m.select(name, true)
-	if found := selected.member { return found.candidate(name) }
+	if found := selected.member {
+		return Candidate.declared(name, found.kind, found.id)
+	}
 	if selected.fit != .mismatch || name !in m.enum_methods() { return none }
 	return Candidate{ name: name, kind: .method }
 }

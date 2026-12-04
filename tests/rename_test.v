@@ -3,7 +3,7 @@ module main
 import os
 import net.urllib
 import json2
-import modules.lsp { PrepareRenameResult, SimpleWorkspaceEdit, WorkspaceEdit }
+import modules.lsp { PrepareRenameResult, WorkspaceEdit }
 import modules.project { Module }
 import modules.rpc { Id, Payload, RemoteError, Request, Response }
 import modules.testkit.protocol { Client }
@@ -49,8 +49,8 @@ fn check_rename_encoding(label string, encoding Encoding) ! {
 	assert target.range.start == position
 	response := rename_at(mut client, 'textDocument/rename', point, 'item')!
 	report := (response.outcome as Payload).decode[WorkspaceEdit]()!
-	assert report.document_changes.len == 1
-	change := report.document_changes[0]
+	assert report.documents.len == 1
+	change := report.documents[0]
 	assert change.text_document.uri == view.uri
 	assert change.text_document.version == ?i32(7)
 	assert change.edits.len == 2
@@ -81,7 +81,7 @@ fn test_rename_revalidates_edits_close_reopen_and_lost_synchronization() {
 	assert (conflict.outcome as RemoteError).code == -32803
 	accepted := rename_at(mut client, 'textDocument/rename', point, 'item')!
 	report := (accepted.outcome as Payload).decode[WorkspaceEdit]()!
-	assert report.document_changes[0].text_document.version == ?i32(2)
+	assert report.documents[0].text_document.version == ?i32(2)
 	broken := '{"textDocument":{"uri":"untitled:rename","version":3},' +
 		'"contentChanges":[{"range":{},"text":"x"}]}'
 	client.notify('textDocument/didChange', broken)!
@@ -95,9 +95,9 @@ fn test_rename_revalidates_edits_close_reopen_and_lost_synchronization() {
 	assert current_id != id
 	reopened := rename_at(mut client, 'textDocument/rename', point, 'item')!
 	latest := (reopened.outcome as Payload).decode[WorkspaceEdit]()!
-	assert latest.document_changes[0].text_document.version == ?i32(8)
+	assert latest.documents[0].text_document.version == ?i32(8)
 	assert client.store.view(current_id)!.text.content == content
-	assert report.document_changes[0].text_document.version == ?i32(2)
+	assert report.documents[0].text_document.version == ?i32(2)
 }
 
 fn test_rename_validates_capabilities_parameters_and_lifecycle() {
@@ -106,8 +106,8 @@ fn test_rename_validates_capabilities_parameters_and_lifecycle() {
 	point := '{"line":0,"character":5}'
 	simple := rename_at(mut basic, 'textDocument/rename', point,
 		'value')!
-	edits := (simple.outcome as Payload).decode[lsp.SimpleWorkspaceEdit]()!
-	assert edits.changes['untitled:rename'].len == 2
+	edits := (simple.outcome as Payload).decode[WorkspaceEdit]()!
+	assert edits.changes?['untitled:rename'].len == 2
 	mut client := rename_client('utf-16')!
 	client.store.open('untitled:rename', 1, 'fn f(x int) { x }')!
 	invalid := ['{}', '[]', '{"newName":"value"}']
@@ -165,11 +165,13 @@ fn test_rename_uses_current_open_version_when_disk_and_overlay_share_text() {
 			voidptr(client.store.disk(id)?)
 		response := rename_at(mut client, 'textDocument/rename', point, 'item')!
 		report := (response.outcome as Payload).decode[WorkspaceEdit]()!
-		assert report.document_changes[0].text_document.version == ?i32(version)
+		edited := report.documents[0].text_document
+		assert edited.version == ?i32(version)
 		client.store.close(uri)!
 		disk := rename_at(mut client, 'textDocument/rename', point, 'item')!
 		report_disk := (disk.outcome as Payload).decode[WorkspaceEdit]()!
-		assert report_disk.document_changes[0].text_document.version == none
+		saved := report_disk.documents[0].text_document
+		assert saved.version == none
 	}
 }
 
@@ -183,8 +185,8 @@ fn test_rename_checks_the_workspace_edit_against_resolved_references() {
 	point := '{"line":0,"character":13}'
 	reply := rename_at(mut client, 'textDocument/rename', point, 'welcome')!
 	edit := (reply.outcome as Payload).decode[WorkspaceEdit]()!
-	assert edit.document_changes.len == 2
-	for change in edit.document_changes {
+	assert edit.documents.len == 2
+	for change in edit.documents {
 		doc := change.text_document
 		assert change.edits.all(it.new_text == 'welcome')
 		if doc.uri == 'untitled:lib' {
@@ -263,8 +265,8 @@ fn test_cross_file_rename_refreshes_closed_targets_before_retry() {
 	stale := client.request(method, params)!
 	assert (stale.outcome as RemoteError).code == -32801
 	retry := client.request(method, params)!
-	edit := (retry.outcome as Payload).decode[SimpleWorkspaceEdit]()!
-	changes := edit.changes[uri + '/lib.v']
+	edit := (retry.outcome as Payload).decode[WorkspaceEdit]()!
+	changes := edit.changes?[uri + '/lib.v']
 	assert changes.len == 1
 	assert changes[0].range.start.line == 2
 }

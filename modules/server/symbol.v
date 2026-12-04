@@ -2,7 +2,7 @@ module server
 
 import strings
 import encoding.protobuf { put_varint, read_varint }
-import modules.vfs { FileId }
+import modules.vfs { FileId, View }
 import modules.lexer { Pattern }
 import modules.project { CapturedFile, CapturedSources }
 import modules.analysis { Symbol }
@@ -196,13 +196,12 @@ fn (mut s Session) workspace_symbols(request Call) !Payload {
 	return items.finish()
 }
 
-fn (mut s Session) prime_workspace() ! {
+fn (mut s Session) prime_workspace(imports ?View) ! {
 	mut d := &s.documents
 	read := d.workspace()!
 	mut cache := read.graph
 	if d.symbols.budget == 0 || s.symbols.workspace.is_empty() {
 		cache.warmed = cache.local.len
-		return
 	}
 	mut index := SymbolIndex{
 		documents: d
@@ -216,4 +215,5 @@ fn (mut s Session) prime_workspace() ! {
 		if id !in d.lost && uri !in d.symbols.entries { index.file(uri)! }
 		cache.warmed++
 	}
+	if view := imports { d.import_request(view.uri)! }
 }

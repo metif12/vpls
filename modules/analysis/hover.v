@@ -9,6 +9,7 @@ import modules.hir {
 	SymbolId,
 }
 import modules.vfs { FileId }
+import modules.lexer { Identifier }
 
 pub struct Destination {
 	DefinitionTarget
@@ -22,6 +23,10 @@ pub struct Declaration {
 pub:
 	item   &Item
 	origin &Origin
+}
+
+pub fn (d Declaration) name() string {
+	return Identifier.unescape(d.item.names[d.symbol.slot])
 }
 
 fn Declaration.from(source Source, target DefinitionTarget) Declaration {

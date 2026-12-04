@@ -2,10 +2,17 @@ module lsp
 
 import strings
 import modules.rpc { Integer }
+import modules.project { ImportTarget }
+import modules.vfs { View }
 import modules.hir { Candidate, CandidateKind }
-import modules.analysis { Completions, Declaration }
+import modules.analysis {
+	CompletionSite,
+	Completions,
+	Declaration,
+	ImportCandidate,
+}
 import modules.text { Range }
-import modules.lexer { Kind }
+import modules.lexer { Identifier }
 
 pub struct CompletionCapabilities {
 pub:
@@ -15,6 +22,7 @@ pub:
 
 pub struct CompletionItemCapabilities {
 pub:
+	labels   bool           @[json: 'labelDetailsSupport']
 	snippets bool           @[json: 'snippetSupport']
 	formats  ?[]string      @[json: 'documentationFormat']
 	resolve  ResolveSupport @[json: 'resolveSupport']
@@ -26,11 +34,19 @@ pub enum CompletionPhase {
 }
 
 pub struct CompletionOptions {
-	snippets bool
-	kinds    ?[]int
-	format   MarkupKind
-	detail   CompletionPhase
-	docs     CompletionPhase
+pub:
+	auto_import   bool
+	label_details bool
+	snippets      bool
+	kinds         ?[]int
+	format        MarkupKind
+	detail        CompletionPhase
+	docs          CompletionPhase
+}
+
+fn (support ResolveSupport) phase(property string) CompletionPhase {
+	if property in support.properties { return .resolve }
+	return .list
 }
 
 pub fn (c CompletionCapabilities) options() CompletionOptions {
@@ -38,11 +54,13 @@ pub fn (c CompletionCapabilities) options() CompletionOptions {
 	deferred := item.resolve.properties
 	kinds := c.item_kind or { ValueSet[int]{} }
 	return CompletionOptions{
-		snippets: item.snippets
-		kinds:    kinds.value_set
-		format:   MarkupKind.preferred(item.formats)
-		detail:   if 'detail' in deferred { .resolve } else { .list }
-		docs:     if 'documentation' in deferred { .resolve } else { .list }
+		auto_import:   'additionalTextEdits' in deferred
+		label_details: item.labels
+		snippets:      item.snippets
+		kinds:         kinds.value_set
+		format:        MarkupKind.preferred(item.formats)
+		detail:        item.resolve.phase('detail')
+		docs:          item.resolve.phase('documentation')
 	}
 }
 
@@ -65,14 +83,20 @@ pub fn (c CompletionOptions) kind(kind CandidateKind) ?int {
 	return if value in values { value } else { none }
 }
 
+pub struct CompletionItemOptions {
+pub:
+	label_details bool = true @[json: 'labelDetailsSupport']
+}
+
 pub struct CompletionProvider {
 pub:
-	resolve_provider bool     = true  @[json: 'resolveProvider']
-	triggers         []string = ['.'] @[json: 'triggerCharacters']
+	resolve_provider bool     = true       @[json: 'resolveProvider']
+	triggers         []string = ['.']      @[json: 'triggerCharacters']
+	item             CompletionItemOptions @[json: 'completionItem']
 }
 
 pub struct CompletionList {
-pub:
+pub mut:
 	is_incomplete bool @[json: 'isIncomplete']
 	items         []CompletionItem
 }
@@ -84,6 +108,8 @@ pub:
 	sort_text   string @[json: 'sortText']
 	filter_text string @[json: 'filterText']
 pub mut:
+	label_details      ?LabelDetails @[json: 'labelDetails']
+	extra_edits        ?[]TextEdit   @[json: 'additionalTextEdits']
 	detail             ?string
 	documentation      ?MarkupContent
 	insert_text_format ?int @[json: 'insertTextFormat']
@@ -91,50 +117,118 @@ pub mut:
 	text_edit          TextEdit @[json: 'textEdit']
 }
 
+pub struct LabelDetails {
+pub:
+	description string
+}
+
+pub struct ImportAnchor {
+	ImportTarget
+pub:
+	stamp string @[required]
+}
+
 pub struct CompletionAnchor {
 pub:
-	source  FileAnchor @[required]
-	ordinal int        @[required]
-	slot    int        @[required]
+	source      FileAnchor    @[required]
+	offset      int           @[required]
+	import_from ?ImportAnchor @[json: 'importFrom']
+}
+
+fn CompletionAnchor.at(view View, offset int,
+	origin ?ImportAnchor) CompletionAnchor {
+	file := FileAnchor{view.id, view.revision}
+	return CompletionAnchor{file, offset, origin}
+}
+
+struct CompletionEntry {
+	symbol   Candidate
+	decl     ?Declaration
+	spelling string
+	origin   ?ImportAnchor
+}
+
+fn (entry CompletionEntry) item(c CompletionOptions, site CompletionSite,
+	range Range) CompletionItem {
+	name := entry.symbol.name
+	mut label := Identifier.escape(name)
+	mut order := name
+	mut labels := ?LabelDetails(none)
+	mut anchor := ?CompletionAnchor(none)
+	if from := entry.origin {
+		anchor = CompletionAnchor.at(site.view, site.offset, from)
+		path := from.path
+		order = '~' + name + ' ' + path
+		if c.label_details {
+			labels = LabelDetails{path}
+		} else {
+			label = '${label} (${path})'
+		}
+	}
+	insert := c.insertion(entry.spelling, site, entry.decl)
+	filter := if site.escaped { '@' + name } else { name }
+	mut item := CompletionItem{
+		label:              label
+		data:               anchor
+		label_details:      labels
+		sort_text:          order
+		filter_text:        filter
+		kind:               c.kind(entry.symbol.kind)
+		text_edit:          TextEdit{range, insert.text}
+		insert_text_format: insert.format
+	}
+	decl := entry.decl or { return item }
+	deferred := c.detail == .resolve || c.docs == .resolve
+	if anchor == none && deferred {
+		view, at := decl.source.view, decl.selection.start
+		item.data = CompletionAnchor.at(view, at, none)
+	}
+	item.describe(decl, c, .list)
+	return item
 }
 
 pub fn (c CompletionOptions) report(found Completions,
 	range Range) CompletionList {
 	mut items := []CompletionItem{cap: found.candidates.len}
-	for candidate in found.candidates {
-		items << c.candidate(candidate, found, range)
+	for symbol in found.candidates {
+		name := Identifier.escape(symbol.name)
+		decl := found.declaration(symbol)
+		entry := CompletionEntry{symbol, decl, name, none}
+		items << entry.item(c, found.CompletionSite, range)
 	}
 	return CompletionList{found.incomplete, items}
 }
 
-fn (c CompletionOptions) candidate(candidate Candidate, found Completions,
-	range Range) CompletionItem {
-	name := candidate.name
-	keyword := Kind.word(name).is_keyword()
-	label := if keyword { '@${name}' } else { name }
-	filter := if found.escaped { '@${name}' } else { name }
-	mut item := CompletionItem{
-		label:       label
-		kind:        c.kind(candidate.kind)
-		sort_text:   name
-		filter_text: filter
-		text_edit:   TextEdit{range, label}
-	}
-	decl := found.declaration(candidate) or { return item }
-	item.describe(decl, c, .list)
-	if found.append_call && decl.item.is_function() {
-		item.insert_call(decl, c.snippets)
-	}
-	return item
+pub fn (c CompletionOptions) needs_header(offer ImportCandidate,
+	site CompletionSite) bool {
+	if c.detail == .list || c.docs == .list { return true }
+	return site.append_call && offer.kind == .function
 }
 
-fn (mut item CompletionItem) insert_call(decl Declaration, snippets bool) {
+pub fn (c CompletionOptions) imported(site CompletionSite, range Range,
+	offer ImportCandidate, decl ?Declaration) CompletionItem {
+	symbol := Candidate.declared(offer.name, offer.kind, none)
+	origin := ImportAnchor{offer.ImportTarget, offer.stamp}
+	entry := CompletionEntry{symbol, decl, offer.spelling, origin}
+	return entry.item(c, site, range)
+}
+
+pub struct Insertion {
+pub:
+	text   string
+	format ?int
+}
+
+pub fn (c CompletionOptions) insertion(name string, site CompletionSite,
+	declaration ?Declaration) Insertion {
+	plain := Insertion{ text: name }
+	if !site.append_call { return plain }
+	decl := declaration or { return plain }
+	if !decl.item.is_function() { return plain }
 	params := decl.origin.formals
-	name := item.label
-	range := item.text_edit.range
-	if !snippets {
-		if params.len == 0 { item.text_edit = TextEdit{range, name + '()'} }
-		return
+	if !c.snippets {
+		if params.len > 0 { return plain }
+		return Insertion{ text: name + '()' }
 	}
 	mut snippet := strings.new_builder(name.len + params.len * 12 + 4)
 	snippet.write_string(name)
@@ -150,20 +244,13 @@ fn (mut item CompletionItem) insert_call(decl Declaration, snippets bool) {
 		snippet.write_string('\${${slot + 1}:${label}}')
 	}
 	snippet.write_string(')\$0')
-	item.insert_text_format = 2
-	item.text_edit = TextEdit{range, snippet.str()}
+	return Insertion{snippet.str(), 2}
 }
 
 pub fn (mut i CompletionItem) describe(decl analysis.Declaration,
 	options CompletionOptions, phase CompletionPhase) {
 	detail := options.detail == phase
 	docs := options.docs == phase
-	if phase == .list && (!detail || !docs) {
-		view := decl.source.view
-		id := decl.symbol
-		file := FileAnchor{view.id, view.revision}
-		i.data = CompletionAnchor{file, id.owner.ordinal, id.slot}
-	}
 	if !detail && !docs { return }
 	description := decl.describe(.header)
 	if detail { i.detail = description.signature }

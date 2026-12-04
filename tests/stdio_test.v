@@ -1112,8 +1112,8 @@ fn test_stdio_local_rename_returns_versioned_edits() {
 	response := client.response()!
 	body := json2.encode(response['result']!)
 	report := json2.decode[WorkspaceEdit](body)!
-	assert report.document_changes.len == 1
-	change := report.document_changes[0]
+	assert report.documents.len == 1
+	change := report.documents[0]
 	assert change.text_document.version == ?i32(4)
 	assert change.edits.len == 2
 	assert change.edits[0].new_text == 'value'
@@ -1124,8 +1124,8 @@ fn test_stdio_local_rename_returns_versioned_edits() {
 	client.send(request)
 	updated := client.response()!
 	latest := json2.decode[WorkspaceEdit](updated['result']!.json_str())!
-	assert latest.document_changes[0].text_document.version == ?i32(5)
-	assert latest.document_changes[0].edits == change.edits
+	assert latest.documents[0].text_document.version == ?i32(5)
+	assert latest.documents[0].edits == change.edits
 	client.shutdown()!
 }
 
@@ -1784,7 +1784,7 @@ fn test_stdio_quickfix_applies_only_verified_versioned_delimiters() {
 	assert actions.len == 1
 	action := actions[0]
 	assert action.kind == lsp.quickfix && action.data == none
-	change := action.edit?.document_changes[0]
+	change := action.edit?.documents[0]
 	assert change.text_document == lsp.DocumentVersion{doc.uri, 1}
 	input := Snapshot.new(doc.content)!
 	at := doc.content.index('1 }')? + 1
@@ -1803,7 +1803,8 @@ fn test_stdio_fix_all_resolves_the_verified_edits_for_one_document_version() {
 	defer { client.close() }
 	provider := client.actions(['quickfix', 'source'], true)!
 	assert provider.resolve_provider
-	assert provider.kinds == [lsp.quickfix, lsp.fix_all]
+	supported := [lsp.quickfix, lsp.fix_all, lsp.organize_imports]
+	assert provider.kinds == supported
 	mut doc := RepositoryDocument{
 		uri:     'untitled:batch.v'
 		content: "fn one() { println('😀'); println(1 }\nfn two() { println(2 }"
@@ -1831,7 +1832,7 @@ fn test_stdio_fix_all_resolves_the_verified_edits_for_one_document_version() {
 	for action in listed {
 		reply := client.call('codeAction/resolve', json2.encode(action))!
 		resolved := json2.decode[CodeAction](reply.json_str())!
-		change := resolved.edit?.document_changes[0]
+		change := resolved.edit?.documents[0]
 		assert resolved.data == action.data
 		assert resolved.title == action.title && resolved.kind == action.kind
 		assert change.text_document == lsp.DocumentVersion{doc.uri, 1}
@@ -2194,5 +2195,161 @@ fn test_stdio_runnable_plans_are_bound_to_the_saved_declaration() {
 		pending := lsp.ExecuteRunnableParams{resolver, command.arguments}
 		client.expect_fault(method, json2.encode(pending), -32801)!
 	}
+	client.shutdown()!
+}
+
+fn test_stdio_auto_import_resolves_visible_modules_at_one_version() {
+	root := os.join_path(os.temp_dir(), 'vpls_import_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(root + '/v.mod', "Module { name: 'imports' }")!
+	library := [
+		'module helpers',
+		'pub fn editor_sum(left int, right int) int {',
+		'return left + right',
+		'}',
+	].join('\n')
+	for name in ['first', 'second'] {
+		dir := os.join_path(root, name, 'helpers')
+		os.mkdir_all(dir)!
+		os.write_file(dir + '/lib.v', library)!
+	}
+	source := 'module main\r\n\r\nfn main(){ /* 😀 */ editor_sum }\r\n'
+	os.write_file(root + '/main.v', source)!
+	mut client := Client.start()
+	defer { client.close() }
+	url := urllib.URL{ scheme: 'file', path: root }
+	features := '"snippetSupport":true,"labelDetailsSupport":true'
+	properties := json2.encode(['additionalTextEdits', 'detail'])
+	resolve := '"resolveSupport":{"properties":${properties}}'
+	item := '"completionItem":{${features},${resolve}}'
+	kinds := '{"codeActionKind":{"valueSet":["quickfix"]}}'
+	actions := '"codeAction":{"codeActionLiteralSupport":${kinds}}'
+	caps := '{"textDocument":{"completion":{${item}},${actions}}}'
+	folders := json2.encode([WorkspaceFolder{url.str(), 'imports'}])
+	params := '{"capabilities":${caps},"workspaceFolders":${folders}}'
+	client.initialize(params)!
+	uri := url.str() + '/main.v'
+	mut doc := RepositoryDocument{ uri: uri, content: source }
+	doc.open(mut client)
+	snapshot := Snapshot.new(source)!
+	start := source.index('editor_sum')?
+	span := snapshot.range(start, start + 'editor_sum'.len, .utf16)!
+	text_doc := '{"textDocument":{"uri":"${doc.uri}"}'
+	query := text_doc + ',"position":${json2.encode(span.end)}}'
+	request := text_doc + ',"range":${json2.encode(span)},' +
+		'"context":{"diagnostics":[],"only":["quickfix"]}}'
+	fixes := client.document[[]CodeAction]('codeAction', request)!
+	assert fixes.len == 2
+	fix := fixes[0].edit?.changes?[doc.uri][0]
+	assert fix.new_text == '\r\nimport first.helpers { editor_sum }'
+	report := client.document[CompletionList]('completion', query)!
+	options := report.items.filter(it.label == 'editor_sum')
+	assert options.len == 2
+	first, second := options[0], options[1]
+	assert first.label_details?.description == 'first.helpers'
+	assert second.label_details?.description == 'second.helpers'
+	assert first.extra_edits == none
+	assert first.text_edit.range == span
+	snippet := r'editor_sum(${1:left}, ${2:right})$0'
+	assert first.text_edit.new_text == snippet
+	resolve_item := 'completionItem/resolve'
+	reply := client.call(resolve_item, json2.encode(first))!
+	resolved := json2.decode[lsp.CompletionItem](reply.json_str())!
+	assert resolved.text_edit == first.text_edit
+	assert resolved.detail?.contains('editor_sum(left int, right int)')
+	extra := resolved.extra_edits?
+	assert extra.len == 1
+	added := extra[0]
+	assert added.new_text == '\r\nimport first.helpers { editor_sum }'
+	replace := Edit{span, 'editor_sum(1, 2)'}
+	edits := [replace, Edit{added.range, added.new_text}]
+	doc.change(edits, mut client)!
+	client.expect_fault(resolve_item, json2.encode(second), -32801)!
+	guarded := '$if windows { import first.helpers as win }'
+	call := 'fn main(){ helpers.editor_sum'
+	updated := ['module main', guarded, call + '(1, 2) }'].join('\n')
+	doc.change([Edit{ text: updated }], mut client)!
+	point := json2.encode(Position{2, call.len})
+	qualified := text_doc + ',"position":${point}}'
+	method := 'completion'
+	reported := client.document[CompletionList](method, qualified)!
+	matches := reported.items.filter(it.label == 'editor_sum')
+	assert matches.len == 1
+	origin := matches[0].label_details?
+	assert origin.description == 'second.helpers'
+	client.shutdown()!
+}
+
+fn test_stdio_organize_imports_preserves_effects_and_attached_comments() {
+	root := os.join_path(os.temp_dir(), 'vpls_organize_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(root + '/v.mod', "Module { name: 'imports' }")!
+	widgets := [
+		'pub struct Widget {}',
+		'pub struct Spare {}',
+		'pub struct Token {}',
+		'pub struct Box { pub: token Token }',
+	]
+	files := {
+		'widgets': widgets.join('\n')
+		'config':  'fn init() {}'
+		'startup': 'fn init() {}'
+		'dead':    'pub fn work() {}'
+	}
+	for name, content in files {
+		dir := os.join_path(root, name)
+		os.mkdir_all(dir)!
+		source := 'module ${name}\n' + content
+		os.write_file(dir + '/lib.v', source)!
+	}
+	os.write_file(root + '/sibling.v', 'module main\nfn work(){}')!
+	header := [
+		'module main',
+		'import widgets { Spare, Token, Widget }',
+		'import startup as _',
+		'import config',
+		'import widgets',
+		'import dead { work }',
+		'// Explicit hook',
+		'import dead as _',
+	]
+	body := 'fn main(){ work(); _ = Widget{} }\n' +
+		'fn inspect(b widgets.Box){ _ = b.token }'
+	source := header.join('\n') + '\n' + body
+	os.write_file(root + '/main.v', source)!
+	mut client := Client.start()
+	defer { client.close() }
+	client.actions(['source.organizeImports'], true)!
+	url := urllib.URL{ scheme: 'file', path: root + '/main.v' }
+	mut doc := RepositoryDocument{ uri: url.str(), content: source }
+	doc.open(mut client)
+	point := json2.encode(Range{Position{}, Position{}})
+	text_doc := json2.encode(lsp.DocumentIdentifier{doc.uri})
+	only := json2.encode([lsp.organize_imports])
+	context := '{"diagnostics":[],"only":${only}}'
+	request := '{"textDocument":${text_doc},"range":${point},' +
+		'"context":${context}}'
+	actions := client.document[[]CodeAction]('codeAction', request)!
+	assert actions.len == 1
+	offered := actions[0]
+	assert offered.kind == lsp.organize_imports && offered.edit == none
+	resolve := 'codeAction/resolve'
+	anchor := json2.encode(offered)
+	reply := client.call(resolve, anchor)!
+	resolved := json2.decode[CodeAction](reply.json_str())!
+	change := resolved.edit?.documents[0]
+	assert change.text_document == lsp.DocumentVersion{doc.uri, 1}
+	assert change.edits.len == 1
+	edit := change.edits[0]
+	doc.change([Edit{edit.range, edit.new_text}], mut client)!
+	expected := 'module main\nimport widgets { Token, Widget }\n' +
+		'import startup as _\nimport config\n' +
+		'// Explicit hook\nimport dead as _\n' + body
+	assert doc.content == expected
+	again := client.document[[]CodeAction]('codeAction', request)!
+	assert again.len == 0
+	client.expect_fault(resolve, anchor, -32801)!
 	client.shutdown()!
 }

@@ -1,11 +1,12 @@
 module lsp
 
-import modules.analysis { Delimiters }
+import modules.analysis { SourceEdit }
 import modules.hir { Span }
 
 pub type ActionKind = string
 
 pub const quickfix = ActionKind('quickfix')
+pub const organize_imports = ActionKind('source.organizeImports')
 pub const fix_all = ActionKind('source.fixAll.vpls')
 
 fn (kind ActionKind) matches(filters []string) bool {
@@ -18,7 +19,8 @@ fn (kind ActionKind) matches(filters []string) bool {
 }
 
 pub fn (kind ActionKind) scope(selection Span, file_end int) Span {
-	return if kind == fix_all { Span{0, file_end} } else { selection }
+	if kind == quickfix { return selection }
+	return Span{0, file_end}
 }
 
 pub struct CodeActionCapabilities {
@@ -38,10 +40,9 @@ pub:
 }
 
 fn CodeActionOptions.negotiate(client &ClientCapabilities) ?CodeActionOptions {
-	if !client.workspace.workspace_edit?.document_changes { return none }
 	c := client.text_document.code_action
 	values := c.literals?.kinds.value_set?
-	supported := [quickfix, fix_all]
+	supported := [quickfix, fix_all, organize_imports]
 	kinds := supported.filter(it.matches(values))
 	if kinds.len == 0 { return none }
 	deferred := c.data && 'edit' in c.resolve.properties
@@ -83,10 +84,11 @@ pub:
 	data  ?ActionAnchor
 }
 
-pub fn CodeAction.repair(kind ActionKind, fixes Delimiters,
+pub fn (kind ActionKind) offer(fixes []SourceEdit,
 	anchor ActionAnchor) ?CodeAction {
 	if fixes.len == 0 { return none }
 	title := match true {
+		kind == organize_imports { 'Organize imports' }
 		kind == fix_all { 'Insert missing closing delimiters in file' }
 		fixes.len == 1 { "Insert '${fixes[0].text}'" }
 		else { 'Insert missing closing delimiters' }

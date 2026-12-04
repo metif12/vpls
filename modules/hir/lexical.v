@@ -1,5 +1,6 @@
 module hir
 
+import modules.ast { DeclarationKind }
 import modules.lexer { Identifier }
 import modules.task { Control }
 import modules.sequence { partition_point }
@@ -89,6 +90,23 @@ pub:
 
 pub fn (a Candidate) < (b Candidate) bool {
 	return a.name < b.name
+}
+
+pub fn Candidate.declared(name string, declaration DeclarationKind,
+	id ?SymbolId) Candidate {
+	kind := match declaration {
+		.method { CandidateKind.method }
+		.enum_member, .variant { CandidateKind.enum_member }
+		.function { CandidateKind.function }
+		.field { CandidateKind.field }
+		.structure, .union_type { CandidateKind.structure }
+		.type_alias, .sum_type { CandidateKind.type_name }
+		.enumeration { CandidateKind.enumeration }
+		.interface_type { CandidateKind.interface_type }
+		.constant { CandidateKind.constant }
+		.global { CandidateKind.variable }
+	}
+	return Candidate{name, kind, id}
 }
 
 pub struct Candidates {

@@ -1,16 +1,14 @@
 module server
 
 import modules.analysis {
-	Completions,
 	CompletionQuery,
 	Declaration,
-	Delimiters,
+	SourceEdit,
 	Project,
 	RenameTarget,
 }
 import modules.lexer { Identifier }
 import modules.hir { Span }
-import modules.text { Range }
 import modules.vfs { FileId, View }
 import modules.lsp {
 	ActionAnchor,
@@ -119,8 +117,7 @@ fn (decl WorkspaceDeclaration) rename(name Identifier,
 
 fn (mut s Session) rename_edit(plan WorkspaceRename) !Payload {
 	encoding := s.documents.encoding
-	mut documents := []lsp.TextDocumentEdit{}
-	mut changes := map[string][]TextEdit{}
+	mut workspace := WorkspaceEdit.new(s.versioned_edits)
 	for id, change in plan.files {
 		ranges := change.ranges
 		view := s.documents.project_view(id)!
@@ -131,14 +128,9 @@ fn (mut s Session) rename_edit(plan WorkspaceRename) !Payload {
 			range := cursor.range(span.start, span.end)!
 			edits << TextEdit{range, plan.name.text}
 		}
-		if !s.versioned_edits {
-			changes[document.uri] = edits
-			continue
-		}
-		documents << lsp.TextDocumentEdit{document, edits}
+		workspace.add(document, edits)
 	}
-	if !s.versioned_edits { return Payload.from(lsp.SimpleWorkspaceEdit{changes}) }
-	return Payload.from(WorkspaceEdit{documents})
+	return Payload.from(workspace)
 }
 
 fn (mut s Session) completion(request Call) !Payload {
@@ -153,10 +145,7 @@ fn (mut s Session) completion(request Call) !Payload {
 		control.check()!
 		return Payload.from(lsp.CompletionList{})
 	}
-	found := s.documents.complete(query)!
-	range := source.range(found.range, point.encoding)!
-	report := s.completion_options.report(found, range)
-	return Payload.from(report)
+	return Payload.from(s.completions(query)!)
 }
 
 fn (mut s Session) resolve_completion(request Call) !Payload {
@@ -164,25 +153,24 @@ fn (mut s Session) resolve_completion(request Call) !Payload {
 	payload := request.params or { return invalid }
 	mut item := payload.decode[lsp.CompletionItem]() or { return invalid }
 	anchor := item.data or { return payload }
-	d := &s.documents
+	mut d := &s.documents
 	view := d.snapshot(anchor.source)!
+	source := d.files.source(view)!
 	stale := Fault{.content_modified, 'completion declaration has changed'}
-	source := s.documents.files.source(view)!
-	decl := source.declaration(anchor.ordinal, anchor.slot) or { return stale }
+	offset, control := anchor.offset, d.files.Control
+	decl := if origin := anchor.import_from {
+		at := CompletionQuery.at(source, offset, control) or {
+			return stale_import
+		}
+		s.resolve_import(at, origin, mut item)!
+	} else {
+		source.declaration_at(offset) or { return stale }
+	}
 	item.describe(decl, s.completion_options, .resolve)
 	return Payload.from(item)
 }
 
-fn (mut d Documents) complete(query CompletionQuery) !Completions {
-	limit := 128
-	project := d.project(query.view) or {
-		d.files.check()!
-		local := query.complete(none, limit)!
-		if local.candidates.len > 0 { return local }
-		return err
-	}
-	return query.complete(project, limit)
-}
+const completion_limit = 128
 
 fn (mut s Session) code_actions(request Call) !Payload {
 	params := request.arguments[lsp.CodeActionParams]()!
@@ -198,15 +186,18 @@ fn (mut s Session) code_actions(request Call) !Payload {
 	selection := params.range.span(view.text, d.encoding)!
 	file := FileAnchor{view.id, view.revision}
 	for kind in kinds {
+		if kind == lsp.quickfix {
+			actions << s.import_fixes(view, selection)!
+		}
 		span := kind.scope(selection, view.text.content.len)
-		fixes := d.files.delimiter_fix(view, span)!
+		fixes := d.action_edits(view, kind, span)!
 		anchor := ActionAnchor{file, span.start, span.end}
-		action := CodeAction.repair(kind, fixes, anchor) or { continue }
+		action := kind.offer(fixes, anchor) or { continue }
 		if options.resolve_provider {
 			actions << action
 			continue
 		}
-		edit := d.delimiter_edit(view, fixes)!
+		edit := s.action_edit(view, fixes)!
 		actions << CodeAction{ ...action, edit: edit, data: none }
 	}
 	return Payload.from(actions)
@@ -225,22 +216,39 @@ fn (mut s Session) resolve_action(request Call) !Payload {
 	span := Span{data.start, data.end}
 	view.text.range(span.start, span.end, .utf8) or { return invalid }
 	if action.kind.scope(span, view.text.content.len) != span { return invalid }
-	fixes := d.files.delimiter_fix(view, span)!
-	offer := CodeAction.repair(action.kind, fixes, data) or { return invalid }
+	fixes := d.action_edits(view, action.kind, span)!
+	offer := action.kind.offer(fixes, data) or { return invalid }
 	if offer.title != action.title { return invalid }
-	edit := d.delimiter_edit(view, fixes)!
+	edit := s.action_edit(view, fixes)!
 	return Payload.from(CodeAction{ ...offer, edit: edit })
 }
 
-fn (mut d Documents) delimiter_edit(view View, fixes Delimiters) !WorkspaceEdit {
+fn (mut d Documents) action_edits(view View, kind lsp.ActionKind,
+	span Span) ![]SourceEdit {
+	if kind == lsp.organize_imports {
+		if d.files.imports(view)!.paths.len == 0 { return [] }
+		file := d.files.parse(view, .file)!
+		snapshot := d.project(view) or {
+			d.files.check()!
+			return []
+		}
+		return snapshot.organize_imports(view.id, &file)
+	}
+	fixes := d.files.delimiter_fix(view, span)!
+	return fixes.map(SourceEdit{Span{it.at, it.at}, it.text})
+}
+
+fn (mut s Session) action_edit(view View,
+	fixes []SourceEdit) !WorkspaceEdit {
+	mut d := &s.documents
 	document := d.target(view, .editor)!
 	mut edits := []TextEdit{cap: fixes.len}
 	mut cursor := view.text.cursor(d.encoding)
 	for fix in fixes {
-		point := cursor.advance(fix.at)!
-		range := Range{point, point}
+		range := cursor.range(fix.range.start, fix.range.end)!
 		edits << TextEdit{range, fix.text}
 	}
-	change := lsp.TextDocumentEdit{document, edits}
-	return WorkspaceEdit{[change]}
+	mut workspace := WorkspaceEdit.new(s.versioned_edits)
+	workspace.add(document, edits)
+	return workspace
 }

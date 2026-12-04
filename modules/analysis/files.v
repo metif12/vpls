@@ -64,14 +64,15 @@ pub fn Files.new(store &Store) &Files {
 }
 
 fn (mut d Files) input(view View) &CacheEntry[FileMemo] {
+	pinned := view.id in d.pinned || d.store.is_open(view.id)
 	mut memo := d.files[view.id] or {
 		registry := Registry{ file: view.id }
 		input := FileMemo{ registry: registry, view: view }
-		created := d.recency.insert(input)
+		created := d.recency.insert(input, pinned: pinned)
 		d.files[view.id] = created
 		created
 	}
-	memo.pin(view.id in d.pinned || d.store.is_open(view.id))
+	memo.pin(pinned)
 	memo.touch()
 	if voidptr(memo.value.view.text) == voidptr(view.text) { return memo }
 	memo.value.view = view
@@ -104,6 +105,31 @@ pub fn (mut d Files) parse(view View, entry EntryPoint) !File {
 	return d.parse_cached(mut memo, entry)
 }
 
+@[noinit]
+pub struct Inspection {
+	parsed ?&Parse
+pub:
+	view       View
+	changed_at u64
+}
+
+pub fn (mut d Files) inspect(view View) !Inspection {
+	mut memo := d.input(view)
+	parsed := if view.version != none || memo.value.previous(.file) != none {
+		?&Parse(d.parse_cached(mut memo, .file)!.syntax)
+	} else {
+		none
+	}
+	return Inspection{parsed, view, memo.value.view.revision}
+}
+
+pub fn (i Inspection) file(mut files Files) !File {
+	parsed := i.parsed or {
+		files.parsing.source(i.view.text.content, .file, files.Control)!
+	}
+	return File{i.view.text, parsed}
+}
+
 fn (mut d Files) parse_cached(mut memo CacheEntry[FileMemo],
 	entry EntryPoint) !File {
 	d.check()!
@@ -127,13 +153,13 @@ pub fn (mut d Files) source(view View) !Source {
 	if owner := memo.value.queries { return Source{owner, view} }
 	file := d.parse_cached(mut memo, .declarations)!
 	mut registry := memo.value.registry
-	index := registry.revise(file.syntax.tree)
+	revision := registry.capture(file.syntax.tree)
 	d.check()!
 	mut queries := &Regions{
-		syntax:  file.syntax
-		parsing: d.parsing
-		cache:   d.bodies
-		index:   index
+		syntax:   file.syntax
+		parsing:  d.parsing
+		cache:    d.bodies
+		revision: revision
 	}
 	queries.input(file.syntax)
 	memo.value.registry = registry
@@ -240,11 +266,6 @@ fn (mut d Files) retain(ids map[FileId]bool) {
 pub fn (d &Files) cached(id FileId) ?&Parse {
 	memo := d.files[id] or { return none }
 	return memo.value.parsed
-}
-
-pub fn (d &Files) revision(id FileId) u64 {
-	memo := d.files[id] or { return 0 }
-	return memo.value.view.revision
 }
 
 pub fn (d &Files) len() int {

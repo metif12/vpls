@@ -471,4 +471,6 @@ fn test_array_output_owns_completed_fragments_across_reuse() {
 	assert response.fragments().len > 3
 	decoded := Codec{}.decode(response.encode())! as Response
 	assert (decoded.outcome as Payload).decode[[]string]()! == values
+	named := first.field('items')
+	assert named.decode[map[string][]string]()!['items'] == values
 }

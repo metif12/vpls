@@ -117,7 +117,9 @@ fn (target WorkspaceDeclaration) search(read WorkspaceRead,
 	mut d Documents, mut results DeclarationConsumer) ! {
 	base := target.at.project
 	view := d.project_view(target.at.file)!
-	if view.uri !in read.graph.headers { results.collect(base, target.Declaration)! }
+	if view.uri !in read.graph.files {
+		results.collect(base, target.Declaration)!
+	}
 	uri := target.source.view.uri
 	for context in read.graph.contexts {
 		modules := context.reachable(uri, .consumers) or { continue }

@@ -577,8 +577,8 @@ fn test_completed_syntax_queries_match_their_input_content() {
 	content := 'fn first() {}'
 	parsed := EntryPoint.file.source(content)!
 	mut registry := Registry{ file: FileId(1) }
-	index := registry.revise(parsed.tree)
-	mut queries := Regions{ index: index, syntax: parsed }
+	revision := registry.capture(parsed.tree)
+	mut queries := Regions{ revision: revision, syntax: parsed }
 	queries.input(parsed)
 	copy := content.clone()
 	assert voidptr(queries.parsed()?) == voidptr(parsed)

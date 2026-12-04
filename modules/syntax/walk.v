@@ -149,6 +149,18 @@ pub fn (mut w Walk) skip_before(offset int) {
 	}
 }
 
+pub fn (mut w Walk) at_offset(start int, kind Kind) ?Element {
+	w.skip_before(start)
+	mut scan := w
+	for scan.offset == start {
+		node := scan.next()?
+		if node.kind != kind { continue }
+		w = scan
+		return node
+	}
+	return none
+}
+
 pub fn (mut w Walk) enclosing(start int, end int) ?Element {
 	for {
 		node := w.next()?

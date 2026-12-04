@@ -12,7 +12,6 @@ pub:
 
 pub fn ItemModel.compare(a Surface, b Surface) {
 	assert a.items == b.items
-	assert a.name_count == b.name_count
 	assert a.top_names == b.top_names
 	assert a.imports_complete == b.imports_complete
 	assert a.imports.len == b.imports.len

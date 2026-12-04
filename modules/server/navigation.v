@@ -250,7 +250,7 @@ fn (mut s Session) inlay_hints(request Request) !Payload {
 	if span.start == span.end { return Payload.from([]lsp.InlayHint{}) }
 	project := s.documents.project(view)!
 	hints := project.inlay_hints(view.id, span)!
-	s.refresh.observe(hint_refresh)
+	s.refresh.observe(hint_refresh, .document)
 	mut result := []lsp.InlayHint{cap: hints.len}
 	mut cursor := view.text.cursor(encoding)
 	for hint in hints {

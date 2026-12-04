@@ -1,7 +1,7 @@
 module main
 
 import modules.testkit.semantic
-import modules.lsp { FullDiagnosticReport }
+import modules.lsp { DiagnosticReport }
 import modules.rpc { Payload, Request }
 import modules.testkit.protocol { Client }
 import modules.text { Snapshot }
@@ -25,7 +25,7 @@ fn (b Benchmark) run_diagnostics() ! {
 	params := '{"textDocument":{"uri":"untitled:bench"}}'
 	response := client.request('textDocument/diagnostic', params)!
 	payload := response.outcome as Payload
-	report := payload.decode[FullDiagnosticReport]()!
+	report := payload.decode[DiagnosticReport]()!
 	previous := '{"textDocument":{"uri":"untitled:bench"},' +
 		'"previousResultId":${json2.encode(report.result_id)}}'
 	full := lsp.DiagnosticParams{
@@ -38,6 +38,7 @@ fn (b Benchmark) run_diagnostics() ! {
 	hit_request := Request{id, 'textDocument/diagnostic', parameters}
 	batch.request_sample(mut client.session, full_request, 'diagnostic/full')
 	b.request_sample(mut client.session, hit_request, 'diagnostic/unchanged')
-	println('diagnostic bytes=${source.len}; items=${report.items.len}')
+	items := report.items or { return error('expected diagnostics') }
+	println('diagnostic bytes=${source.len}; items=${items.len}')
 	println('diagnostic checksum=${checksum}')
 }

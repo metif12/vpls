@@ -1,8 +1,22 @@
 module analysis
 
-import modules.hir { BodySource, BodyId, Index, NameSite, Region, Span, HeaderRefs }
+import modules.hir {
+	BodySource,
+	BodyId,
+	IndexRevision,
+	NameSite,
+	Region,
+	Span,
+	HeaderRefs,
+}
 import modules.parser { Parse, ParseBuffer }
-import modules.resolve { World, BindingFacts, BindingSites, NameQuery, SourceBindings }
+import modules.resolve {
+	World,
+	BindingFacts,
+	BindingSites,
+	NameQuery,
+	SourceBindings,
+}
 import modules.storage { Cache }
 import modules.task { Control }
 import modules.sequence { partition_point }
@@ -52,10 +66,9 @@ fn (m &RegionMemo) candidates(query NameQuery, world &World) !BindingSites {
 
 @[heap]
 struct Regions {
-	syntax  &Parse @[required]
-	parsing &ParseBuffer = &ParseBuffer{ limit: 1024 * 1024 }
-pub:
-	index &Index @[required]
+	syntax   &Parse @[required]
+	parsing  &ParseBuffer = &ParseBuffer{ limit: 1024 * 1024 }
+	revision &IndexRevision @[required]
 mut:
 	slots []&RegionEntry
 	cache ?&Cache[RegionMemo]

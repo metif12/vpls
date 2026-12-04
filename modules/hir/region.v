@@ -74,33 +74,27 @@ mut:
 	visit(header DeclarationHeader, owner ItemId) !Span
 }
 
-struct RegionWalk {
-mut:
-	nodes   Walk
-	covered []Span
-}
+type BodyRanges = []Span
 
-fn (mut w RegionWalk) declaration(kind syntax.Kind, range Span) ?Element {
-	for w.covered.len > 0 {
-		prior := w.covered.last()
-		if range.start < prior.start { break }
-		if range.start < prior.end { return none }
-		w.covered.delete_last()
+fn (mut ranges BodyRanges) covering(start int) ?Span {
+	for ranges.len > 0 {
+		body := ranges.last()
+		if start < body.start { break }
+		if start < body.end { return body }
+		ranges.delete_last()
 	}
-	w.nodes.skip_before(range.start)
-	mut node := w.nodes.seek(kind)?
-	for node.start != range.start { node = w.nodes.seek(kind)? }
-	return node
+	return none
 }
 
 pub fn (index &Index) walk(root Element, control Control,
 	mut visitor DeclarationVisitor) !BodyId {
 	mut id := BodyId(0)
-	mut walk := RegionWalk{ nodes: root.walk() }
+	mut nodes := root.walk()
+	mut consumed := BodyRanges{}
 	region := Span{root.start, root.end}
 	first := index.surface.partition(region.start, false)
 	last := index.surface.partition(region.end, true)
-	for slot in first .. last {
+	for slot := first; slot < last; slot++ {
 		control.check()!
 		range := index.surface.origins[slot].range
 		if range.end > root.end {
@@ -111,9 +105,13 @@ pub fn (index &Index) walk(root Element, control Control,
 		if exact && kind == root.kind {
 			id = BodyId(slot + 1)
 		}
-		node := walk.declaration(kind, range) or { continue }
+		if body := consumed.covering(range.start) {
+			slot = index.surface.partition(body.end, false) - 1
+			continue
+		}
+		node := nodes.at_offset(range.start, kind) or { continue }
 		span := visitor.visit(DeclarationHeader{node}, index.id(slot))!
-		if span.end > span.start { walk.covered << span }
+		if span.end > span.start { consumed << span }
 	}
 	if root.kind != .root && id == 0 {
 		return error('syntax region does not belong to declaration index')
@@ -127,6 +125,7 @@ struct RegionBuilder {
 mut:
 	work      &BodyBuffer
 	input     ?&BodyOrigin
+	covered   BodyRanges
 	previous  []&Body
 	bodies    []&Body
 	fragments []HeaderFragment
@@ -150,11 +149,13 @@ fn (mut b RegionBuilder) reuse(root Element, inputs &RegionInputs) {
 fn (mut s RegionBuilder) visit(header DeclarationHeader, owner ItemId) !Span {
 	refs := HeaderRefs.lower(header)
 	if refs.sites.len > 0 { s.fragments << HeaderFragment{owner, refs} }
+	if s.covered.covering(header.syntax.start) != none { return Span{} }
 	body := Body.at(s.previous, owner) or {
 		s.work.body(header.syntax, owner) or { return Span{} }
 	}
 	s.bodies << body
-	return body.range
+	s.covered << body.range
+	return Span{}
 }
 
 pub fn (index &Index) lower(root Element, inputs RegionInputs) !Region {

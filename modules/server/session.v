@@ -36,41 +36,53 @@ const token_refresh = 'workspace/semanticTokens/refresh'
 const hint_refresh = 'workspace/inlayHint/refresh'
 const diagnostic_refresh = 'workspace/diagnostic/refresh'
 
+@[flag]
+enum RefreshScope {
+	document
+	workspace
+}
+
 enum RefreshState {
-	negotiated
 	idle
 	queued
 	pending
 	dirty
 }
 
-type RefreshQueue = map[string]RefreshState
-
-fn (mut q RefreshQueue) observe(method string) {
-	state := q[method] or { return }
-	if state == .negotiated { q[method] = .idle }
+struct Subscription {
+mut:
+	scope RefreshScope
+	state RefreshState
 }
 
-fn (mut q RefreshQueue) changed() Action {
-	for method, state in q {
-		if state == .idle { q[method] = .queued }
-		if state == .pending { q[method] = .dirty }
+type RefreshQueue = map[string]Subscription
+
+fn (mut q RefreshQueue) observe(method string, scope RefreshScope) {
+	sub := q[method] or { return }
+	q[method].scope = sub.scope | scope
+}
+
+fn (mut q RefreshQueue) changed(scope RefreshScope) Action {
+	for _, mut sub in q {
+		if !sub.scope.has(scope) { continue }
+		if sub.state == .idle { sub.state = .queued }
+		if sub.state == .pending { sub.state = .dirty }
 	}
 	return q.dispatch()
 }
 
 fn (mut q RefreshQueue) acknowledge(method string, response Response) Action {
-	state := q[method] or { return Silent{} }
-	if state !in [.pending, .dirty] { return Silent{} }
-	retry := state == .dirty && response.outcome !is RemoteError
-	q[method] = if retry { .queued } else { .idle }
+	sub := q[method] or { return Silent{} }
+	if sub.state !in [.pending, .dirty] { return Silent{} }
+	retry := sub.state == .dirty && response.outcome !is RemoteError
+	q[method].state = if retry { .queued } else { .idle }
 	return q.dispatch()
 }
 
 fn (mut q RefreshQueue) dispatch() Action {
-	for method, state in q {
-		if state != .queued { continue }
-		q[method] = .pending
+	for method, mut sub in q {
+		if sub.state != .queued { continue }
+		sub.state = .pending
 		return Request{ id: method, method: method }
 	}
 	return Silent{}
@@ -142,6 +154,7 @@ type RequestHandler = fn (mut Session, Request) !Payload
 
 const request_handlers = map[string]RequestHandler{
 	'textDocument/diagnostic':           Session.diagnostic
+	'workspace/diagnostic':              Session.workspace_diagnostics
 	'textDocument/documentSymbol':       Session.document_symbols
 	'workspace/symbol':                  Session.workspace_symbols
 	'textDocument/selectionRange':       Session.selection_ranges
@@ -236,13 +249,13 @@ fn (mut s Session) configure(params lsp.InitializeParams) !ServerCapabilities {
 	s.token_options = tokens
 	refresh := client.workspace.semantic_tokens.refresh_support
 	if refresh && tokens.provider != none {
-		s.refresh[token_refresh] = .negotiated
+		s.refresh[token_refresh] = Subscription{}
 	}
 	if document.diagnostic != none && client.workspace.diagnostics.refresh_support {
-		s.refresh[diagnostic_refresh] = .negotiated
+		s.refresh[diagnostic_refresh] = Subscription{}
 	}
 	if client.workspace.inlay_hint.refresh_support {
-		s.refresh[hint_refresh] = .negotiated
+		s.refresh[hint_refresh] = Subscription{}
 	}
 	s.runnable_command = params.runnable_command()
 	lenses := s.runnable_command != ''
@@ -271,8 +284,7 @@ fn (mut s Session) notification(note Notification) Action {
 		message := lsp.LogMessage{ message: '${note.method}: ${err.msg()}' }
 		return Notification{'window/logMessage', rpc.Payload.from(message)}
 	}
-	if s.refresh.len > 0 && d.affects_open_documents(before) {
-		return s.refresh.changed()
-	}
-	return Silent{}
+	if s.refresh.len == 0 { return Silent{} }
+	scope := d.refresh_scope(before) or { return Silent{} }
+	return s.refresh.changed(scope)
 }

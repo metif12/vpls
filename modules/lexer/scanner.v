@@ -28,15 +28,6 @@ fn (s &Scanner) peek(distance int) u8 {
 	return s.source[s.offset + distance]
 }
 
-fn (mut s Scanner) significant() (int, Kind) {
-	for s.offset < s.source.len {
-		start := s.offset
-		kind := s.next()
-		if !kind.is_trivia() { return start, kind }
-	}
-	return s.offset, .eof
-}
-
 fn (mut s Scanner) next() Kind {
 	if s.frames.len > 0 {
 		frame := s.frames.last()

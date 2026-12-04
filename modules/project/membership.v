@@ -1,6 +1,5 @@
 module project
 
-import modules.ast { ImportSummary }
 import modules.sequence { sort_unique }
 import modules.vfs { DiskChanges, FileId, Store }
 
@@ -13,13 +12,22 @@ pub:
 }
 
 pub fn (input &Workspace) graph() !WorkspaceGraph {
+	mut files := map[string]WorkspaceFile{}
+	for uri, file in input.files {
+		files[uri] = WorkspaceFile{ imports: file.imports }
+	}
 	mut contexts := []ModuleGraph{cap: input.groups.len}
-	for group in input.groups { contexts << group.graph()! }
-	mut headers := map[string]&ImportSummary{}
-	for uri, file in input.files { headers[uri] = file.imports }
+	for slot, group in input.groups {
+		context := group.graph()!
+		for uri, _ in context.owners {
+			file := files[uri] or { WorkspaceFile{} }
+			files[uri] = WorkspaceFile{file.imports, file.contexts + 1, slot}
+		}
+		contexts << context
+	}
 	mut local := input.local.clone()
 	sort_unique(mut local)
-	return WorkspaceGraph{input.selection, contexts, headers, local}
+	return WorkspaceGraph{input.selection, contexts, files, local}
 }
 
 fn (modules ModuleSet) require_sources(store &Store, disk &DiskChanges) ! {

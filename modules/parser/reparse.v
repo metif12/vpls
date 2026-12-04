@@ -2,7 +2,7 @@ module parser
 
 import modules.task { Control }
 import modules.text
-import modules.lexer { Lexed }
+import modules.lexer { Kind, Lexed }
 import modules.syntax { Element, Tree, Walk }
 
 struct Reparse {
@@ -35,7 +35,8 @@ fn (mut p Reparse) trailing(node Element) ?&Tree {
 	if !p.previous.clean() { return none }
 	region, start := node.trailing(p.change.start, p.change.before)?
 	trivia := p.source.substr_unsafe(start, p.source.len)
-	if Lexed.leading(trivia) != trivia.len { return none }
+	end := Lexed.leading(trivia, Kind.is_trivia, p.control) or { return none }
+	if end != trivia.len { return none }
 	return region.replace(p.source, p.fragment(trivia)?) or { none }
 }
 
@@ -47,7 +48,7 @@ fn (mut p Reparse) align_prefix() ?&Parse {
 	if first.start < change.start || first.start >= change.before {
 		return none
 	}
-	start := Lexed.leading(source)
+	start := Lexed.leading(source, Kind.is_trivia, p.control) or { return none }
 	if start == source.len {
 		return none
 	}
@@ -72,7 +73,8 @@ fn (mut p Reparse) fragment(source string) ?Element {
 fn (mut p Reparse) prefix(first Element) ?&Tree {
 	source := p.source
 	end := first.start + p.change.after - p.change.before
-	if Lexed.leading(source) != end {
+	start := Lexed.leading(source, Kind.is_trivia, p.control) or { return none }
+	if start != end {
 		return none
 	}
 	fragment := p.fragment(source.substr_unsafe(0, end))?

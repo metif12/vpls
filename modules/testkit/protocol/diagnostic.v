@@ -1,7 +1,7 @@
 module protocol
 
 import modules.lexer { Lexed }
-import modules.lsp { FullDiagnosticReport }
+import modules.lsp { DiagnosticReport }
 import modules.parser { EntryPoint }
 import modules.testkit.text as textkit { TextModel }
 import modules.text { Encoding, Position }
@@ -12,13 +12,14 @@ pub:
 	encoding Encoding
 }
 
-pub fn (m DiagnosticModel) verify(report FullDiagnosticReport) ! {
-	assert report.kind == 'full'
+pub fn (m DiagnosticModel) verify(report DiagnosticReport) ! {
+	assert report.kind == .full
 	assert report.result_id.len > 0
+	items := report.items or { return error('expected diagnostics') }
 	parsed := EntryPoint.file.parse(Lexed.new(m.source))!
 	syntax_count := parsed.lexical.len + parsed.diagnostics.len
-	assert report.items.len >= syntax_count
-	for issue in report.items[syntax_count..] {
+	assert items.len >= syntax_count
+	for issue in items[syntax_count..] {
 		assert issue.code.starts_with('semantic.')
 		assert issue.range.start < issue.range.end
 	}
@@ -27,18 +28,18 @@ pub fn (m DiagnosticModel) verify(report FullDiagnosticReport) ! {
 		positions[boundary.offset] = boundary.position
 	}
 	for index, diagnostic in parsed.lexical {
-		item := report.items[index]
+		item := items[index]
 		assert item.code == 'lexer.${diagnostic.code}'
 		assert item.range.start == positions[diagnostic.start]!
 		assert item.range.end == positions[diagnostic.end]!
 	}
 	for index, diagnostic in parsed.diagnostics {
-		item := report.items[parsed.lexical.len + index]
+		item := items[parsed.lexical.len + index]
 		assert item.code == 'parser.${diagnostic.code}'
 		assert item.range.start == positions[diagnostic.start]!
 		assert item.range.end == positions[diagnostic.end]!
 	}
-	for item in report.items {
+	for item in items {
 		assert item.severity == 1
 		assert item.source == 'vpls'
 		assert item.message.len > 0

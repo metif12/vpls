@@ -24,14 +24,15 @@ fn (d &Documents) workspace_version() WorkspaceVersion {
 	return WorkspaceVersion{d.projects.structure, d.store.changes(0).revision}
 }
 
-fn (d &Documents) affects_open_documents(before WorkspaceVersion) bool {
+fn (d &Documents) refresh_scope(before WorkspaceVersion) ?RefreshScope {
+	if before == d.workspace_version() { return none }
 	count := d.store.open_count()
-	if count == 0 { return false }
-	if before.structure != d.projects.structure { return true }
+	if count == 0 { return .workspace }
+	if before.structure != d.projects.structure { return .document }
 	for id in d.store.changes(before.revision) {
-		if count > 1 || !d.store.is_open(id) { return true }
+		if count > 1 || !d.store.is_open(id) { return .document }
 	}
-	return false
+	return .workspace
 }
 
 struct WorkspaceCache {
@@ -42,14 +43,16 @@ mut:
 }
 
 fn (mut graph WorkspaceCache) validate(mut d Documents) !bool {
-	if graph.version.structure != d.projects.structure { return false }
+	current := d.workspace_version()
+	if graph.version == current { return true }
+	if graph.version.structure != current.structure { return false }
 	changes := d.store.changes(graph.version.revision)
 	if !changes.complete { return false }
 	for id in changes {
 		uri := d.store.uri(id)!
 		opened := d.store.open_state_changed_since(id, graph.version.revision)
 		if opened && d.folders.len == 0 { return false }
-		previous := graph.headers[uri] or {
+		previous := graph.files[uri] or {
 			if opened && graph.admits(uri) { return false }
 			continue
 		}
@@ -57,15 +60,19 @@ fn (mut graph WorkspaceCache) validate(mut d Documents) !bool {
 			if opened { return false }
 			continue
 		}
-		if d.files.imports(view)!.paths != previous.paths { return false }
+		imports := d.files.imports(view)!
+		if imports.paths != previous.imports.paths { return false }
 	}
-	graph.version = d.workspace_version()
+	graph.version = current
 	return true
 }
 
+const empty_workspace = WorkspaceCache{}
+const no_sources = CapturedSources{}
+
 struct WorkspaceRead {
-	graph &WorkspaceCache
-	files CapturedSources
+	graph &WorkspaceCache = &empty_workspace
+	files CapturedSources = no_sources
 }
 
 fn (mut d Documents) workspace() !WorkspaceRead {
@@ -81,6 +88,7 @@ fn (mut d Documents) workspace() !WorkspaceRead {
 	input := d.workspace_source.resolve(entries, d.files.inputs())!
 	graph := input.graph()!
 	d.files.check()!
+	d.projects.structure++
 	cache := &WorkspaceCache{
 		WorkspaceGraph: graph
 		version:        d.workspace_version()
@@ -90,8 +98,17 @@ fn (mut d Documents) workspace() !WorkspaceRead {
 	return WorkspaceRead{cache, input.files}
 }
 
-fn (mut d Documents) project(initial View) !&Project {
-	d.load_dependencies(initial) or {
+fn (mut d Documents) project(view View) !&Project {
+	read := if d.folders.len > 0 || d.graph != none {
+		d.workspace() or { WorkspaceRead{} }
+	} else {
+		WorkspaceRead{}
+	}
+	return read.focus(view, mut d)
+}
+
+fn (read &WorkspaceRead) focus(initial View, mut d Documents) !&Project {
+	read.load_dependencies(initial, mut d) or {
 		return Fault{.content_modified, err.msg()}
 	}
 	view := d.project_view(initial.id)!
@@ -111,22 +128,20 @@ fn (d &Documents) project_view(id FileId) !View {
 	}
 }
 
-fn (mut d Documents) load_dependencies(view View) ! {
+fn (read &WorkspaceRead) load_dependencies(view View, mut d Documents) ! {
 	if !d.projects.needs_discovery(view)! { return }
-	membership := d.dependencies(view.uri)!
+	membership := read.membership(view.uri, mut d)!
 	if d.projects.install(membership) {
 		d.tokens = TokenCache{ budget: d.tokens.budget, clock: d.tokens.clock }
 	}
 	d.projects.discovered(d.store.view(view.id)!)
 }
 
-fn (mut d Documents) dependencies(uri string) !Membership {
-	if mut graph := d.graph {
-		modules := graph.dependencies(uri) or { ModuleSet{} }
-		if modules.len > 0 && graph.validate(mut d)! {
-			inputs := d.bind(modules, {})!
-			return Membership.from([inputs], graph.SourceSelection)
-		}
+fn (read &WorkspaceRead) membership(uri string, mut d Documents) !Membership {
+	if modules := read.graph.dependencies(uri) {
+		inputs := read.bind(modules, mut d)!
+		d.files.seed(read.files)
+		return Membership.from([inputs], read.graph.SourceSelection)
 	}
 	entries := EntryPoints{ files: [uri] }
 	loaded := d.workspace_source.resolve(entries, d.files.inputs())!
@@ -148,7 +163,7 @@ fn (mut d Documents) workspace_project(anchor string, base &Project,
 		if local && base.source(file) != none { return base }
 	}
 	read := d.workspace()!
-	if anchor !in read.graph.headers { return base }
+	if anchor !in read.graph.files { return base }
 	context := read.graph.context(anchor) or {
 		return Fault{.request_failed, 'ambiguous module build context'}
 	}
@@ -162,11 +177,13 @@ fn (mut d Documents) workspace_project(anchor string, base &Project,
 
 fn (read &WorkspaceRead) project(modules ModuleSet, base &Project,
 	mut d Documents) !&Project {
-	inputs := d.bind(modules, read.files)!
+	inputs := read.bind(modules, mut d)!
+	d.files.seed(read.files)
 	return d.projects.workspace(inputs, base)
 }
 
-fn (mut d Documents) bind(modules ModuleSet, sources CapturedSources) !ModuleInputs {
+fn (read &WorkspaceRead) bind(modules ModuleSet,
+	mut d Documents) !ModuleInputs {
 	mut disk := DiskChanges{}
 	for group in modules {
 		for uri in group.files {
@@ -174,14 +191,13 @@ fn (mut d Documents) bind(modules ModuleSet, sources CapturedSources) !ModuleInp
 			id := d.store.id(uri) or { FileId(-1) }
 			d.synchronized(id)!
 			if d.store.disk(id) != none || uri in disk { continue }
-			file := sources[uri] or { project.CapturedFile{} }
+			file := read.files[uri] or { project.CapturedFile{} }
 			if file.disk == none && d.store.is_open(id) { continue }
 			disk[uri] = file.disk or { d.workspace_source.read(uri)! }
 		}
 	}
 	d.files.check()!
 	d.store.update_disk(disk)!
-	d.files.seed(sources)
 	return modules.inputs(d.store)
 }
 
@@ -222,7 +238,7 @@ fn (mut d Documents) refresh_workspace(events []FileEvent) ! {
 		} else if d.store.loaded(uri) != none {
 			changes[uri] = d.workspace_source.read(uri)!
 		} else if graph := d.graph {
-			topology = topology || uri in graph.headers
+			topology = topology || uri in graph.files
 		}
 	}
 	d.store.update_disk(changes)!
@@ -233,7 +249,7 @@ fn (mut d Documents) refresh_workspace(events []FileEvent) ! {
 	}
 	mut graph := d.graph or { return }
 	for uri, _ in touched {
-		if uri !in graph.headers { continue }
+		if uri !in graph.files { continue }
 		graph.warmed = 0
 		break
 	}

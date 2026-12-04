@@ -79,10 +79,15 @@ pub fn (l &Lexed) closing(start int, opening Kind) int {
 	return l.kinds.len - 1
 }
 
-pub fn Lexed.leading(source string) int {
-	mut scanner := Scanner{ source: source }
-	start, _ := scanner.significant()
-	return start
+pub fn Lexed.leading(source string, accepts fn (Kind) bool,
+	control Control) !int {
+	mut scan := Scanner{ source: source }
+	for step := 0; scan.offset < source.len; step++ {
+		start := scan.offset
+		if control.checkpoint(step) { return error('request cancelled') }
+		if !accepts(scan.next()) { return start }
+	}
+	return source.len
 }
 
 pub const empty_input = Lexed.new('')

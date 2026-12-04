@@ -13,6 +13,6 @@ fn test_leading_trivia_uses_lexical_boundaries() {
 		'':                                 ''
 	}
 	for source, tail in expected {
-		assert Lexed.leading(source) == source.len - tail.len
+		assert Lexed.leading(source, Kind.is_trivia)! == source.len - tail.len
 	}
 }

@@ -591,7 +591,8 @@ fn test_region_identity_survives_insertion_before_its_declaration() {
 	changed := files.source(view_after)!
 	updated := [Module[Source]{'app', [changed]}]
 	after := Project.new(changed.view.revision, updated, before)!
-	fresh := &Regions{ index: changed.index(), syntax: changed.queries.syntax }
+	input := changed.queries
+	fresh := &Regions{ revision: input.revision, syntax: input.syntax }
 	uncached := Source{ ...changed, queries: fresh }
 	cold_inputs := [Module[Source]{'app', [uncached]}]
 	cold := Project.new(changed.view.revision, cold_inputs, none)!

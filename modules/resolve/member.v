@@ -27,6 +27,7 @@ fn (a MemberSelection) merge(b MemberSelection) MemberSelection {
 
 enum MemberAccess as u8 {
 	selector
+	type_value
 	initializer
 	layout
 	contract
@@ -49,9 +50,8 @@ fn MemberUse.from(role ReferenceKind, owner NominalKind, instance bool) ?MemberU
 	if role == .implicit_member && owner != .enumeration { return none }
 	if role == .type_name && value != .variant { return none }
 	if instance && role in [.field, .layout_field] { return none }
-	unbound := !instance && role == .value
-	if unbound && owner !in [.enumeration, .sum_type] {
-		return MemberUse{.selector, .function, .method}
+	if !instance && role == .value {
+		return MemberUse{.type_value, value, call}
 	}
 	return match role {
 		.value, .discarded, .write { MemberUse{.selector, value, call} }
@@ -205,7 +205,7 @@ fn (w &World) member_owner(typ ValueType, caller int, instance bool) ?Nominal {
 		else { return none }
 	}
 	builtin := w.imports.bindings[caller]['builtin'] or { return none }
-	found := w.symbols(builtin).resolve(name, true)
+	found := w.symbols(builtin)?.resolve(name, true)
 	if found !is Definition || found.kind != .structure { return none }
 	return Nominal.from(found)
 }
@@ -223,7 +223,10 @@ fn (m MemberLookup) select(name string, offer_method bool) MemberSelection {
 	if first.member != none || m.primary == m.secondary { return first }
 	allow_method := offer_method && m.secondary == .method
 	if first.fit != .mismatch && !allow_method { return first }
-	return m.find(m.secondary, name)
+	second := m.find(m.secondary, name)
+	if m.access != .type_value || second.member != none { return second }
+	if second.fit != .mismatch && !offer_method { return second }
+	return m.find(.method, name)
 }
 
 fn (m &MemberLookup) find(kind DeclarationKind, name string) MemberSelection {
@@ -309,7 +312,7 @@ const flag_methods = arrays.concat(enum_methods, 'all', 'clear', 'clear_all',
 	'has', 'is_empty', 'set', 'set_all', 'toggle')
 
 fn (m &MemberLookup) enum_methods() []string {
-	if m.access != .selector || m.primary == m.secondary { return no_methods }
+	if m.primary == m.secondary { return no_methods }
 	root := m.world.facts.members.scopes[m.root].Nominal
 	if root.kind !in [.alias, .enumeration] { return no_methods }
 	base := m.world.representation(root.value(), .receiver) or {

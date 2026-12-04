@@ -4,8 +4,8 @@ import modules.testkit.io { Memory }
 import modules.project { BuildConfig, Discovery }
 import modules.server { Silent }
 import json2
-import modules.lsp { FullDiagnosticReport, UnchangedDiagnosticReport }
-import modules.rpc { Notification, Payload, RemoteError }
+import modules.lsp { DiagnosticReport }
+import modules.rpc { Notification, Payload, RemoteError, Request }
 import modules.testkit.protocol { Client }
 import modules.text { Position }
 import modules.vfs { FileId }
@@ -18,13 +18,15 @@ fn test_diagnostic_edit_cycle_and_unchanged_wire_shape() {
 	params := '{"textDocument":{"uri":"untitled:x"}}'
 	initial := client.request('textDocument/diagnostic', params)!
 	first := initial.outcome as Payload
-	report := first.decode[FullDiagnosticReport]()!
-	assert report.kind == 'full'
-	assert report.items.len == 1
-	assert report.items[0].code == 'parser.expected_token'
-	assert report.items[0].message == "expected '}'"
-	assert report.items[0].range.start == Position{0, 8}
-	assert report.items[0].range.end == Position{0, 8}
+	report := first.decode[DiagnosticReport]()!
+	assert report.kind == .full
+	items := report.items?
+	assert items.len == 1
+	issue := items[0]
+	assert issue.code == 'parser.expected_token'
+	assert issue.message == "expected '}'"
+	assert issue.range.start == Position{0, 8}
+	assert issue.range.end == Position{0, 8}
 	previous := '{"textDocument":{"uri":"untitled:x"},' +
 		'"identifier":"vpls","previousResultId":' +
 		'${json2.encode(report.result_id)}}'
@@ -39,9 +41,9 @@ fn test_diagnostic_edit_cycle_and_unchanged_wire_shape() {
 	assert client.notify('textDocument/didChange', change)! is Silent
 	third := client.request('textDocument/diagnostic', previous)!
 	updated := third.outcome as Payload
-	cleared := updated.decode[FullDiagnosticReport]()!
-	assert cleared.kind == 'full'
-	assert cleared.items.len == 0
+	cleared := updated.decode[DiagnosticReport]()!
+	assert cleared.kind == .full
+	assert cleared.items?.len == 0
 	assert cleared.result_id != report.result_id
 }
 
@@ -53,7 +55,7 @@ fn test_diagnostics_reject_lost_synchronization_and_recover() {
 	params := '{"textDocument":{"uri":"untitled:x"}}'
 	initial := client.request('textDocument/diagnostic', params)!
 	first := initial.outcome as Payload
-	report := first.decode[FullDiagnosticReport]()!
+	report := first.decode[DiagnosticReport]()!
 	previous := '{"textDocument":{"uri":"untitled:x"},' +
 		'"previousResultId":${json2.encode(report.result_id)}}'
 	invalid := '{"textDocument":{"uri":"untitled:x","version":2},' +
@@ -67,7 +69,7 @@ fn test_diagnostics_reject_lost_synchronization_and_recover() {
 	assert client.notify('textDocument/didChange', full)! is Silent
 	updated := client.request('textDocument/diagnostic', previous)!
 	cleared := updated.outcome as Payload
-	assert cleared.decode[FullDiagnosticReport]()!.items.len == 0
+	assert cleared.decode[DiagnosticReport]()!.items?.len == 0
 }
 
 fn test_close_restores_disk_diagnostics_and_reopen_has_a_new_result() {
@@ -91,22 +93,34 @@ fn test_close_restores_disk_diagnostics_and_reopen_has_a_new_result() {
 	params := '{"textDocument":{"uri":"file:///x.v"}}'
 	initial := client.request('textDocument/diagnostic', params)!
 	first := initial.outcome as Payload
-	before := first.decode[FullDiagnosticReport]()!
-	assert before.items.len == 0
+	before := first.decode[DiagnosticReport]()!
+	assert before.items?.len == 0
 	previous := '{"textDocument":{"uri":"file:///x.v"},' +
 		'"previousResultId":${json2.encode(before.result_id)}}'
 	client.notify('textDocument/didClose', params)!
 	closed := client.request('textDocument/diagnostic', previous)!
 	stored := closed.outcome as Payload
-	disk := stored.decode[FullDiagnosticReport]()!
-	assert disk.items.len == 1
+	disk := stored.decode[DiagnosticReport]()!
+	assert disk.items?.len == 1
 	assert disk.result_id != before.result_id
 	client.notify('textDocument/didOpen', open)!
 	reopened := client.request('textDocument/diagnostic', previous)!
 	current := reopened.outcome as Payload
-	after := current.decode[FullDiagnosticReport]()!
-	assert after.items.len == 0
+	after := current.decode[DiagnosticReport]()!
+	assert after.items?.len == 0
 	assert after.result_id != before.result_id
+}
+
+fn test_workspace_pull_observes_disk_refresh_with_all_editors_closed() {
+	caps := '{"textDocument":{"diagnostic":{}},' +
+		'"workspace":{"diagnostics":{"refreshSupport":true}}}'
+	mut client := Client.initialize(caps)!
+	params := '{"previousResultIds":[]}'
+	initial := client.request('workspace/diagnostic', params)!
+	assert (initial.outcome as Payload).to_json() == '{"items":[]}'
+	change := '{"changes":[{"uri":"file:///new.v","type":1}]}'
+	note := client.notify('workspace/didChangeWatchedFiles', change)!
+	assert (note as Request).method == 'workspace/diagnostic/refresh'
 }
 
 fn test_diagnostic_parameters_are_validated_before_analysis() {
@@ -138,7 +152,7 @@ fn test_noop_edits_and_other_files_do_not_invalidate_results() {
 	params := '{"textDocument":{"uri":"untitled:x"}}'
 	initial := client.request('textDocument/diagnostic', params)!
 	first := initial.outcome as Payload
-	report := first.decode[FullDiagnosticReport]()!
+	report := first.decode[DiagnosticReport]()!
 	client.store.set_disk('file:///other.v', 'fn other() {')!
 	change := '{"textDocument":{"uri":"untitled:x","version":2},' +
 		'"contentChanges":[]}'
@@ -147,12 +161,12 @@ fn test_noop_edits_and_other_files_do_not_invalidate_results() {
 		'"previousResultId":${json2.encode(report.result_id)}}'
 	second := client.request('textDocument/diagnostic', previous)!
 	unchanged := second.outcome as Payload
-	assert unchanged.decode[UnchangedDiagnosticReport]()!.kind == 'unchanged'
+	assert unchanged.decode[DiagnosticReport]()!.kind == .unchanged
 	other := '{"textDocument":{"uri":"file:///other.v"},' +
 		'"previousResultId":${json2.encode(report.result_id)}}'
 	last := client.request('textDocument/diagnostic', other)!
 	third := last.outcome as Payload
-	assert third.decode[FullDiagnosticReport]()!.kind == 'full'
+	assert third.decode[DiagnosticReport]()!.kind == .full
 }
 
 fn test_semantic_diagnostics_compare_values_and_refresh_imported_signatures() {
@@ -178,25 +192,26 @@ fn test_semantic_diagnostics_compare_values_and_refresh_imported_signatures() {
 	client.modules([dependency, application])
 	params := '{"textDocument":{"uri":"${doc}"}}'
 	response := client.request('textDocument/diagnostic', params)!
-	report := (response.outcome as Payload).decode[FullDiagnosticReport]()!
-	assert report.items.map(it.range.start.line) == [4, 5, 6, 7, 9]
+	report := (response.outcome as Payload).decode[DiagnosticReport]()!
+	items := report.items?
+	assert items.map(it.range.start.line) == [4, 5, 6, 7, 9]
 	lines := source.split_into_lines()
-	for issue in report.items[..4] {
+	for issue in items[..4] {
 		assert issue.code == 'semantic.type_mismatch'
 		assert issue.message == 'expected `int`, got `string`'
 		span := issue.range
 		line := lines[span.start.line]
 		assert line[span.start.character..span.end.character] == "'bad'"
 	}
-	option := report.items.last()
+	option := items.last()
 	assert option.code == 'semantic.type_mismatch'
 	assert option.message == 'expected `?int`, got `?string`'
 	client.store.set_disk('untitled:lib', 'pub fn take(value string) {}')!
 	again := '{"textDocument":{"uri":"${doc}"},' +
 		'"previousResultId":"${report.result_id}"}'
 	updated := client.request('textDocument/diagnostic', again)!
-	current := (updated.outcome as Payload).decode[FullDiagnosticReport]()!
-	assert current.items.map(it.range.start.line) == [4, 6, 7, 9]
+	current := (updated.outcome as Payload).decode[DiagnosticReport]()!
+	assert current.items?.map(it.range.start.line) == [4, 6, 7, 9]
 }
 
 fn test_diagnostics_distinguish_missing_bindings_from_incomplete_receivers() {
@@ -254,7 +269,7 @@ fn test_diagnostics_distinguish_missing_bindings_from_incomplete_receivers() {
 	])
 	params := '{"textDocument":{"uri":"${doc}"}}'
 	response := client.request('textDocument/diagnostic', params)!
-	report := (response.outcome as Payload).decode[FullDiagnosticReport]()!
+	report := (response.outcome as Payload).decode[DiagnosticReport]()!
 	expected := {
 		'AbsentType':     'unknown_type'
 		'Undeclared':     'unknown_type'
@@ -286,8 +301,9 @@ fn test_diagnostics_distinguish_missing_bindings_from_incomplete_receivers() {
 			positions << Position{row, column}
 		}
 	}
-	assert report.items.map(it.range.start) == positions
-	for issue in report.items {
+	items := report.items?
+	assert items.map(it.range.start) == positions
+	for issue in items {
 		span := issue.range
 		line := lines[span.start.line]
 		name := line[span.start.character..span.end.character]

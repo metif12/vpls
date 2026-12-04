@@ -6,8 +6,8 @@ fn test_paged_updates_share_unmodified_storage_and_preserve_old_values() {
 	mut writes := [PageWrite[int]{199, -199}, PageWrite[int]{1, -1}]
 	writes << PageWrite[int]{2, -2}
 	updated := original.update(mut writes)!
-	assert original.blocks[1].values.data == updated.blocks[1].values.data
-	assert original.blocks[0].values.data != updated.blocks[0].values.data
+	assert voidptr(original.blocks[1]) == voidptr(updated.blocks[1])
+	assert voidptr(original.blocks[0]) != voidptr(updated.blocks[0])
 	assert original.at(1) == 1
 	assert updated.at(1) == -1
 	assert updated.at(2) == -2
@@ -25,7 +25,8 @@ fn test_duplicate_page_write_cannot_change_published_values() {
 
 fn test_published_pages_own_input_rows_across_edits() {
 	mut rows := []int{len: page_size * 3, init: index}
-	first := Pages.from(rows)
+	split := page_size + 1
+	first := Pages.from(rows[..1], []int{}, rows[1..split], rows[split..])
 	mut updates := [PageWrite[int]{page_size, -1}]
 	second := first.update(mut updates)!
 	rows[0] = -2

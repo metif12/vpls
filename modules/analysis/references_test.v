@@ -108,6 +108,17 @@ fn test_references_separate_shadowing_and_follow_explicit_capture_chains() {
 	assert project.references(file, blocked).items.len == 0
 }
 
+fn test_reference_search_keeps_nested_field_headers_during_recovery() {
+	content := 'struct Item {}\n__global cb = fn ()| {\n' +
+		'x := struct { field Item'
+	query, id := semantic.single_file(content)!
+	offset := content.last_index('Item')?
+	declaration := content.index('Item')?
+	assert query.definition(id, offset)?.target.selection.start == declaration
+	ranges := query.references(id, offset).items.map(it.range.start)
+	assert ranges == [declaration, offset]
+}
+
 fn test_generic_parameter_identity_unifies_signatures_and_bodies() {
 	content := 'struct Box[T] { item T }\n' +
 		'fn f[T](x T) T { x as T\ncb := fn [] [U](v U) U { v as U }\n' +

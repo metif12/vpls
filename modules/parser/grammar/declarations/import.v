@@ -1,6 +1,38 @@
 module parser
 
 import modules.syntax { Marker }
+import modules.lexer { Identifier, Kind, Lexed }
+import modules.task { Control }
+
+fn (p &Parse) is_import_section() bool {
+	if !p.clean() { return false }
+	mut children := p.tree.root().children()
+	for {
+		node := children.node() or { break }
+		if node.kind in [.module_declaration, .import_declaration] { continue }
+		return false
+	}
+	return true
+}
+
+fn import_token(kind Kind) bool {
+	return match kind {
+		.kw_module, .kw_import, .kw_as, .identifier { true }
+		.dot, .left_brace, .right_brace, .comma, .semicolon { true }
+		else { kind.is_trivia() }
+	}
+}
+
+pub fn (mut b ParseBuffer) imports(source string, control Control) !&Parse {
+	end := Lexed.leading(source, import_token, control)!
+	tail := source.substr_unsafe(end, source.len)
+	if end < source.len && !Identifier.may_occur(tail, 'import') {
+		prefix := source.substr_unsafe(0, end)
+		header := b.source(prefix, .declarations, control)!
+		if header.is_import_section() { return header }
+	}
+	return b.source(source, .declarations, control)
+}
 
 fn (mut p Parser) import_declaration(marker Marker) Dispatch {
 	p.bump()

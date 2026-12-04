@@ -692,3 +692,30 @@ fn test_manifest_entries_expand_relative_to_the_package_with_cycles() {
 	local := discovery.discover(files: ['file:///app/src/main.v'])!
 	assert local.files.keys() == ['file:///app/src/main.v']
 }
+
+fn test_import_capture_matches_declaration_parse_across_section_boundaries() {
+	inputs := SourceInputs{}
+	cases := [
+		'module m\r\nimport net.http as api { Header, Method }\nfn f() {}',
+		'import /*outer /*inner*/ */ net .\n http\n@[inline] fn f() {}',
+		'import os.\nfn f() {}',
+		'import type\nimport a.fn\nstruct Foo {}',
+		'import os\n.as\nfn f() {}',
+		'import x {\n type, field }\nfn f() {}',
+		'import x as\nstruct S {}',
+		'fn f() { x := "import ghost" }\nimport actual',
+		'fn f() {}\n$if linux { import a } $else { import b }',
+		'import os\nfn f() { /* import another */ }',
+		'pub import mod\nimport after',
+		'import @type\nimport last.\nfn last() {}',
+	]
+	for source in cases {
+		parsed := EntryPoint.declarations.source(source)!
+		expected := ImportSummary.read(parsed.tree.root())
+		file := inputs.capture('file:///m.v', source)!
+		assert file.imports.paths == expected.paths, source
+		if syntax := file.syntax {
+			assert syntax.tree.source == source
+		}
+	}
+}

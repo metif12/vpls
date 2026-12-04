@@ -147,11 +147,6 @@ pub fn (i &Index) definition(symbol SymbolId) ?DefinitionTarget {
 
 pub type BodyId = int
 
-struct IndexedTree {
-	index &Index
-	tree  &Tree
-}
-
 pub fn (index &Index) revise(before &Tree, after &Tree) &Index {
 	if before.source == after.source { return index }
 	surface := index.surface.revise(before, after)
@@ -165,21 +160,47 @@ pub fn (index &Index) revise(before &Tree, after &Tree) &Index {
 	return &Index{index.Generation, surface}
 }
 
+@[heap; noinit]
+pub struct IndexRevision {
+	file FileId
+	tree &Tree
+mut:
+	ready ?&Index
+}
+
+pub fn (mut v IndexRevision) index() &Index {
+	if index := v.ready { return index }
+	index := &Index{&DeclarationFile{v.file}, Surface.lower(v.tree)}
+	v.ready = index
+	return index
+}
+
+pub fn (mut v IndexRevision) next(tree &Tree) &IndexRevision {
+	if voidptr(v.tree) == voidptr(tree) { return &v }
+	index := v.index().revise(v.tree, tree)
+	return &IndexRevision{v.file, tree, index}
+}
+
 pub struct Registry {
 pub:
 	file FileId @[required]
 mut:
-	current ?IndexedTree
+	current ?&IndexRevision
+}
+
+pub fn (mut r Registry) capture(tree &Tree) &IndexRevision {
+	input := if mut previous := r.current {
+		previous.next(tree)
+	} else {
+		&IndexRevision{r.file, tree, none}
+	}
+	r.current = input
+	return input
 }
 
 pub fn (mut r Registry) revise(tree &Tree) &Index {
-	index := if previous := r.current {
-		previous.index.revise(previous.tree, tree)
-	} else {
-		&Index{&DeclarationFile{r.file}, Surface.lower(tree)}
-	}
-	r.current = IndexedTree{index, tree}
-	return index
+	mut input := r.capture(tree)
+	return input.index()
 }
 
 pub fn (mut r Registry) source(tree &Tree) !Region {

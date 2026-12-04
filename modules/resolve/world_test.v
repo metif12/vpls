@@ -67,7 +67,7 @@ fn test_ambiguous_names_never_choose_a_declaration_or_depend_on_input_order() {
 	assert world.lookup(FileId(1), 'same') == ambiguous_name
 	assert world.lookup(FileId(3), 'same') == ambiguous_name
 	reordered := Module[&hir.Index]{'lib', [left, right]}
-	other := World.new([app, reordered], none)!
+	other := World.new([app, reordered], world)!
 	assert other.lookup(FileId(1), 'same') == world.lookup(FileId(1), 'same')
 }
 

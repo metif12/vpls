@@ -107,6 +107,11 @@ fn test_preceding_nodes_build_relative_tree() {
 	assert nodes.node()?.text() == 'a'
 	assert nodes.node()?.text() == 'b'
 	assert nodes.node() == none
+	mut cursor := tree.walk()
+	assert cursor.at_offset(0, .binary_expression)? == binary
+	assert cursor.at_offset(0, .block) == none
+	assert cursor.at_offset(0, .name)?.text() == 'a'
+	assert cursor.at_offset(2, .name)?.text() == 'b'
 	mut nested := tree.walk()
 	expected := [Kind.root, .binary_expression, .name, .name]
 	for kind in expected {

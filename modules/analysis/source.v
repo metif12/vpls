@@ -12,7 +12,7 @@ import modules.hir {
 }
 import modules.syntax { Element }
 import modules.text { Encoding, Range }
-import modules.vfs { View }
+import modules.vfs { FileId, View }
 import modules.resolve { World, SourceBindings }
 
 type RegionTarget = Span | syntax.Element
@@ -24,8 +24,13 @@ pub:
 	view View @[required]
 }
 
+pub fn (s Source) file_id() FileId {
+	return s.view.id
+}
+
 pub fn (s Source) index() &Index {
-	return s.queries.index
+	mut revision := s.queries.revision
+	return revision.index()
 }
 
 fn (s Source) revise(content string, control Control) !Source {
@@ -33,8 +38,9 @@ fn (s Source) revise(content string, control Control) !Source {
 	mut buffer := s.queries.parsing
 	base := s.queries.syntax
 	parsed := buffer.revise(base, content, control)!
-	index := s.index().revise(base.tree, parsed.tree)
-	queries := &Regions{ syntax: parsed, index: index, parsing: buffer }
+	mut before := s.queries.revision
+	revision := before.next(parsed.tree)
+	queries := &Regions{ syntax: parsed, revision: revision, parsing: buffer }
 	return Source{queries, view}
 }
 
@@ -117,12 +123,6 @@ pub fn (source Source) local(offset int, control Control) ?Resolved {
 
 pub fn (s Source) range(span Span, encoding Encoding) !Range {
 	return s.view.text.range(span.start, span.end, encoding)
-}
-
-fn (source Source) project_cost() uint {
-	surface := source.index().surface
-	count := uint(surface.items.len + surface.name_count)
-	return sizeof(Source) + count * sizeof(resolve.Definition)
 }
 
 fn (s Source) header(owner ItemId, point Span) ?HeaderReference {

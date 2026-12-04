@@ -1,6 +1,7 @@
 module lsp
 
 import modules.text { Range, Encoding, Snapshot }
+import modules.rpc { Fault }
 import modules.resolve
 import modules.analysis { File }
 
@@ -10,7 +11,7 @@ pub struct DiagnosticOptions {
 pub:
 	identifier              string = diagnostic_identifier
 	inter_file_dependencies bool   = true @[json: 'interFileDependencies']
-	workspace_diagnostics   bool          @[json: 'workspaceDiagnostics']
+	workspace_diagnostics   bool   = true @[json: 'workspaceDiagnostics']
 }
 
 fn DiagnosticOptions.negotiate(client &ClientCapabilities) ?DiagnosticOptions {
@@ -18,11 +19,34 @@ fn DiagnosticOptions.negotiate(client &ClientCapabilities) ?DiagnosticOptions {
 	return DiagnosticOptions{}
 }
 
+pub struct DiagnosticRegistration {
+	identifier ?string
+}
+
+pub fn (p DiagnosticRegistration) validate() ! {
+	identifier := p.identifier or { return }
+	if identifier != diagnostic_identifier {
+		return Fault{.invalid_params, 'unknown diagnostic identifier'}
+	}
+}
+
 pub struct DiagnosticParams {
+	DiagnosticRegistration
 pub:
 	text_document      DocumentIdentifier @[json: 'textDocument'; required]
-	identifier         ?string
-	previous_result_id ?string @[json: 'previousResultId']
+	previous_result_id ?string            @[json: 'previousResultId']
+}
+
+pub struct WorkspaceDiagnosticParams {
+	DiagnosticRegistration
+pub:
+	previous []PreviousResultId @[json: 'previousResultIds'; required]
+}
+
+pub struct PreviousResultId {
+pub:
+	uri   string @[required]
+	value string @[required]
 }
 
 pub struct Diagnostic {
@@ -34,15 +58,26 @@ pub:
 	message  string
 }
 
-pub struct FullDiagnosticReport {
-pub:
-	kind      string = 'full'
-	result_id string @[json: 'resultId']
-	items     []Diagnostic
+pub enum ReportKind {
+	full
+	unchanged
 }
 
-pub fn FullDiagnosticReport.from(file &File, encoding Encoding, id string,
-	semantic []resolve.SemanticDiagnostic) !FullDiagnosticReport {
+@[noinit]
+pub struct DiagnosticReport {
+pub:
+	kind      ReportKind
+	result_id string @[json: 'resultId'; omitempty]
+	items     ?[]Diagnostic
+}
+
+pub fn DiagnosticReport.new(id string, items ?[]Diagnostic) DiagnosticReport {
+	kind := if items == none { ReportKind.unchanged } else { ReportKind.full }
+	return DiagnosticReport{kind, id, items}
+}
+
+pub fn DiagnosticReport.full(file &File, encoding Encoding, id string,
+	semantic []resolve.SemanticDiagnostic) !DiagnosticReport {
 	count := file.syntax.lexical.len + file.syntax.diagnostics.len
 	mut items := []Diagnostic{cap: count + semantic.len}
 	report := DiagnosticSource{file.text, encoding}
@@ -53,13 +88,12 @@ pub fn FullDiagnosticReport.from(file &File, encoding Encoding, id string,
 		code := 'semantic.${issue.code}'
 		items << Diagnostic{ range: range, code: code, message: issue.message }
 	}
-	return FullDiagnosticReport{ result_id: id, items: items }
+	return DiagnosticReport.new(id, items)
 }
 
-pub struct UnchangedDiagnosticReport {
-pub:
-	kind      string = 'unchanged'
-	result_id string @[json: 'resultId']
+pub struct WorkspaceDocumentReport {
+	DocumentVersion
+	DiagnosticReport
 }
 
 struct DiagnosticSource {

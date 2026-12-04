@@ -50,7 +50,7 @@ fn (mut s Session) token_report(request Request) !Payload {
 		Span{0, view.text.content.len}
 	}
 	project := s.documents.project(view)!
-	s.refresh.observe(token_refresh)
+	s.refresh.observe(token_refresh, .document)
 	if ranged {
 		if span.start == 0 && span.end == view.text.content.len {
 			return s.full_tokens(project, view)!.data.full(none)

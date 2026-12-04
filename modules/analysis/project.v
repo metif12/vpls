@@ -16,12 +16,20 @@ import modules.ast { Imports }
 
 @[heap; noinit]
 pub struct Project {
-	weight uint
 mut:
 	world       &World
 	occurrences ?ReferenceMemo
 pub:
-	revision u64
+	revision        u64
+	declarations_at u64
+}
+
+fn Project.indexed(world &World, revision u64) &Project {
+	return &Project{
+		world:           world
+		revision:        revision
+		declarations_at: revision
+	}
 }
 
 pub fn (p &Project) source(file FileId) ?Source {
@@ -67,48 +75,26 @@ pub fn (p &Project) refresh(revision u64, sources []Source) !&Project {
 		return error('mixed revisions')
 	}
 	world := p.world.refresh(sources)!
-	mut size := p.weight
-	mut references := ?ReferenceMemo(none)
-	if world.same_declarations(p.world) {
-		references = p.reference_changes(sources)
-	} else {
-		size = p.revised_cost(sources)!
+	if !world.same_declarations(p.world) {
+		return Project.indexed(world, revision)
 	}
 	return &Project{
 		...p
 		world:       world
 		revision:    revision
-		occurrences: references
-		weight:      size
+		occurrences: p.reference_changes(sources)
 	}
-}
-
-fn (p &Project) revised_cost(sources []Source) !uint {
-	mut size := p.weight
-	for source in sources {
-		previous := p.world.input[Source](source.view.id) or {
-			return error('unknown file')
-		}
-		size = size - previous.project_cost() + source.project_cost()
-	}
-	return size
 }
 
 pub fn Project.new(revision u64, modules []Module[Source], previous ?&Project) !&Project {
-	mut size := uint(1)
 	for input in modules {
 		if input.files.any(it.view.revision != revision) {
 			return error('mixed revisions')
 		}
-		for source in input.files { size += source.project_cost() }
 	}
 	prior_world := if prior := previous { ?&World(prior.world) } else { none }
 	world := World.new(modules, prior_world)!
-	return &Project{
-		world:    world
-		weight:   size
-		revision: revision
-	}
+	return Project.indexed(world, revision)
 }
 
 pub fn (p &Project) definition(file FileId, offset int) ?DefinitionLink {

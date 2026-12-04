@@ -3,23 +3,29 @@ module sequence
 const page_size = 16
 
 struct Page[T] {
-	values []T
+mut:
+	values [page_size]T
 }
 
 pub struct Pages[T] {
-	blocks []Page[T]
+	blocks []&Page[T]
 pub:
 	len int
 }
 
-pub fn Pages.from[T](values []T) Pages[T] {
-	count := (values.len + page_size - 1) / page_size
-	mut blocks := []Page[T]{cap: count}
-	for offset := 0; offset < values.len; offset += page_size {
-		end := int_min(offset + page_size, values.len)
-		blocks << Page[T]{values[offset..end].clone()}
+pub fn Pages.from[T](groups ...[]T) Pages[T] {
+	mut size := 0
+	for group in groups { size += group.len }
+	count := (size + page_size - 1) / page_size
+	mut blocks := []&Page[T]{len: count, init: &Page[T]{}}
+	mut offset := 0
+	for group in groups {
+		for value in group {
+			blocks[offset / page_size].values[offset % page_size] = value
+			offset++
+		}
 	}
-	return Pages[T]{blocks, values.len}
+	return Pages[T]{blocks, size}
 }
 
 pub fn (p &Pages[T]) at(index int) T {
@@ -44,7 +50,7 @@ pub fn (p &Pages[T]) update(mut writes []PageWrite[T]) !Pages[T] {
 		if slot == previous { return error('duplicate slot') }
 		block := slot / page_size
 		if previous < 0 || previous / page_size != block {
-			blocks[block] = Page[T]{p.blocks[block].values.clone()}
+			blocks[block] = &Page[T]{ values: p.blocks[block].values }
 		}
 		blocks[block].values[slot % page_size] = write.value
 		previous = slot

@@ -53,6 +53,21 @@ pub fn Payload.from[T](value T) Payload {
 	}
 }
 
+pub fn (p Payload) field(name string) Payload {
+	prefix := '{' + json2.encode(name) + ':'
+	return Payload{p.enclosed(prefix, '}')}
+}
+
+fn (p Payload) enclosed(prefix string, suffix string) []string {
+	if p.text is string { return [prefix, p.text, suffix] }
+	body := p.text as []string
+	mut parts := []string{cap: body.len + 2}
+	parts << prefix
+	parts << body
+	parts << suffix
+	return parts
+}
+
 pub fn (p Payload) decode[T]() !T {
 	mut tokens := json2.DecodeBuffer{}
 	return json2.decode_reuse[T](p.to_json(), mut tokens, strict: true)
@@ -183,13 +198,7 @@ pub fn (r Response) fragments() []string {
 	payload := r.outcome as Payload
 	id := if value := r.id { json2.encode(value) } else { 'null' }
 	header := '{"jsonrpc":"2.0","id":' + id + ',"result":'
-	if payload.text is string { return [header, payload.text, '}'] }
-	body := payload.text as []string
-	mut parts := []string{cap: body.len + 2}
-	parts << header
-	parts << body
-	parts << '}'
-	return parts
+	return payload.enclosed(header, '}')
 }
 
 pub fn (r Response) encode() string {

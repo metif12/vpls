@@ -222,7 +222,6 @@ pub struct Declarations {
 pub:
 	module_name       string
 	items             []Item
-	name_count        int
 	top_names         int
 	imports_complete  bool = true
 	imports           []&Import
@@ -244,9 +243,7 @@ fn Declarations.from(name string, items []Item) SharedDeclarations {
 	mut methods := []int{}
 	mut complete := true
 	mut names := 0
-	mut total := 0
 	for slot, item in items {
-		total += item.names.len
 		flags := item.modifiers
 		if flags.has(.scoped) { continue }
 		if flags.has(.method) {
@@ -263,7 +260,6 @@ fn Declarations.from(name string, items []Item) SharedDeclarations {
 	return &Declarations{
 		module_name:       name.clone()
 		items:             items
-		name_count:        total
 		top_names:         names
 		imports_complete:  complete
 		imports:           imports

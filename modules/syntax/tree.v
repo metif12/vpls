@@ -230,6 +230,10 @@ fn (t &Tree) len() int {
 	return t.entry(0).next
 }
 
+pub fn (t &Tree) packed_bytes() uint {
+	return uint(t.len()) * sizeof(u64)
+}
+
 fn (t &Tree) segment(index int) int {
 	return int_max(0, partition_point(t.segments, index,
 		fn (part Segment, point int) bool { return part.offset <= point }) - 1)

@@ -23,6 +23,7 @@ fn (w &World) catalog() !&TypeCatalog {
 	if catalog := facts.catalog { return catalog }
 	mut catalog := &TypeCatalog{}
 	for file in w.ids {
+		w.control.check()!
 		scope := w.scope(file) or { continue }
 		catalog.index(w, scope)!
 	}
@@ -33,7 +34,7 @@ fn (w &World) catalog() !&TypeCatalog {
 
 fn (mut c TypeCatalog) index(w &World, file FileScope) ! {
 	index := file.index
-	symbols := w.symbols(file.module)
+	symbols := w.symbols(file.module) or { return error('request cancelled') }
 	for slot in 0 .. index.surface.items.len {
 		if w.control.checkpoint(slot) { return error('request cancelled') }
 		typ := symbols.declared_type(index, slot) or { continue }
@@ -63,7 +64,8 @@ fn (mut c TypeCatalog) include(w &World, file FileScope, typ Nominal) ! {
 		return
 	}
 	receiver := &index.surface.items[slot]
-	methods := w.symbols(file.module).receiver_methods(receiver)
+	symbols := w.symbols(file.module) or { return error('request cancelled') }
+	methods := symbols.receiver_methods(receiver)
 	for i, method in methods {
 		if w.control.checkpoint(i) { return error('request cancelled') }
 		source := w.scope(method.file) or { continue }
@@ -105,7 +107,7 @@ pub struct HierarchyType {
 pub fn (w &World) hierarchy_type(owner ItemId) ?HierarchyType {
 	file := w.scope(owner.file)?
 	slot := file.index.slot(owner)?
-	typ := w.symbols(file.module).declared_type(file.index, slot)?
+	typ := w.symbols(file.module)?.declared_type(file.index, slot)?
 	return HierarchyType{w, typ}
 }
 

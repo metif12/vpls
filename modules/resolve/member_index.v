@@ -98,7 +98,7 @@ fn (w &World) container_methods() ?&MemberNames {
 	if cached := members.containers { return cached }
 	mut names := &MemberNames{}
 	for slot in 0 .. w.ids.len {
-		if w.control.checkpoint(slot) { return none }
+		if w.control.checkpoint(0) { return none }
 		index := w.inputs.index(slot)
 		names.include_containers(index, w.control)?
 	}
@@ -119,7 +119,7 @@ fn (mut s MemberNames) include_containers(index &Index, control Control) ? {
 }
 
 fn (s &MemberNames) select[T](query &T, w &World) MemberSelection {
-	restricted := query.access in [.selector, .initializer]
+	restricted := query.access !in [.contract, .layout]
 	if !s.complete { return uncertain_member }
 	mut selected := MemberSelection{}
 	start := s.lower_bound(query.name)
@@ -287,7 +287,7 @@ fn (w &World) scope_names(slot int) ?&MemberNames {
 		}
 		Definition.collect(mut names, index, i)
 	}
-	for i, method in w.symbols(file.module).receiver_methods(receiver) {
+	for i, method in w.symbols(file.module)?.receiver_methods(receiver) {
 		if w.control.checkpoint(i) { return none }
 		names.method(w, method, scope.owner)
 	}

@@ -142,7 +142,7 @@ fn test_module_revision_preserves_unrelated_scopes_and_rechecks_imports() {
 	updated_parse := EntryPoint.file.source('struct Row {}\nfn added() {}')!
 	updated := lib_registry.source(updated_parse.tree)!
 	modified := Module[&hir.Index]{'lib', [updated.index]}
-	changed := [inputs[0], modified, inputs[2]]
+	changed := [inputs[2], modified, inputs[0]]
 	revised := World.new(changed, world)!
 	refreshed := world.refresh([updated.index])!
 	cold := World.new(changed, none)!
@@ -151,19 +151,19 @@ fn test_module_revision_preserves_unrelated_scopes_and_rechecks_imports() {
 	other_names := cold.bind_source(other)!.names
 	assert refreshed.bind_source(other)!.names == other_names
 	assert retained.BindingFacts.in_world(refreshed) == none
-	assert refreshed.symbols(2).entries.data ==
-		world.symbols(2).entries.data
+	assert refreshed.symbols(2)?.entries.data ==
+		world.symbols(2)?.entries.data
 	assert revised.type_snapshot(FileId(1)).len == 0
 	assert world.type_snapshot(FileId(1)).len > 0
-	stable := world.symbols(2).entries
-	assert revised.symbols(2).entries.data == stable.data
+	stable := world.symbols(2)?.entries
+	assert revised.symbols(0)?.entries.data == stable.data
 	original_types := world.type_snapshot(FileId(3))
 	assert revised.type_snapshot(FileId(3)) == original_types
 	removed := [Module[&hir.Index]{'app', []}, changed[1], inputs[2]]
 	after_removal := World.new(removed, revised)!
 	assert !after_removal.contains(FileId(1))
 	assert after_removal.type_snapshot(FileId(1)).len == 0
-	assert after_removal.symbols(0).entries.len == 0
+	assert after_removal.symbols(0)?.entries.len == 0
 	assert world.lookup(FileId(1), 'read') is Definition
 }
 
@@ -445,8 +445,8 @@ fn test_member_queries_track_method_only_file_membership() {
 	method := method_registry.source(method_parse.tree)!
 	inputs := [Module[&hir.Index]{'app', [app.index, method.index]}]
 	after := World.new(inputs, before)!
-	assert before.symbols(0).methods.len == 0
-	assert after.symbols(0).methods.len == 1
+	assert before.symbols(0)?.methods.len == 0
+	assert after.symbols(0)?.methods.len == 1
 	resolved := after.bind_source(app)!.definition_at(point)
 	assert resolved != none
 	found := resolved?
@@ -561,8 +561,8 @@ fn test_module_dependencies_follow_modeled_declaration_changes() {
 	changed := registry.source(parsed.tree)!
 	revised := world.refresh([changed.index])!
 	assert voidptr(read) == voidptr(revised.facts.declarations)
-	assert revised.symbols(0).entries.data ==
-		world.symbols(0).entries.data
+	assert revised.symbols(0)?.entries.data ==
+		world.symbols(0)?.entries.data
 	assert revised.scope(FileId(1))?.index == changed.index
 	renamed := EntryPoint.file.source("fn second() string { return 'x' }")!
 	new_source := registry.source(renamed.tree)!
@@ -681,6 +681,8 @@ fn test_old_snapshot_queries_do_not_change_declaration_validation() {
 	after := before.refresh([updated.index])!
 	assert bindings.BindingFacts.in_world(after) == none
 	assert before.lookup(FileId(2), 'before') is Definition
+	assert after.lookup(FileId(2), 'before') == missing_name
+	assert after.lookup(FileId(2), 'after') is Definition
 	assert bindings.BindingFacts.in_world(after) == none
 	assert (after.bind_source(app)!).names == bindings.names
 	assert (before.bind_source(app)!).names == bindings.names
@@ -866,4 +868,25 @@ fn test_cancelled_member_expansion_preserves_published_receivers() {
 	second := world.member_scope(parent)?
 	assert world.facts.members.scopes[second].embedding?.edges.len == 1
 	assert world.member_scope(keep)? == 0
+}
+
+struct UnqueriedFile {
+	id FileId
+}
+
+fn (f UnqueriedFile) file_id() FileId {
+	return f.id
+}
+
+fn (_ UnqueriedFile) index() &hir.Index {
+	panic('module registration read an unqueried declaration index')
+}
+
+fn test_world_registration_and_reuse_only_require_file_ids() {
+	id := FileId(7)
+	modules := [Module[UnqueriedFile]{'app', [UnqueriedFile{id}]}]
+	world := World.new(modules, none)!
+	assert world.file_ids() == [id]
+	reused := World.new(modules, world)!
+	assert reused.file_ids(id) == [id]
 }

@@ -75,7 +75,13 @@ struct ProjectMemo {
 }
 
 fn (m &ProjectMemo) cache_cost() uint {
-	return m.query.value.weight
+	world := m.query.value.world
+	mut bytes := uint(1)
+	for id in world.file_ids() {
+		source := world.input[Source](id) or { continue }
+		bytes += sizeof(Source) + source.queries.syntax.tree.packed_bytes()
+	}
+	return bytes
 }
 
 @[heap; noinit]
@@ -184,16 +190,13 @@ pub fn (mut d Projects) project(view View) !&Project {
 		previous = entry.value.query.value
 		if voidptr(entry.value.scope) == voidptr(d.scope) {
 			mut query := &entry.value.query
-			value := query.refresh(mut d.files)!
-			entry.changed()
-			return value
+			return query.refresh(mut d.files)
 		}
 	}
 	inputs := d.project_inputs(view)
 	query := d.assemble(inputs, previous)!
 	d.remove(root)
-	mut memo := d.cache.insert(ProjectMemo{root, d.scope, query})
-	memo.pin(true)
+	memo := d.cache.insert(ProjectMemo{root, d.scope, query}, pinned: true)
 	d.projects[root] = memo
 	d.prune(root)
 	d.files.pin(d.owned_inputs())
@@ -276,7 +279,8 @@ fn (p &Projects) owned_inputs() map[FileId]bool {
 	return inputs
 }
 
-pub fn (mut d Projects) workspace(inputs ModuleInputs, base &Project) !&Project {
+pub fn (mut d Projects) workspace(inputs ModuleInputs,
+	base ?&Project) !&Project {
 	if mut query := d.workspace_query {
 		if query.modules == inputs { return query.refresh(mut d.files) }
 	}

@@ -156,30 +156,32 @@ pub fn (g &ModuleGraph) reachable(uri string, scope Reachability) ?ModuleSet {
 	return required.map(g.modules[it])
 }
 
+pub struct WorkspaceFile {
+pub:
+	imports  &ImportSummary = ast.no_imports
+	contexts int
+	slot     int
+}
+
+pub fn (f WorkspaceFile) context() ?int {
+	return if f.contexts == 1 { f.slot } else { none }
+}
+
 pub struct WorkspaceGraph {
 	SourceSelection
 pub:
 	contexts []ModuleGraph
-	headers  map[string]&ImportSummary
+	files    map[string]WorkspaceFile
 	local    SortedStrings
 }
 
-pub fn (g &WorkspaceGraph) context_count(uri string) int {
-	mut count := 0
-	for context in g.contexts {
-		if uri in context.owners { count++ }
-	}
-	return count
+pub fn (g &WorkspaceGraph) membership(uri string) WorkspaceFile {
+	return g.files[uri] or { WorkspaceFile{} }
 }
 
 pub fn (g &WorkspaceGraph) context(uri string) ?ModuleGraph {
-	mut selected := ?ModuleGraph(none)
-	for context in g.contexts {
-		if uri !in context.owners { continue }
-		if selected != none { return none }
-		selected = context
-	}
-	return selected
+	slot := g.membership(uri).context()?
+	return g.contexts[slot]
 }
 
 pub fn (g &WorkspaceGraph) dependencies(uri string) ?ModuleSet {

@@ -8,10 +8,15 @@ pub mut:
 	cost   uint
 }
 
-pub fn (mut c Cache[T]) insert(value T) &CacheEntry[T] {
-	mut entry := &CacheEntry[T]{ owner: c, value: value }
-	entry.changed()
-	c.link(mut entry)
+@[params]
+pub struct Retention {
+pub:
+	pinned bool
+}
+
+pub fn (mut c Cache[T]) insert(value T, retention Retention) &CacheEntry[T] {
+	mut entry := &CacheEntry[T]{ owner: c, value: value, state: .pinned }
+	entry.pin(retention.pinned)
 	return entry
 }
 
@@ -60,10 +65,10 @@ pub mut:
 }
 
 pub fn (mut e CacheEntry[T]) changed() {
-	if e.state == .removed { return }
+	if e.state != .linked { return }
 	mut cache := e.owner
 	cost := e.value.cache_cost()
-	if e.state == .linked { cache.cost = cache.cost - e.cost + cost }
+	cache.cost = cache.cost - e.cost + cost
 	e.cost = cost
 }
 
@@ -75,6 +80,7 @@ pub fn (mut e CacheEntry[T]) pin(pinned bool) {
 		cache.cost -= e.cost
 		cache.unlink(mut e)
 	} else {
+		e.cost = e.value.cache_cost()
 		cache.cost += e.cost
 		cache.link(mut e)
 	}

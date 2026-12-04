@@ -806,3 +806,21 @@ fn test_invalid_declaration_does_not_reuse_the_wrong_suffix_facts() {
 	assert before.items == before_expected.items
 	assert before.origins == before_expected.origins
 }
+
+fn test_delayed_index_queries_keep_their_own_tree_and_declaration_generation() {
+	mut registry := Registry{ file: FileId(3) }
+	first := 'fn same() {}'
+	mut before := registry.capture(surface_tree(first))
+	assert before.ready == none
+	mut moved := registry.capture(surface_tree('\n' + first))
+	mut renamed := registry.capture(surface_tree('fn other() {}'))
+	latest := renamed.index()
+	middle := moved.index()
+	original := before.index()
+	assert original.id(0) == middle.id(0)
+	assert latest.id(0) != middle.id(0)
+	assert original.surface.origins[0].range.start == 0
+	assert middle.surface.origins[0].range.start == 1
+	assert original.surface.items[0].names == ['same']
+	assert latest.surface.items[0].names == ['other']
+}

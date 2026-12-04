@@ -96,11 +96,11 @@ fn (decl WorkspaceDeclaration) rename(name Identifier,
 		return Fault{.request_failed, 'unverified rename site'}
 	}
 	origin := d.store.uri(decl.at.file)!
-	detached := origin !in read.graph.headers
+	detached := origin !in read.graph.files
 	for id, edit in plan.files {
 		uri := d.store.uri(id)!
 		extra := detached && decl.at.project.source(id) != none
-		expected := read.graph.context_count(uri) + int(extra)
+		expected := read.graph.membership(uri).contexts + int(extra)
 		if edit.contexts != expected {
 			return Fault{.request_failed, 'conflicting workspace contexts'}
 		}

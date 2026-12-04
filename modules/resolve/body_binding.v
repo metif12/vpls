@@ -72,6 +72,7 @@ fn (mut b BodyBinder) inputs_before(end int) ! {
 
 fn (mut b BodyBinder) collect(mut out SourceBinder) {
 	body := b.body
+	if out.name != '' && !body.references.any(it.name == out.name) { return }
 	for id in body.uses() {
 		step := id.index
 		if b.world.control.checkpoint(step) {

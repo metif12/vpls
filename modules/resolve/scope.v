@@ -269,13 +269,13 @@ fn (s VisibleNames) keys(prefix string) []string {
 	w := s.world
 	mut keys := []string{}
 	if s.qualifier == '' || s.qualifier == s.file.index.surface.module_name {
-		mut home := w.symbols(s.file.module)
+		mut home := w.symbols(s.file.module) or { return [] }
 		home.collect(prefix, mut keys)
 	}
 	imports := w.imports.bindings[s.file.module]
 	builtin := imports['builtin'] or { -1 }
 	if prefix != '' && s.qualifier == '' && builtin >= 0 {
-		mut exports := w.symbols(builtin)
+		mut exports := w.symbols(builtin) or { return [] }
 		exports.collect(prefix, mut keys)
 	}
 	for edge in s.file.index.surface.imports {
@@ -283,7 +283,7 @@ fn (s VisibleNames) keys(prefix string) []string {
 		if s.qualifier != '' {
 			if edge.alias != s.qualifier { continue }
 			slot := imports[edge.path] or { continue }
-			mut exports := w.symbols(slot)
+			mut exports := w.symbols(slot) or { return [] }
 			exports.collect(prefix, mut keys)
 			continue
 		}

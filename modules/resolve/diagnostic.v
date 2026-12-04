@@ -4,6 +4,7 @@ import modules.ast { ImportPath }
 import modules.hir {
 	Body,
 	BodyBuffer,
+	DeclarationHeader,
 	HeaderRefs,
 	ItemId,
 	ReferenceId,
@@ -56,7 +57,7 @@ pub fn (w &World) diagnostics(file FileId, root Element,
 	return query.issues
 }
 
-fn (mut d DiagnosticQuery) visit(header hir.DeclarationHeader, owner ItemId) !Span {
+fn (mut d DiagnosticQuery) visit(header DeclarationHeader, owner ItemId) !Span {
 	node := header.syntax
 	for d.damaged.len > 0 {
 		next := d.damaged.last()
@@ -78,7 +79,7 @@ fn (mut d DiagnosticQuery) visit(header hir.DeclarationHeader, owner ItemId) !Sp
 	return body.range
 }
 
-fn (mut d DiagnosticQuery) header(header hir.DeclarationHeader,
+fn (mut d DiagnosticQuery) header(header DeclarationHeader,
 	context TypeContext) {
 	source := header.syntax.tree.source
 	for site in HeaderRefs.lower(header).sites {

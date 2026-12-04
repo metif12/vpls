@@ -58,6 +58,23 @@ fn test_binding_reads_value_types_only_for_value_flow_consumers() {
 	assert target.selection.start == library.index('field')?
 }
 
+fn test_qualified_enum_values_resolve_members_and_unbound_methods() {
+	library := 'pub enum Color { red }\n' +
+		'pub fn (c Color) paint() {}\npub fn Color.mix() {}\n' +
+		'pub fn (c Color) mix() {}\nfn (c Color) hide() {}'
+	content := 'import lib { Color }\nfn f() {\na := Color.paint\n' +
+		'b := Color.mix\nc := Color.red\nd := Color.hide\nColor.paint() }'
+	expected := {
+		'paint\n': library.index('paint()')?
+		'mix\n':   library.index('mix()')?
+		'red\n':   library.index('red }')?
+		'hide\n':  -1
+		'paint()': -1
+	}
+	bindings := bound_bodies(content, library)
+	bindings.check(content, expected)
+}
+
 fn test_body_module_values_respect_import_visibility_and_ambiguity() {
 	library := 'pub fn run() {}\nfn hidden() {}\npub const answer = 42'
 	content := 'import lib as api { answer }\n' +

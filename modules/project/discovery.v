@@ -50,8 +50,11 @@ fn (s &SourceInputs) capture(uri string, disk ?string) !CapturedFile {
 	}
 	if !content.contains('import') { return CapturedFile{ disk: disk } }
 	mut buffer := s.parsing
-	parsed := buffer.source(content, .declarations, s.control)!
+	parsed := buffer.imports(content, s.control)!
 	imports := ImportSummary.read(parsed.tree.root())
+	if parsed.tree.source.len < content.len {
+		return CapturedFile{ disk: disk, imports: imports }
+	}
 	return CapturedFile{disk, parsed, imports}
 }
 

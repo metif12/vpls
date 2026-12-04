@@ -1,7 +1,7 @@
 module main
 
 import modules.server { Silent }
-import modules.lsp { FullDiagnosticReport, UnchangedDiagnosticReport }
+import modules.lsp { DiagnosticReport }
 import modules.rpc { Payload }
 import modules.testkit.protocol { Client, DiagnosticModel }
 import modules.testkit.text as textkit { TextModel }
@@ -37,15 +37,15 @@ fn Campaign.diagnostic_edits() ! {
 		source = source[..start.offset] + inserted + source[end.offset..]
 		response := client.request('textDocument/diagnostic', params)!
 		payload := response.outcome as Payload
-		report := payload.decode[FullDiagnosticReport]()!
+		report := payload.decode[DiagnosticReport]()!
 		expected := DiagnosticModel{source, encoding.units}
 		expected.verify(report)!
 		previous := '{"textDocument":{"uri":"untitled:fuzz"},' +
 			'"previousResultId":${json2.encode(report.result_id)}}'
 		repeated := client.request('textDocument/diagnostic', previous)!
 		cached := repeated.outcome as Payload
-		unchanged := cached.decode[UnchangedDiagnosticReport]()!
-		assert unchanged.kind == 'unchanged'
+		unchanged := cached.decode[DiagnosticReport]()!
+		assert unchanged.kind == .unchanged
 		assert unchanged.result_id == report.result_id
 	}
 }
@@ -59,11 +59,12 @@ fn (paths Corpus) diagnostics() ! {
 		params := '{"textDocument":{"uri":"untitled:corpus"}}'
 		response := client.request('textDocument/diagnostic', params)!
 		payload := response.outcome as Payload
-		report := payload.decode[FullDiagnosticReport]()!
+		report := payload.decode[DiagnosticReport]()!
 		model := DiagnosticModel{source, .utf16}
 		model.verify(report)!
-		count += report.items.len
-		println('file\t${path}\t${source.len}\t${report.items.len}')
+		items := report.items or { return error('expected diagnostics') }
+		count += items.len
+		println('file\t${path}\t${source.len}\t${items.len}')
 	}
 	println('files=${paths.len}; diagnostics=${count}')
 }

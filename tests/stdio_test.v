@@ -12,7 +12,7 @@ import modules.lsp {
 	CodeAction,
 	CompletionList,
 	DocumentLink,
-	FullDiagnosticReport,
+	DiagnosticReport,
 	HierarchyItem,
 	InitializeResult,
 	InlayHint,
@@ -414,9 +414,10 @@ fn test_repository_sources_have_no_syntax_diagnostics() {
 		file := urllib.URL{ scheme: 'file', path: path }
 		doc := lsp.DocumentIdentifier{file.str()}
 		request := json2.encode(lsp.DocumentParams{doc})
-		report := client.document[FullDiagnosticReport]('diagnostic', request)!
-		assert report.kind == 'full', path
-		assert report.items.len == 0, '${path}: ${report.items}'
+		report := client.document[DiagnosticReport]('diagnostic', request)!
+		assert report.kind == .full, path
+		items := report.items?
+		assert items.len == 0, '${path}: ${items}'
 	}
 	client.shutdown()!
 }
@@ -703,7 +704,7 @@ fn test_stdio_diagnostics_full_and_unchanged() {
 	provider := capabilities['diagnosticProvider']! as map[string]json2.Any
 	assert provider['identifier']! as string == 'vpls'
 	assert provider['interFileDependencies']!.bool()
-	assert !provider['workspaceDiagnostics']!.bool()
+	assert provider['workspaceDiagnostics']!.bool()
 	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
 	open := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
 		'"params":{"textDocument":{"uri":"untitled:x","languageId":"v",' +
@@ -727,6 +728,130 @@ fn test_stdio_diagnostics_full_and_unchanged() {
 	assert 'items' !in unchanged
 	client.shutdown()!
 	assert client.process.stderr_slurp() == ''
+}
+
+struct WorkspaceReport {
+	items []lsp.WorkspaceDocumentReport
+}
+
+type DiagnosticFiles = map[string]lsp.WorkspaceDocumentReport
+
+fn (previous DiagnosticFiles) pull(mut client Client) !DiagnosticFiles {
+	mut ids := []lsp.PreviousResultId{cap: previous.len}
+	for uri, item in previous {
+		if item.result_id == '' { continue }
+		ids << lsp.PreviousResultId{uri, item.result_id}
+	}
+	params := lsp.WorkspaceDiagnosticParams{ previous: ids }
+	reply := client.call('workspace/diagnostic', json2.encode(params))!
+	report := json2.decode[WorkspaceReport](reply.json_str())!
+	mut files := DiagnosticFiles{}
+	for item in report.items {
+		assert item.uri !in files
+		files[item.uri] = item
+	}
+	return files
+}
+
+fn test_stdio_workspace_pull_tracks_disk_overlays_and_removed_folders() {
+	root := os.join_path(os.temp_dir(), 'vpls-diagnostic-${os.getpid()}')
+	os.mkdir_all(root + '/app/dep')!
+	os.mkdir_all(root + '/extra')!
+	defer { os.rmdir_all(root) or {} }
+	program := "module main\nimport dep\nfn main() { dep.take('bad') }"
+	lib := 'module dep\npub fn take(arg int) int { return 1 }'
+	os.write_file(root + '/app/main.v', program)!
+	os.write_file(root + '/app/dep/lib.v', lib)!
+	os.write_file(root + '/extra/item.v', 'module extra\nfn unfinished() {')!
+	base := (urllib.URL{ scheme: 'file', path: root }).str()
+	app := WorkspaceFolder{base + '/app', 'app'}
+	extra := WorkspaceFolder{base + '/extra', 'extra'}
+	caller := app.uri + '/main.v'
+	retired := extra.uri + '/item.v'
+	mut doc := RepositoryDocument{ uri: app.uri + '/dep/lib.v', content: lib }
+	mut client := Client.start()
+	defer { client.close() }
+	client.initialize_workspace([app, extra], 'utf-16')!
+	first := DiagnosticFiles{}.pull(mut client)!
+	assert first.len == 3
+	assert first[doc.uri].version == none
+	issues := first[caller].items?
+	assert issues.map(it.code) == ['semantic.type_mismatch']
+	assert issues[0].range == Range{Position{2, 21}, Position{2, 26}}
+	assert first[retired].items?[0].code == 'parser.expected_token'
+	second := first.pull(mut client)!
+	for _, item in second {
+		assert item.kind == .unchanged && item.items == none
+	}
+	doc.open(mut client)!
+	doc.change([Edit{ text: lib.replace('return 1', 'return 2') }], mut client)!
+	body := second.pull(mut client)!
+	assert body[doc.uri].version? == 2
+	assert body[caller].kind == .unchanged
+	signature := lib.replace('arg int', 'arg string')
+	doc.change([Edit{ text: signature }], mut client)!
+	updated := body.pull(mut client)!
+	assert updated[caller].kind == .full
+	assert updated[caller].items?.len == 0
+	client.close_document(doc.uri)
+	restored := updated.pull(mut client)!
+	assert restored[caller].items? == issues
+	client.folders([], [extra])
+	removed := restored.pull(mut client)!
+	clear := removed[retired]
+	assert clear.kind == .full && clear.items?.len == 0
+	assert clear.result_id == '' && clear.version == none
+	assert retired !in removed.pull(mut client)!
+	client.expect_fault('workspace/diagnostic', '{}', -32602)!
+	client.shutdown()!
+}
+
+fn test_stdio_shared_dependency_diagnostics_respect_build_contexts() {
+	root := os.join_path(os.temp_dir(), 'vpls-shared-diagnostic-${os.getpid()}')
+	os.mkdir_all(root + '/shared')!
+	defer { os.rmdir_all(root) or {} }
+	base := (urllib.URL{ scheme: 'file', path: root }).str()
+	shared := 'module shared\nimport dep\npub fn use() { dep.take(1) }'
+	os.write_file(root + '/shared/api.v', shared)!
+	manifest := "Module { name: 'all' workspaces: ['int', 'string'] }"
+	os.write_file(root + '/v.mod', manifest)!
+	for typ in ['int', 'string'] {
+		path := os.join_path(root, typ)
+		os.mkdir_all(path + '/dep')!
+		os.write_file(path + '/v.mod', 'Module {}')!
+		signature := 'module dep\npub fn take(arg ${typ}) {}'
+		os.write_file(path + '/dep/api.v', signature)!
+		caller := 'module main\nimport shared\nfn main() { shared.use() }'
+		os.write_file(path + '/main.v', caller)!
+	}
+	mut client := Client.start()
+	defer { client.close() }
+	member := WorkspaceFolder{base + '/string', 'string'}
+	client.initialize_workspace([member], 'utf-16')!
+	uri := base + '/shared/api.v'
+	document := json2.encode(lsp.DocumentIdentifier{uri})
+	params := '{"textDocument":${document}}'
+	point := json2.encode(Position{2, 20})
+	hover := '{"textDocument":${document},"position":${point}}'
+	signature := client.document[lsp.Hover]('hover', hover)!
+	assert signature.contents.value.contains('pub fn take(arg string)')
+	unique := client.document[DiagnosticReport]('diagnostic', params)!
+	assert unique.items?.map(it.code) == ['semantic.type_mismatch']
+	client.folders([WorkspaceFolder{base, 'all'}], [member])
+	cold := client.document[DiagnosticReport]('diagnostic', params)!
+	assert cold.items?.len == 0
+	doc := RepositoryDocument{ uri: uri, content: shared + '\nfn broken() {' }
+	doc.open(mut client)!
+	first := client.document[DiagnosticReport]('diagnostic', params)!
+	assert first.items?.map(it.code) == ['parser.expected_token']
+	workspace := DiagnosticFiles{}.pull(mut client)!
+	assert workspace.len == 5
+	assert workspace[uri].items? == first.items?
+	repeat := workspace.pull(mut client)!
+	for _, file in repeat {
+		assert file.kind == .unchanged
+	}
+	client.shutdown()!
 }
 
 fn test_stdio_selection_ranges_follow_incremental_edits() {
@@ -1486,9 +1611,10 @@ fn test_stdio_quickfix_applies_only_verified_versioned_delimiters() {
 	}
 	doc.open(mut client)!
 	params := '{"textDocument":{"uri":"${doc.uri}"}}'
-	report := client.document[FullDiagnosticReport]('diagnostic', params)!
-	assert report.items.len == 2
-	issue := report.items[0]
+	report := client.document[DiagnosticReport]('diagnostic', params)!
+	items := report.items?
+	assert items.len == 2
+	issue := items[0]
 	query := '{"textDocument":{"uri":"${doc.uri}"},' +
 		'"range":${json2.encode(issue.range)},"context":{"diagnostics":[]}}'
 	actions := client.document[[]CodeAction]('codeAction', query)!
@@ -1502,8 +1628,8 @@ fn test_stdio_quickfix_applies_only_verified_versioned_delimiters() {
 	insertion := input.range(at, at, .utf16)!
 	assert change.edits == [lsp.TextEdit{insertion, ')'}]
 	doc.change([Edit{insertion, ')'}], mut client)!
-	current := client.document[FullDiagnosticReport]('diagnostic', params)!
-	assert current.items == report.items[1..]
+	current := client.document[DiagnosticReport]('diagnostic', params)!
+	assert current.items? == items[1..]
 	stale := client.call('textDocument/codeAction', query)!
 	assert (stale as []json2.Any).len == 0
 	client.shutdown()!

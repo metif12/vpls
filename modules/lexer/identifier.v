@@ -29,21 +29,22 @@ pub fn Identifier.unescape(text string) string {
 	}
 }
 
-pub fn Identifier.may_occur(source string, name string) bool {
-	if !name.is_identifier() { return source.contains(name) }
+pub fn Identifier.find(source string, name string, from int) ?int {
+	if from < 0 || from > source.len - name.len { return none }
+	if name == '' { return from }
+	if !name.is_identifier() { return source.index_after(name, from) }
 	anchor := int_max(0, name.last_index_u8(`_`))
 	key := name.substr_unsafe(anchor, name.len)
-	mut start := anchor
+	mut start := from + anchor
 	for {
-		at := source.index_after_(key, start)
-		if at < 0 { return false }
+		at := source.index_after(key, start)?
 		end := at + key.len
 		start = at + 1
 		after := if end < source.len { source[end] } else { u8(0) }
 		if after.is_alnum() || after == `_` { continue }
 		if anchor == 0 || source.substr_unsafe(at - anchor, end) == name {
-			return true
+			return at - anchor
 		}
 	}
-	return false
+	return none
 }

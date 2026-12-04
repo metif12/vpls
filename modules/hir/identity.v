@@ -106,6 +106,17 @@ pub fn (i &Index) owner(region Span) ?RegionOwner {
 	return RegionOwner{i.id(nearest), BodyId(outer + 1)}
 }
 
+pub fn (i &Index) body_at_or_after(offset int) ?BodyId {
+	if owner := i.owner(Span{offset, offset}) {
+		return owner.body
+	}
+	start := i.surface.partition(offset, true)
+	for slot in start .. i.surface.items.len {
+		if i.surface.region_origin(slot) != none { return BodyId(slot + 1) }
+	}
+	return none
+}
+
 pub fn (i &Index) parameter(owner ItemId, slot int) ?SymbolId {
 	position := i.slot(owner)?
 	parameters := i.surface.items[position].parameters or { return none }

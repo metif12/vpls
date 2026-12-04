@@ -164,10 +164,9 @@ fn test_global_references_load_callers_without_expanding_interactive_project() {
 	defer { os.rmdir_all(fixture.root) or { panic(err) } }
 	mut session := fixture.session('caller')!
 	mut documents := &session.documents
-	with_declarations := ReferenceOptions{true, documents.encoding}
 	id := documents.store.open(fixture.uri, 1, fixture.main)!
 	query := fixture.query(mut session)!
-	locations := with_declarations.execute(mut documents, query)!
+	locations := query.references(true, mut documents)!
 	assert locations.len == 3
 	caller_uri := 'file://' + fixture.root + '/caller/item.v'
 	assert locations.any(it.uri == caller_uri)
@@ -269,16 +268,15 @@ fn test_reference_candidates_skip_unrelated_files_and_reject_homonyms() {
 	defer { os.rmdir_all(fixture.root) or { panic(err) } }
 	mut session := fixture.session('caller')!
 	mut documents := &session.documents
-	with_declarations := ReferenceOptions{true, documents.encoding}
 	documents.store.open(fixture.uri, 1, fixture.main)!
 	os.rm(fixture.root + '/other/item.v')!
 	query := fixture.query(mut session)!
-	assert with_declarations.execute(mut documents, query)!.len == 3
+	assert query.references(true, mut documents)!.len == 3
 	uri := 'file://' + fixture.root + '/other/item.v'
 	content := 'module other\nstruct Item {}\nfn use(x Item) {}'
 	documents.store.open(uri, 1, content)!
 	updated := fixture.query(mut session)!
-	found := with_declarations.execute(mut documents, updated)!
+	found := updated.references(true, mut documents)!
 	assert found.len == 3
 	assert found.all(it.uri != uri)
 }
@@ -288,8 +286,6 @@ fn test_references_include_declaration_without_index_candidates() {
 	defer { os.rmdir_all(fixture.root) or { panic(err) } }
 	mut session := fixture.session()!
 	mut documents := &session.documents
-	with_declarations := ReferenceOptions{true, documents.encoding}
-	without_declarations := ReferenceOptions{false, documents.encoding}
 	uri := 'file://' + fixture.root + '/other/item.v'
 	view := documents.view(uri)!
 	position := view.text.position(view.text.content.index('Other')?, .utf16)!
@@ -300,10 +296,10 @@ fn test_references_include_declaration_without_index_candidates() {
 	params := PositionParams{document, point}
 	requested := session.position(params)!
 	query := requested.resolve(mut session.documents)!
-	found := with_declarations.execute(mut documents, query)!
+	found := query.references(true, mut documents)!
 	assert found.len == 1
 	assert found[0].uri == uri
-	assert without_declarations.execute(mut documents, query)!.len == 0
+	assert query.references(false, mut documents)!.len == 0
 }
 
 fn test_reference_sync_validation_is_limited_to_candidate_dependencies() {
@@ -311,20 +307,19 @@ fn test_reference_sync_validation_is_limited_to_candidate_dependencies() {
 	defer { os.rmdir_all(fixture.root) or { panic(err) } }
 	mut session := fixture.session('caller')!
 	mut documents := &session.documents
-	with_declarations := ReferenceOptions{true, documents.encoding}
 	documents.store.open(fixture.uri, 1, fixture.main)!
 	uri := 'file://' + fixture.root + '/other/item.v'
 	documents.store.open(uri, 1, 'struct Other {}')!
 	documents.lost[documents.store.id(uri)?] = 2
 	query := fixture.query(mut session)!
-	assert with_declarations.execute(mut documents, query)!.len == 3
+	assert query.references(true, mut documents)!.len == 3
 	caller := 'file://' + fixture.root + '/caller/item.v'
 	content := 'import dep\nfn call(x dep.Item) {}'
 	documents.store.open(caller, 1, content)!
 	updated := fixture.query(mut session)!
-	assert with_declarations.execute(mut documents, updated)!.len == 3
+	assert updated.references(true, mut documents)!.len == 3
 	documents.lost[documents.store.id(caller)?] = 2
-	if _ := with_declarations.execute(mut documents, updated) {
+	if _ := updated.references(true, mut documents) {
 		assert false
 	} else {
 		assert err.code() == int(rpc.Code.content_modified)
@@ -336,10 +331,9 @@ fn test_watched_files_refresh_symbols_references_and_keep_old_snapshots() {
 	defer { os.rmdir_all(fixture.root) or { panic(err) } }
 	mut session := fixture.session('caller', 'other')!
 	mut documents := &session.documents
-	with_declarations := ReferenceOptions{true, documents.encoding}
 	session.documents.store.open(fixture.uri, 1, fixture.main)!
 	before := fixture.query(mut session)!
-	assert with_declarations.execute(mut documents, before)!.len == 3
+	assert before.references(true, mut documents)!.len == 3
 	path := fixture.root + '/other/item.v'
 	uri := 'file://' + path
 	os.write_file(path, 'import dep\nfn added(x dep.Item) {}')!
@@ -351,7 +345,7 @@ fn test_watched_files_refresh_symbols_references_and_keep_old_snapshots() {
 	assert rows.len == 1
 	assert rows[0].location.uri == uri
 	updated := fixture.query(mut session)!
-	assert with_declarations.execute(mut documents, updated)!.len == 4
+	assert updated.references(true, mut documents)!.len == 4
 	references := before.project.references(before.file, before.offset)
 	assert references.items.len == 2
 	os.rm(path)!
@@ -359,7 +353,7 @@ fn test_watched_files_refresh_symbols_references_and_keep_old_snapshots() {
 	session.documents.synchronize(Codec{}.decode(deleted)! as Notification)!
 	assert protocol.symbols(mut session, 'added')!.len == 0
 	after := fixture.query(mut session)!
-	assert with_declarations.execute(mut documents, after)!.len == 3
+	assert after.references(true, mut documents)!.len == 3
 }
 
 fn test_watch_registration_follows_client_capability_and_reports_failure() {
@@ -754,7 +748,6 @@ fn test_rootless_references_include_virtual_documents() {
 	provider := Workspaces.system()!
 	mut session := Session.new(&Store{}, provider)
 	mut documents := &session.documents
-	without_declarations := ReferenceOptions{false, documents.encoding}
 	content := 'fn main() { unbuffer_stdout() }'
 	uri := 'untitled:references.v'
 	id := documents.store.open(uri, 1, content)!
@@ -767,7 +760,7 @@ fn test_rootless_references_include_virtual_documents() {
 	end := view.text.position(point + 'unbuffer_stdout'.len, .utf16)!
 	call := lsp.Location{uri, text.Range{origin_range, end}}
 	expected := [call]
-	actual := without_declarations.execute(mut documents, query)!
+	actual := query.references(false, mut documents)!
 	assert actual.filter(it.uri == uri) == expected
 }
 
@@ -797,12 +790,11 @@ fn test_rootless_references_keep_the_closed_requesting_module() {
 	defer { os.rmdir_all(fixture.root) or { panic(err) } }
 	mut session := Session.new(&Store{}, Workspaces.system()!)
 	mut documents := &session.documents
-	with_declarations := ReferenceOptions{true, documents.encoding}
 	id := session.documents.store.open(fixture.uri, 1, fixture.main)!
 	fixture.query(mut session)!
 	session.documents.close_file(fixture.uri)!
 	query := fixture.query(mut session)!
-	actual := with_declarations.execute(mut documents, query)!
+	actual := query.references(true, mut documents)!
 	uris := actual.map(it.uri).sorted()
 	expected := ['file://' + fixture.root + '/dep/item.v', fixture.uri]
 	assert uris == expected.sorted()
@@ -817,9 +809,8 @@ fn test_unreachable_manifest_does_not_block_references() {
 	os.write_file(other + '/v.mod', 'not a manifest')!
 	mut session := fixture.session('caller')!
 	mut documents := &session.documents
-	with_declarations := ReferenceOptions{true, documents.encoding}
 	query := fixture.query(mut session)!
-	found := with_declarations.execute(mut documents, query)!
+	found := query.references(true, mut documents)!
 	expected := [
 		'file://' + fixture.root + '/caller/item.v',
 		'file://' + fixture.root + '/dep/item.v',
@@ -838,9 +829,8 @@ fn test_empty_manifest_is_a_project_boundary_for_reference_candidates() {
 	os.write_file(other + '/v.mod', '')!
 	mut session := fixture.session('caller')!
 	mut documents := &session.documents
-	with_declarations := ReferenceOptions{true, documents.encoding}
 	query := fixture.query(mut session)!
-	found := with_declarations.execute(mut documents, query)!
+	found := query.references(true, mut documents)!
 	assert found.len == 3
 	assert !found.any(it.uri == 'file://' + other + '/item.v')
 }
@@ -851,28 +841,27 @@ fn test_reference_body_edits_reuse_discovery_but_new_members_revalidate() {
 	provider := ObservedWorkspace{Workspaces.system()!, &WorkspaceReads{}}
 	mut session := Session.new(&Store{}, provider)
 	mut documents := &session.documents
-	with_declarations := ReferenceOptions{true, documents.encoding}
 	session.documents.folders = fixture.folders('caller')!
 	mut store := session.documents.store
 	store.open(fixture.uri, 1, fixture.main)!
 	before := fixture.query(mut session)!
-	expected := with_declarations.execute(mut documents, before)!
+	expected := before.references(true, mut documents)!
 	assert expected.len == 3
 	resolved := provider.reads.resolved.len
 	edited := fixture.main + '\n// 中😀'
 	store.change(fixture.uri, 2, [Edit{ text: edited }], .utf16)!
 	after := fixture.query(mut session)!
-	assert with_declarations.execute(mut documents, after)! == expected
+	assert after.references(true, mut documents)! == expected
 	assert provider.reads.resolved.len == resolved
 	uri := 'file://' + fixture.root + '/new.v'
 	store.open(uri, 1, 'module main\nfn extra() {}')!
 	added := fixture.query(mut session)!
-	assert with_declarations.execute(mut documents, added)! == expected
+	assert added.references(true, mut documents)! == expected
 	assert provider.reads.resolved.len > resolved
 	changed := fixture.main.replace('import dep', 'import other as dep')
 	store.change(fixture.uri, 3, [Edit{ text: changed }], .utf16)!
 	retargeted := fixture.query(mut session)!
-	assert with_declarations.execute(mut documents, retargeted)!.len == 0
+	assert retargeted.references(true, mut documents)!.len == 0
 }
 
 fn test_import_added_on_disk_or_in_overlay_adds_a_caller() {
@@ -884,9 +873,8 @@ fn test_import_added_on_disk_or_in_overlay_adds_a_caller() {
 		os.write_file(path, 'fn unrelated(item int) {}')!
 		mut session := fixture.session('caller', 'other')!
 		mut documents := &session.documents
-		with_declarations := ReferenceOptions{true, documents.encoding}
 		before := fixture.query(mut session)!
-		assert with_declarations.execute(mut documents, before)!.len == 3
+		assert before.references(true, mut documents)!.len == 3
 		content := 'module other\nimport dep\nfn added(x dep.Item) {}'
 		packet := '{"jsonrpc":"2.0","method":' +
 			'"workspace/didChangeWatchedFiles","params":' +
@@ -899,7 +887,7 @@ fn test_import_added_on_disk_or_in_overlay_adds_a_caller() {
 			session.documents.synchronize(note)!
 		}
 		after := fixture.query(mut session)!
-		found := with_declarations.execute(mut documents, after)!
+		found := after.references(true, mut documents)!
 		expected := [
 			'file://' + fixture.root + '/caller/item.v',
 			'file://' + fixture.root + '/dep/item.v',
@@ -916,8 +904,6 @@ fn test_reference_target_positions_and_options_preserve_the_import_closure() {
 	provider := ObservedWorkspace{Workspaces.system()!, &WorkspaceReads{}}
 	mut session := Session.new(&Store{}, provider)
 	mut documents := &session.documents
-	with_declarations := ReferenceOptions{true, documents.encoding}
-	without_declarations := ReferenceOptions{false, documents.encoding}
 	session.documents.folders = fixture.folders('caller')!
 	mut store := session.documents.store
 	uri := 'file://' + fixture.root + '/dep/item.v'
@@ -925,15 +911,15 @@ fn test_reference_target_positions_and_options_preserve_the_import_closure() {
 	store.open(uri, 1, content)!
 	store.open(fixture.uri, 1, fixture.main)!
 	before := fixture.query(mut session)!
-	expected := with_declarations.execute(mut documents, before)!
+	expected := before.references(true, mut documents)!
 	resolved := provider.reads.resolved.len
 	store.change(uri, 2, [Edit{ text: '// 中😀\n' + content }], .utf16)!
 	after := fixture.query(mut session)!
-	shifted := with_declarations.execute(mut documents, after)!
+	shifted := after.references(true, mut documents)!
 	assert shifted.map(it.uri) == expected.map(it.uri)
 	assert shifted[1].range.start.line == expected[1].range.start.line + 1
 	assert provider.reads.resolved.len == resolved
-	uses := without_declarations.execute(mut documents, after)!
+	uses := after.references(false, mut documents)!
 	assert uses.len == expected.len - 1
 	assert provider.reads.resolved.len == resolved
 }
@@ -944,18 +930,17 @@ fn test_reference_body_changes_replace_only_the_edited_files_sites() {
 	provider := ObservedWorkspace{Workspaces.system()!, &WorkspaceReads{}}
 	mut session := Session.new(&Store{}, provider)
 	mut documents := &session.documents
-	with_declarations := ReferenceOptions{true, documents.encoding}
 	documents.folders = fixture.folders()!
 	mut store := session.documents.store
 	store.open(fixture.uri, 1, fixture.main)!
 	query := fixture.query(mut session)!
-	before := with_declarations.execute(mut documents, query)!
+	before := query.references(true, mut documents)!
 	unchanged := before.filter(it.uri != fixture.uri)
 	resolved := provider.reads.resolved.len
 	content := fixture.main.replace('use(y)', 'use(dep.Item{})')
 	store.change(fixture.uri, 2, [Edit{ text: content }], .utf16)!
 	changed := fixture.query(mut session)!
-	after := with_declarations.execute(mut documents, changed)!
+	after := changed.references(true, mut documents)!
 	assert after.len == before.len + 1
 	assert after.filter(it.uri != fixture.uri) == unchanged
 	uses := after.filter(it.uri == fixture.uri)
@@ -966,7 +951,7 @@ fn test_reference_body_changes_replace_only_the_edited_files_sites() {
 	assert provider.reads.resolved.len == resolved
 	store.change(fixture.uri, 3, [Edit{ text: fixture.main }], .utf16)!
 	returned := fixture.query(mut session)!
-	assert with_declarations.execute(mut documents, returned)! == before
+	assert returned.references(true, mut documents)! == before
 	assert provider.reads.resolved.len == resolved
 }
 
@@ -975,7 +960,6 @@ fn test_reference_visibility_changes_rebind_unchanged_consumers() {
 	defer { os.rmdir_all(fixture.root) or { panic(err) } }
 	mut session := fixture.session('caller')!
 	mut documents := &session.documents
-	with_declarations := ReferenceOptions{true, documents.encoding}
 	mut store := session.documents.store
 	uri := 'file://' + fixture.root + '/dep/item.v'
 	content := 'module dep\npub struct Item {}'
@@ -983,13 +967,13 @@ fn test_reference_visibility_changes_rebind_unchanged_consumers() {
 	before := session.documents.project(store.view(id)!)!
 	point := content.index('Item')?
 	query := ProjectPosition{before, id, point}
-	assert with_declarations.execute(mut documents, query)!.len == 3
+	assert query.references(true, mut documents)!.len == 3
 	private_text := content.replace('pub struct', 'struct')
 	store.change(uri, 2, [Edit{ text: private_text }], .utf16)!
 	after := session.documents.project(store.view(id)!)!
 	offset := private_text.index('Item')?
 	changed := ProjectPosition{after, id, offset}
-	found := with_declarations.execute(mut documents, changed)!
+	found := changed.references(true, mut documents)!
 	assert found.map(it.uri) == [uri]
 	assert found[0].range.start.line == 1
 	assert found[0].range.start.character == 7
@@ -1010,13 +994,12 @@ fn test_reference_scope_is_reused_when_switching_targets_within_its_inputs() {
 	provider := ObservedWorkspace{Workspaces.system()!, &WorkspaceReads{}}
 	mut session := Session.new(&Store{}, provider)
 	mut documents := &session.documents
-	with_declarations := ReferenceOptions{true, documents.encoding}
 	session.documents.folders = fixture.folders('caller')!
 	query := fixture.query(mut session)!
-	assert with_declarations.execute(mut documents, query)!.len == 3
+	assert query.references(true, mut documents)!.len == 3
 	resolved := provider.reads.resolved.len
 	next := ProjectPosition{query.project, query.file, main.index('Next')?}
-	found := with_declarations.execute(mut documents, next)!
+	found := next.references(true, mut documents)!
 	uris := [
 		'file://' + caller_path,
 		'file://' + fixture.root + '/dep/item.v',
@@ -1028,11 +1011,11 @@ fn test_reference_scope_is_reused_when_switching_targets_within_its_inputs() {
 	assert found.map(it.range.start) == starts
 	assert found.map(it.range.end) == ends
 	assert provider.reads.resolved.len == resolved
-	assert with_declarations.execute(mut documents, query)!.len == 3
+	assert query.references(true, mut documents)!.len == 3
 	assert provider.reads.resolved.len == resolved
 	shadow_uri := 'file://' + fixture.root + '/caller/shadow.v'
 	documents.store.open(shadow_uri, 1, 'module caller\nconst dep = 1')!
-	shadowed := with_declarations.execute(mut documents, next)!
+	shadowed := next.references(true, mut documents)!
 	assert shadowed.map(it.uri) == uris[1..]
 	assert provider.reads.resolved.len > resolved
 }
@@ -1122,15 +1105,14 @@ fn test_new_module_input_invalidates_references_without_target_spelling() {
 	defer { os.rmdir_all(fixture.root) or { panic(err) } }
 	mut session := fixture.session('caller')!
 	mut documents := &session.documents
-	options := ReferenceOptions{true, documents.encoding}
 	query := fixture.query(mut session)!
-	assert options.execute(mut documents, query)!.len == 3
+	assert query.references(true, mut documents)!.len == 3
 	uri := 'file://' + fixture.root + '/caller/shadow.v'
 	documents.store.open(uri, 1, 'module caller\nconst dep = 1')!
-	assert options.execute(mut documents, query)!.len == 2
+	assert query.references(true, mut documents)!.len == 2
 	documents.close_file(uri)!
 	reopened := fixture.query(mut session)!
-	assert options.execute(mut documents, reopened)!.len == 3
+	assert reopened.references(true, mut documents)!.len == 3
 }
 
 fn test_method_visibility_limits_reference_search_to_eligible_modules() {
@@ -1150,20 +1132,19 @@ fn test_method_visibility_limits_reference_search_to_eligible_modules() {
 	mut session := Session.new(&Store{}, provider)
 	session.documents.folders = fixture.folders('caller')!
 	mut documents := &session.documents
-	options := ReferenceOptions{true, documents.encoding}
 	id := documents.store.open(uri, 1, declaration)!
 	view := documents.store.view(id)!
 	snapshot := documents.project(view)!
 	point := declaration.index('hidden')?
 	query := ProjectPosition{snapshot, id, point}
 	loads := provider.reads.resolved.len
-	private := options.execute(mut documents, query)!
+	private := query.references(true, mut documents)!
 	assert private.map(it.uri) == [uri, peer]
 	assert provider.reads.resolved.len == loads
 	exported := declaration.replace('fn (x', 'pub fn (x')
 	documents.store.change(uri, 2, [Edit{ text: exported }], .utf16)!
 	updated := documents.project(documents.store.view(id)!)!
 	target := ProjectPosition{updated, id, exported.index('hidden')?}
-	public := options.execute(mut documents, target)!
+	public := target.references(true, mut documents)!
 	assert public.map(it.uri) == [caller, uri, peer]
 }

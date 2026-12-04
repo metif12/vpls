@@ -472,21 +472,21 @@ fn test_full_queries_adopt_only_bodies_from_the_current_complete_parse() {
 	files.parse(view, .file)!
 	first := content.index('use(1)')?
 	second := content.index('use(2)')?
-	old, _ := source.prepare(Span{first, first})!
+	old := source.prepare(Span{first, first})!.region
 	mut owner := source.queries
 	owner.remove(0)
 	replacement := EntryPoint.file.source(content)!
 	owner.input(replacement)
-	current, _ := source.prepare(Span{second, second})!
+	current := source.prepare(Span{second, second})!.region
 	whole := Span{0, content.len}
 	mut token := &Cancellation{}
 	token.cancel()
-	if _, _ := source.prepare(whole, Control{ token: token }) {
+	if _ := source.prepare(whole, Control{ token: token }) {
 		assert false
 	}
 	assert owner.cached(current.id)?.value.prepared != none
 	assert owner.cached(0)?.value.prepared == none
-	all, _ := source.prepare(whole)!
+	all := source.prepare(whole)!.region
 	assert all.bodies.len == 2
 	assert voidptr(all.bodies[0]) != voidptr(old.bodies[0])
 	assert voidptr(all.bodies[1]) == voidptr(current.bodies[0])

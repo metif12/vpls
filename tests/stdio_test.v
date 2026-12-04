@@ -1871,6 +1871,145 @@ fn test_stdio_call_hierarchy_groups_direct_calls_across_files() {
 	client.shutdown()!
 }
 
+type ListedLens = lsp.DeferredLens[text.Range]
+
+type RunnableLens = lsp.CodeLens[lsp.RunnableAnchor]
+
+fn (mut c Client) lens_locations(lens ListedLens, title string,
+	uri string) ![]Location {
+	method := 'codeLens/resolve'
+	reply := c.call(method, json2.encode(lens))!
+	action := json2.decode[lsp.CodeLens[lsp.LensLocations]](reply.json_str())!
+	assert action.range == lens.range
+	assert action.command.command == 'client.locations'
+	assert action.command.title == title
+	targets := action.command.arguments[0]
+	assert targets.uri == uri && targets.position == lens.range.start
+	return targets.locations
+}
+
+fn test_stdio_selected_field_lenses_use_negotiated_positions() {
+	mut client := Client.start()
+	defer { client.close() }
+	show := '"showReferencesCommand":"client.locations"'
+	lenses := '"codeLens":{"implementations":false,"referenceKinds":["field"]}'
+	general := '"general":{"positionEncodings":["utf-8"]}'
+	options := '"initializationOptions":{${show},${lenses}}'
+	client.initialize('{"capabilities":{${general}},${options}}')!
+	source := 'module main\nstruct Box { /* 😀 */ value int }\n' +
+		'fn get(b Box) int { return b.value }'
+	root := os.join_path(os.temp_dir(), 'vpls-field-lens-${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	path := root + '/fields.v'
+	link := root + '/open.v'
+	os.write_file(path, source)!
+	os.symlink(path, link)!
+	uri := (urllib.URL{ scheme: 'file', path: link }).str()
+	doc := RepositoryDocument{ uri: uri, content: source }
+	doc.open(mut client)
+	query := json2.encode(lsp.DocumentParams{lsp.DocumentIdentifier{uri}})
+	found := client.document[[]ListedLens]('codeLens', query)!
+	assert found.len == 1
+	assert found[0].range == Range{Position{1, 24}, Position{1, 29}}
+	hits := client.lens_locations(found[0], '1 reference', uri)!
+	expected := Range{Position{2, 29}, Position{2, 34}}
+	target := (urllib.URL{ scheme: 'file', path: path }).str()
+	assert hits == [Location{target, expected}]
+	data := found[0].data?
+	wrong := lsp.LensData{ ...data, kind: .implementation }
+	invalid := ListedLens{found[0].range, wrong}
+	client.expect_fault('codeLens/resolve', json2.encode(invalid), -32602)!
+	os.write_file(root + '/other.v', source)!
+	os.rm(link)!
+	os.symlink(root + '/other.v', link)!
+	client.expect_fault('codeLens/resolve', json2.encode(found[0]), -32801)!
+	client.shutdown()!
+}
+
+fn test_stdio_resolves_code_lenses_across_build_contexts() {
+	root := os.join_path(os.temp_dir(), 'vpls-lenses-${os.getpid()}')
+	defer { os.rmdir_all(root) or {} }
+	folder := create_shared_workspace(root)!
+	base := folder.uri
+	path := root + '/shared/api.v'
+	spec := os.read_file(path)! + '\npub interface Reader { read() int }\n' +
+		'pub struct Common {}\npub fn (c Common) read() int { return 1 }'
+	os.write_file(path, spec)!
+	for name in ['int', 'string'] {
+		file := root + '/${name}/main.v'
+		source := os.read_file(file)!
+		item := 'struct Local {}\nfn (v Local) read() int { return 1 }'
+		os.write_file(file, source + '\n' + item)!
+	}
+	caller := root + '/int/main.v'
+	saved := os.read_file(caller)!
+	stale := 'fn obsolete() { shared.use() }\nstruct Extra {}\n' +
+		'fn (x Extra) read() int { return 1 }'
+	os.write_file(caller, saved + '\n' + stale)!
+	mut client := Client.start()
+	defer { client.close() }
+	show := '"showReferencesCommand":"client.locations"'
+	refresh := '"workspace":{"codeLens":{"refreshSupport":true}}'
+	caps := '{${refresh},"textDocument":{"diagnostic":{}}}'
+	params := '{"rootUri":"${base}","capabilities":${caps},' +
+		'"initializationOptions":{${show}}}'
+	providers := client.initialize(params)!
+	assert 'executeCommandProvider' !in providers
+	provider := providers['codeLensProvider']! as map[string]json2.Any
+	assert provider['resolveProvider']!.bool()
+	uri := base + '/shared/api.v'
+	mut doc := RepositoryDocument{ uri: uri, content: spec }
+	doc.open(mut client)
+	query := json2.encode(lsp.DocumentParams{lsp.DocumentIdentifier{uri}})
+	lenses := client.document[[]ListedLens]('codeLens', query)!
+	assert lenses.len == 7
+	assert lenses[1].range == Range{Position{3, 14}, Position{3, 20}}
+	assert lenses[1].data?.kind == .implementation
+	assert lenses[2].data?.kind == .reference
+	assert lenses[3].data?.kind == .implementation
+	assert client.symbols('Reader')!.len > 0
+	dep := root + '/string/dep/api.v'
+	dependency := os.read_file(dep)!
+	os.rm(dep)!
+	for lens in lenses[..2] {
+		client.expect_fault('codeLens/resolve', json2.encode(lens), -32603)!
+	}
+	os.write_file(caller, saved)!
+	os.write_file(dep, dependency)!
+	assert client.lens_locations(lenses[2], '0 references', uri)!.len == 0
+	found := client.lens_locations(lenses[1], '3 implementations', uri)!
+	local := Range{Position{3, 7}, Position{3, 12}}
+	common := Range{Position{4, 11}, Position{4, 17}}
+	int_uri := base + '/int/main.v'
+	string_uri := base + '/string/main.v'
+	expected := [
+		Location{int_uri, local},
+		Location{uri, common},
+		Location{string_uri, local},
+	]
+	assert found == expected
+	methods := client.lens_locations(lenses[3], '3 implementations', uri)!
+	local_method := Range{Position{4, 13}, Position{4, 17}}
+	assert methods[0] == Location{int_uri, local_method}
+	assert methods[2] == Location{string_uri, local_method}
+	calls := client.lens_locations(lenses[0], '2 references', uri)!
+	call := Range{Position{2, 19}, Position{2, 22}}
+	assert calls == [Location{int_uri, call}, Location{string_uri, call}]
+	os.write_file(caller, saved.replace('shared.use()', ''))!
+	event := '{"changes":[{"uri":"${int_uri}","type":2}]}'
+	client.send('{"jsonrpc":"2.0","method":"workspace/didChangeWatchedFiles",' +
+		'"params":' + event + '}')
+	note := client.response()!
+	assert note['method']!.str() == 'workspace/codeLens/refresh'
+	id := note['id']!.json_str()
+	client.send('{"jsonrpc":"2.0","id":${id},"result":null}')
+	assert client.lens_locations(lenses[0], '1 reference', uri)! == calls[1..]
+	doc.change([Edit{ text: '\n' + spec }], mut client)!
+	client.expect_fault('codeLens/resolve', json2.encode(lenses[0]), -32801)!
+	client.shutdown()!
+}
+
 fn test_stdio_runnable_plans_are_bound_to_the_saved_declaration() {
 	root := os.join_path(os.temp_dir(), 'vpls lens #${os.getpid()}')
 	os.mkdir_all(root)!
@@ -1884,20 +2023,26 @@ fn test_stdio_runnable_plans_are_bound_to_the_saved_declaration() {
 	mut doc := RepositoryDocument{ uri: url.str(), content: content }
 	mut client := Client.start()
 	defer { client.close() }
-	options := '"initializationOptions":{"runnableCommand":"editor.run"}'
+	commands := '"runnableCommand":"editor.run","debugCommand":"editor.debug"'
+	options := '"initializationOptions":{${commands}}'
 	initialized := client.call('initialize', '{"capabilities":{},${options}}')!
 	providers := json2.decode[InitializeResult](initialized.json_str())!
-	assert providers.capabilities.code_lens != none
+	assert !providers.capabilities.code_lens?.resolve_provider
 	resolver := lsp.resolve_runnable
 	assert providers.capabilities.execute_command?.commands == [resolver]
 	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
 	doc.open(mut client)
 	params := json2.encode(lsp.DocumentParams{lsp.DocumentIdentifier{doc.uri}})
-	lenses := client.document[[]lsp.CodeLens]('codeLens', params)!
-	assert lenses.len == 1
+	lenses := client.document[[]RunnableLens]('codeLens', params)!
+	assert lenses.len == 2
+	assert lenses[1].command.command == 'editor.debug'
+	assert lenses[1].command.arguments == lenses[0].command.arguments
 	lens := lenses[0]
 	assert lens.range == Range{Position{1, 12}, Position{1, 23}}
 	assert lens.command.command == 'editor.run'
+	ready := json2.encode(lens)
+	resolved_lens := client.call('codeLens/resolve', ready)!
+	assert resolved_lens == json2.decode[json2.Any](ready)!
 	args := lsp.ExecuteRunnableParams{resolver, lens.command.arguments}
 	request := json2.encode(args)
 	method := 'workspace/executeCommand'
@@ -1909,18 +2054,18 @@ fn test_stdio_runnable_plans_are_bound_to_the_saved_declaration() {
 	assert plan.args == ['-run-only', 'test_worker', path]
 	alias := root + '/regular.v'
 	os.symlink(path, alias)!
-	assert client.document[[]lsp.CodeLens]('codeLens', params)!.len == 0
+	assert client.document[[]RunnableLens]('codeLens', params)!.len == 0
 	os.rm(alias)!
 	other := root + '/other_test.v'
 	os.write_file(other, content)!
 	os.rm(link)!
 	os.symlink(other, link)!
-	assert client.document[[]lsp.CodeLens]('codeLens', params)!.len == 0
+	assert client.document[[]RunnableLens]('codeLens', params)!.len == 0
 	client.expect_fault(method, request, -32801)!
 	os.rm(link)!
 	os.symlink(path, link)!
 	doc.change([Edit{ text: content + '\n' }], mut client)!
-	updated := client.document[[]lsp.CodeLens]('codeLens', params)!
+	updated := client.document[[]RunnableLens]('codeLens', params)!
 	for command in [lens.command, updated[0].command] {
 		pending := lsp.ExecuteRunnableParams{resolver, command.arguments}
 		client.expect_fault(method, json2.encode(pending), -32801)!

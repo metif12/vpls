@@ -504,23 +504,25 @@ fn test_identifier_prefilter_rejects_longer_names_and_keeps_recovery_tokens() {
 	]
 	absent := ['', 'find_index', 'find2', 'find_finder']
 	for source in present {
-		assert Identifier.may_occur(source, 'find')
+		assert Identifier.find(source, 'find', 0) != none
 	}
 	for source in absent {
-		assert !Identifier.may_occur(source, 'find')
+		assert Identifier.find(source, 'find', 0) == none
 	}
-	assert Identifier.may_occur('find_index find', 'find')
-	assert Identifier.may_occur('中文 find 中文', 'find')
+	assert Identifier.find('find_index find', 'find', 0)? == 11
+	assert Identifier.find('中文 find 中文', 'find', 1)? == 7
 	name := 'read_event'
-	assert Identifier.may_occur('_event bad_event 7read_event', name)
-	assert !Identifier.may_occur('_event wrong_event read_events', name)
+	source := '_event bad_event 7read_event'
+	assert Identifier.find(source, name, 6)? == 18
+	assert Identifier.find(source, name, 19) == none
+	assert Identifier.find('_event wrong_event read_events', name, 0) == none
 	compound := 'write_long_event'
 	values := '_event read_long_event write_long_event'
-	assert Identifier.may_occur(values, compound)
-	assert !Identifier.may_occur('_event write_long_events', compound)
-	assert Identifier.may_occur('event_ else', 'event_')
-	assert Identifier.may_occur('a + b', '+')
-	assert Identifier.may_occur('anything', '')
+	assert Identifier.find(values, compound, 0)? == 23
+	assert Identifier.find('_event write_long_events', compound, 0) == none
+	assert Identifier.find('event_ else', 'event_', 0)? == 0
+	assert Identifier.find('a + b', '+', 1)? == 2
+	assert Identifier.find('anything', '', 8)? == 8
 }
 
 fn test_identifier_prefilter_never_excludes_scanned_identifiers() {
@@ -536,7 +538,7 @@ fn verify_identifier_prefilter(input &Lexed) {
 		if kind != .identifier { continue }
 		token := input.token(slot)
 		name := Identifier.unescape(source[token.start..token.end])
-		assert Identifier.may_occur(source, name), name
+		assert Identifier.find(source, name, 0) != none, name
 	}
 }
 

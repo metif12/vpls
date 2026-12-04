@@ -187,8 +187,8 @@ fn (s Source) completion_scope(root Element, range Span, anchor Anchor,
 		cursor := s.recover_completion(range, anchor, control)?
 		return cursor
 	}
-	region, _ := s.prepare(root, control) or { return none }
-	body := region.enclosing(range)?
+	prepared := s.prepare(root, control) or { return none }
+	body := prepared.region.enclosing(range)?
 	offset := if anchor is int { anchor } else { range.start }
 	if cursor := ReferenceCursor.at(body, offset) { return cursor }
 	if anchor is int { return none }

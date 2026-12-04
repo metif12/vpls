@@ -46,8 +46,8 @@ fn Campaign.symbol_query_mutation(content string) ! {
 	file := semantic.file(.file, Snapshot.new(content)!)!
 	rows := Outline.read(file.syntax.tree)!.items
 	for row in rows {
-		assert row.start <= row.selection_start
-		assert row.selection_end <= row.end
+		assert row.start <= row.selection.start
+		assert row.selection.end <= row.end
 		assert row.end <= content.len
 		query := Pattern.folded(row.name)
 		assert query.contains(row.name)

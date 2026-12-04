@@ -847,7 +847,7 @@ fn test_trivia_mapping_preserves_incomplete_body_bounds() {
 	after := projects.project(store.view(id)!)!
 	assert after.definition(id, point)? == expected
 	source := after.source(id)?
-	prepared, _ := source.prepare(Span{point, point}, Control{})!
+	prepared := source.prepare(Span{point, point}, Control{})!.region
 	assert prepared.bodies[0].range.end == updated.len
 	result := source.completions(updated.len, 128)!
 	assert result.candidates.map(it.name) == ['seed', 'value']

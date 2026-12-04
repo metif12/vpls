@@ -34,6 +34,7 @@ enum State {
 }
 
 const token_refresh = 'workspace/semanticTokens/refresh'
+const lens_refresh = 'workspace/codeLens/refresh'
 const hint_refresh = 'workspace/inlayHint/refresh'
 const diagnostic_refresh = 'workspace/diagnostic/refresh'
 
@@ -106,7 +107,7 @@ mut:
 	watch_files           bool
 	versioned_edits       bool
 	quick_fixes           bool
-	runnable_command      string
+	lenses                lsp.LensOptions
 	completion_options    lsp.CompletionOptions
 }
 
@@ -193,6 +194,7 @@ const request_handlers = map[string]RequestHandler{
 	supertypes_method:                   Session.related_types
 	'typeHierarchy/subtypes':            Session.related_types
 	'textDocument/references':           Session.references
+	'codeLens/resolve':                  Session.resolve_lens
 	'textDocument/codeLens':             Session.code_lenses
 	'workspace/executeCommand':          Session.execute_command
 	'textDocument/codeAction':           Session.code_actions
@@ -275,12 +277,16 @@ fn (mut s Session) configure(params lsp.InitializeParams) !ServerCapabilities {
 	if client.workspace.inlay_hint.refresh_support {
 		s.refresh[hint_refresh] = Subscription{}
 	}
-	s.runnable_command = params.runnable_command()
-	lenses := s.runnable_command != ''
+	s.lenses = params.lenses()
+	lenses := s.lenses.provider()
+	run := s.lenses.runnables()
+	if lenses != none && client.workspace.code_lens.refresh_support {
+		s.refresh[lens_refresh] = Subscription{}
+	}
 	return ServerCapabilities{
 		...client.negotiate()
-		code_lens:       if lenses { lsp.ResolveProvider{} } else { none }
-		execute_command: if lenses { lsp.ExecuteCommandOptions{} } else { none }
+		code_lens:       lenses
+		execute_command: if run { lsp.ExecuteCommandOptions{} } else { none }
 		semantic_tokens: tokens.provider
 	}
 }

@@ -2,9 +2,9 @@ module analysis
 
 import modules.sequence { partition_point, sort_unique }
 import modules.lexer { Identifier }
-import modules.hir { Occurrence, Origin, SymbolId }
+import modules.hir { Occurrence, Span, SymbolId }
 import modules.vfs { FileId }
-import modules.resolve { BindingSites, NameQuery, World }
+import modules.resolve { BindingSites, World }
 
 struct ReferenceMemo {
 	symbol  SymbolId
@@ -21,33 +21,36 @@ mut:
 
 fn (mut r ReferenceSearch) collect(source Source, world &World) {
 	content := source.view.text.content
-	if !Identifier.may_occur(content, r.name) { return }
+	name := r.name
 	control := world.control
-	surface := &source.index().surface
-	mut covered := 0
-	for slot in 0 .. surface.items.len {
-		origin := surface.region_origin(slot) or { continue }
+	parsed := source.queries.parsed() or { source.queries.syntax }
+	root := parsed.tree.root()
+	mut walk := root.walk()
+	mut from := 0
+	for from < content.len {
+		at := Identifier.find(content, name, from) or { return }
+		if control.checkpoint(0) { return }
+		index := source.index()
+		id := index.body_at_or_after(at) or { return }
+		origin := &index.surface.origins[int(id) - 1]
 		region := origin.range
-		if region.start < covered { continue }
-		covered = region.end
-		span := region.text(content)
-		if !Identifier.may_occur(span, r.name) { continue }
-		if r.name_only(origin, span) { continue }
-		prepared, memo := source.prepare(region, control) or { continue }
-		query := NameQuery{ source: prepared, name: r.name }
-		sites := memo.value.candidates(query, world) or { continue }
+		from = region.start
+		if at < from { continue }
+		point := Span{at, at + name.len}
+		if origin.is_sole_name(point) {
+			from = point.end
+			continue
+		}
+		from = region.end
+		ready := source.queries.prepared(id) or {
+			node := index.surface.region_node(id, mut walk) or { root }
+			expanded := source.expand(node, control) or { continue }
+			source.lower(expanded, control) or { continue }
+		}
+		sites := ready.candidates(name, world) or { continue }
 		r.record(source.view.id, sites)
-		if prepared.id == 0 { return }
+		if ready.region.id == 0 { return }
 	}
-}
-
-fn (r &ReferenceSearch) name_only(origin &Origin, text string) bool {
-	if r.name == '' || origin.name_count != 1 { return false }
-	name := origin.selection(.declaration, 0) or { return false }
-	at := name.start - origin.range.start
-	if name.end - name.start != r.name.len { return false }
-	if text.index_after_(r.name, 0) != at { return false }
-	return text.index_after_(r.name, at + r.name.len) < 0
 }
 
 fn (mut r ReferenceSearch) record(file FileId, names BindingSites) {

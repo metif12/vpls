@@ -121,7 +121,7 @@ fn (r &SymbolDocument) hierarchy() !Payload {
 	tree.items.reserve[DocumentSymbol](r.rows.len)
 	for row in r.rows {
 		range := r.view.text.range(row.start, row.end, r.encoding)!
-		start, end := row.selection_start, row.selection_end
+		start, end := row.selection.start, row.selection.end
 		selection := r.view.text.range(start, end, r.encoding)!
 		kind := r.options.kind(row.kind)
 		item := DocumentSymbol{row.name, kind, range, selection, row.parent}

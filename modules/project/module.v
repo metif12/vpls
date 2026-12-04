@@ -147,10 +147,11 @@ pub enum Reachability {
 	consumers
 }
 
-pub fn (g &ModuleGraph) reachable(uri string, scope Reachability) ?ModuleSet {
+pub fn (g &ModuleGraph) reachable(uri string, scope ?Reachability) ?ModuleSet {
 	slot := g.owners[uri] or { return none }
+	direction := scope or { return g.modules }
 	mut required := [slot]
-	if scope == .consumers { g.imports.extend(mut required, scope) }
+	if direction == .consumers { g.imports.extend(mut required, direction) }
 	g.imports.extend(mut required, .dependencies)
 	required.sort()
 	return required.map(g.modules[it])
@@ -184,7 +185,22 @@ pub fn (g &WorkspaceGraph) context(uri string) ?ModuleGraph {
 	return g.contexts[slot]
 }
 
+pub fn (g &WorkspaceGraph) builds(uri string, scope ?Reachability) []ModuleSet {
+	file := g.files[uri] or { return [] }
+	contexts := if slot := file.context() {
+		g.contexts[slot..slot + 1]
+	} else {
+		g.contexts
+	}
+	mut sets := []ModuleSet{cap: file.contexts}
+	for context in contexts {
+		modules := context.reachable(uri, scope) or { continue }
+		sets << modules
+	}
+	return sets
+}
+
 pub fn (g &WorkspaceGraph) dependencies(uri string) ?ModuleSet {
 	context := g.context(uri)?
-	return context.reachable(uri, .dependencies)
+	return context.reachable(uri, Reachability.dependencies)
 }

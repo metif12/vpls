@@ -57,10 +57,16 @@ fn (v &RegionMemo) cache_cost() uint {
 	return cost
 }
 
-fn (m &RegionMemo) candidates(query NameQuery, world &World) !BindingSites {
-	if cached := m.bound {
+struct PreparedRegion {
+	region &Region
+	entry  &RegionEntry
+}
+
+fn (p PreparedRegion) candidates(name string, world &World) !BindingSites {
+	if cached := p.entry.value.bound {
 		if bound := cached.in_world(world) { return bound.names }
 	}
+	query := NameQuery{ source: p.region, name: name }
 	return query.candidates(world)
 }
 
@@ -110,6 +116,14 @@ fn (q &Regions) cached(id BodyId) ?&RegionEntry {
 	if entry.value.id != id { return none }
 	entry.touch()
 	return entry
+}
+
+fn (q &Regions) prepared(key BodyId) ?PreparedRegion {
+	for id in [key, BodyId(0)]! {
+		entry := q.cached(id) or { continue }
+		if region := entry.value.prepared { return PreparedRegion{region, entry} }
+	}
+	return none
 }
 
 fn (q &Regions) parsed() ?&Parse {

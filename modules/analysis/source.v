@@ -5,7 +5,6 @@ import modules.hir {
 	BodyId,
 	Index,
 	Span,
-	Region,
 	ItemId,
 	NameSite,
 	HeaderReference,
@@ -64,7 +63,8 @@ fn (s Source) query_id(target RegionTarget) !BodyId {
 fn (s Source) select_region(id BodyId) Element {
 	parsed := s.queries.parsed() or { s.queries.syntax }
 	tree := parsed.tree
-	return s.index().surface.region_node(id, tree) or { tree.root() }
+	mut walk := tree.walk()
+	return s.index().surface.region_node(id, mut walk) or { tree.root() }
 }
 
 fn (s Source) region(selection Span, control Control) !Element {
@@ -108,9 +108,9 @@ pub fn (source Source) local(offset int, control Control) ?Resolved {
 
 	if index.declaration_at(owner.item, point) != none { return none }
 	if source.header(owner.item, point) != none { return none }
-	prepared, _ := source.prepare(point, control) or { return none }
-	for body in prepared.bodies {
-		origin := prepared.index.origin(body.owner) or { continue }
+	prepared := source.prepare(point, control) or { return none }
+	for body in prepared.region.bodies {
+		origin := index.origin(body.owner) or { continue }
 		if !origin.range.contains(point) { continue }
 		local := body.definition_at(offset) or { continue }
 		if body.local(local.site.id).kind == .type_parameter {
@@ -141,18 +141,18 @@ fn (s Source) header(owner ItemId, point Span) ?HeaderReference {
 	return HeaderReference{index, owner, site.selection, site.id}
 }
 
-fn (source Source) prepare(selection RegionTarget, control Control) !(&Region, &RegionEntry) {
+fn (source Source) prepare(selection RegionTarget, control Control) !PreparedRegion {
 	control.check()!
 	key := source.query_id(selection)!
-	regions := [key, BodyId(0)]!
-	for id in regions {
-		query := source.queries.cached(id) or { continue }
-		if cached := query.value.prepared { return cached, query }
-	}
+	if ready := source.queries.prepared(key) { return ready }
 	node := match selection {
 		Element { selection }
 		Span { source.expand(source.select_region(key), control)! }
 	}
+	return source.lower(node, control)
+}
+
+fn (source Source) lower(node Element, control Control) !PreparedRegion {
 	mut owner := source.queries
 	inputs := owner.inputs(node, control)
 	lowered := source.index().lower(node, inputs)!
@@ -162,15 +162,16 @@ fn (source Source) prepare(selection RegionTarget, control Control) !(&Region, &
 	queries.value.bound = none
 	queries.changed()
 	if lowered.id == 0 { owner.discard(1) }
-	return &lowered, queries
+	return PreparedRegion{&lowered, queries}
 }
 
 fn (source Source) bind(target RegionTarget, world &World) !SourceBindings {
-	prepared, mut queries := source.prepare(target, world.control)!
+	prepared := source.prepare(target, world.control)!
+	mut queries := prepared.entry
 	if cached := queries.value.bound {
 		if bound := cached.in_world(world) { return bound }
 	}
-	bound := world.bind_source(prepared)!
+	bound := world.bind_source(prepared.region)!
 	world.control.check()!
 	queries.value.bound = bound.BindingFacts
 	queries.changed()

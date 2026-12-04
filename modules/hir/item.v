@@ -6,10 +6,11 @@ import modules.ast {
 	GenericParameter,
 	Passing,
 	ImportPath,
+	RunMode,
 	StaticMethod,
 }
 import modules.lexer { Identifier }
-import modules.syntax { Element, Kind, Tree }
+import modules.syntax { Element, Kind, Tree, Walk }
 import modules.sequence { partition_point }
 
 @[flag]
@@ -51,6 +52,49 @@ fn Modifiers.read(node Element) Modifiers {
 	checked := proof || node.kind == .interface_declaration
 	if checked && !node.has_complete_header() { flags.set(.incomplete) }
 	return flags
+}
+
+pub enum DeclarationRole as u8 {
+	ordinary
+	contract
+	program
+	test
+}
+
+pub fn DeclarationRole.entry(mode RunMode) DeclarationRole {
+	return match mode {
+		.program { DeclarationRole.program }
+		.test { .test }
+	}
+}
+
+pub fn DeclarationRole.of(node Element, name string, direct bool) DeclarationRole {
+	if node.kind in [.interface_declaration, .interface_method] {
+		return .contract
+	}
+	if !direct || node.kind != .function_declaration { return .ordinary }
+	role := match true {
+		name == 'main' { DeclarationRole.program }
+		name.starts_with('test_') { DeclarationRole.test }
+		else { return .ordinary }
+	}
+	if !node.has_complete_header() { return .ordinary }
+	if node.lookup(.generic_parameters) != none { return .ordinary }
+	flags := Modifiers.read(node)
+	if flags.has(.method) || flags.has(.conditional) { return .ordinary }
+	params := node.lookup(.declaration_parameters) or { return .ordinary }
+	if params.lookup(.parameter) != none || node.lookup(.block) == none {
+		return .ordinary
+	}
+	form := ReturnForm.from(node)
+	if form in [.fallible_void, .optional_void] {
+		return if role == .test { role } else { .ordinary }
+	}
+	if form != .procedure { return .ordinary }
+	if role == .test || Declarations.module_name(node.tree) in ['', 'main'] {
+		return role
+	}
+	return .ordinary
 }
 
 type SharedItemFacts = &ItemFacts
@@ -205,6 +249,11 @@ pub:
 	documentation Span
 }
 
+pub fn (o &Origin) is_sole_name(span Span) bool {
+	if o.name_count != 1 || span.start == span.end { return false }
+	return o.sites[0] == span
+}
+
 fn (o &Origin) selections(kind SymbolKind) []Span {
 	return match kind {
 		.declaration { o.sites[..o.name_count] }
@@ -286,19 +335,12 @@ pub fn (s &Surface) region_origin(slot int) ?&Origin {
 	return &s.origins[slot]
 }
 
-pub fn (s &Surface) region_node(id BodyId, tree &Tree) ?Element {
+pub fn (s &Surface) region_node(id BodyId, mut walk Walk) ?Element {
 	slot := int(id) - 1
 	origin := s.region_origin(slot)?
 	span := origin.range
-	kind := s.items[slot].kind
-	mut walk := tree.root().children()
-	for {
-		node := walk.enclosing(span.start, span.end)?
-		if SurfaceNode.of(node.kind) != .region { continue }
-		if node.kind != kind || node.start != span.start { return none }
-		return if node.end == span.end { node } else { none }
-	}
-	return none
+	node := walk.at_offset(span.start, s.items[slot].kind)?
+	return if node.end == span.end { node } else { none }
 }
 
 fn (s &Surface) partition(offset int, inclusive bool) int {

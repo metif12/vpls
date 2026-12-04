@@ -2,7 +2,7 @@ module analysis
 
 import modules.task { Cancellation, Control }
 import modules.storage { Cache, CacheEntry }
-import modules.hir { Registry, Runnables }
+import modules.hir { Registry }
 import modules.vfs { FileId, Store, View }
 import modules.parser { EntryPoint, Parse, ParseBuffer }
 import modules.ast { ImportSummary }
@@ -15,19 +15,25 @@ import modules.text
 
 struct FileMemo {
 mut:
-	registry  Registry
-	view      View
-	parsed    ?&Parse
-	queries   ?&Regions
-	imports   ?&ImportSummary
-	outline   ?Outline
-	runnables ?&Runnables
+	registry Registry
+	view     View
+	parsed   ?&Parse
+	queries  ?&Regions
+	imports  ?&ImportSummary
+	outline  ?Outline
 }
 
 fn (m &FileMemo) cache_cost() uint {
 	bytes := uint(m.view.text.content.len) + 1
-	entries := m.runnables or { return bytes }
-	return bytes + uint(entries.sites.cap) * sizeof(entries.sites[0])
+	outline := m.outline or { return bytes }
+	rows := uint(outline.items.cap) * sizeof(Symbol)
+	return bytes + rows + uint(outline.entries.cap) * sizeof(int)
+}
+
+fn (m &FileMemo) symbols(query OutlineQuery) ?Outline {
+	outline := m.outline?
+	if outline.query.entries_only && !query.entries_only { return none }
+	return outline
 }
 
 fn (mut m FileMemo) publish(file &Parse) {
@@ -78,7 +84,6 @@ fn (mut d Files) input(view View) &CacheEntry[FileMemo] {
 	memo.value.view = view
 	memo.value.imports = none
 	memo.value.outline = none
-	memo.value.runnables = none
 	if mut queries := memo.value.queries {
 		queries.detach()
 		memo.value.queries = none
@@ -180,36 +185,23 @@ pub fn (mut d Files) imports(view View) !&ImportSummary {
 	return summary
 }
 
-pub fn (mut d Files) runnables(view View) !&Runnables {
-	mut memo := d.input(view)
-	if entries := memo.value.runnables { return entries }
-	file := d.parse_cached(mut memo, .declarations)!
-	entries := Runnables.read(file.syntax.tree, d.Control)!
-	memo.value.runnables = entries
-	memo.changed()
-	return entries
-}
-
-pub fn (mut d Files) symbols(view View) !Outline {
+pub fn (mut d Files) symbols(view View, query OutlineQuery) !Outline {
 	d.check()!
-	mut previous := ?&Parse(none)
-	mut outline := Outline{}
-	if prior := d.files[view.id] {
-		if ready := prior.value.outline {
-			outline = ready
-			previous = prior.value.parsed
-		}
-	}
+	entry := d.files[view.id] or { d.input(view) }
+	prior := entry.value.outline or { Outline{} }
+	reuse := prior.query == query && prior.items.len > 0
+	previous := if reuse { entry.value.parsed } else { none }
 	mut memo := d.input(view)
-	if ready := memo.value.outline { return ready }
+	if ready := memo.value.symbols(query) { return ready }
 	file := d.parse_cached(mut memo, .declarations)!
 	tree := file.syntax.tree
-	outline = if old := previous {
-		outline.revise(old.tree, tree, d.Control)!
+	outline := if old := previous {
+		prior.revise(old.tree, tree, d.Control)!
 	} else {
-		Outline.read(tree, d.Control)!
+		query.collect(tree.root().children(), [], d.Control)!
 	}
 	memo.value.outline = outline
+	memo.changed()
 	return outline
 }
 
@@ -323,7 +315,7 @@ pub fn (mut d Files) disk_outline[T](uri string, source text.Source,
 	memo := d.matching_file(uri, source.content)
 	parsed := if entry := memo {
 		d.check()!
-		if ready := entry.value.outline {
+		if ready := entry.value.symbols(OutlineQuery{}) {
 			ready.write(mut output)!
 			return d.check()
 		}
@@ -337,5 +329,5 @@ pub fn (mut d Files) disk_outline[T](uri string, source text.Source,
 		d.parsing.source(source.content, .declarations, d.Control)!
 	}
 	root := (parsed.tree).root()
-	Symbol.visit(root.children(), 0, d.Control, mut output)!
+	OutlineQuery{}.visit(root.children(), 0, d.Control, mut output)!
 }

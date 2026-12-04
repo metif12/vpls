@@ -1,19 +1,28 @@
 module server
 
 import modules.hir { DefinitionLink }
-import modules.analysis { Declaration, Destination, Project, Source }
+import modules.analysis {
+	Declaration,
+	Destination,
+	ImplementationQuery,
+	Project,
+	Source,
+}
 import modules.lsp {
 	HierarchyFormat,
 	Location,
 	LocationLink,
 	MarkupContent,
 	MarkupKind,
+	NavigationTarget,
 	PositionParams,
 }
 import modules.rpc { ArrayOutput, Fault, Payload }
-import modules.text { Encoding, Range }
+import modules.text { Encoding }
 import modules.resolve { HierarchyDirection }
-import modules.vfs { FileId, Store }
+import modules.sequence { sort_unique }
+import modules.task { Control }
+import modules.vfs { FileId, Store, View }
 
 struct ProjectPosition {
 	project &Project
@@ -42,14 +51,17 @@ fn (mut s Session) position[T](params T) !DocumentPosition {
 	return DocumentPosition{source, offset, encoding}
 }
 
-fn (p DocumentPosition) location(link DefinitionLink, source Source, links bool) !Payload {
+fn (p DocumentPosition) location(link DefinitionLink, source Source,
+	links bool) !Payload {
 	hit := Destination{link.target, source}
+	mut origin := text.Range{}
+	if links { origin = p.Source.range(link.source, p.encoding)! }
+	target := NavigationTarget{hit, p.encoding, origin}
 	if !links {
-		location := Location.from(hit, p.encoding)!
+		location := Location.at(target)!
 		return Payload.from([location]!)
 	}
-	origin := p.Source.range(link.source, p.encoding)!
-	location := LocationLink.from(hit, origin, p.encoding)!
+	location := LocationLink.at(target)!
 	return Payload.from([location]!)
 }
 
@@ -89,27 +101,57 @@ fn (mut s Session) definition(request Call) !Payload {
 fn (mut s Session) implementations(request Call) !Payload {
 	params := request.arguments[PositionParams]()!
 	point := s.position(params)!
-	base := s.documents.project(point.view)!
-	query := base.implementation_at(point.view.id, point.offset) or {
-		return Payload.from([]Location{})
-	}
-	project := s.documents.workspace_project(point.view.uri, base, none)!
-	encoding := point.encoding
-	mut origin := ?Range(none)
 	if s.implementation_links {
-		origin = point.Source.range(query.source, encoding)!
+		links := point.implementations[LocationLink](mut s.documents)!
+		return Payload.from(links)
 	}
-	mut out := ArrayOutput{}
+	hits := point.implementations[Location](mut s.documents)!
+	return Payload.from(hits)
+}
+
+struct ImplementationSearch[T] {
+	DocumentPosition
+	control Control
+mut:
+	hits []T
+}
+
+fn (mut s ImplementationSearch[T]) collect(project &Project,
+	query ImplementationQuery) ! {
+	range := s.Source.range(query.source, s.encoding)!
 	for id in project.implementations(query)! {
-		request.check()!
-		hit := project.declaration(id) or { continue }
-		start := origin or {
-			out.write(Location.from(hit.Destination, encoding)!)
-			continue
-		}
-		out.write(LocationLink.from(hit.Destination, start, encoding)!)
+		s.control.check()!
+		decl := project.declaration(id) or { continue }
+		target := NavigationTarget{decl.Destination, s.encoding, range}
+		s.hits << T.at(target)!
 	}
-	return out.finish()
+}
+
+fn (p DocumentPosition) implementations[T](mut d Documents) ![]T {
+	file := p.view.id
+	read := d.workspace() or {
+		local := WorkspaceRead{}.focus(p.view, mut d)!
+		if local.implementation_at(file, p.offset) == none { return [] }
+		return err
+	}
+	sets := read.graph.builds(p.view.uri, none)
+	mut search := ImplementationSearch[T]{p, d.files.Control, []}
+	if sets.len <= 1 {
+		base := read.focus(p.view, mut d)!
+		query := base.implementation_at(file, p.offset) or { return [] }
+		read.load(sets, mut d)!
+		project := if sets.len == 0 { base } else { d.build(sets[0], base)! }
+		search.collect(project, query)!
+		return search.hits
+	}
+	read.load(sets, mut d)!
+	for modules in sets {
+		project := d.build(modules, none)!
+		query := project.implementation_at(file, p.offset) or { continue }
+		search.collect(project, query)!
+	}
+	sort_unique(mut search.hits)
+	return search.hits
 }
 
 const prepare_calls_method = 'textDocument/prepareCallHierarchy'

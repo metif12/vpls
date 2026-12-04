@@ -25,8 +25,7 @@ fn import_token(kind Kind) bool {
 
 pub fn (mut b ParseBuffer) imports(source string, control Control) !&Parse {
 	end := Lexed.leading(source, import_token, control)!
-	tail := source.substr_unsafe(end, source.len)
-	if end < source.len && !Identifier.may_occur(tail, 'import') {
+	if end < source.len && Identifier.find(source, 'import', end) == none {
 		prefix := source.substr_unsafe(0, end)
 		header := b.source(prefix, .declarations, control)!
 		if header.is_import_section() { return header }

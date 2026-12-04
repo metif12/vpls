@@ -177,12 +177,11 @@ fn (mut d Documents) workspace_project(anchor string, base &Project,
 	} else {
 		context.modules
 	}
-	return read.project(modules, base, mut d)
+	read.load([modules], mut d)!
+	return d.build(modules, base)
 }
 
-fn (read &WorkspaceRead) project(modules ModuleSet, base &Project,
-	mut d Documents) !&Project {
-	read.load([modules], mut d)!
+fn (mut d Documents) build(modules ModuleSet, base ?&Project) !&Project {
 	inputs := modules.inputs(d.store)!
 	return d.projects.workspace(inputs, base)
 }

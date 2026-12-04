@@ -9,7 +9,7 @@ import modules.vfs { Store }
 fn read_outline(mut files Files, uri string, source text.Source) !Outline {
 	mut output := SymbolRows{}
 	files.disk_outline(uri, source, none, mut output)!
-	return Outline{output}
+	return Outline{ items: output }
 }
 
 fn test_outline_owner_reset_preserves_outputs_and_allows_new_workspace_reads() {
@@ -49,14 +49,16 @@ fn test_symbol_outputs_keep_names_and_rows_independent() {
 
 fn test_symbols_and_semantics_share_declarations_with_exact_static_names() {
 	mut store := &Store{}
-	content := 'struct Box {}\nfn Box. /* owner */ new() Box {}'
+	content := 'struct Box {}\nfn Box. /* owner */ new() Box {}\nfn main() {}'
 	id := store.open('untitled:shared', 1, content)!
 	view := store.view(id)!
 	mut files := Files.new(store)
+	entries := files.symbols(view, entries_only: true)!
+	assert entries.items.map(it.name) == ['main']
 	rows := files.symbols(view)!.items
-	assert rows.map(it.name) == ['Box', 'Box.new']
+	assert rows.map(it.name) == ['Box', 'Box.new', 'main']
 	selected := rows[1]
-	assert content[selected.selection_start..selected.selection_end] == 'new'
+	assert content[selected.selection.start..selected.selection.end] == 'new'
 	memo := files.files[id] or { panic('missing file cache') }
 	assert memo.value.queries == none
 	source := files.source(view)!
@@ -108,10 +110,10 @@ fn test_symbols_preserve_declaration_order_and_member_ownership() {
 	assert symbols.map(it.kind) == expected.map(it.kind)
 	assert symbols.map(it.parent) == expected.map(it.parent)
 	for symbol in symbols {
-		selected := source[symbol.selection_start..symbol.selection_end]
+		selected := source[symbol.selection.start..symbol.selection.end]
 		assert selected == symbol.name
-		assert symbol.start <= symbol.selection_start
-		assert symbol.selection_end <= symbol.end
+		assert symbol.start <= symbol.selection.start
+		assert symbol.selection.end <= symbol.end
 	}
 }
 
@@ -133,7 +135,7 @@ fn test_symbol_names_ignore_trivia_and_recover_missing_parts() {
 	symbols := Outline.read(file.syntax.tree)!.items
 	assert symbols.map(it.name) == ['C.puts', 'next']
 	assert symbols[0].start == 0
-	selected := source[symbols[0].selection_start..symbols[0].selection_end]
+	selected := source[symbols[0].selection.start..symbols[0].selection.end]
 	assert selected == 'C. /* gap */ puts'
 	assert Outline.read(file.syntax.tree)!.items == symbols
 	missing := semantic.file(.file, Snapshot.new('struct {}\nfn ()')!)!
@@ -307,4 +309,41 @@ fn test_outline_revision_keeps_prefix_and_rebuilds_suffix_parent_ids() {
 	assert updated.items == Outline.read(cold.tree)!.items
 	assert old.items.last().name == 'left'
 	assert updated.items[updated.items.last().parent].name == 'Next'
+}
+
+fn test_runnables_select_concrete_free_functions_from_declaration_headers() {
+	content := [
+		'module sample',
+		'struct Box {}',
+		'fn test_plain() {}',
+		'pub fn test_result() ! {}',
+		'fn test_option() ? {}',
+		'fn test_void() void {}',
+		'fn test_result_void() !void {}',
+		'fn test_bad_option() ?void {}',
+		'fn test_arg(x int) {}',
+		'fn test_generic[T]() {}',
+		'fn test_value() ?int { return none }',
+		'fn (b Box) test_method() {}',
+		'fn Box.test_static() {}',
+		'fn C.test_foreign()',
+		'fn testsuite_begin() {}',
+		'$if linux { fn test_branch() {} }',
+		'@[if flag ?]',
+		'fn test_conditional() {}',
+		'fn main() {}',
+		'fn test_missing_body()',
+	].join('\n')
+	parsed := parser.EntryPoint.declarations.source(content)!
+	outline := Outline.read(parsed.tree)!
+	entries := outline.entries.map(outline.items[it])
+	assert entries.all(it.role == .test)
+	expected := [
+		'test_plain',
+		'test_result',
+		'test_option',
+		'test_void',
+		'test_result_void',
+	]
+	assert entries.map(it.name) == expected
 }

@@ -183,8 +183,7 @@ fn (mut r DiagnosticReports) pull(read WorkspaceRead,
 	for slot, uris in groups {
 		if uris.len == 0 { continue }
 		modules := graph.contexts[slot].modules
-		inputs := modules.inputs(d.store)!
-		snapshot := d.projects.workspace(inputs, none)!
+		snapshot := d.build(modules, none)!
 		r.collect(uris, snapshot, mut d)!
 	}
 	empty := DiagnosticReport.new('', [])

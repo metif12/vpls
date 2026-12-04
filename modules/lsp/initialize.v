@@ -11,10 +11,15 @@ pub:
 	workspace_folders ?[]WorkspaceFolder @[json: 'workspaceFolders']
 }
 
-pub fn (p InitializeParams) runnable_command() string {
-	if p.options == 'null' { return '' }
-	options := json2.decode[RunnableOptions](p.options) or { return '' }
-	return options.command
+pub fn (p InitializeParams) lenses() LensOptions {
+	options := json2.decode[LensOptions](p.options) or { return LensOptions{} }
+	display := options.display
+	if display.implementations { return options }
+	if display.references {
+		kinds := display.reference_kinds or { return options }
+		if kinds.len > 0 { return options }
+	}
+	return LensOptions{ ...options, locations: '' }
 }
 
 pub struct WorkspaceFolder {
@@ -57,7 +62,8 @@ pub fn (c ClientCapabilities) tokens() !TokenOptions {
 
 pub struct WorkspaceCapabilities {
 pub:
-	folders         bool @[json: 'workspaceFolders']
+	code_lens       RefreshCapabilities @[json: 'codeLens']
+	folders         bool                @[json: 'workspaceFolders']
 	diagnostics     RefreshCapabilities
 	inlay_hint      RefreshCapabilities @[json: 'inlayHint']
 	semantic_tokens RefreshCapabilities @[json: 'semanticTokens']

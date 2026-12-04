@@ -90,39 +90,3 @@ fn test_static_owner_is_a_type_name() {
 	assert refs.sites.map(it.id) == ['Store', 'int', 'Store']
 	assert refs.sites[0].selection == Span{3, 8}
 }
-
-fn test_runnables_select_concrete_free_functions_from_declaration_headers() {
-	content := [
-		'module sample',
-		'struct Box {}',
-		'fn test_plain() {}',
-		'pub fn test_result() ! {}',
-		'fn test_option() ? {}',
-		'fn test_void() void {}',
-		'fn test_result_void() !void {}',
-		'fn test_bad_option() ?void {}',
-		'fn test_arg(x int) {}',
-		'fn test_generic[T]() {}',
-		'fn test_value() ?int { return none }',
-		'fn (b Box) test_method() {}',
-		'fn Box.test_static() {}',
-		'fn C.test_foreign()',
-		'fn testsuite_begin() {}',
-		'$if linux { fn test_branch() {} }',
-		'@[if flag ?]',
-		'fn test_conditional() {}',
-		'fn main() {}',
-		'fn test_missing_body()',
-	].join('\n')
-	parsed := EntryPoint.declarations.source(content)!
-	targets := Runnables.read(parsed.tree)!
-	assert targets.sites.all(it.id == .test)
-	expected := [
-		'test_plain',
-		'test_result',
-		'test_option',
-		'test_void',
-		'test_result_void',
-	]
-	assert targets.sites.map(it.selection.text(content)) == expected
-}

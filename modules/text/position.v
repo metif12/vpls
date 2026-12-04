@@ -72,3 +72,8 @@ pub fn (mut c PositionCursor) range(start int, end int) !Range {
 	}
 	return Range{first, last}
 }
+
+pub fn (mut c PositionCursor) range_at(start int, end int) !Range {
+	if start < c.offset { return c.source.range(start, end, c.encoding) }
+	return c.range(start, end)
+}

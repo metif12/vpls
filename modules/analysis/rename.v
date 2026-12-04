@@ -138,7 +138,7 @@ fn (p &Project) rename_coverage(source Source, decl Declaration, sites []Occurre
 	symbol := decl.symbol
 	name := decl.item.names[symbol.slot]
 	content := source.view.text.content
-	if !Identifier.may_occur(content, Identifier.unescape(name)) { return }
+	Identifier.find(content, Identifier.unescape(name), 0) or { return }
 	control := p.world.control
 	root := source.region(Span{0, content.len}, control)!
 	mut walk := root.walk()

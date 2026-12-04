@@ -87,17 +87,17 @@ fn Campaign.inspect_symbol_file(path string) !int {
 	mut previous := 0
 	for index, symbol in symbols {
 		assert symbol.name.len > 0
-		assert symbol.selection_start >= previous
-		assert symbol.start <= symbol.selection_start
-		assert symbol.selection_start < symbol.selection_end
-		assert symbol.selection_end <= symbol.end
+		assert symbol.selection.start >= previous
+		assert symbol.start <= symbol.selection.start
+		assert symbol.selection.start < symbol.selection.end
+		assert symbol.selection.end <= symbol.end
 		assert symbol.end <= snapshot.content.len
 		assert symbol.parent >= -1 && symbol.parent < index
 		snapshot.position(symbol.start, .utf16)!
 		snapshot.position(symbol.end, .utf16)!
-		snapshot.position(symbol.selection_start, .utf16)!
-		snapshot.position(symbol.selection_end, .utf16)!
-		previous = symbol.selection_end
+		snapshot.position(symbol.selection.start, .utf16)!
+		snapshot.position(symbol.selection.end, .utf16)!
+		previous = symbol.selection.end
 		parent := symbol.parent
 		assert parent < 0 || symbols[parent].start <= symbol.start
 		assert parent < 0 || symbol.end <= symbols[parent].end

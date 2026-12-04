@@ -29,8 +29,15 @@ pub fn (a Location) < (b Location) bool {
 	return a.range.end < b.range.end
 }
 
-pub fn Location.from(hit Destination, encoding Encoding) !Location {
-	selection := hit.source.range(hit.selection, encoding)!
+pub struct NavigationTarget {
+	Destination
+pub:
+	encoding Encoding
+	origin   Range
+}
+
+pub fn Location.at(hit NavigationTarget) !Location {
+	selection := hit.source.range(hit.selection, hit.encoding)!
 	return Location{hit.source.view.uri, selection}
 }
 
@@ -42,10 +49,16 @@ pub:
 	target_selection_range Range  @[json: 'targetSelectionRange']
 }
 
-pub fn LocationLink.from(hit Destination, origin Range, encoding Encoding) !LocationLink {
-	selected := Location.from(hit, encoding)!
-	range := hit.source.range(hit.range, encoding)!
-	return LocationLink{origin, selected.uri, range, selected.range}
+pub fn (a LocationLink) < (b LocationLink) bool {
+	left := Location{a.target_uri, a.target_selection_range}
+	right := Location{b.target_uri, b.target_selection_range}
+	return left < right
+}
+
+pub fn LocationLink.at(hit NavigationTarget) !LocationLink {
+	selected := Location.at(hit)!
+	range := hit.source.range(hit.range, hit.encoding)!
+	return LocationLink{hit.origin, selected.uri, range, selected.range}
 }
 
 pub struct HierarchySymbol {

@@ -64,6 +64,15 @@ fn test_cursor_failure_preserves_ascii_and_line_state() {
 	assert cursor.advance(11)! == Position{2, 0}
 }
 
+fn test_cursor_projects_overlapping_ranges_across_unicode_lines() {
+	snapshot := Snapshot.new('a😀b\r\n中xy')!
+	mut cursor := snapshot.cursor(.utf16)
+	for span in [[1, 11]!, [1, 5]!, [8, 12]!] {
+		start, end := span[0], span[1]
+		assert cursor.range_at(start, end)! == snapshot.range(start, end, .utf16)!
+	}
+}
+
 fn test_indexed_cursor_skips_distant_lines_after_fragment_edits() {
 	line := 'a中😀\r\n'
 	initial := Snapshot.new(line.repeat(10000))!

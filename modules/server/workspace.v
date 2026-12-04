@@ -2,7 +2,7 @@ module server
 
 import modules.analysis { Project, Projects }
 import modules.lsp { FileEvent }
-import modules.rpc { Fault }
+import modules.rpc { Fault, Payload }
 import modules.project {
 	CapturedSources,
 	EntryPoints,
@@ -22,6 +22,16 @@ struct WorkspaceVersion {
 
 fn (d &Documents) workspace_version() WorkspaceVersion {
 	return WorkspaceVersion{d.projects.structure, d.store.changes(0).revision}
+}
+
+fn (d &Documents) affects_open_documents(before WorkspaceVersion) bool {
+	count := d.store.open_count()
+	if count == 0 { return false }
+	if before.structure != d.projects.structure { return true }
+	for id in d.store.changes(before.revision) {
+		if count > 1 || !d.store.is_open(id) { return true }
+	}
+	return false
 }
 
 struct WorkspaceCache {
@@ -63,7 +73,7 @@ fn (mut d Documents) workspace() !WorkspaceRead {
 		if cached.validate(mut d)! { return WorkspaceRead{ graph: cached } }
 	}
 	entries := if d.folders.len > 0 {
-		EntryPoints{ directories: d.folders }
+		EntryPoints{ directories: d.folders.map(string(it.path)) }
 	} else {
 		uris := d.store.open_files().map(d.store.uri(it)!)
 		EntryPoints{ files: uris }
@@ -98,21 +108,6 @@ fn (d &Documents) project_view(id FileId) !View {
 	d.synchronized(id)!
 	return d.store.view(id) or {
 		return Fault{.content_modified, err.msg()}
-	}
-}
-
-fn (mut d Documents) close_analysis() {
-	if d.store.open_count() > 0 {
-		d.projects.close()
-		return
-	}
-	if mut cached := d.graph {
-		if !cached.validate(mut d) or { false } { d.graph = none }
-	}
-	d.projects.reset()
-	d.store.reset()
-	if mut cached := d.graph {
-		cached.version = d.workspace_version()
 	}
 }
 
@@ -188,6 +183,25 @@ fn (mut d Documents) bind(modules ModuleSet, sources CapturedSources) !ModuleInp
 	d.store.update_disk(disk)!
 	d.files.seed(sources)
 	return modules.inputs(d.store)
+}
+
+fn (mut d Documents) change_folders(payload Payload) ! {
+	params := payload.decode[lsp.DidChangeWorkspaceFoldersParams]()!
+	added := params.event.added.map(it.uri)
+	removed := params.event.removed.map(it.uri)
+	change := d.folders.update(added, removed)!
+	if change.after == d.folders { return }
+	d.store.retain_disk(change)
+	d.symbols.retain(change)
+	d.projects.retain_open()
+	d.folders = change.after
+	d.graph = none
+	d.projects.structure++
+}
+
+fn (mut d Documents) watched_files(payload Payload) ! {
+	params := payload.decode[lsp.DidChangeWatchedFilesParams]()!
+	d.refresh_workspace(params.events()!)!
 }
 
 fn (mut d Documents) refresh_workspace(events []FileEvent) ! {

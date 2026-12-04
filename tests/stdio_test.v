@@ -6,6 +6,7 @@ import os
 import strconv
 import time
 import modules.text { EditBuffer, Edit, Position, Range, Snapshot }
+import modules.rpc { Notification, Payload }
 import modules.testkit.tokens { SemanticTokens }
 import modules.lsp {
 	CodeAction,
@@ -19,6 +20,8 @@ import modules.lsp {
 	SignatureHelp,
 	SymbolInformation,
 	WorkspaceEdit,
+	WorkspaceFolder,
+	WorkspaceFoldersChangeEvent,
 }
 
 struct Client {
@@ -141,9 +144,10 @@ fn (mut c Client) document[T](method string, params string) !T {
 	return json2.decode[T](reply.json_str())
 }
 
-fn (mut client Client) initialize_workspace(folders []lsp.WorkspaceFolder,
+fn (mut client Client) initialize_workspace(folders []WorkspaceFolder,
 	encoding string) ! {
-	capabilities := '{"general":{"positionEncodings":["${encoding}"]}}'
+	general := '"general":{"positionEncodings":["${encoding}"]}'
+	capabilities := '{${general},"workspace":{"workspaceFolders":true}}'
 	params := '{"capabilities":${capabilities},"rootUri":"file:///absent",' +
 		'"workspaceFolders":${json2.encode(folders)}}'
 	reply := client.call('initialize', params)!
@@ -153,8 +157,24 @@ fn (mut client Client) initialize_workspace(folders []lsp.WorkspaceFolder,
 	}
 	support := workspace.workspace_folders
 	assert support.supported
-	assert !support.change_notifications
+	assert support.change_notifications
 	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+}
+
+fn (mut c Client) notify[T](method string, data T) {
+	note := Notification{method, Payload.from(data)}
+	c.send(note.encode())
+}
+
+fn (mut c Client) close_document(uri string) {
+	document := lsp.DocumentParams{lsp.DocumentIdentifier{uri}}
+	c.notify('textDocument/didClose', document)
+}
+
+fn (mut c Client) folders(added []WorkspaceFolder, removed []WorkspaceFolder) {
+	event := WorkspaceFoldersChangeEvent{added, removed}
+	params := lsp.DidChangeWorkspaceFoldersParams{event}
+	c.notify('workspace/didChangeWorkspaceFolders', params)
 }
 
 fn (mut client Client) navigation_transcript(method string) ! {
@@ -194,9 +214,7 @@ fn (mut client Client) navigation_transcript(method string) ! {
 	updated := (after['result']! as []json2.Any)[0] as map[string]json2.Any
 	shifted := json2.decode[Range](updated['targetSelectionRange']!.json_str())!
 	assert shifted == Range{Position{1, 7}, Position{1, 11}}
-	closed := '{"jsonrpc":"2.0","method":"textDocument/didClose",' +
-		'"params":{"textDocument":{"uri":"untitled:x"}}}'
-	client.send(closed)
+	client.close_document('untitled:x')
 	client.send(query)
 	missing := client.response()!
 	assert 'error' in missing, missing.str()
@@ -451,9 +469,7 @@ fn test_stdio_complete_repository_query_sequence() {
 		document.burst(mut client)!
 		document.buffered(mut client)!
 		document.replacements(mut client)!
-		uri := json2.encode(document.uri)
-		client.send('{"jsonrpc":"2.0","method":"textDocument/didClose",' +
-			'"params":{"textDocument":{"uri":${uri}}}}')
+		client.close_document(document.uri)
 	}
 	client.shutdown()!
 	assert client.process.stderr_slurp() == ''
@@ -509,8 +525,7 @@ fn test_stdio_symlink_overlay_keeps_one_file_identity() {
 		'"params":{${restored_identity},"contentChanges":[${replacement}]}}')
 	recovered := client.call('textDocument/references', canonical_params)!
 	assert json2.decode[[]Location](recovered.json_str())! == locations
-	client.send('{"jsonrpc":"2.0","method":"textDocument/didClose",' +
-		'"params":{"textDocument":{"uri":${json2.encode(uri)}}}}')
+	client.close_document(uri)
 	disk := client.symbols('disk')!
 	assert disk.len == 1
 	assert disk[0].location.uri == canonical
@@ -586,9 +601,7 @@ fn test_stdio_signature_help_edits_close_and_reopen() {
 	updated := json2.decode[SignatureHelp](updated_json)!
 	assert updated.signatures[0].label == 'fn target(rest ...int)'
 	assert updated.active_parameter? == 0
-	closed := '{"jsonrpc":"2.0","method":"textDocument/didClose",' +
-		'"params":{"textDocument":{"uri":"untitled:signature"}}}'
-	client.send(closed)
+	client.close_document('untitled:signature')
 	client.send(query)
 	missing := client.response()!
 	assert 'error' in missing, missing.str()
@@ -820,9 +833,7 @@ fn test_stdio_workspace_symbol_search_spans_open_documents() {
 	assert items.len == 2
 	first := items[0] as map[string]json2.Any
 	assert first['name']!.str() == 'First'
-	closed := '{"jsonrpc":"2.0","method":"textDocument/didClose",' +
-		'"params":{"textDocument":{"uri":"untitled:First"}}}'
-	client.send(closed)
+	client.close_document('untitled:First')
 	client.send(query)
 	after := client.response()!
 	remaining := after['result']! as []json2.Any
@@ -978,13 +989,59 @@ fn (f WorkspaceFixture) verify(mut client Client) ! {
 	client.send(opened)
 	symbols := client.call('workspace/symbol', '{"query":"Overlay"}')!
 	assert (symbols as []json2.Any).len == 1
-	closed := '{"jsonrpc":"2.0","method":"textDocument/didClose",' +
-		'"params":{"textDocument":{"uri":"${root}/types.v"}}}'
-	client.send(closed)
+	client.close_document('${root}/types.v')
 	restored := client.call('textDocument/signatureHelp', params)!
 	assert restored.json_str() == signature.json_str()
 	found := client.call('workspace/symbol', '{"query":"${type_name}"}')!
 	assert (found as []json2.Any).len == 1
+}
+
+fn test_stdio_folder_changes_preserve_overlays_and_reread_returning_files() {
+	root := os.join_path(os.temp_dir(), 'vpls folders #${os.getpid()}')
+	defer { os.rmdir_all(root) or {} }
+	one := WorkspaceFixture.create(root + '/one', 'First')!.folder
+	two := WorkspaceFixture.create(root + '/two', 'Second')!.folder
+	old_files := []string{len: 96, init: root + '/one/item_${index}.v'}
+	for i, path in old_files {
+		os.write_file(path, 'module main\nstruct FirstMember${i} {}')!
+	}
+	mut client := Client.start()
+	defer { client.close() }
+	client.initialize_workspace([one], 'utf-16')!
+	uri := one.uri + '/main.v'
+	overlay := 'module main\nstruct Overlay {}'
+	doc := RepositoryDocument{ uri: uri, content: overlay }
+	doc.open(mut client)!
+	assert client.symbols('Overlay')!.len == 1
+	assert client.symbols('FirstMember')!.len == old_files.len
+	types := one.uri + '/types.v'
+	params := json2.encode(lsp.DocumentParams{lsp.DocumentIdentifier{types}})
+	client.document[[]SymbolInformation]('documentSymbol', params)!
+	invalid := WorkspaceFolder{'untitled:invalid', 'invalid'}
+	client.folders([two, invalid], [one])
+	assert client.response()!['method']!.str() == 'window/logMessage'
+	assert client.symbols('Overlay')!.len == 1
+	assert client.symbols('Second')!.len == 0
+	client.folders([two], [one])
+	assert client.symbols('Overlay')!.len == 0
+	assert client.symbols('Second')!.len == 1
+	os.write_file(root + '/one/types.v', 'module main\nstruct Revised {}')!
+	for path in old_files { os.write_file(path, 'module main')! }
+	client.folders([one], [])
+	assert client.symbols('Revised')!.len == 1
+	assert client.symbols('First')!.len == 0
+	saved := 'module main\nstruct Saved {}'
+	target := RepositoryDocument{ uri: types, content: saved }
+	target.open(mut client)!
+	assert client.symbols('Saved')!.len == 1
+	os.write_file(root + '/one/types.v', saved)!
+	client.close_document(types)
+	assert client.symbols('Saved')!.len == 1
+	assert client.symbols('Revised')!.len == 0
+	client.folders([], [one, two])
+	assert client.symbols('Second')!.len == 0
+	assert client.symbols('Overlay')!.len == 1
+	client.shutdown()!
 }
 
 fn test_stdio_workspace_recovers_when_the_root_appears_after_initialize() {
@@ -1103,9 +1160,7 @@ fn test_stdio_detached_document_keeps_navigation_and_workspace_scope() {
 	client.send(changed)
 	overlay := client.call('workspace/symbol', '{"query":"overlay"}')!
 	assert (overlay as []json2.Any).len == 0
-	closed := '{"jsonrpc":"2.0","method":"textDocument/didClose",' +
-		'"params":{"textDocument":{"uri":"${uri}"}}}'
-	client.send(closed)
+	client.close_document(uri)
 	gone := client.call('workspace/symbol', '{"query":"overlay"}')!
 	assert (gone as []json2.Any).len == 0
 	assert client.symbols('Nested')!.len == 0
@@ -1212,8 +1267,7 @@ fn test_stdio_unsaved_file_preserves_references_after_saving_and_closing() {
 	client.send('{"jsonrpc":"2.0","method":' +
 		'"workspace/didChangeWatchedFiles","params":{"changes":${changes}}}')
 	for name in ['unindexed/unsaved.v', 'main.v'] {
-		client.send('{"jsonrpc":"2.0","method":"textDocument/didClose",' +
-			'"params":{"textDocument":{"uri":"${uri}/${name}"}}}')
+		client.close_document('${uri}/${name}')
 	}
 	left := client.call('textDocument/references', references)!
 	assert json2.decode[[]Location](left.json_str())! == expected[..2]
@@ -1271,9 +1325,7 @@ fn test_stdio_cancels_large_parse_through_queued_requests() {
 		assert response['id']!.int() == id
 		assert (response['result']! as []json2.Any).len == 0
 	}
-	close := '{"jsonrpc":"2.0","method":"textDocument/didClose",' +
-		'"params":{"textDocument":{"uri":"untitled:cancel-large"}}}'
-	client.send(close)
+	client.close_document('untitled:cancel-large')
 	client.shutdown()!
 }
 

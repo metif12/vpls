@@ -163,7 +163,7 @@ fn test_cache_budget_releases_closed_inputs_without_invalidating_results() {
 	assert rows[0].name == 'Cold'
 	assert before.syntax.tree.root().text() == 'struct Cold {}'
 	store.close('untitled:active')!
-	projects.close()
+	projects.retain_open()
 	assert files.len() == 0
 	assert files.recency.cost == 0
 }
@@ -514,7 +514,7 @@ fn test_parse_upgrades_share_one_query_owner_until_close() {
 	assert voidptr(files.source(view)!.queries) == voidptr(declarations)
 	assert files.bodies.cost > 0
 	store.close(uri)!
-	projects.close()
+	projects.retain_open()
 	assert files.bodies.oldest == none
 	assert files.bodies.cost == 0
 	assert files.len() == 0

@@ -121,6 +121,17 @@ pub:
 	message string
 }
 
+pub struct WorkspaceFoldersChangeEvent {
+pub:
+	added   []WorkspaceFolder @[required]
+	removed []WorkspaceFolder @[required]
+}
+
+pub struct DidChangeWorkspaceFoldersParams {
+pub:
+	event WorkspaceFoldersChangeEvent @[required]
+}
+
 pub enum FileChangeType {
 	created = 1
 	changed

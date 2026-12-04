@@ -1,5 +1,6 @@
 module project
 
+import modules.sequence { SortedStrings }
 import modules.ast { ImportSummary }
 
 pub struct Module[T] {
@@ -160,7 +161,7 @@ pub struct WorkspaceGraph {
 pub:
 	contexts []ModuleGraph
 	headers  map[string]&ImportSummary
-	local    []string
+	local    SortedStrings
 }
 
 pub fn (g &WorkspaceGraph) context_count(uri string) int {

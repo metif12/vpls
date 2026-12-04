@@ -22,15 +22,6 @@ pub fn (input &Workspace) graph() !WorkspaceGraph {
 	return WorkspaceGraph{input.selection, contexts, headers, local}
 }
 
-fn (sources CapturedSources) merge(mut disk DiskChanges) ! {
-	for uri, file in sources {
-		content := file.disk or { continue }
-		previous := disk[uri] or { content }
-		if previous != content { return error('conflicting source: ${uri}') }
-		disk[uri] = content
-	}
-}
-
 fn (modules ModuleSet) require_sources(store &Store, disk &DiskChanges) ! {
 	for group in modules {
 		for uri in group.files {
@@ -92,18 +83,14 @@ pub fn (m &Membership) same_module(a FileId, b FileId) bool {
 	return left.root == right.root
 }
 
-pub fn Membership.load(mut store Store, workspaces ...Workspace) !Membership {
+pub fn Membership.load(mut store Store, input &Workspace) !Membership {
 	mut disk := DiskChanges{}
-	mut contexts := []ModuleSet{}
-	mut selection := SourceSelection{}
-	for workspace in workspaces {
-		workspace.files.merge(mut disk)!
-		contexts << workspace.groups
+	for uri, file in input.files {
+		if content := file.disk { disk[uri] = content }
 	}
-	for modules in contexts { modules.require_sources(store, disk)! }
+	for modules in input.groups { modules.require_sources(store, disk)! }
 	store.update_disk(disk)!
-	if workspaces.len == 1 { selection = workspaces[0].selection }
-	return Membership.from(contexts.map(it.inputs(store)!), selection)
+	return Membership.from(input.groups.map(it.inputs(store)!), input.selection)
 }
 
 pub fn Membership.from(groups []ModuleInputs, selection SourceSelection) Membership {

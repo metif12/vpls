@@ -15,6 +15,14 @@ pub fn partition_point[T, K](values []T, key K, before fn (T, K) bool) int {
 	return start
 }
 
+pub type SortedStrings = []string
+
+pub fn (values SortedStrings) includes(value string) bool {
+	slot := partition_point(values, value,
+		fn (a string, b string) bool { return a < b })
+	return slot < values.len && values[slot] == value
+}
+
 pub fn sort_unique[T](mut values []T) {
 	for slot in 1 .. values.len {
 		if values[slot - 1] < values[slot] { continue }

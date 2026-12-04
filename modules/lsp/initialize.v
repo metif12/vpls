@@ -24,13 +24,9 @@ pub:
 }
 
 pub fn (p InitializeParams) roots() []string {
-	if folders := p.workspace_folders {
-		return folders.map(it.uri)
-	}
-	if uri := p.root_uri {
-		return [uri]
-	}
-	return []string{}
+	if folders := p.workspace_folders { return folders.map(it.uri) }
+	if uri := p.root_uri { return [uri] }
+	return []
 }
 
 pub struct ClientCapabilities {
@@ -61,6 +57,7 @@ pub fn (c ClientCapabilities) tokens() !TokenOptions {
 
 pub struct WorkspaceCapabilities {
 pub:
+	folders         bool @[json: 'workspaceFolders']
 	diagnostics     RefreshCapabilities
 	inlay_hint      RefreshCapabilities @[json: 'inlayHint']
 	semantic_tokens RefreshCapabilities @[json: 'semanticTokens']
@@ -176,7 +173,9 @@ pub fn (c ClientCapabilities) negotiate() ServerCapabilities {
 		.utf32 { 'utf-32' }
 	}
 	actions := c.text_document.code_action.options(c.workspace.workspace_edit)
+	folders := WorkspaceFolderSupport{true, c.workspace.folders}
 	return ServerCapabilities{
+		workspace:           WorkspaceServerCapabilities{folders}
 		position_encoding:   name
 		diagnostic_provider: DiagnosticOptions.negotiate(c)
 		rename:              RenameOptions{c.text_document.rename.prepare_support}

@@ -231,12 +231,12 @@ fn (mut d Projects) materialize(group Module[FileId]) !Module[Source] {
 	return Module[Source]{group.path, sources}
 }
 
-pub fn (mut d Projects) reset() {
-	d = Projects{ files: d.files, structure: d.structure }
-	d.files.clear()
-}
-
-pub fn (mut d Projects) close() {
+pub fn (mut d Projects) retain_open() {
+	if d.files.store.open_count() == 0 {
+		d = Projects{ files: d.files, structure: d.structure }
+		d.files.clear()
+		return
+	}
 	d.workspace_query = none
 	d.prune(none)
 	if d.active !in d.projects { d.active = FileId(-1) }

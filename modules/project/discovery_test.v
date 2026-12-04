@@ -274,17 +274,16 @@ fn test_workspace_group_install_is_atomic_and_keeps_shared_dependencies() {
 	mut fs := discovery_files()
 	config := BuildConfig.from_platform('linux', 'amd64')!
 	search := ['/stdlib']
-	first_input := Discovery{ fs: fs, config: config, roots: search }
-	first := first_input.discover(directories: ['/app'])!
 	fs.contents['/stdlib/dep/unused.v'] = 'pub struct Dependency {}'
 	fs.directories['/other'] = ['v.mod', 'item.v']
 	fs.contents['/other/v.mod'] = 'Module {}'
 	fs.contents['/other/item.v'] = 'import net.http\npub struct Other {}'
-	other := ['/stdlib']
-	second_input := Discovery{ fs: fs, config: config, roots: other }
-	second := second_input.discover(directories: ['/other'])!
+	discovery := Discovery{ fs: fs, config: config, roots: search }
+	roots := ['/app', '/other']
+	both := discovery.discover(directories: roots)!
+	second := discovery.discover(directories: ['/other'])!
 	mut store := &Store{}
-	memberships := Membership.load(mut store, first, second)!
+	memberships := Membership.load(mut store, both)!
 	shared := store.id('file:///stdlib/net/http/http.v')?
 	one := store.id('file:///app/main.v')?
 	two := store.id('file:///other/item.v')?
@@ -302,9 +301,8 @@ fn test_workspace_group_install_is_atomic_and_keeps_shared_dependencies() {
 	before := store.view(shared)!
 	assert before.revision == 1
 	fs.contents['/other/item.v'] = u8(255).ascii_str()
-	broken_input := Discovery{ fs: fs, config: config, roots: other }
-	broken := broken_input.discover(directories: ['/other'])!
-	if _ := Membership.load(mut store, first, broken) {
+	broken := discovery.discover(directories: roots)!
+	if _ := Membership.load(mut store, broken) {
 		assert false
 	}
 	assert store.view(shared)! == before

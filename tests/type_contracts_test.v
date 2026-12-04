@@ -117,10 +117,10 @@ fn test_project_sources_and_membership_have_distinct_types() {
 		'symbols << Symbol{}',
 		'_ = source.view',
 		'_ = source.index()',
-		'member := Membership.load(mut store)!',
+		'member := project.empty_membership',
 		'_ = view.id in member.owners',
 	].join('\n')
-	change_owner := 'mut m := Membership.load(mut store)!\n' +
+	change_owner := 'mut m := project.empty_membership\n' +
 		'm.owners[view.id] = m.owners[view.id]'
 	references := 'p := Project.new(0, []Module[Source]{}, none)!\n' +
 		'mut refs := p.references(view.id, 0)\n'
@@ -137,7 +137,7 @@ fn test_project_sources_and_membership_have_distinct_types() {
 	mutate_index := 'mut index := source.index()\n' +
 		'index.surface = source.index().surface'
 	wrong_ids := 'm := [Module[Source]{"x", [source]}]\n' +
-		'_ = Membership.load(mut store, ...m)!'
+		'_ = Membership.load(mut store, m)!'
 	cases := [
 		Contract{valid, ''},
 		Contract{references + 'refs.items[0] = Occurrence{}', 'immutable'},

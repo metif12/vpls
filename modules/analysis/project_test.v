@@ -441,7 +441,7 @@ fn test_closed_sources_release_shared_syntax_and_disk_queries_stay_bounded() {
 	before := projects.project(opened.view)!
 	assert before.definition(id, content.last_index('n }')?) != none
 	store.close(uri)!
-	projects.close()
+	projects.retain_open()
 	closed := project_source(store.view(id)!, mut registry)
 	assert closed.queries.syntax.tree.root().text() == content
 	assert opened.queries.syntax.tree.root().text() == content
@@ -793,7 +793,7 @@ fn test_accounting_covers_query_graphs_and_releases_closed_owners() {
 	}
 	assert snapshot.definition(id, point)? == expected
 	store.close(uri)!
-	projects.close()
+	projects.retain_open()
 	assert files.len() < loaded
 	assert snapshot.definition(id, point)? == expected
 }
@@ -975,7 +975,7 @@ fn test_project_budget_releases_inactive_graphs_and_preserves_snapshots() {
 	assert b !in projects.projects
 	assert voidptr(files.cached(left)?) == voidptr(parsed)
 	store.close('untitled:right')!
-	projects.close()
+	projects.retain_open()
 	assert files.cached(right) == none
 	assert files.cached(left) != none
 }
@@ -1085,7 +1085,7 @@ fn test_shared_snapshot_candidates_retire_with_their_actual_owner() {
 	assert first.source(shared) != none
 	assert second.source(shared) != none
 	store.close('untitled:owner-a')!
-	projects.close()
+	projects.retain_open()
 	assert a !in projects.projects
 	right_memo := projects.projects[b] or { panic('missing right memo') }
 	assert right_memo.value.query.value.source(shared) != none
@@ -1175,7 +1175,7 @@ fn test_closing_a_member_preserves_identity_owned_by_the_open_module() {
 	binding := before.definition(app, offset) or { panic('member binding') }
 	expected := binding.target.symbol
 	store.close(uri)!
-	projects.close()
+	projects.retain_open()
 	after := projects.project(store.view(app)!)!
 	binding_after := after.definition(app, offset) or { panic('member after') }
 	assert binding_after.target.symbol == expected
@@ -1305,7 +1305,7 @@ fn test_close_retires_every_unowned_project_in_one_pass() {
 	}
 	assert projects.projects.len == uris.len
 	for uri in uris { store.close(uri)! }
-	projects.close()
+	projects.retain_open()
 	assert projects.projects.len == 0
 	assert projects.cache.cost == 0
 	assert files.len() == 0

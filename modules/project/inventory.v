@@ -1,7 +1,7 @@
 module project
 
 import modules.task { Control }
-import modules.sequence { partition_point }
+import modules.sequence { SortedStrings }
 import os
 import net.urllib
 
@@ -62,6 +62,45 @@ pub fn LocalPath.from_uri(uri string) !LocalPath {
 	return LocalPath(os.norm_path(url.path))
 }
 
+@[noinit]
+pub struct WorkspaceRoot {
+	prefix string
+pub:
+	path LocalPath
+}
+
+pub fn (path LocalPath) workspace_root() !WorkspaceRoot {
+	prefix := Directory.uri(path.trim_right('/') + '/')!
+	return WorkspaceRoot{prefix, path}
+}
+
+pub type WorkspaceRoots = []WorkspaceRoot
+
+pub fn (r WorkspaceRoots) update(add []string, remove []string) !FolderChange {
+	mut selected := map[string]WorkspaceRoot{}
+	for root in r { selected[root.path] = root }
+	for uri in remove { selected.delete(string(LocalPath.from_uri(uri)!)) }
+	for uri in add {
+		path := LocalPath.from_uri(uri)!
+		selected[path] = path.workspace_root()!
+	}
+	mut next := selected.values()
+	next.sort(a.path < b.path)
+	return FolderChange{r, WorkspaceRoots(next)}
+}
+
+pub struct FolderChange {
+	before WorkspaceRoots
+pub:
+	after WorkspaceRoots
+}
+
+pub fn (change &FolderChange) includes(uri string) bool {
+	if !uri.starts_with('file:') { return true }
+	was := change.before.any(uri.starts_with(it.prefix))
+	return was && change.after.any(uri.starts_with(it.prefix))
+}
+
 struct EntryPath {
 	name string
 	path string
@@ -82,7 +121,7 @@ fn (p EntryPath) stem() string {
 pub struct DirectoryListing {
 	path    string
 	fs      FileSystem
-	entries []string
+	entries SortedStrings
 }
 
 pub fn DirectoryListing.read(fs FileSystem, path string) !DirectoryListing {
@@ -93,12 +132,6 @@ fn DirectoryListing.at(fs FileSystem, canonical string) !DirectoryListing {
 	mut entries := fs.entries(canonical)!
 	entries.sort()
 	return DirectoryListing{canonical, fs, entries}
-}
-
-fn (d DirectoryListing) contains(name string) bool {
-	slot := partition_point(d.entries, name,
-		fn (a string, b string) bool { return a < b })
-	return slot < d.entries.len && d.entries[slot] == name
 }
 
 fn (d DirectoryListing) entry(name string) !EntryPath {
@@ -189,7 +222,7 @@ fn (mut i SourceInventory) collect(d DirectoryListing, recursive bool) ![]string
 	i.visited[d.path] = true
 	mut selected := d.scan(i.config, recursive)!
 	for entry in i.overlays[d.path] {
-		if d.contains(entry.name) { continue }
+		if d.entries.includes(entry.name) { continue }
 		selected.files << entry
 		i.unsaved[Directory.uri(entry.path)!] = true
 	}
@@ -211,7 +244,7 @@ fn (mut i SourceInventory) scan(root DirectoryListing, recursive bool) ! {
 		path := pending.pop()
 		if path in i.visited { continue }
 		listing := DirectoryListing.at(root.fs, path) or { continue }
-		if listing.contains('v.mod') { continue }
+		if listing.entries.includes('v.mod') { continue }
 		pending << i.collect(listing, true)!
 	}
 }

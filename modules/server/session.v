@@ -1,11 +1,18 @@
 module server
 
 import modules.lsp { ServerCapabilities }
-import modules.rpc { Fault, Message, Notification, Payload, Request, Response, RemoteError }
+import modules.rpc {
+	Fault,
+	Message,
+	Notification,
+	Payload,
+	RemoteError,
+	Request,
+	Response,
+}
 import modules.vfs
 import modules.project {
 	EntryPoints,
-	LocalPath,
 	RunFile,
 	SourceInputs,
 	Workspace,
@@ -214,7 +221,8 @@ fn (mut s Session) configure(params lsp.InitializeParams) !ServerCapabilities {
 	s.versioned_edits = edits.document_changes
 	folding := document.folding_range.options()!
 	tokens := client.tokens()!
-	s.documents.folders = params.roots().map(string(LocalPath.from_uri(it)!))
+	folders := project.WorkspaceRoots{}.update(params.roots(), [])!
+	s.documents.folders = folders.after
 	s.completion_options = document.completion.options()
 	s.fold_options = folding
 	s.symbols.document = document.document_symbol.options()
@@ -243,7 +251,6 @@ fn (mut s Session) configure(params lsp.InitializeParams) !ServerCapabilities {
 		code_lens:       if lenses { lsp.ResolveProvider{} } else { none }
 		execute_command: if lenses { lsp.ExecuteCommandOptions{} } else { none }
 		semantic_tokens: tokens.provider
-		workspace:       lsp.WorkspaceServerCapabilities{}
 	}
 }
 
@@ -258,20 +265,13 @@ fn (mut s Session) notification(note Notification) Action {
 	if s.state != .running {
 		return Silent{}
 	}
-	d := &s.documents
-	revision := d.store.changes(0).revision
-	structure := d.projects.structure
-	s.synchronize(note) or {
+	mut d := &s.documents
+	before := d.workspace_version()
+	d.synchronize(note) or {
 		message := lsp.LogMessage{ message: '${note.method}: ${err.msg()}' }
 		return Notification{'window/logMessage', rpc.Payload.from(message)}
 	}
-	if s.refresh.len == 0 { return Silent{} }
-	count := d.store.open_count()
-	changed := d.store.changes(revision).revision != revision
-	watched := d.projects.structure != structure || (note.method ==
-		'workspace/didChangeWatchedFiles' && changed)
-	other := count > 1 || note.method == 'textDocument/didClose'
-	if count > 0 && (watched || (other && changed)) {
+	if s.refresh.len > 0 && d.affects_open_documents(before) {
 		return s.refresh.changed()
 	}
 	return Silent{}

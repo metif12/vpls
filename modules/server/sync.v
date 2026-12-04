@@ -1,6 +1,7 @@
 module server
 
 import modules.lsp { DocumentVersion }
+import modules.project { WorkspaceRoots }
 import modules.analysis { Files, Projects }
 import modules.rpc {
 	Fault,
@@ -15,6 +16,14 @@ import modules.vfs { FileId, View }
 
 type SyncHandler = fn (mut Documents, Payload) !
 
+const sync_handlers = map[string]SyncHandler{
+	'workspace/didChangeWatchedFiles':     Documents.watched_files
+	'workspace/didChangeWorkspaceFolders': Documents.change_folders
+	'textDocument/didOpen':                Documents.open
+	'textDocument/didChange':              Documents.change
+	'textDocument/didClose':               Documents.close
+}
+
 struct Documents {
 	workspace_source WorkspaceSource
 mut:
@@ -25,7 +34,7 @@ mut:
 	projects &Projects
 	tokens   TokenCache
 	symbols  SymbolCatalog
-	folders  []string
+	folders  WorkspaceRoots
 	graph    ?&WorkspaceCache
 }
 
@@ -51,11 +60,14 @@ fn (d &Documents) uri(requested string) !string {
 fn (mut d Documents) view(requested string) !View {
 	uri := d.uri(requested)!
 	if id := d.store.loaded(uri) { return d.project_view(id) }
-	content := d.workspace_source.read(uri) or {
-		return Fault{.invalid_params, err.msg()}
-	}
-	id := d.store.set_disk(uri, content)!
+	id := d.load_disk(uri) or { return Fault{.invalid_params, err.msg()} }
 	return d.store.view(id)
+}
+
+fn (mut d Documents) load_disk(uri string) !FileId {
+	d.symbols.remove(uri)
+	content := d.workspace_source.read(uri)!
+	return d.store.set_disk(uri, content)
 }
 
 fn (d &Documents) snapshot(id FileId, revision u64) !View {
@@ -80,7 +92,10 @@ fn (mut d Documents) target(view View, backing DocumentTarget) !DocumentVersion 
 	if backing == .editor && view.version != none { return document }
 	content := d.workspace_source.read(canonical) or { return stale }
 	if content == view.text.content { return document }
-	if view.version == none { d.store.set_disk(canonical, content)! }
+	if view.version == none {
+		d.symbols.remove(canonical)
+		d.store.set_disk(canonical, content)!
+	}
 	return Fault{.content_modified, 'document differs from the saved file'}
 }
 
@@ -92,12 +107,7 @@ fn (d &Documents) synchronized(id FileId) ! {
 }
 
 fn (mut d Documents) synchronize(note Notification) ! {
-	handler := match note.method {
-		'textDocument/didOpen' { SyncHandler(Documents.open) }
-		'textDocument/didChange' { SyncHandler(Documents.change) }
-		'textDocument/didClose' { SyncHandler(Documents.close) }
-		else { return }
-	}
+	handler := sync_handlers[note.method] or { return }
 	payload := note.params or { return error('missing synchronization data') }
 	return handler(mut d, payload)
 }
@@ -116,11 +126,26 @@ fn (mut d Documents) open(payload Payload) ! {
 fn (mut d Documents) close(payload Payload) ! {
 	params := payload.decode[lsp.DocumentParams]()!
 	uri := d.uri(params.text_document.uri)!
-	id := d.store.id(uri) or { return error('unknown document') }
-	d.store.close(uri)!
+	d.close_file(uri)!
+}
+
+fn (mut d Documents) close_file(uri string) ! {
+	id := d.store.close(uri)!
 	d.lost.delete(id)
 	d.tokens.remove(id)
-	d.close_analysis()
+	if uri.starts_with('file:') {
+		d.load_disk(uri) or { d.store.remove_disk(uri) }
+	}
+	last := d.store.open_count() == 0
+	if mut cached := d.graph {
+		if last && !cached.validate(mut d) or { false } { d.graph = none }
+	}
+	d.projects.retain_open()
+	if !last { return }
+	d.store.reset()
+	if mut cached := d.graph {
+		cached.version = d.workspace_version()
+	}
 }
 
 fn (mut d Documents) change(payload Payload) ! {
@@ -174,15 +199,6 @@ fn (mut d Documents) reject_change(payload Payload, failure IError) ! {
 
 fn (mut d Documents) trim() {
 	for uri in d.projects.trim() { d.store.remove_disk(uri) }
-}
-
-fn (mut s Session) synchronize(note Notification) ! {
-	if note.method == 'workspace/didChangeWatchedFiles' {
-		payload := note.params or { return error('missing file changes') }
-		params := payload.decode[lsp.DidChangeWatchedFilesParams]()!
-		return s.documents.refresh_workspace(params.events()!)
-	}
-	return s.documents.synchronize(note)
 }
 
 fn (s &Session) watch_workspace() Action {

@@ -234,7 +234,7 @@ pub fn (mut s Store) change(uri string, version i32, edits []Edit,
 	s.publish(id)
 }
 
-pub fn (mut s Store) close(uri string) ! {
+pub fn (mut s Store) close(uri string) !FileId {
 	id := s.id(uri) or { return error('unknown document') }
 	document := s.files[int(id) - s.base].overlay or {
 		return error('document is not open')
@@ -246,6 +246,7 @@ pub fn (mut s Store) close(uri string) ! {
 	s.opened.delete(s.opened.index(id))
 	s.publish(id)
 	s.files[int(id) - s.base].openness = s.revision
+	return id
 }
 
 pub fn (mut s Store) set_disk(uri string, content string) !FileId {
@@ -257,6 +258,24 @@ pub fn (mut s Store) set_disk(uri string, content string) !FileId {
 	s.files[int(id) - s.base].disk = snapshot
 	s.publish(id)
 	return id
+}
+
+pub fn (mut s Store) retain_disk[T](scope T) {
+	if s.files.len == 0 { return }
+	mut live := s.opened.len > 0
+	if !live { live = s.files.any(it.disk != none && scope.includes(it.uri)) }
+	if !live {
+		s.reset()
+		return
+	}
+	revision := s.revision + 1
+	for slot, mut entry in s.files {
+		if entry.disk == none || scope.includes(entry.uri) { continue }
+		entry.disk = none
+		if entry.overlay != none { continue }
+		s.revision = revision
+		s.record(FileId(s.base + slot))
+	}
 }
 
 pub fn (mut s Store) remove_disk(uri string) {
@@ -287,12 +306,12 @@ fn (s &Store) input(uri string) &Entry {
 
 pub fn (mut s Store) reset() {
 	assert s.opened.len == 0
-	s.base += s.files.len
-	s.files = []
-	s.ids = map[string]FileId{}
-	s.latest = -1
-	s.revision++
-	s.cleared_at = s.revision
+	revision := s.revision + 1
+	s = Store{
+		base:       s.base + s.files.len
+		revision:   revision
+		cleared_at: revision
+	}
 }
 
 pub type DiskChanges = map[string]?string

@@ -7,7 +7,6 @@ import modules.lexer { Pattern }
 import modules.project { CapturedFile, CapturedSources }
 import modules.analysis { Symbol }
 import modules.lsp { Location, SymbolDocument, SymbolInformation }
-import modules.sequence { partition_point }
 import modules.rpc { ArrayOutput, Payload, Request }
 import modules.text { Position, Range }
 
@@ -34,13 +33,12 @@ fn (mut c SymbolCatalog) remove(uri string) {
 	c.entries.delete(uri)
 }
 
-fn (mut c SymbolCatalog) retain(local []string) {
-	for uri, _ in c.entries {
-		slot := partition_point(local, uri,
-			fn (a string, b string) bool { return a < b })
-		if slot < local.len && local[slot] == uri { continue }
-		c.remove(uri)
+fn (mut c SymbolCatalog) retain[T](sources T) {
+	mut retired := []string{}
+	for _, memo in c.entries {
+		if !sources.includes(memo.key) { retired << memo.key }
 	}
+	for uri in retired { c.remove(uri) }
 }
 
 struct IndexedSymbol {

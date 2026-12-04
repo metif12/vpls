@@ -141,7 +141,8 @@ fn (mut c Capture) known(path string) !DirectoryListing {
 
 fn (mut c Capture) enclosing(dir DirectoryListing) !DirectoryListing {
 	mut listing := dir
-	for !listing.contains('v.mod') && !listing.contains('.v.mod.stop') {
+	for !listing.entries.includes('v.mod') {
+		if listing.entries.includes('.v.mod.stop') { break }
 		parent := os.dir(listing.path)
 		if parent == listing.path { break }
 		listing = c.known(parent)!
@@ -151,7 +152,7 @@ fn (mut c Capture) enclosing(dir DirectoryListing) !DirectoryListing {
 
 fn (mut c Capture) loader(entry DirectoryListing) !&Loader {
 	listing := c.enclosing(entry)!
-	found := listing.contains('v.mod')
+	found := listing.entries.includes('v.mod')
 	owner := if found { listing } else { entry }
 	if loader := c.loaders[owner.path] { return loader }
 	layout := c.package(owner)!.sources
@@ -181,7 +182,7 @@ fn (mut c Capture) inventory(layout ModuleLayout) !SourceInventory {
 	for path in layout.subdirs {
 		if path in result.visited { continue }
 		listing := c.known(path)!
-		if !listing.contains('v.mod') { result.scan(listing, true)! }
+		if !listing.entries.includes('v.mod') { result.scan(listing, true)! }
 	}
 	return result
 }
@@ -225,7 +226,7 @@ struct Package {
 
 fn (mut c Capture) package(dir DirectoryListing) !Package {
 	if known := c.packages[dir.path] { return known }
-	if !dir.contains('v.mod') {
+	if !dir.entries.includes('v.mod') {
 		layout := ModuleLayout{ base: dir.path }
 		return Package{ sources: layout }
 	}
@@ -448,7 +449,7 @@ fn (mut d Loader) resolve(importer string, path string) !string {
 	mut current := importer
 	for {
 		listing := d.capture.known(current)!
-		if listing.contains('.v.mod.stop') { return '' }
+		if listing.entries.includes('.v.mod.stop') { return '' }
 		parent := os.dir(current)
 		if parent == current { break }
 		kind := d.capture.fs.kind(parent) or { return err }
@@ -468,7 +469,7 @@ fn (mut d Loader) find(root string, parts []string) !string {
 	mut current := root
 	for part in parts {
 		listing := d.capture.known(current)!
-		if !listing.contains(part) { return '' }
+		if !listing.entries.includes(part) { return '' }
 		entry := listing.entry(part)!
 		if !entry.kind.has(.directory) { return '' }
 		current = entry.resolve(d.capture.fs)!

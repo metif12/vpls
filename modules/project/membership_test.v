@@ -24,10 +24,9 @@ fn test_membership_groups_share_inputs_without_overwriting_first_ownership() {
 	assert membership.owners[a] == ModuleScope{a, 0, 2}
 	assert membership.owners[b] == ModuleScope{b, 2, 4}
 	assert membership.owners[shared] == ModuleScope{shared, 0, 2}
-	assert Membership.load(mut store)! == empty_membership
 }
 
-fn test_membership_load_rejects_conflicting_and_invalid_text_atomically() {
+fn test_membership_load_rejects_invalid_and_missing_sources_atomically() {
 	mut store := &Store{}
 	uri := 'file:///lib.v'
 	first := captured_workspace(uri, 'pub struct Item {}')
@@ -35,10 +34,6 @@ fn test_membership_load_rejects_conflicting_and_invalid_text_atomically() {
 	id := store.id(uri)?
 	before := store.view(id)!
 	second := captured_workspace(uri, 'struct Other {}')
-	if _ := Membership.load(mut store, first, second) {
-		assert false
-	}
-	assert store.view(id)! == before
 	bad := [u8(0xff)].bytestr()
 	invalid := captured_workspace(uri, bad)
 	if _ := Membership.load(mut store, invalid) {

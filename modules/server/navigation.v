@@ -12,7 +12,6 @@ import modules.lsp {
 	HierarchyFormat,
 	Location,
 	LocationLink,
-	MarkupContent,
 	MarkupKind,
 	NavigationTarget,
 	PositionParams,
@@ -121,7 +120,7 @@ fn (mut s ImplementationSearch[T]) collect(project &Project,
 	range := s.Source.range(query.source, s.encoding)!
 	for id in project.implementations(query)! {
 		s.control.check()!
-		decl := project.declaration(id) or { continue }
+		decl := project.declared(id.symbol()) or { continue }
 		target := NavigationTarget{decl.Destination, s.encoding, range}
 		s.hits << T.at(target)!
 	}
@@ -236,7 +235,7 @@ fn (mut s Session) related_types(request Call) !Payload {
 	mut items := ArrayOutput{}
 	for owner in root.related(direction)! {
 		request.check()!
-		target := project.declaration(owner) or { continue }
+		target := project.declared(owner.symbol()) or { continue }
 		items.write(query.item(target)!)
 	}
 	return items.finish()
@@ -264,7 +263,7 @@ fn (mut s Session) hover(request Call) !Payload {
 fn (p DocumentPosition) hover_report(hover analysis.Hover,
 	format MarkupKind) !Payload {
 	range := p.Source.range(hover.range, p.encoding)!
-	contents := MarkupContent.new(format, hover.display(), hover.doc_lines())
+	contents := format.describe(hover.Description, hover.module_path)
 	return Payload.from(lsp.Hover{contents, range})
 }
 
@@ -279,22 +278,4 @@ fn (mut s Session) signature_help(request Call) !Payload {
 		return Payload{}
 	}
 	return Payload.from(s.signature_options.report(signature))
-}
-
-fn (mut s Session) inlay_hints(request Call) !Payload {
-	params := request.arguments[lsp.DocumentRangeParams]()!
-	view := s.documents.view(params.text_document.uri)!
-	encoding := s.documents.encoding
-	span := params.range.span(view.text, encoding)!
-	if span.start == span.end { return Payload.from([]lsp.InlayHint{}) }
-	project := s.documents.project(view)!
-	hints := project.inlay_hints(view.id, span)!
-	s.refresh.observe(hint_refresh, .document)
-	mut result := []lsp.InlayHint{cap: hints.len}
-	mut cursor := view.text.cursor(encoding)
-	for hint in hints {
-		position := cursor.advance(hint.offset)!
-		result << lsp.InlayHint.from(position, hint)
-	}
-	return Payload.from(result)
 }

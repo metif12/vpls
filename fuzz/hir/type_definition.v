@@ -140,7 +140,7 @@ fn Campaign.interface_implementations() ! {
 	query := snapshot.implementation_at(id, point) or { panic(content) }
 	mut found := []int{}
 	for target in snapshot.implementations(query)! {
-		hit := snapshot.declaration(target) or { panic(content) }
+		hit := snapshot.declared(target.symbol()) or { panic(content) }
 		found << hit.selection.start
 	}
 	assert found == expected, content

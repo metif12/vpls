@@ -107,12 +107,23 @@ fn (mut l Lowering) declare(node Element, mut scope Scope) {
 	flags |= modifiers
 	method := StaticMethod.cast(node)
 	if method != none { flags.set(.method) }
-	names, sites, parameters := l.names(node, method)
+	first := l.spans.len
+	names := l.names(node, method)
 	range := Span{node.start, node.end}
 	start, end := node.documentation()
 	docs := Span{start, end}
-	origin := Origin{sites, names.len, range, SignatureSpan.read(node), docs}
-	facts := l.templates.facts(node, flags, method, parameters)
+	signature := SignatureSpan.read(node)
+	params := l.templates.signature(node, signature.start, mut l.spans)
+	spans := l.spans
+	origin := Origin{
+		sites:         spans[first..]
+		name_count:    names.len
+		range:         range
+		signature:     signature
+		documentation: docs
+		formals:       params.sites
+	}
+	facts := ItemFacts.from(node, flags, method, params)
 	item := Item{
 		SharedItemFacts: facts
 		typ:             l.templates.declaration(node)
@@ -133,8 +144,7 @@ fn (mut l Lowering) declare(node Element, mut scope Scope) {
 	if node.kind in public_member_owners { scope.flags.set(.exported) }
 }
 
-fn (mut l Lowering) names(node Element, method ?StaticMethod) ([]string, []Span, ?&TypeParameters) {
-	start := l.spans.len
+fn (mut l Lowering) names(node Element, method ?StaticMethod) []string {
 	first := l.labels.len
 	direct := if static_method := method {
 		?Element(static_method.name)
@@ -151,8 +161,5 @@ fn (mut l Lowering) names(node Element, method ?StaticMethod) ([]string, []Span,
 			l.spans << Span{name.start, name.last.end}
 		}
 	}
-	declarations := l.spans.len
-	parameters := l.templates.parameters(node, mut l.spans)
-	if parameters == none { l.spans.trim(declarations) }
-	return l.labels[first..], l.spans[start..], parameters
+	return l.labels[first..]
 }

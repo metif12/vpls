@@ -135,18 +135,6 @@ pub fn (m LocalMatch) signature(content string) string {
 	return '${kind} ${span.text(content)}'
 }
 
-pub enum InlayKind as u8 {
-	type_name
-	parameter
-}
-
-pub struct Inlay {
-pub:
-	offset int
-	label  string
-	kind   InlayKind
-}
-
 fn (kind LocalKind) label() string {
 	return match kind {
 		.receive { 'receive binding' }

@@ -3,6 +3,7 @@ module analysis
 import modules.testkit.semantic
 import modules.hir { Span }
 import modules.project { Module }
+import modules.resolve { InferredType }
 import modules.task { Cancellation }
 import modules.text { Edit }
 import modules.vfs { FileId, Store }
@@ -65,8 +66,9 @@ fn test_type_definition_preserves_aliases_and_projects_local_values() {
 fn test_type_definition_handles_members_enum_and_generic_type_names() {
 	content := 'struct Row {}\nstruct Base { child Row }\n' +
 		'struct Box { Base }\ninterface Reader { item Row }\n' +
-		'enum Color { red }\nfn f[T](b Box, r Reader, c Color) {\n' +
-		'b.child\nr.item\nColor.red\nuse(c)\n}'
+		'struct Slot[V] { value V }\nenum Color { red }\n' +
+		'fn f[T](b Box, r Reader, c Color, slot Slot[T]) {\n' +
+		'b.child\nr.item\nColor.red\nuse(c)\ncopy := slot.value\nuse(copy)\n}'
 	snapshot, id := semantic.single_file(content)!
 	expected := {
 		'child Row': 'Row {}'
@@ -76,6 +78,8 @@ fn test_type_definition_handles_members_enum_and_generic_type_names() {
 		'red\n':     'Color {'
 		'c)':        'Color {'
 		'T]':        'T]'
+		'value\n':   'T]'
+		'copy)':     'T]'
 	}
 	for query, declaration in expected {
 		link := snapshot.type_definition(id, content.index(query)?) or {
@@ -340,7 +344,7 @@ fn test_call_evidence_and_receiver_patterns_produce_concrete_types() {
 	hints := project.inlay_hints(file, Span{0, content.len})!
 	mut labels := map[int]string{}
 	for hint in hints {
-		if hint.kind == .type_name { labels[hint.offset] = hint.label }
+		if hint is InferredType { labels[hint.offset] = hint.label }
 	}
 	expected := {
 		'callee':   'Point'
@@ -357,6 +361,11 @@ fn test_call_evidence_and_receiver_patterns_produce_concrete_types() {
 	for name, typ in expected {
 		offset := content.index(name + ' :=')? + name.len
 		assert labels[offset] == typ, name
+		window := Span{offset, offset + 1}
+		point := project.inlay_hints(file, window)!
+		assert point.len == 1 && point[0].label == typ, name
+		before := Span{offset - 1, offset}
+		assert project.inlay_hints(file, before)!.len == 0
 	}
 	source := project.source(file)?
 	member := content.index('box.pick')? + 'box.'.len
@@ -488,7 +497,7 @@ fn test_interface_constraints_verify_inherited_signatures() {
 	hints := project.inlay_hints(file, Span{0, source.len})!
 	mut labels := map[int]string{}
 	for hint in hints {
-		if hint.kind == .type_name { labels[hint.offset] = hint.label }
+		if hint is InferredType { labels[hint.offset] = hint.label }
 	}
 	expected := {
 		'valid':  'Port'
@@ -508,7 +517,8 @@ fn test_interface_constraints_verify_inherited_signatures() {
 fn (q ImplementationQuery) offsets(snapshot &Project) ![]int {
 	mut offsets := []int{}
 	for id in snapshot.implementations(q)! {
-		hit := snapshot.declaration(id) or { return error('stale target') }
+		symbol := id.symbol()
+		hit := snapshot.declared(symbol) or { return error('stale target') }
 		offsets << hit.selection.start
 	}
 	return offsets

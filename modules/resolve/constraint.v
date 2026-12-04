@@ -1,7 +1,7 @@
 module resolve
 
 import modules.ast { DeclarationKind }
-import modules.hir { TypeHint, ItemId }
+import modules.hir { TypeHint, ItemId, SymbolId }
 import modules.sequence { sort_unique }
 import modules.lexer { Identifier }
 
@@ -32,7 +32,7 @@ fn (env TypeEnvironment) substitute(bindings TypeBindings,
 	return args
 }
 
-fn (w &World) bound(symbol TypeParameter) ?ValueType {
+fn (w &World) bound(symbol SymbolId) ?ValueType {
 	env := w.type_scope(symbol.owner, none, .template)?
 	params := env.context.item().parameters?
 	hint := params.bounds[symbol.slot] or { return none }
@@ -43,7 +43,7 @@ fn (w &World) satisfies(actual ValueType, expected ValueType) bool {
 	if actual.same(expected) { return true }
 	mut witness := actual
 	parameter := actual.head
-	if parameter is TypeParameter {
+	if parameter is SymbolId {
 		if actual.shape.head() != .nominal { return false }
 		declared := w.bound(parameter) or { return false }
 		if declared.same(expected) { return true }
@@ -53,7 +53,7 @@ fn (w &World) satisfies(actual ValueType, expected ValueType) bool {
 	}
 	if expected.shape.head() != .nominal { return false }
 	head := expected.nominal() or { return false }
-	if parameter is TypeParameter && head.kind != .interface_type {
+	if parameter is SymbolId && head.kind != .interface_type {
 		return false
 	}
 	if head.kind == .aggregate {

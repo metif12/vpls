@@ -1,23 +1,7 @@
 module lsp
 
-import modules.hir { Inlay }
-import modules.analysis { ParameterList, Signature }
-import modules.text { Encoding, Position }
-
-pub struct InlayHint {
-pub:
-	position      Position
-	label         string
-	kind          int  = 2
-	padding_right bool = true @[json: 'paddingRight']
-}
-
-pub fn InlayHint.from(position Position, hint Inlay) InlayHint {
-	parameter := hint.kind == .parameter
-	label := if parameter { hint.label + ':' } else { ': ' + hint.label }
-	kind := if parameter { 2 } else { 1 }
-	return InlayHint{position, label, kind, parameter}
-}
+import modules.analysis { Signature }
+import modules.text { Encoding }
 
 pub struct SignatureCapabilities {
 pub:
@@ -78,14 +62,16 @@ pub:
 
 pub fn (o SignatureOptions) report(help Signature) SignatureHelp {
 	label := help.signature
-	parameters := o.parameters(label, help.parameters)
-	documentation := o.format.documentation(help.doc_lines())
+	parameters := o.parameters(help)
+	documentation := o.format.documentation(help.Description)
 	active := if help.active < 0 { ?u32(none) } else { ?u32(u32(help.active)) }
 	signature := SignatureInformation{label, documentation, parameters}
 	return SignatureHelp{[signature], 0, active}
 }
 
-fn (o SignatureOptions) parameters(signature string, spans ParameterList) []ParameterInformation {
+fn (o SignatureOptions) parameters(help Signature) []ParameterInformation {
+	signature := help.signature
+	spans := help.parameters
 	if !o.offsets {
 		mut names := []ParameterInformation{cap: spans.len}
 		for span in spans {

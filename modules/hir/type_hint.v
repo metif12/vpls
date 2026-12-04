@@ -182,16 +182,45 @@ pub:
 	passing Passing
 }
 
-fn (mut t TypeTemplates) formals(node Element) []Formal {
-	callable := Function.cast(node) or { return [] }
-	mut slots := []Formal{}
-	for parameter in callable.parameters() {
-		group := parameter.group()
-		typ := if view := group.typ { t.template(view) } else { none }
-		formal := Formal{typ, group.passing}
-		for _ in 0 .. group.arity { slots << formal }
+struct DeclarationParameters {
+	generics ?&TypeParameters
+mut:
+	formals []Formal
+	sites   []ParameterSite
+}
+
+fn (mut t TypeTemplates) signature(node Element, base int,
+	mut origins []Span) DeclarationParameters {
+	first := origins.len
+	generics := t.parameters(node, mut origins)
+	if generics == none { origins.trim(first) }
+	mut params := DeclarationParameters{ generics: generics }
+	function := Function.cast(node) or { return params }
+	for parameter in function.parameters() {
+		params.add(parameter, base, mut t)
 	}
-	return slots
+	return params
+}
+
+fn (mut f DeclarationParameters) add(parameter ast.Parameter, base int,
+	mut types TypeTemplates) {
+	node := parameter.syntax
+	group := parameter.group()
+	typ := if view := group.typ { types.template(view) } else { none }
+	formal := Formal{typ, group.passing}
+	whole := Span{node.start - base, node.trimmed_end() - base}
+	mut names := node.children()
+	for _ in 0 .. group.arity {
+		child := names.seek(.parameter_name) or { node }
+		name := if word := ast.Name.cast(child) {
+			Span{word.start - base, word.last.end - base}
+		} else {
+			Span{}
+		}
+		label := if group.arity == 1 { whole } else { name }
+		f.sites << ParameterSite{label, name}
+		f.formals << formal
+	}
 }
 
 pub enum TypeClass as u8 {

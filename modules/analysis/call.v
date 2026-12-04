@@ -1,11 +1,10 @@
 module analysis
 
-import modules.ast { Call, Function, Invocation }
-import modules.hir { Inlay, Item, Span }
+import modules.ast { Argument, Call, Invocation }
+import modules.hir { Item, Origin, ParameterSite, Span, SymbolId }
 import modules.task { Control }
 import modules.text
-import modules.resolve { TypeLabels }
-import modules.syntax { Element }
+import modules.resolve { InferredType, TypeLabels }
 import modules.vfs { FileId, View }
 
 @[noinit]
@@ -25,57 +24,11 @@ pub fn (s Source) call(offset int, control Control) ?CallSite {
 	return CallSite{s.view, name.start, call.argument}
 }
 
-pub struct FormalParameter {
-	Span
-pub:
-	name     string
-	writable bool
-}
-
-fn (p FormalParameter) labels(argument Element) bool {
-	if p.name in ['', '_'] { return false }
-	if argument.kind != .name { return true }
-	source := argument.tree.source
-	word := source.substr_unsafe(argument.start, argument.trimmed_end())
-	return word != p.name
-}
-
-pub type ParameterList = []FormalParameter
-
-fn (mut slots ParameterList) add(group ast.Parameter, base int) {
-	first := slots.len
-	writable := group.syntax.after(.kw_mut) != none
-	for name in ast.Children.new[ast.Name](group.syntax) {
-		label := Span{name.start - base, name.last.end - base}
-		slots << FormalParameter{label, name.borrowed_text(), writable}
-	}
-	if slots.len > first + 1 { return }
-	node := group.syntax
-	label := Span{node.start - base, node.trimmed_end() - base}
-	if first == slots.len {
-		slots << FormalParameter{label, '', writable}
-		return
-	}
-	slots[first] = FormalParameter{label, slots[first].name, writable}
-}
-
-pub fn (d Declaration) parameters() ?ParameterList {
-	if !d.item.is_function() { return none }
-	tree := d.source.queries.syntax.tree
-	node := d.origin.range.exact(tree, d.item.kind)?
-	function := Function.cast(node)?
-	mut slots := ParameterList{}
-	for group in function.parameters() {
-		slots.add(group, d.origin.signature.start)
-	}
-	return slots
-}
-
 @[noinit]
 pub struct Signature {
 	Description
 pub:
-	parameters ParameterList
+	parameters []ParameterSite
 	active     int
 }
 
@@ -86,29 +39,61 @@ pub fn (mut p Project) signature(site CallSite) ?Signature {
 	}
 	link := p.definition(site.view.id, site.offset)?
 	decl := p.declared(link.target.symbol)?
-	parameters := decl.parameters()?
+	if !decl.item.is_function() { return none }
+	parameters := decl.origin.formals
 	description := decl.describe(.header)
 	active := int_min(site.argument, parameters.len - 1)
 	return Signature{description, parameters, active}
 }
 
-type ParameterCache = map[&Item]ParameterList
+pub struct ParameterHint {
+pub:
+	offset   int
+	label    string
+	function SymbolId @[required]
+	slot     int
+}
 
-fn (mut cache ParameterCache) for_call(call Invocation, region &BoundRange) ?ParameterList {
-	name := call.name()?
-	link := region.source.definition_at(name.start)?
-	decl := region.project.declared(link.target.symbol)?
-	if slots := cache[decl.item] { return slots }
-	slots := decl.parameters()?
-	cache[decl.item] = slots
-	return slots
+fn (d Declaration) argument_hint(arg Argument) ?ParameterHint {
+	site := d.origin.formals[arg.slot]
+	signature := d.origin.signature.text(d.source.view.text.content)
+	name := site.name.text(signature)
+	if name in ['', '_'] { return none }
+	mut value := arg.value
+	for value.kind in [.argument, .group_expression] {
+		value = value.children().only_node()?
+	}
+	if value.kind in [.error, .missing] { return none }
+	if value.kind == .name {
+		mut words := value.children()
+		if words.token()?.matches(name) { return none }
+	}
+	return ParameterHint{arg.value.start, name, d.symbol, arg.slot}
+}
+
+pub type Inlay = ParameterHint | resolve.InferredType
+
+pub fn (hint Inlay) symbol() ?SymbolId {
+	return match hint {
+		InferredType { hint.typ }
+		ParameterHint { hint.function }
+	}
+}
+
+pub fn (hint Inlay) selection(origin &Origin) ?Span {
+	if hint is ParameterHint {
+		site := origin.formals[hint.slot] or { return none }
+		start := origin.signature.start + site.name.start
+		return Span{start, start + hint.label.len}
+	}
+	symbol := (hint as resolve.InferredType).typ?
+	return origin.selection(symbol.kind, symbol.slot)
 }
 
 struct InlayHints {
 mut:
-	parameters ParameterCache
-	types      TypeLabels @[required]
-	items      []Inlay
+	types TypeLabels @[required]
+	items []Inlay
 }
 
 pub fn (p &Project) inlay_hints(file FileId, range Span) ![]Inlay {
@@ -138,21 +123,24 @@ fn (mut h InlayHints) region(region &BoundRange) ! {
 	}
 	for node in calls {
 		call := Invocation.cast(node) or { continue }
-		params := h.parameters.for_call(call, region) or { continue }
-		h.collect(call, params, range)
+		h.arguments(call, region)
 	}
 	control.check()!
 }
 
-fn (mut h InlayHints) collect(call Invocation, params ParameterList, range Span) {
+fn (mut h InlayHints) arguments(call Invocation, region &BoundRange) {
+	name := call.name() or { return }
+	site := region.source.names.symbol_at(name.start) or { return }
+	decl := region.project.declared(site.id) or { return }
+	count := decl.origin.formals.len
+	if count == 0 { return }
+	range := region.range
 	for arg in ast.PositionalArguments.from(call.arguments) {
 		child := arg.value
-		if child.start >= range.end || arg.slot >= params.len { break }
+		if child.start >= range.end || arg.slot >= count { break }
 		if child.start < range.start { continue }
-		if child.kind in [.error, .missing] { continue }
-		param := params[arg.slot]
-		if !param.labels(child) { continue }
-		h.items << Inlay{child.start, param.name, .parameter}
+		hint := decl.argument_hint(arg) or { continue }
+		h.items << hint
 	}
 }
 

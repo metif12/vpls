@@ -160,8 +160,10 @@ fn (mut s Session) completion(request Call) !Payload {
 }
 
 fn (mut s Session) resolve_completion(request Call) !Payload {
-	mut item := request.arguments[lsp.CompletionItem]()!
-	anchor := item.data or { return Payload.from(item) }
+	invalid := Fault{.invalid_params, 'invalid completion item'}
+	payload := request.params or { return invalid }
+	mut item := payload.decode[lsp.CompletionItem]() or { return invalid }
+	anchor := item.data or { return payload }
 	d := &s.documents
 	view := d.snapshot(anchor.source)!
 	stale := Fault{.content_modified, 'completion declaration has changed'}

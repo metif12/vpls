@@ -79,6 +79,7 @@ pub:
 
 pub struct TextDocumentCapabilities {
 pub:
+	inlay_hint      ?InlayCapabilities @[json: 'inlayHint']
 	rename          RenameCapabilities
 	code_action     CodeActionCapabilities @[json: 'codeAction']
 	diagnostic      ?DynamicRegistration
@@ -151,7 +152,7 @@ pub:
 	implementation      bool = true     @[json: 'implementationProvider']
 	call_hierarchy      bool = true     @[json: 'callHierarchyProvider']
 	type_hierarchy      bool = true     @[json: 'typeHierarchyProvider']
-	inlay_hints         bool = true     @[json: 'inlayHintProvider']
+	inlay_hints         ResolveProvider @[json: 'inlayHintProvider']
 	document_links      ResolveProvider @[json: 'documentLinkProvider']
 	references          bool = true     @[json: 'referencesProvider']
 	document_highlights bool = true     @[json: 'documentHighlightProvider']

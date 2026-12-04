@@ -86,12 +86,7 @@ fn (n Nominal) alias_owner() ?ItemId {
 	return if n.kind == .alias { n.owner } else { none }
 }
 
-struct TypeParameter {
-	owner ItemId
-	slot  int
-}
-
-type TypeHead = Nominal | TypeParameter | string
+type TypeHead = Nominal | hir.SymbolId | string
 
 @[noinit]
 struct ValueType {
@@ -113,6 +108,14 @@ fn ValueType.literal(literal hir.Literal) ValueType {
 		return ValueType{ head: name, shape: hir.reference_shape }
 	}
 	return ValueType{ head: name, shape: hir.nominal_shape }
+}
+
+fn (head TypeHead) symbol() ?SymbolId {
+	return match head {
+		Nominal { head.owner.symbol() }
+		SymbolId { head }
+		string { none }
+	}
 }
 
 fn (t ValueType) nominal() ?Nominal {
@@ -208,35 +211,42 @@ fn (s &TypeLabels) spelling(owner ItemId, name string) ?string {
 	return none
 }
 
-pub fn (mut labels TypeLabels) collect(source &SourceBindings,
-	range hir.Span, mut out []hir.Inlay) ! {
+pub struct InferredType {
+pub:
+	offset int
+	label  string
+	typ    ?SymbolId
+}
+
+pub fn (mut labels TypeLabels) collect[T](source &SourceBindings,
+	range hir.Span, mut out []T) ! {
 	control := source.world.control
-	for slot, entry in source.inferred {
+	first := hir.NameSite.first_at(source.inferred, range.start - 1)
+	for slot in first .. source.inferred.len {
 		if control.checkpoint(slot) { return error('request cancelled') }
-		body := entry.body
-		kind := body.local(entry.id).kind
-		if kind !in [.variable, .pattern, .guard] { continue }
-		site := body.local_sites.selection(entry.id) or { continue }
-		if site.end < range.start || site.end >= range.end { continue }
-		label := labels.format(entry.typ) or { continue }
-		out << hir.Inlay{site.end, label, .type_name}
+		site := source.inferred[slot]
+		offset := site.selection.end
+		if offset >= range.end { break }
+		local := site.id
+		if local.kind !in [.variable, .pattern, .guard] { continue }
+		typ := local.typ
+		label := labels.format(typ) or { continue }
+		out << InferredType{offset, label, typ.head.symbol()}
 	}
 }
 
 fn (mut labels TypeLabels) head(typ ValueType) ?string {
 	head := typ.head
 	if head is string { return typ.shape.label(head) }
-	if head is TypeParameter {
-		index := labels.world.scope(head.owner.file)?.index
-		params := index.item(head.owner)?.parameters?
-		return typ.shape.label(params.names[head.slot])
+	symbol := head.symbol()?
+	index := labels.world.scope(symbol.owner.file)?.index
+	item := index.item(symbol.owner)?
+	if symbol.kind == .parameter {
+		return typ.shape.label(item.parameters?.names[symbol.slot])
 	}
-	nominal := head as Nominal
-	index := labels.world.scope(nominal.owner.file)?.index
-	item := index.item(nominal.owner)?
 	if typ.arguments == none && item.parameters?.names.len > 0 { return none }
 	name := labels.names[item] or {
-		spelling := labels.spelling(nominal.owner, item.names[0])?
+		spelling := labels.spelling(symbol.owner, item.names[0])?
 		labels.names[item] = spelling
 		spelling
 	}
@@ -342,7 +352,7 @@ pub fn (kind BodyType) at(bound &SourceBindings, link DefinitionLink) ?Definitio
 	lookup := bound.world.member_at(bound.semantics, link.source.start)?
 	owner := link.target.symbol.owner
 	typ := bound.world.value_type(owner, lookup.arguments?)?
-	return bound.world.nominal_target(typ.nominal()?.owner)
+	return bound.world.definition(typ.head.symbol()?)
 }
 
 pub type TypeDestination = BodyType | hir.DefinitionTarget
@@ -356,7 +366,7 @@ pub fn (w &World) type_destination(target DefinitionTarget) ?TypeDestination {
 	if NominalKind.owner(item.kind) != none { return target }
 	if item.kind == .sum_variant {
 		parent := file.index.id(item.parent)
-		return TypeDestination(w.nominal_target(parent)?)
+		return TypeDestination(w.definition(parent.symbol())?)
 	}
 	match item.kind {
 		.foreign_struct, .foreign_union { return target }
@@ -368,10 +378,5 @@ pub fn (w &World) type_destination(target DefinitionTarget) ?TypeDestination {
 		if item.kind != .field_declaration || item.typ == none { return none }
 		return BodyType.field
 	}
-	return TypeDestination(w.nominal_target(typ.nominal()?.owner)?)
-}
-
-pub fn (w &World) nominal_target(owner ItemId) ?DefinitionTarget {
-	file := w.scope(owner.file)?
-	return file.index.declaration_target(owner)
+	return TypeDestination(w.definition(typ.head.symbol()?)?)
 }

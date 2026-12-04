@@ -1,6 +1,7 @@
 module lsp
 
 import json2
+import modules.analysis { Description }
 
 fn test_hover_negotiation_respects_client_preference_and_defaults() {
 	formats := [
@@ -28,19 +29,20 @@ fn test_hover_negotiation_respects_client_preference_and_defaults() {
 
 fn test_hover_markup_uses_standard_names_and_unambiguous_code_fences() {
 	signature := 'const example = "```\nunsafe display\n```"'
-	plain := MarkupContent.new(.plaintext, signature, ['Documentation.'])
+	info := Description{signature, '// Documentation.'}
+	plain := MarkupKind.plaintext.describe(info, '')
 	assert plain.value == signature + '\n\nDocumentation.'
 	assert json2.encode(plain).contains('"kind":"plaintext"')
-	markdown := MarkupContent.new(.markdown, signature, [])
+	bare := Description{ signature: signature }
+	markdown := MarkupKind.markdown.describe(bare, '')
 	assert markdown.value == '````v\n' + signature + '\n````'
 	assert json2.encode(markdown).contains('"kind":"markdown"')
-	empty_docs := MarkupContent.new(.markdown, 'fn f()', [])
-	assert empty_docs.value == '```v\nfn f()\n```'
 }
 
 fn test_documentation_preserves_prose_breaks_and_verbatim_code() {
 	lines := ['Message.', 'Example:', '```v', 'one', 'two', '```', '', '    code']
-	markdown := MarkupKind.markdown.documentation(lines)?
+	docs := Description{ comments: lines.map('// ' + it).join('\n') }
+	markdown := MarkupKind.markdown.documentation(docs)?
 	assert markdown.value == 'Message.  \nExample:\n```v\none\ntwo\n```\n\n    code'
-	assert MarkupKind.plaintext.documentation(lines)?.value == lines.join('\n')
+	assert MarkupKind.plaintext.documentation(docs)?.value == lines.join('\n')
 }

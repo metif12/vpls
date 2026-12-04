@@ -42,8 +42,7 @@ fn (s ReferenceCursor) parameter(entry hir.LocalEntry, name hir.TypeName,
 	if local.kind != .type_parameter { return none }
 	if local.scope != hir.root_scope { return none }
 	symbol := context.parameter(name.name)?
-	head := TypeParameter{symbol.owner, symbol.slot}
-	return ValueType{ head: head, shape: name.shape }
+	return ValueType{ head: symbol, shape: name.shape }
 }
 
 struct BodyBinder {
@@ -186,8 +185,7 @@ fn (mut b BodyBinder) unqualified(id ReferenceId,
 		return visible
 	}
 	if target.kind == .parameter {
-		head := TypeParameter{target.owner, target.slot}
-		typ := ValueType{ head: head, shape: body.annotation(id) }
+		typ := ValueType{ head: target, shape: body.annotation(id) }
 		b.receivers[reference.input - 1] = TypeReceiver{typ}
 		return visible
 	}
@@ -242,7 +240,8 @@ fn (b &BodyBinder) locals(mut out SourceBinder) {
 		if out.detail == .names { continue }
 		origin := body.types.get(id) or { continue }
 		typ := b.instance(origin) or { continue }
-		out.inferred << TypedLocal{body, id, typ}
+		local := TypedLocal{body.local(id).kind, typ}
+		out.inferred << NameSite[TypedLocal]{local, selection}
 	}
 }
 

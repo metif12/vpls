@@ -395,6 +395,16 @@ pub:
 	selection Span @[required]
 }
 
+pub fn NameSite.order[T](mut sites []NameSite[T]) {
+	for slot in 1 .. sites.len {
+		if sites[slot - 1].selection.start <= sites[slot].selection.start {
+			continue
+		}
+		sites.sort(a.selection.start < b.selection.start)
+		return
+	}
+}
+
 pub fn NameSite.first_at[T](sites []NameSite[T], offset int) int {
 	return partition_point(sites, offset, fn (site NameSite[T], at int) bool {
 		return site.selection.end <= at

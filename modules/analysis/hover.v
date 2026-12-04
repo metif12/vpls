@@ -3,7 +3,6 @@ module analysis
 import modules.hir {
 	DefinitionTarget,
 	Item,
-	ItemId,
 	LocalMatch,
 	Origin,
 	Span,
@@ -46,12 +45,6 @@ pub fn (s Source) declaration_at(offset int) ?Declaration {
 	owner := index.owner(point)?
 	link := index.declaration_at(owner.item, point)?
 	return Declaration.from(s, link.target)
-}
-
-pub fn (p &Project) declaration(owner ItemId) ?Declaration {
-	source := p.source(owner.file)?
-	target := source.index().declaration_target(owner)?
-	return Declaration.from(source, target)
 }
 
 pub fn (p &Project) declared(symbol SymbolId) ?Declaration {
@@ -98,11 +91,6 @@ pub:
 	module_path string
 }
 
-pub fn (h Hover) display() string {
-	if h.module_path == '' { return h.signature }
-	return 'module ${h.module_path}\n\n${h.signature}'
-}
-
 @[noinit]
 pub struct Resolved {
 	LocalMatch
@@ -111,7 +99,7 @@ pub struct Resolved {
 
 pub fn (r Resolved) inferred_in(p &Project) ?string {
 	bound := r.source.bind(r.link.source, p.world) or { return none }
-	return bound.local_label(r.site)
+	return bound.local_label(r.link.target)
 }
 
 pub fn (r Resolved) hover(inferred ?string) Hover {
@@ -139,6 +127,6 @@ pub fn (p &Project) hover(file FileId, offset int) ?Hover {
 	bound := source.bind(point, p.world) or { return none }
 	local := bound.semantics.local(symbol)?
 	resolved := Resolved{LocalMatch{local, link}, source}
-	typ := bound.local_label(local)
+	typ := bound.local_label(link.target)
 	return resolved.hover(typ)
 }

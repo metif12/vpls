@@ -171,24 +171,23 @@ pub:
 	parameters ?&TypeParameters = ?&TypeParameters(empty_parameters)
 }
 
-fn (mut t TypeTemplates) facts(node Element, flags Modifiers, direct ?StaticMethod,
-	parameters ?&TypeParameters) &ItemFacts {
+fn ItemFacts.from(node Element, flags Modifiers, direct ?StaticMethod,
+	params DeclarationParameters) &ItemFacts {
 	imported := Import.lower(node, flags)
 	method := if flags.has(.method) {
 		MethodHint.lower(node, direct)
 	} else {
 		none
 	}
-	formals := t.formals(node)
 	choices := TypeArguments.alternatives(node)
 	contract := method != none || node.kind == .interface_method
-	plain := imported == none && !contract
-	generics := parameters != ?&TypeParameters(empty_parameters)
-	if plain && !generics && formals.len == 0 && choices == none {
-		return empty_facts
-	}
+	plain := imported == none && !contract && choices == none
+	generics := params.generics
+	formals := params.formals
+	generic := generics != ?&TypeParameters(empty_parameters)
+	if plain && !generic && formals.len == 0 { return empty_facts }
 	returns := if contract { ReturnForm.from(node) } else { .unverified }
-	return &ItemFacts{imported, method, formals, returns, choices, parameters}
+	return &ItemFacts{imported, method, formals, returns, choices, generics}
 }
 
 pub struct Span {
@@ -214,6 +213,12 @@ pub fn (s Span) exact(tree &Tree, kind Kind) ?Element {
 
 pub fn (s Span) text(content string) string {
 	return content.substr_unsafe(s.start, s.end)
+}
+
+pub struct ParameterSite {
+	Span
+pub:
+	name Span
 }
 
 pub struct SignatureSpan {
@@ -247,6 +252,7 @@ pub:
 	range         Span
 	signature     SignatureSpan
 	documentation Span
+	formals       []ParameterSite
 }
 
 pub fn (o &Origin) is_sole_name(span Span) bool {

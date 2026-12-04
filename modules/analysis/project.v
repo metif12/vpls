@@ -158,7 +158,7 @@ pub struct TypeDeclaration {
 
 pub fn (p &Project) type_declaration(owner ItemId) ?TypeDeclaration {
 	typ := p.world.hierarchy_type(owner)?
-	return TypeDeclaration{typ, p.declaration(owner)?}
+	return TypeDeclaration{typ, p.declared(owner.symbol())?}
 }
 
 pub fn (p &Project) hierarchy_type(file FileId, offset int) ?TypeDeclaration {

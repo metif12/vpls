@@ -22,7 +22,8 @@ fn test_signature_keeps_old_snapshots_and_matches_fresh_analysis_after_edits() {
 	old := before.signature(previous_call)?
 	original_name := content.last_index('read')?
 	identity := before.definition(id, original_name)?.target.symbol
-	changed := content.replace('// Original.', '// Updated 中😀.\n// Second.')
+	docs := content.replace('// Original.', '// Updated 中😀.\n// Second.')
+	changed := docs.replace('second T', '  next T')
 	store.change(view.uri, 2, [Edit{ text: changed }], .utf16)!
 	current := store.view(id)!
 	updated_file := semantic.file(.file, current.text)!
@@ -33,8 +34,9 @@ fn test_signature_keeps_old_snapshots_and_matches_fresh_analysis_after_edits() {
 	current_call := updated.call(offset)?
 	warm := after.signature(current_call)?
 	assert warm.doc_lines() == ['Updated 中😀.', 'Second.']
-	assert warm.signature == old.signature
-	assert warm.parameters == old.parameters
+	assert warm.signature == old.signature.replace('second T', '  next T')
+	assert warm.parameters[1].name.text(warm.signature) == 'next'
+	assert old.parameters[1].name.text(old.signature) == 'second'
 	assert warm.active == 1
 	updated_name := changed.last_index('read')?
 	new_identity := after.definition(id, updated_name)?.target.symbol

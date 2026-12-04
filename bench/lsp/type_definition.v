@@ -132,7 +132,7 @@ fn (b Benchmark) interface_lookup(size int) ! {
 		query := snapshot.implementation_at(id, point) or { panic(label) }
 		targets := snapshot.implementations(query)!
 		if targets.len != 1 { return error('expected one implementation') }
-		hit := snapshot.declaration(targets[0]) or { return error(label) }
+		hit := snapshot.declared(targets[0].symbol()) or { return error(label) }
 		offset := hit.selection.start
 		if offset != expected { return error('wrong target') }
 	}

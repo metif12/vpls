@@ -75,6 +75,11 @@ pub fn (s BindingSites) at(index int) hir.NameSite[hir.SymbolReference] {
 	return s.values[index]
 }
 
+pub fn (s BindingSites) symbol_at(offset int) ?NameSite[SymbolId] {
+	site := NameSite.at(s.values, offset)?
+	return NameSite[SymbolId]{site.id.symbol, site.selection}
+}
+
 pub fn (s BindingSites) within(range Span) BindingSites {
 	if range.start >= range.end { return BindingSites{} }
 	start := NameSite.first_at(s.values, range.start)
@@ -85,32 +90,15 @@ pub fn (s BindingSites) within(range Span) BindingSites {
 	return BindingSites{s.values[start..end]}
 }
 
-fn BindingSites.order(mut group []NameSite[SymbolReference]) {
-	for slot in 1 .. group.len {
-		if group[slot - 1].selection.start <= group[slot].selection.start {
-			continue
-		}
-		group.sort(a.selection.start < b.selection.start)
-		return
-	}
-}
-
 struct TypedLocal {
-	body &hir.Body
-	id   hir.LocalId
+	kind hir.LocalKind
 	typ  ValueType
-}
-
-fn (v TypedLocal) before(site hir.LocalSource) bool {
-	owner := site.source.owner
-	if v.body.owner != owner { return v.body.owner < owner }
-	return v.id < site.id
 }
 
 @[noinit]
 pub struct BindingFacts {
 	declarations &DeclarationKey
-	inferred     []TypedLocal
+	inferred     []NameSite[TypedLocal]
 pub:
 	names     BindingSites
 	semantics &Region @[required]
@@ -118,7 +106,7 @@ pub:
 
 pub fn (b BindingFacts) cache_cost() uint {
 	names := uint(b.names.values.cap) * sizeof(NameSite[SymbolReference])
-	return names + uint(b.inferred.cap) * sizeof(TypedLocal)
+	return names + uint(b.inferred.cap) * sizeof(NameSite[TypedLocal])
 }
 
 pub fn (b BindingFacts) in_world(world &World) ?SourceBindings {
@@ -130,8 +118,8 @@ pub fn (b BindingFacts) in_world(world &World) ?SourceBindings {
 }
 
 pub fn (b BindingFacts) local_at(offset int) ?LocalMatch {
-	site := NameSite.at(b.names.values, offset)?
-	local := b.semantics.local(site.id.symbol)?
+	site := b.names.symbol_at(offset)?
+	local := b.semantics.local(site.id)?
 	if local.source.local(local.id).kind == .pattern { return none }
 	return local.at(site.selection)
 }
@@ -143,8 +131,8 @@ pub struct SourceBindings {
 }
 
 pub fn (b &SourceBindings) definition_at(offset int) ?DefinitionLink {
-	site := NameSite.at(b.names.values, offset)?
-	target := b.world.source_target(b.semantics, site.id.symbol)?
+	site := b.names.symbol_at(offset)?
+	target := b.world.source_target(b.semantics, site.id)?
 	return DefinitionLink{site.selection, target}
 }
 
@@ -155,27 +143,16 @@ pub fn (b &SourceBindings) local_type(target DefinitionTarget) ?DefinitionTarget
 	local := source.local(symbol)?
 	kind := local.source.local(local.id).kind
 	if kind in [.type_name, .type_parameter] { return target }
-	typ := b.inferred_type(local)?
-	head := typ.head
-	if head is TypeParameter {
-		index := b.world.scope(head.owner.file)?.index
-		return index.definition(index.parameter(head.owner, head.slot)?)
-	}
-	return b.world.nominal_target(typ.nominal()?.owner)
+	site := NameSite.at(b.inferred, target.selection.start)?
+	return b.world.definition(site.id.typ.head.symbol()?)
 }
 
-fn (b &SourceBindings) inferred_type(local hir.LocalSource) ?ValueType {
-	slot := partition_point(b.inferred, local, TypedLocal.before)
-	entry := b.inferred[slot] or { return none }
-	if entry.body.owner != local.source.owner { return none }
-	if entry.id != local.id { return none }
-	return entry.typ
-}
-
-pub fn (b &SourceBindings) local_label(site hir.LocalSource) ?string {
-	if site.has_explicit_type() { return none }
+pub fn (b &SourceBindings) local_label(target DefinitionTarget) ?string {
+	local := b.semantics.local(target.symbol)?
+	if local.has_explicit_type() { return none }
+	site := NameSite.at(b.inferred, target.selection.start)?
 	mut labels := TypeLabels{ world: b.world, index: b.semantics.index }
-	return labels.format(b.inferred_type(site)?)
+	return labels.format(site.id.typ)
 }
 
 pub struct NameQuery {
@@ -218,7 +195,7 @@ fn (q NameQuery) bind(w &World, mut scratch BindingBuffer) !BindingFacts {
 		control.check()!
 		range := source.index.surface.origins[slot].range
 		if q.name == '' && range.start >= limit {
-			BindingSites.order(mut binder.sites[first..])
+			NameSite.order(mut binder.sites[first..])
 			first = binder.sites.len
 			limit = range.end
 		}
@@ -227,8 +204,9 @@ fn (q NameQuery) bind(w &World, mut scratch BindingBuffer) !BindingFacts {
 	}
 	control.check()!
 	if q.name == '' {
-		BindingSites.order(mut binder.sites[first..])
+		NameSite.order(mut binder.sites[first..])
 		deduplicate(mut binder.sites)
+		NameSite.order(mut binder.inferred)
 	}
 	return BindingFacts{
 		declarations: w.facts.declarations
@@ -266,7 +244,7 @@ struct SourceBinder {
 	world  &World
 	source &Region
 mut:
-	inferred []TypedLocal
+	inferred []NameSite[TypedLocal]
 	body     int
 	fragment int
 	sites    []hir.NameSite[hir.SymbolReference]

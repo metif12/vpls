@@ -104,6 +104,7 @@ mut:
 	token_options         lsp.TokenOptions
 	refresh               RefreshQueue
 	signature_options     lsp.SignatureOptions
+	inlay_fields          lsp.HintFields
 	watch_files           bool
 	versioned_edits       bool
 	action_options        lsp.CodeActionOptions
@@ -184,6 +185,7 @@ const request_handlers = map[string]RequestHandler{
 	'textDocument/signatureHelp':        Session.signature_help
 	'textDocument/documentLink':         Session.document_links
 	'textDocument/inlayHint':            Session.inlay_hints
+	'inlayHint/resolve':                 Session.resolve_inlay
 	'textDocument/definition':           Session.definition
 	'textDocument/typeDefinition':       Session.definition
 	'textDocument/implementation':       Session.implementations
@@ -263,6 +265,7 @@ fn (mut s Session) configure(params lsp.InitializeParams) !ServerCapabilities {
 	s.implementation_links = document.implementation.link_support
 	s.hover_format = lsp.MarkupKind.preferred(document.hover.content_format)
 	s.signature_options = document.signature_help.options()
+	s.inlay_fields = lsp.HintFields.negotiate(document.inlay_hint)
 	s.documents.encoding = client.encoding()
 	s.token_options = tokens
 	refresh := client.workspace.semantic_tokens.refresh_support
@@ -286,6 +289,7 @@ fn (mut s Session) configure(params lsp.InitializeParams) !ServerCapabilities {
 	}
 	return ServerCapabilities{
 		...client.negotiate()
+		inlay_hints:     lsp.ResolveProvider{s.inlay_fields.deferred()}
 		code_lens:       lenses
 		execute_command: if run { lsp.ExecuteCommandOptions{} } else { none }
 		semantic_tokens: tokens.provider

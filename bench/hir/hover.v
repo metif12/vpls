@@ -3,7 +3,7 @@ module main
 import modules.analysis { Project, Source }
 import modules.project { Module }
 import modules.vfs { FileId, Store }
-import modules.lsp { MarkupContent }
+import modules.lsp { MarkupKind }
 import strings
 
 fn (b Benchmark) run_hovers() ! {
@@ -58,8 +58,7 @@ fn (b Benchmark) hover_query(snapshot &Project, file FileId,
 	sampling = Sampling{ batch: b }
 	for sampling.next() {
 		hover := snapshot.hover(file, offset) or { panic('missing hover') }
-		markup := MarkupContent.new(.markdown, hover.signature,
-			hover.doc_lines())
+		markup := MarkupKind.markdown.describe(hover.Description, '')
 		checksum += u64(markup.value.len)
 	}
 	sampling.report('${label}/render')

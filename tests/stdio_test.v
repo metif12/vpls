@@ -16,7 +16,7 @@ import modules.lsp {
 	DiagnosticReport,
 	HierarchyItem,
 	InitializeResult,
-	InlayHint,
+	LinkedHint,
 	Location,
 	PublishDiagnosticsParams,
 	SignatureHelp,
@@ -1614,8 +1614,9 @@ fn test_stdio_refreshes_tokens_and_hints_after_dependency_edits() {
 	uri := url.str()
 	refresh_caps := '{"refreshSupport":true}'
 	workspace := '"semanticTokens":${refresh_caps},"inlayHint":${refresh_caps}'
+	inlay := '"inlayHint":{"resolveSupport":{"properties":["tooltip"]}}'
 	options := '"workspace":{${workspace}},' +
-		'"textDocument":{"semanticTokens":{"formats":["relative"],' +
+		'"textDocument":{${inlay},"semanticTokens":{"formats":["relative"],' +
 		'"requests":{"full":true},"tokenTypes":["property"],' +
 		'"tokenModifiers":["mutable"]}}'
 	mut client := Client.start()
@@ -1631,8 +1632,12 @@ fn test_stdio_refreshes_tokens_and_hints_after_dependency_edits() {
 	area := Range{Position{1, 0}, Position{2, 17}}
 	query := '{"textDocument":{"uri":"${document.uri}"},' +
 		'"range":${json2.encode(area)}}'
-	initial_hints := client.document[[]InlayHint]('inlayHint', query)!
-	assert initial_hints.map(it.label) == ['old:']
+	initial_hints := client.document[[]LinkedHint]('inlayHint', query)!
+	assert initial_hints.len == 1
+	initial_hint := initial_hints[0]
+	assert initial_hint.label[0].value == 'old:'
+	assert initial_hint.label[0].location?.uri == uri + '/box.v'
+	assert initial_hint.tooltip == none
 	mutable := initial.replace('value int', 'mut: value int')
 	revised := mutable.replace('old int', 'new int')
 	os.write_file(library, revised)!
@@ -1657,8 +1662,9 @@ fn test_stdio_refreshes_tokens_and_hints_after_dependency_edits() {
 	assert current.data[..4] == prior.data[..4]
 	assert current.data.len == 5
 	assert current.data.last() == 1
-	next_hints := client.document[[]InlayHint]('inlayHint', query)!
-	assert next_hints.map(it.label) == ['new:']
+	next_hints := client.document[[]LinkedHint]('inlayHint', query)!
+	assert next_hints.map(it.label[0].value) == ['new:']
+	client.expect_fault('inlayHint/resolve', json2.encode(initial_hint), -32801)!
 	client.shutdown()!
 }
 
@@ -1667,20 +1673,26 @@ fn test_stdio_import_links_and_argument_hints_follow_the_resolved_module() {
 	os.mkdir_all(root + '/lib')!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(root + '/v.mod', "Module { name: 'hints' }")!
-	library := 'module lib\n' +
-		'pub fn pair(left, right int) int { return left + right }'
+	signature := 'pub fn pair(left, right int) int'
+	library := 'module lib\n${signature} { return left + right }\n' +
+		'pub fn fill(mut values []int) {}'
 	os.write_file(root + '/lib/pair.v', library)!
-	content := 'module main\nimport lib as other\nfn use(right int) {\n' +
+	content := 'module main\nimport lib as other\n' +
+		'fn use(right int, mut values []int) {\n' +
 		'/* 😀 */ other.pair(other.pair(1, 2), right)\n' +
-		'unknown(3)\n}'
+		'other.fill(mut values)\nunknown(3)\n}'
 	os.write_file(root + '/main.v', content)!
 	url := urllib.URL{ scheme: 'file', path: root }
 	uri := url.str()
-	folder := lsp.WorkspaceFolder{uri, 'hints'}
+	properties := '"properties":["tooltip","label.location"]'
+	hints_cap := '"inlayHint":{"resolveSupport":{${properties}}}'
+	caps := '{"textDocument":{"diagnostic":{},${hints_cap}}}'
 	mut client := Client.start()
 	defer { client.close() }
-	client.initialize_workspace([folder], 'utf-16')!
-	doc := RepositoryDocument{ uri: uri + '/main.v', content: content }
+	server := client.initialize('{"rootUri":"${uri}","capabilities":${caps}}')!
+	inlays := server['inlayHintProvider']!.json_str()
+	assert json2.decode[lsp.ResolveProvider](inlays)!.resolve_provider
+	mut doc := RepositoryDocument{ uri: uri + '/main.v', content: content }
 	doc.open(mut client)
 	params := '{"textDocument":{"uri":"${doc.uri}"}}'
 	links := client.document[[]DocumentLink]('documentLink', params)!
@@ -1688,17 +1700,32 @@ fn test_stdio_import_links_and_argument_hints_follow_the_resolved_module() {
 	assert links == [DocumentLink{path, uri + '/lib/pair.v'}]
 	snapshot := Snapshot.new(content)!
 	start := content.index('other.pair(1')?
-	end := content.index(', right')?
-	area := snapshot.range(start, end, .utf16)!
+	area := snapshot.range(start, content.len, .utf16)!
 	query := '{"textDocument":{"uri":"${doc.uri}"},' +
 		'"range":${json2.encode(area)}}'
-	hints := client.document[[]InlayHint]('inlayHint', query)!
-	assert hints.map(it.label) == ['left:', 'left:', 'right:']
+	hints := client.document[[]LinkedHint]('inlayHint', query)!
+	names := ['left', 'left', 'right']
+	assert hints.len == names.len
 	assert hints.all(it.kind == 2 && it.padding_right)
 	points := [start, content.index('1, 2')?, content.index('2),')?]
+	source := Snapshot.new(library)!
 	for i, offset in points {
-		assert hints[i].position == snapshot.position(offset, .utf16)!
+		hint := hints[i]
+		name := names[i]
+		part := hint.label[0]
+		assert part == lsp.HintPart{ value: name + ':' }
+		assert hint.position == snapshot.position(offset, .utf16)!
+		assert hint.tooltip == none && hint.data != none
+		reply := client.call('inlayHint/resolve', json2.encode(hint))!
+		full := json2.decode[LinkedHint](reply.json_str())!
+		location := full.label[0].location?
+		word := library.index(name)?
+		selection := source.range(word, word + name.len, .utf16)!
+		assert location == Location{uri + '/lib/pair.v', selection}
+		assert full.tooltip?.value == signature
 	}
+	doc.change([Edit{ text: content + '\n' }], mut client)!
+	client.expect_fault('inlayHint/resolve', json2.encode(hints[0]), -32801)!
 	client.shutdown()!
 }
 
@@ -1792,7 +1819,10 @@ fn test_stdio_expected_enum_completion_and_instantiated_type_hints() {
 		' value := echo(echo(p))\n paint(.bl)\n println(value.x)\n}'
 	mut client := Client.start()
 	defer { client.close() }
-	client.initialize('{"capabilities":{}}')!
+	caps := '{"textDocument":{"inlayHint":{}}}'
+	provider := client.initialize('{"capabilities":${caps}}')!
+	inlays := provider['inlayHintProvider']!.json_str()
+	assert !json2.decode[lsp.ResolveProvider](inlays)!.resolve_provider
 	doc := RepositoryDocument{ uri: 'untitled:inference.v', content: content }
 	doc.open(mut client)
 	args := '{"textDocument":{"uri":"${doc.uri}"}'
@@ -1804,8 +1834,15 @@ fn test_stdio_expected_enum_completion_and_instantiated_type_hints() {
 	assert item.text_edit.range == Range{Position{7, 8}, Position{7, 10}}
 	area := Range{Position{6, 0}, Position{7, 0}}
 	params := args + ',"range":${json2.encode(area)}}'
-	hints := client.document[[]InlayHint]('inlayHint', params)!
-	assert hints.map(it.label) == [': Point', 'v:', 'v:']
+	hints := client.document[[]LinkedHint]('inlayHint', params)!
+	assert hints.map(it.label[0].value) == [': Point', 'v:', 'v:']
+	point := Range{Position{2, 7}, Position{2, 12}}
+	assert hints[0].label[0].location? == Location{doc.uri, point}
+	assert hints[0].data == none
+	mut ready := json2.decode[map[string]json2.Any](json2.encode(hints[0]))!
+	ready['paddingLeft'] = true
+	resolved := client.call('inlayHint/resolve', json2.encode(ready))!
+	assert resolved == json2.Any(ready)
 	assert hints.map(it.kind) == [1, 2, 2]
 	assert hints[0].position == Position{6, 6}
 	client.shutdown()!

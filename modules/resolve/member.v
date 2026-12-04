@@ -3,7 +3,7 @@ module resolve
 import arrays
 import modules.sequence { sort_unique }
 import modules.ast { DeclarationKind }
-import modules.hir { Candidate, Candidates, ReferenceKind }
+import modules.hir { Candidate, Candidates, ReferenceKind, SymbolId }
 
 struct BoundDefinition {
 	Definition
@@ -147,7 +147,7 @@ fn (q &ContainerQuery) bind(w &World, entry &NamedDefinition) ?ReceiverMatch {
 	want := env.instantiate(method.receiver) or { return unknown }
 	fit := head.strip(shape)?
 	if fit.remainder.head() != .nominal { return none }
-	if !fit.known || actual.head is TypeParameter { return unknown }
+	if !fit.known || actual.head is SymbolId { return unknown }
 	base := ValueType{ ...want, shape: shape }
 	if base.same(actual) { return ReceiverMatch{} }
 	return if base.head == actual.head { unknown } else { none }
@@ -172,9 +172,9 @@ fn MemberLookup.from(r MemberReceiver, w &World,
 		else { return none }
 	}
 	head := typ.head
-	open := head is TypeParameter && typ.shape.dereferenced().head() == .nominal
+	open := head is SymbolId && typ.shape.dereferenced().head() == .nominal
 	if open {
-		typ = w.bound(head as TypeParameter)?
+		typ = w.bound(head as SymbolId)?
 	}
 	instance := r is ValueType
 	owner := w.member_owner(typ, caller, instance)?

@@ -1,6 +1,7 @@
 module lsp
 
 import strings
+import modules.analysis { Description }
 import modules.text { Range }
 
 pub struct Hover {
@@ -72,14 +73,21 @@ pub:
 	value string
 }
 
-pub fn MarkupContent.new(kind MarkupKind, signature string,
-	lines []string) MarkupContent {
+pub fn (kind MarkupKind) describe(info Description,
+	module_path string) MarkupContent {
+	signature := if module_path == '' {
+		info.signature
+	} else {
+		'module ${module_path}\n\n${info.signature}'
+	}
 	header := kind.signature(signature)
-	docs := kind.documentation(lines) or { return MarkupContent{kind, header} }
+	docs := kind.documentation(info) or { return MarkupContent{kind, header} }
 	return MarkupContent{kind, header + '\n\n' + docs.value}
 }
 
-fn (kind MarkupKind) documentation(lines []string) ?MarkupContent {
+fn (kind MarkupKind) documentation(info Description) ?MarkupContent {
+	if info.comments == '' { return none }
+	lines := info.doc_lines()
 	first := lines[0] or { return none }
 	if lines.len == 1 {
 		return if first == '' { none } else { MarkupContent{kind, first} }

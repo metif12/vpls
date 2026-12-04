@@ -19,6 +19,10 @@ pub:
 	ordinal int
 }
 
+pub fn (id ItemId) symbol() SymbolId {
+	return SymbolId{.declaration, 0, id}
+}
+
 pub fn (a ItemId) == (b ItemId) bool {
 	same := voidptr(a.Generation) == voidptr(b.Generation)
 	return same && a.ordinal == b.ordinal
@@ -144,10 +148,6 @@ pub fn (i &Index) declaration_at(owner ItemId, point Span) ?DefinitionLink {
 		return DefinitionLink{selection, target}
 	}
 	return none
-}
-
-pub fn (i &Index) declaration_target(owner ItemId) ?DefinitionTarget {
-	return i.definition(SymbolId{.declaration, 0, owner})
 }
 
 pub fn (i &Index) definition(symbol SymbolId) ?DefinitionTarget {

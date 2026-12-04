@@ -3,7 +3,7 @@ module lsp
 import strings
 import modules.rpc { Integer }
 import modules.hir { Candidate, CandidateKind }
-import modules.analysis { Completions, ParameterList }
+import modules.analysis { Completions, Declaration }
 import modules.text { Range }
 import modules.lexer { Kind }
 
@@ -120,13 +120,14 @@ fn (c CompletionOptions) candidate(candidate Candidate, found Completions,
 	}
 	decl := found.declaration(candidate) or { return item }
 	item.describe(decl, c, .list)
-	if !found.append_call { return item }
-	params := decl.parameters() or { return item }
-	item.insert_call(params, c.snippets)
+	if found.append_call && decl.item.is_function() {
+		item.insert_call(decl, c.snippets)
+	}
 	return item
 }
 
-fn (mut item CompletionItem) insert_call(params ParameterList, snippets bool) {
+fn (mut item CompletionItem) insert_call(decl Declaration, snippets bool) {
+	params := decl.origin.formals
 	name := item.label
 	range := item.text_edit.range
 	if !snippets {
@@ -136,10 +137,14 @@ fn (mut item CompletionItem) insert_call(params ParameterList, snippets bool) {
 	mut snippet := strings.new_builder(name.len + params.len * 12 + 4)
 	snippet.write_string(name)
 	snippet.write_u8(`(`)
+	signature := decl.origin.signature.text(decl.source.view.text.content)
 	for slot, param in params {
 		if slot > 0 { snippet.write_string(', ') }
-		if param.writable { snippet.write_string('mut ') }
-		label := if param.name in ['', '_'] { 'arg${slot + 1}' } else { param.name }
+		if decl.item.formals[slot].passing == .writable {
+			snippet.write_string('mut ')
+		}
+		word := param.name.text(signature)
+		label := if word in ['', '_'] { 'arg${slot + 1}' } else { word }
 		snippet.write_string('\${${slot + 1}:${label}}')
 	}
 	snippet.write_string(')\$0')
@@ -160,7 +165,7 @@ pub fn (mut i CompletionItem) describe(decl analysis.Declaration,
 	if !detail && !docs { return }
 	description := decl.describe(.header)
 	if detail { i.detail = description.signature }
-	if docs { i.documentation = options.format.documentation(description.doc_lines()) }
+	if docs { i.documentation = options.format.documentation(description) }
 }
 
 pub struct CompletionParams {

@@ -240,6 +240,9 @@ fn (mut p Parser) postfix(expr Expression, left Completed) Dispatch {
 	marker := p.builder.precede(left)
 	p.bump()
 	p.pending << ExpressionTail(expr)
+	if kind == .bang && left.kind == .array_literal {
+		return p.complete(marker, .fixed_array_literal)
+	}
 	return match kind {
 		.dot { p.member(marker) }
 		.left_paren { Sequence{ marker: marker, kind: .call_expression } }

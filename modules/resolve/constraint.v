@@ -103,7 +103,7 @@ fn (r &Requirement) matches(found TypeEnvironment) bool {
 	mutable := spec.modifiers.has(.mutable)
 	if r.kind == .field {
 		if mutable && !item.modifiers.has(.mutable) { return false }
-		return e.same_hint(spec.typ, found, item.typ)
+		return e.same_hint(spec.annotation(), found, item.annotation())
 	}
 	if !spec.accepts_method_shape(item) { return false }
 	params := item.parameters or { return false }
@@ -117,7 +117,7 @@ fn (r &Requirement) matches(found TypeEnvironment) bool {
 		if !e.same_hint(formal.typ, found, candidate.typ) { return false }
 	}
 	if spec.returns != .typed { return true }
-	return e.same_hint(spec.typ, found, item.typ)
+	return e.same_hint(spec.annotation(), found, item.annotation())
 }
 
 fn (e TypeEnvironment) same_hint(left ?&TypeHint, other TypeEnvironment,

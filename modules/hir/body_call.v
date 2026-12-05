@@ -5,9 +5,10 @@ import modules.lexer { Identifier }
 import modules.syntax { Element, Walk }
 
 struct ArgumentMember {
-	slot  int
-	scope ScopeId
-	name  Element
+	slot     int
+	elements int
+	scope    ScopeId
+	name     Element
 }
 
 struct CallInputs {
@@ -18,14 +19,9 @@ mut:
 	members []ArgumentMember
 }
 
-struct InputSlot {
+struct CallSlot {
+	call  &CallInputs
 	index int
-	call  ?&CallInputs
-}
-
-fn (slot InputSlot) expect_member(name Element, scope ScopeId) {
-	mut call := slot.call or { return }
-	call.members << ArgumentMember{slot.index, scope, name}
 }
 
 const element_locals = ['it']
@@ -69,8 +65,8 @@ fn (mut l BodyLowering) invocation(call Invocation, scope ScopeId) {
 	mut sites := l.check_types
 	for arg in call.inputs() {
 		if start + arg.slot < l.evidence.len { continue }
-		slot := InputSlot{l.evidence.len, inputs}
-		source := l.argument_source(arg.value, inner, slot)
+		expected := EnumContext{ source: CallSlot{inputs, arg.slot} }
+		source := l.argument_source(arg.value, inner, expected)
 		l.evidence << source
 		if arg.value.kind == .field_initializer { sites = true }
 	}
@@ -80,12 +76,12 @@ fn (mut l BodyLowering) invocation(call Invocation, scope ScopeId) {
 }
 
 fn (mut l BodyLowering) argument_source(node Element, scope ScopeId,
-	slot InputSlot) ValueInput {
+	hint ?EnumContext) ValueInput {
 	if node.kind == .token { return InputKind.unknown }
 	if node.kind == .field_initializer { return InputKind.contextual }
 	if token := Selector.implicit(node) {
-		slot.expect_member(token, scope)
-		return InputKind.contextual
+		context := hint or { return InputKind.unknown }
+		return context.member(token, scope, mut l)
 	}
 	if origin := l.atom(node, scope, .value) { return origin }
 	if node.kind == .argument && node.after(.ellipsis) != none {
@@ -96,7 +92,7 @@ fn (mut l BodyLowering) argument_source(node Element, scope ScopeId,
 	mut expr := node
 	if mutable { expr = node.children().only_node() or { node } }
 	role := if mutable { ReferenceKind.write } else { .value }
-	l.value_steps << slot
+	l.value_steps << InputSlot{l.evidence.len, hint}
 	l.value_steps << Operand{ node: expr, role: role }
 	return InputKind.unknown
 }
@@ -113,11 +109,12 @@ fn (l &BodyLowering) call_target(callee ValueOrigin) ?ReferenceId {
 fn (inputs &CallInputs) bind(callee ValueOrigin, mut l BodyLowering) {
 	scope := inputs.scope
 	if id := l.call_target(callee) {
-		l.actuals.append(id, Formula{scope, .call, inputs.range})
+		l.actuals.append(id, InputRange{scope, inputs.range})
 	}
 	for member in inputs.members {
-		slot := ArgumentSlot{callee, member.slot - inputs.range.start}
-		use := l.member(.implicit_member, slot)
+		slot := ArgumentSlot{callee, member.slot}
+		expected := ExpectedType{slot, member.elements}
+		use := l.member(.implicit_member, expected)
 		l.path_part(member.name, member.scope, use)
 	}
 	args := inputs.sites or { return }
@@ -126,8 +123,9 @@ fn (inputs &CallInputs) bind(callee ValueOrigin, mut l BodyLowering) {
 	mut owner := ReferenceUse{ kind: .field }
 	for arg in args {
 		slot := ArgumentSlot{callee, arg.slot}
+		expected := ExpectedType{ source: slot }
 		if arg.value.kind == .field_initializer {
-			if owner.source == .none { owner = l.member(.field, slot) }
+			if owner.source == .none { owner = l.member(.field, expected) }
 			field := Walk.single(arg.value)
 			l.frames << BodyFrame{owner, scope, field}
 			continue
@@ -136,7 +134,7 @@ fn (inputs &CallInputs) bind(callee ValueOrigin, mut l BodyLowering) {
 		actual := l.evidence[inputs.range.start + arg.slot]
 		if actual !is ValueOrigin { continue }
 		range := Span{arg.value.start, arg.value.trimmed_end()}
-		l.checks << TypeCheck{range, slot, actual as ValueOrigin}
+		l.checks << TypeCheck{range, expected, actual as ValueOrigin}
 	}
 	l.reverse_frames(start)
 }

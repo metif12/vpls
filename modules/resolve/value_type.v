@@ -2,6 +2,9 @@ module resolve
 
 import strings
 import modules.hir {
+	ConstantType,
+	EnumMembers,
+	Literal,
 	TypeClass,
 	Region,
 	Index,
@@ -117,19 +120,9 @@ struct ValueType {
 	arguments ?&Substitution
 }
 
-fn ValueType.literal(literal hir.Literal) ValueType {
-	name := match literal {
-		.integer { 'int' }
-		.floating { 'f64' }
-		.boolean { 'bool' }
-		.text { 'string' }
-		.rune_value { 'rune' }
-		.c_string { 'u8' }
-	}
-	if literal == .c_string {
-		return ValueType{ head: name, shape: hir.reference_shape }
-	}
-	return ValueType{ head: name, shape: hir.nominal_shape }
+fn ValueType.literal(literal Literal) ValueType {
+	typ := literal.builtin()
+	return ValueType{ head: typ.name, shape: typ.shape }
 }
 
 fn (head TypeHead) symbol() ?SymbolId {
@@ -165,13 +158,36 @@ fn (w &World) type_fact(owner ItemId) ?&TypeFact {
 	value := if item.kind == .enum_variant {
 		nominal := Nominal{index.id(item.parent), .enumeration}
 		?ValueType(nominal.value())
+	} else if init := item.initializer() {
+		file.constant_type(owner, init)
 	} else {
-		w.declared_type(index, owner, item.typ?, none)
+		hint := item.annotation()?
+		w.declared_type(index, owner, hint, none)
 	}
 	if w.control.checkpoint(0) { return none }
 	fact := &TypeFact{ value: value }
 	facts.types[item] = fact
 	return fact
+}
+
+fn (s FileScope) constant_type(id ItemId, init &ConstantType) ?ValueType {
+	head := init.head
+	typ := match head {
+		Literal { ValueType.literal(head) }
+		TypeHint {
+			env := s.world.type_scope(id, none, .instance)?
+			value := env.instantiate(head)?
+			if !s.world.constructible(value) { return none }
+			value
+		}
+		EnumMembers {
+			env := s.world.type_scope(id, none, .instance)?
+			value := env.resolve(head.owner)?
+			members := s.members(TypeReceiver{value}, .value)?
+			members.enum_type(head)?
+		}
+	}
+	return ValueType{ ...typ, shape: init.shape.wrapping(typ.shape) }
 }
 
 fn (w &World) declared_type(index &Index, owner ItemId,
@@ -188,7 +204,7 @@ fn (w &World) declared_type(index &Index, owner ItemId,
 fn (w &World) value_type(owner ItemId, env ?&Substitution) ?ValueType {
 	if env == none { return w.type_fact(owner)?.value }
 	index := w.scope(owner.file)?.index
-	hint := index.item(owner)?.typ?
+	hint := index.item(owner)?.annotation()?
 	return w.declared_type(index, owner, hint, env)
 }
 
@@ -395,7 +411,8 @@ pub fn (w &World) type_destination(target DefinitionTarget) ?TypeDestination {
 		else {}
 	}
 	typ := w.value_type(symbol.owner, none) or {
-		if item.kind != .field_declaration || item.typ == none { return none }
+		if item.kind != .field_declaration { return none }
+		item.annotation()?
 		return BodyType.field
 	}
 	return TypeDestination(w.definition(typ.head.symbol()?)?)

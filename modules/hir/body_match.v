@@ -8,14 +8,12 @@ struct Patterns {
 	result ?&MatchResult
 }
 
-type MatchContext = InputSlot | TypeSource
-
 @[heap]
 struct MatchResult {
 	run ValueRun
 mut:
 	first int = -1
-	hint  ?MatchContext
+	hint  ?EnumContext
 }
 
 fn (mut l BodyLowering) match_subject(node Element, scope ScopeId) {
@@ -29,7 +27,7 @@ fn (mut l BodyLowering) match_subject(node Element, scope ScopeId) {
 fn (mut l BodyLowering) patterns(subject ValueInput,
 	result ?&MatchResult) Patterns {
 	mut use := ReferenceUse{ kind: .pattern }
-	if subject is ValueOrigin { use = l.member(.pattern, subject) }
+	if subject is ValueOrigin { use = l.member(.pattern, source: subject) }
 	return Patterns{use, result}
 }
 
@@ -78,24 +76,32 @@ fn (mut l BodyLowering) match_arm(node Element, scope ScopeId,
 
 fn (mut l BodyLowering) start_match(nodes Walk, run ValueRun,
 	subject ValueInput) {
-	result := &MatchResult{ run: run, hint: run.context(mut l) }
+	result := &MatchResult{ run: run, hint: run.context(0, mut l) }
 	patterns := l.patterns(subject, result)
 	l.frames << result
 	l.frames << BodyFrame{patterns, run.scope, nodes}
 }
 
-fn (run ValueRun) context(mut l BodyLowering) ?MatchContext {
-	if l.value_steps.len > run.base {
-		step := l.value_steps.last()
-		if step !is InputSlot { return none }
-		return if step.call != none { MatchContext(step) } else { none }
+fn (run &ValueRun) context(elements int, mut l BodyLowering) ?EnumContext {
+	mut depth := elements
+	for i := l.value_steps.len - 1; i >= run.base; i-- {
+		step := l.value_steps[i]
+		if step is InputSlot {
+			hint := step.hint?
+			return EnumContext{hint.source, hint.elements + depth}
+		}
+		if step !is Operands { return none }
+		if step.op is Operator { return none }
+		depth++
 	}
-	mut target := run.target or { return none }
-	match mut target {
-		ExpectedValue { return MatchContext(target.expected) }
-		&MatchResult { return target.enum_context(mut l) }
-		else { return none }
+	mut target := run.target?
+	if mut target is &MatchResult {
+		hint := target.enum_context(mut l)?
+		return EnumContext{hint.source, hint.elements + depth}
 	}
+	if target !is ExpectedValue { return none }
+	expected := target.expected
+	return EnumContext{expected.source, expected.elements + depth}
 }
 
 fn (mut result MatchResult) yield_value(tail Element, scope ScopeId,
@@ -119,31 +125,16 @@ fn (mut result MatchResult) yield_value(tail Element, scope ScopeId,
 		l.pending << value
 		return
 	}
-	if token := Selector.implicit(expr) {
-		hint := result.enum_context(mut l) or {
-			l.pending << InputKind.unknown
-			return
-		}
-		if hint is InputSlot {
-			hint.expect_member(token, scope)
-			l.pending << InputKind.contextual
-			return
-		}
-		use := l.member(.implicit_member, hint as TypeSource)
-		id := l.path_part(token, scope, use)
-		l.pending << ValueOrigin{ root: id }
-		return
-	}
 	l.value(expr, scope, sink: &result)
 }
 
-fn (mut result MatchResult) enum_context(mut l BodyLowering) ?MatchContext {
+fn (mut result MatchResult) enum_context(mut l BodyLowering) ?EnumContext {
 	if hint := result.hint { return hint }
 	if l.pending.len == result.first { return none }
 	seed := result.take_result(mut l)
 	l.pending << seed
 	if seed !is ValueOrigin { return none }
-	result.hint = MatchContext(TypeSource(seed))
+	result.hint = EnumContext{ source: TypeSource(seed) }
 	return result.hint
 }
 
@@ -166,5 +157,6 @@ fn (result &MatchResult) take_result(mut l BodyLowering) ValueInput {
 	}
 	if start == l.evidence.len { return InputKind.contextual }
 	range := Span{start, l.evidence.len}
-	return l.computed(Formula{result.run.scope, .choice, range})
+	formula := Formula{Operator.choice, range}
+	return formula.lower(result.run.scope, mut l)
 }

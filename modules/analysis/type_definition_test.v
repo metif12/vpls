@@ -388,22 +388,24 @@ fn test_promoted_methods_and_partially_known_receivers() {
 		'fn (base Base) result() Result { return Result{} }',
 		'struct Box[T] { Base }',
 		'struct Pair[A, B] {}',
+		'enum Key { first }',
 		'fn (p Pair[T, U]) pick() Result { return Result{} }',
 		'fn (p Pair[map[string]int, string]) pick() Base { return Base{} }',
 		'fn run(box Box[int], a Pair[map[int]int, int],',
-		'b Pair[map[int]int, string]) {',
+		'b Pair[map[int]int, string], c Pair[map[Key]int, string]) {',
 		'x := box.result()\nuse(x.value)',
 		'y := a.pick()\nuse(y.value)',
 		'z := b.pick()\nuse(z.value)',
+		'u := c.pick()\nuse(u.value)',
 		'}',
 	].join('\n')
 	project, file := semantic.single_file(content)!
 	target := content.index('value int')?
-	for name in ['x.value', 'y.value'] {
+	for name in ['x.value', 'y.value', 'z.value'] {
 		point := content.index(name)? + 2
 		assert project.definition(file, point)?.target.selection.start == target
 	}
-	unknown := content.index('z.value')? + 2
+	unknown := content.index('u.value')? + 2
 	assert project.definition(file, unknown) == none
 }
 

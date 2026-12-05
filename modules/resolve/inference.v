@@ -192,6 +192,8 @@ fn (b &BodyBinder) infer_actuals(args CallEvidence, call Callable,
 
 fn (b &BodyBinder) compute(formula hir.Formula) ?MemberReceiver {
 	inputs := b.body.arguments(formula.range)
+	op := formula.op
+	choice := op is hir.Operator && op == .choice
 	mut head := ?ValueType(none)
 	mut complete := true
 	for slot, input in inputs {
@@ -201,7 +203,7 @@ fn (b &BodyBinder) compute(formula hir.Formula) ?MemberReceiver {
 			complete = false
 			continue
 		}
-		if value is hir.Never && formula.op == .choice { continue }
+		if value is hir.Never && choice { continue }
 		if value !is ValueType { return none }
 		if head == none {
 			head = value
@@ -213,22 +215,22 @@ fn (b &BodyBinder) compute(formula hir.Formula) ?MemberReceiver {
 	if head != none {
 		return MemberReceiver(head.operation(formula.op, inputs.len)?)
 	}
-	if formula.op == .choice { return MemberReceiver(hir.Never{}) }
+	if choice { return MemberReceiver(hir.Never{}) }
 	return none
 }
 
 fn (first ValueType) operation(op hir.Operation, arity int) ?ValueType {
-	if op == .choice { return first }
-	if op in [.array, .mapping] {
-		outer := if op == .array { hir.array_shape } else { hir.map_shape }
-		return ValueType{ ...first, shape: outer.wrapping(first.shape) }
+	if op is hir.TypeLayer {
+		return ValueType{ ...first, shape: first.shape.prepend(op, 1) }
 	}
+	operator := op as hir.Operator
+	if operator == .choice { return first }
 	if arity != 2 || first.shape.head() != .nominal { return none }
 	name := first.head
 	if name !is string { return none }
 	kind := TypeClass.builtin(name) or { return none }
 	number := kind in [.integer, .floating]
-	valid := match op {
+	valid := match operator {
 		.add { number || kind == .text }
 		.arithmetic { number }
 		.integral { kind == .integer }

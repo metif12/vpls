@@ -4,7 +4,7 @@ import modules.ast {
 	ImportSegment,
 	FieldSlot,
 	TokenCursor,
-	NamedField,
+	KeyValue,
 	Selector,
 }
 import modules.hir { Candidates, Span }
@@ -139,8 +139,8 @@ fn Anchor.from(node Element, at int) ?Anchor {
 			if at <= sel.site.end { return sel.site.start }
 		}
 		.field_initializer {
-			field := NamedField.cast(node) or { return Hole.value }
-			if at <= field.name.end { return field.name.start }
+			field := KeyValue.read(node, node.kind) or { return Hole.value }
+			if at <= field.key.end { return field.key.start }
 			return Hole.value
 		}
 		else {}

@@ -27,12 +27,35 @@ pub:
 	kind ReferenceKind
 }
 
+struct Spelling {
+pub:
+	name string
+}
+
+type InternedName = &Spelling
+
+type NamePool = map[string]InternedName
+
+const unnamed = &Spelling{}
+
+fn (mut names NamePool) intern(word string) InternedName {
+	if known := names[word] { return known }
+	spelling := &Spelling{word.clone()}
+	names[word] = spelling
+	return spelling
+}
+
 @[noinit]
 pub struct Reference {
 	ReferenceUse
+	InternedName = unnamed
 pub:
-	name  string
 	scope ScopeId
+}
+
+pub fn (a Reference) == (b Reference) bool {
+	if a.ReferenceUse != b.ReferenceUse { return false }
+	return a.scope == b.scope && a.name == b.name
 }
 
 pub fn (r Reference) identifier() string {
@@ -44,10 +67,13 @@ pub fn (r Reference) unqualified() bool {
 	return r.kind !in [.implicit_member, .pattern, .field, .computed]
 }
 
-pub fn (r ReferenceUse) operand(body &Body) ?TypeSource {
+pub fn (r ReferenceUse) operand(body &Body) ?ExpectedType {
 	return match r.source {
 		.none { none }
-		.reference { TypeSource(ValueOrigin{ root: ReferenceId{r.slot} }) }
+		.reference {
+			origin := ValueOrigin{ root: ReferenceId{r.slot} }
+			ExpectedType{ source: origin }
+		}
 		.stored { body.operands[r.slot] }
 	}
 }

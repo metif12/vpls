@@ -20,21 +20,22 @@ fn test_type_shapes_preserve_layers_and_reject_unknown_heads() {
 		parsed := EntryPoint.type_expression.source(content)!
 		mut children := parsed.tree.root().children()
 		typ := ast.TypeRef.cast(children.node()?)?
-		shaped := ShapedType.lower(typ, .nominal) or {
+		shaped := ShapedType.lower(typ, LayerKind.nominal) or {
 			assert expected == 'unknown', content
 			continue
 		}
 		mut actual := []string{}
-		for layer in shaped.shape.layers.items {
-			actual << layer.str()
+		for layer in shaped.shape {
+			actual << layer.kind().str()
 		}
 		assert actual.join(',') == expected, content
 	}
 }
 
 fn test_shape_projections_are_immutable_and_validate_each_layer() {
-	layers := [TypeLayer.optional, .array, .reference, .map, .fallible]
-	shape := TypeShape.from(layers)
+	layers := [LayerKind.optional, .array, .reference, .map, .fallible]
+	dimensions := layers.map(TypeLayer(it))
+	shape := TypeShape.from(dimensions)
 	assert shape.project(.index) == none
 	assert shape.project(.result) == none
 	sequence := shape.project(.option)?
@@ -54,8 +55,8 @@ fn test_shape_projections_are_immutable_and_validate_each_layer() {
 	assert address.project(.index)? == address.project(.dereference)?
 	assert address.project(.checked_index)? == address.project(.index)?
 	assert sequence.project(.address)?.project(.index)? == pointer
-	assert shape.layers.items == layers
-	assert shape.cursor == 0
+	assert shape == TypeShape.from(dimensions)
+	assert shape != sequence
 }
 
 fn test_alias_hints_keep_shape_and_reject_unresolved_representations() {
@@ -75,13 +76,13 @@ fn test_alias_hints_keep_shape_and_reject_unresolved_representations() {
 		parsed := EntryPoint.file.source('type Alias = ${form}')!
 		assert parsed.diagnostics.len == 0
 		surface := Surface.lower(parsed.tree)
-		hint := surface.items[0].typ or {
+		hint := surface.items[0].annotation() or {
 			assert expected == 'unknown', form
 			continue
 		}
 		mut layers := []string{}
-		for layer in hint.shape.layers.items {
-			layers << layer.str()
+		for layer in hint.shape {
+			layers << layer.kind().str()
 		}
 		assert layers.join(',') == expected, form
 		assert hint.name == 'Row'
@@ -109,11 +110,32 @@ fn test_embedded_names_and_hints_preserve_terminal_source_positions() {
 		origin := surface.origins[slot].selections(.declaration)[0]
 		assert origin.start == content.index('Row')?
 		assert content[origin.start..origin.end] == 'Row'
-		hint := surface.items[slot].typ or {
+		hint := surface.items[slot].annotation() or {
 			assert head == 'unknown', form
 			continue
 		}
 		assert hint.name == 'Row'
 		assert hint.shape.head().str() == head
 	}
+}
+
+fn test_composition_preserves_partial_runs_and_structural_equality() {
+	key := TypeLayer(MapKey('string'))
+	mapping := nominal_shape.prepend(key, 1)
+	rows := mapping.prepend(LayerKind.array, 4)
+	tail := rows.project(.index)?
+	assert tail == mapping.prepend(LayerKind.array, 3)
+
+	prefix := reference_shape.prepend(FixedLength(2), 1)
+	composed := prefix.wrapping(tail)
+	assert composed.label('T')? == '[2]&[][][]map[string]T'
+	remainder := composed.strip(prefix)?.remainder
+	assert remainder == tail
+	assert voidptr(remainder.layers) == voidptr(tail.layers)
+
+	arrays := nominal_shape.prepend(LayerKind.array, 2)
+	joined := arrays.wrapping(tail)
+	assert joined == mapping.prepend(LayerKind.array, 5)
+	assert joined.strip(rows) == none
+	assert tail.label('T')? == '[][][]map[string]T'
 }

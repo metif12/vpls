@@ -104,8 +104,8 @@ fn (c TokenCursor) argument_key(call Call) ?FieldArgument {
 
 fn (c TokenCursor) field_key(entry Element) bool {
 	if entry.kind == .token { return true }
-	if field := NamedField.cast(entry) {
-		if c.token.start == field.name.start { return true }
+	if field := KeyValue.read(entry, .field_initializer) {
+		if c.token.start == field.key.start { return true }
 		if field.value.kind == .missing { return false }
 	} else if c.token.start == entry.start {
 		if entry.kind != .field_initializer { return false }

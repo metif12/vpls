@@ -101,14 +101,28 @@ pub fn DeclarationRole.of(node Element, name string, direct bool) DeclarationRol
 
 type SharedItemFacts = &ItemFacts
 
+type DeclarationType = &ConstantType | &TypeHint
+
 pub struct Item {
 	SharedItemFacts = empty_facts
+	typ             ?DeclarationType
 pub:
-	typ       ?&TypeHint
 	kind      Kind
 	names     []string
 	parent    int = -1
 	modifiers Modifiers
+}
+
+pub fn (i &Item) annotation() ?&TypeHint {
+	typ := i.typ?
+	if typ is &TypeHint { return typ }
+	return none
+}
+
+pub fn (i &Item) initializer() ?&ConstantType {
+	typ := i.typ?
+	if typ is &ConstantType { return typ }
+	return none
 }
 
 pub fn (i &Item) formal_at(slot int) ?Formal {
@@ -121,7 +135,11 @@ pub fn (i &Item) formal_at(slot int) ?Formal {
 pub fn (a Item) == (b Item) bool {
 	if a.kind != b.kind || a.parent != b.parent { return false }
 	if a.modifiers != b.modifiers || a.names != b.names { return false }
-	if a.typ != b.typ { return false }
+	if a.kind == .const_declaration {
+		if a.initializer() != b.initializer() { return false }
+	} else if a.annotation() != b.annotation() {
+		return false
+	}
 	left, right := a.SharedItemFacts, b.SharedItemFacts
 	return voidptr(left) == voidptr(right) || *left == *right
 }

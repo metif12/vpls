@@ -1,6 +1,5 @@
 module hir
 
-import intern { Pool }
 import modules.task { Control }
 import modules.lexer { Identifier }
 import modules.ast { Binding, Assignment }
@@ -21,7 +20,11 @@ struct LocalBindings {
 	first int
 }
 
-type FrameAction = ReferenceKind | ReferenceUse | Patterns | &MatchResult
+type FrameAction = ReferenceKind
+	| ReferenceUse
+	| Patterns
+	| &MatchResult
+	| ElementContext
 
 struct BodyFrame {
 	action FrameAction = ReferenceKind.value
@@ -45,7 +48,7 @@ pub mut:
 	checks []TypeCheck
 mut:
 	control         Control
-	names           Pool
+	names           NamePool
 	required        InputSet
 	functions       []NestedFunction
 	frames          []BodyStep
@@ -95,8 +98,9 @@ fn (mut l BodyLowering) declare(name string, origin LocalOrigin,
 	key := Identifier.unescape(name)
 	if key == '_' || key.len == 0 { return none }
 	id := LocalId{l.locals.len}
-	name_id := l.names.intern(key)
-	l.locals << Local{name_id, scope, l.references.len, kind, origin.mutable}
+	label := l.names.intern(key).name
+	local := Local{label, scope, l.references.len, kind, origin.mutable}
+	l.locals << local
 	l.local_sites << NameSite[LocalId]{id, origin.selection}
 	if origin.signature != origin.selection {
 		l.signatures.append(id, origin.signature)
@@ -205,6 +209,7 @@ fn (mut l BodyLowering) traverse(mut frame BodyFrame) {
 		ReferenceKind { l.visit(node, scope, action) }
 		ReferenceUse { l.field(node, scope, action) }
 		Patterns { l.pattern(node, scope, action) }
+		ElementContext { action.visit(node, scope, mut l) }
 		else {}
 	}
 }
@@ -248,7 +253,7 @@ fn (mut l BodyLowering) assign_values(group AssignedValues) {
 		typ := l.pending[slot]
 		needed := group.check || ast.Selector.implicit(value) != none
 		if needed && typ is ValueOrigin {
-			l.expected_value(value, scope, typ)
+			l.expected_value(value, scope, source: typ)
 			continue
 		}
 		l.value(value, scope)
@@ -306,6 +311,10 @@ fn (mut l BodyLowering) read_values(inputs Walk, scope ScopeId,
 
 const value_expressions = [
 	Kind.name,
+	.array_initializer,
+	.array_literal,
+	.fixed_array_literal,
+	.map_expression,
 	.bracket_application,
 	.or_expression,
 	.call_expression,
@@ -369,11 +378,9 @@ const nested_body_kinds = [
 	.match_pattern,
 	.match_patterns,
 	.expression_list,
-	.map_expression,
 	.slice_expression,
 	.string_expression,
 	.interpolation,
-	.array_literal,
 	.construction_body,
 	.field_initializer,
 	.map_entry,
@@ -422,7 +429,6 @@ fn BodyTraversal.rules() [256]BodyRule {
 	rules[int(Kind.asm_constraint)] = ScopedRule(BodyLowering.assembly_operand)
 	rules[int(Kind.struct_type)] = ScopedRule(BodyLowering.aggregate)
 	rules[int(Kind.union_type)] = ScopedRule(BodyLowering.aggregate)
-	rules[int(Kind.array_initializer)] = ScopedRule(BodyLowering.array)
 	rules[int(Kind.builtin_expression)] = ScopedRule(BodyLowering.builtin)
 	rules[int(Kind.assignment_statement)] = ScopedRule(BodyLowering.assignment)
 	rules[int(Kind.argument)] = ScopedRule(BodyLowering.argument)

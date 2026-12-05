@@ -2,7 +2,6 @@ module hir
 
 import modules.ast { Children, Function, NominalHead, Passing, StaticMethod }
 import modules.lexer { Identifier }
-import strings
 import modules.syntax { Element, Walk }
 
 @[noinit]
@@ -101,7 +100,10 @@ mut:
 	hints map[string]&TypeHint
 }
 
-fn (mut t TypeTemplates) declaration(node Element) ?&TypeHint {
+fn (mut t TypeTemplates) declaration(node Element) ?DeclarationType {
+	if node.kind == .const_declaration {
+		return DeclarationType(ConstantType.read(node)?)
+	}
 	match node.kind {
 		.field_declaration, .function_declaration, .sum_variant {}
 		.interface_method, .type_declaration, .embedded_type {}
@@ -110,18 +112,20 @@ fn (mut t TypeTemplates) declaration(node Element) ?&TypeHint {
 	inner := Children.new[ast.TypeRef](node).only()?
 	hint := t.template(inner)?
 	restricted := node.kind in [.type_declaration, .embedded_type]
-	if !restricted { return hint }
+	if !restricted { return DeclarationType(hint) }
 	applied := node.kind == .embedded_type && hint.arguments.arity > 0
 	container := hint.shape.head() in [.array, .fixed_array, .map]
 	if applied && !container { return none }
-	if TypeLayer.fallible in hint.shape.layers.items { return none }
-	return hint
+	for layer in hint.shape {
+		if layer.kind() == .fallible { return none }
+	}
+	return DeclarationType(hint)
 }
 
 fn (mut t TypeTemplates) template(typ ast.TypeRef) ?&TypeHint {
 	key := typ.syntax.borrowed_text()
 	if known := t.hints[key] { return known }
-	shaped := ShapedType.lower(typ, .nominal)?
+	shaped := ShapedType.lower(typ, LayerKind.nominal)?
 	hint := TypeHint.from(shaped)?
 	t.hints[key] = &hint
 	return &hint
@@ -260,183 +264,6 @@ pub fn TypeClass.builtin(name string) ?TypeClass {
 	}
 }
 
-pub enum TypeLayer as u8 {
-	nominal
-	reference
-	array
-	fixed_array
-	map
-	optional
-	fallible
-}
-
-fn (layer TypeLayer) prefix() ?string {
-	return match layer {
-		.reference { '&' }
-		.array { '[]' }
-		.optional { '?' }
-		.fallible { '!' }
-		else { return none }
-	}
-}
-
-fn TypeLayer.peel(node ast.TypeRef, mut layers []TypeLayer) ?ast.TypeRef {
-	layer := match node.syntax.kind {
-		.reference_type { TypeLayer.reference }
-		.array_type { TypeLayer.array }
-		.fixed_array_type { TypeLayer.fixed_array }
-		.map_type { TypeLayer.map }
-		.option_type { TypeLayer.optional }
-		.result_type { TypeLayer.fallible }
-		.parenthesized_type { TypeLayer.nominal }
-		else { return none }
-	}
-	mut children := Children.new[ast.TypeRef](node.syntax)
-	if layer == .map {
-		children.next()?
-	}
-	inner := children.only()?
-	if layer == .nominal {
-		return inner
-	}
-	layers << layer
-	mut tokens := node.syntax.children()
-	if layer == .reference && tokens.token()?.token == .logical_and {
-		layers << layer
-	}
-	return inner
-}
-
-struct TypeLayers {
-	items []TypeLayer
-}
-
-@[noinit]
-pub struct TypeShape {
-	layers     &TypeLayers @[required]
-	cursor     int
-	references int
-}
-
-pub fn (s TypeShape) head() TypeLayer {
-	if s.references > 0 {
-		return .reference
-	}
-	return s.layers.items[s.cursor] or { TypeLayer.nominal }
-}
-
-fn (s TypeShape) inner() TypeShape {
-	if s.references > 0 {
-		return TypeShape{ ...s, references: s.references - 1 }
-	}
-	return TypeShape{ ...s, cursor: s.cursor + 1 }
-}
-
-pub fn (s TypeShape) dereferenced() TypeShape {
-	mut shape := TypeShape{ ...s, references: 0 }
-	for shape.head() == .reference {
-		shape = shape.inner()
-	}
-	return shape
-}
-
-fn (s TypeShape) element() ?TypeShape {
-	mut shape := s
-	reference := shape.head() == .reference
-	if reference {
-		shape = shape.inner()
-	}
-	if shape.head() in [.array, .fixed_array, .map] {
-		return shape.inner()
-	}
-	return if reference { shape } else { none }
-}
-
-pub fn (s TypeShape) project(use ValueUse) ?TypeShape {
-	if use == .iteration {
-		shape := s.dereferenced()
-		if shape.head() !in [.map, .array, .fixed_array] { return none }
-		return shape.inner()
-	}
-	if use == .address {
-		return TypeShape{ ...s, references: s.references + 1 }
-	}
-	if use in [.index, .application, .checked_index] {
-		return s.element()
-	}
-	head := s.head()
-	valid := match use {
-		.dereference { head == .reference }
-		.option { head == .optional }
-		.result { head == .fallible }
-		.unwrap { head in [.optional, .fallible] }
-		else { false }
-	}
-	return if valid { s.inner() } else { none }
-}
-
-pub fn (s TypeShape) label(name string) ?string {
-	if s.head() == .nominal { return name }
-	mut text := strings.new_builder(name.len)
-	mut shape := s
-	for shape.head() != .nominal {
-		text.write_string(shape.head().prefix()?)
-		shape = shape.inner()
-	}
-	text.write_string(name)
-	return text.str()
-}
-
-pub struct ShapeMatch {
-pub:
-	remainder TypeShape
-	known     bool
-}
-
-pub fn (s TypeShape) strip(prefix TypeShape) ?ShapeMatch {
-	mut pattern := prefix
-	mut actual := s
-	mut known := true
-	for pattern.head() != .nominal {
-		layer := pattern.head()
-		if layer != actual.head() { return none }
-		known = known && layer !in [.map, .fixed_array]
-		pattern = pattern.inner()
-		actual = actual.inner()
-	}
-	return ShapeMatch{actual, known}
-}
-
-pub fn (outer TypeShape) wrapping(inner TypeShape) TypeShape {
-	if outer.head() == .nominal { return inner }
-	if inner.head() == .nominal { return outer }
-	mut layers := outer.layers.items[outer.cursor..].clone()
-	for _ in 0 .. inner.references { layers << TypeLayer.reference }
-	layers << inner.layers.items[inner.cursor..]
-	storage := &TypeLayers{layers}
-	return TypeShape{ layers: storage, references: outer.references }
-}
-
-pub const nominal_shape = TypeShape{ layers: &TypeLayers{} }
-
-pub const map_shape = TypeShape{ layers: &TypeLayers{[TypeLayer.map]} }
-
-pub const array_shape = TypeShape{ layers: &TypeLayers{[TypeLayer.array]} }
-
-pub const reference_shape = TypeShape{ ...nominal_shape, references: 1 }
-
-fn TypeShape.from(layers []TypeLayer) TypeShape {
-	if layers.len == 0 { return nominal_shape }
-	return TypeShape{ layers: &TypeLayers{layers} }
-}
-
-pub fn (s TypeShape) == (other TypeShape) bool {
-	if s.cursor != other.cursor { return false }
-	if s.references != other.references { return false }
-	if voidptr(s.layers) == voidptr(other.layers) { return true }
-	return s.layers.items == other.layers.items
-}
-
 struct ShapedType {
 	head  NominalHead
 	shape TypeShape
@@ -445,14 +272,36 @@ struct ShapedType {
 fn ShapedType.lower(typ ast.TypeRef, outer TypeLayer) ?ShapedType {
 	mut node := typ
 	mut layers := []TypeLayer{}
-	if outer != .nominal {
+	if outer.kind() != .nominal {
 		layers << outer
 	}
 	for {
-		node = TypeLayer.peel(node, mut layers) or { break }
+		node = LayerKind.peel(node, mut layers) or { break }
 	}
 	head := NominalHead.cast(node.syntax)?
 	return ShapedType{head, TypeShape.from(layers)}
+}
+
+fn TypeName.nominal(node Element) ?TypeName {
+	head := NominalHead.cast(node)?
+	if head.arguments != none { return none }
+	return TypeName.from(ShapedType{head, nominal_shape})
+}
+
+fn ShapedType.constructed(node Element) ?ShapedType {
+	mut outer := TypeLayer(LayerKind.nominal)
+	match node.kind {
+		.struct_expression {
+			mut parts := node.children()
+			head := NominalHead.cast(parts.node()?)?
+			return ShapedType{head, nominal_shape}
+		}
+		.array_initializer { outer = TypeLayer.array(node)? }
+		.map_expression {}
+		else { return none }
+	}
+	inner := Children.new[ast.TypeRef](node).first()?
+	return ShapedType.lower(inner, outer)
 }
 
 fn ShapedType.argument(argument Element) ?ShapedType {
@@ -465,7 +314,7 @@ fn ShapedType.argument(argument Element) ?ShapedType {
 		node = parts.only_node()?
 	}
 	if typ := ast.TypeRef.cast(node) {
-		inner := ShapedType.lower(typ, .nominal)?
+		inner := ShapedType.lower(typ, LayerKind.nominal)?
 		return ShapedType{inner.head, shape.wrapping(inner.shape)}
 	}
 	head := NominalHead.cast(node)?
@@ -495,7 +344,7 @@ fn MethodHint.lower(node Element, direct ?StaticMethod) ?&MethodHint {
 	function := Function.cast(node)?
 	receiver := function.receiver()?
 	group := receiver.group()
-	typ := ShapedType.lower(group.typ?, .nominal)?
+	typ := ShapedType.lower(group.typ?, LayerKind.nominal)?
 	kind := if typ.head.arguments == none {
 		MethodKind.instance
 	} else {

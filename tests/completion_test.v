@@ -260,6 +260,117 @@ fn test_match_branch_completion_in_expected_and_inferred_contexts() {
 	check_enum_completions(header, cases, '\n}')!
 }
 
+fn test_constant_collection_element_types() {
+	header := [
+		'enum Tone { blue red }',
+		'enum Light { green }',
+		"const palette = {'one': Tone.blue, 'two': .red}",
+		'const layers = [[Tone.red, .blue]]',
+		'const fixed = [Tone.red, .blue]!',
+		'const broken = [Tone.red, .absent]',
+		'const mixed = [Tone.red, Light.green]',
+		'const deep = [[Tone.red], Tone.blue]',
+		'const foreign = [Missing.red]',
+		'const typed = map[string]Tone{}',
+		'const wide = [[1]Tone{}, [2]Tone{}]',
+		'const n = 1',
+		'const m = 2',
+		'const symbolic = [[n]Tone{}, [m]Tone{}]',
+		'const keys = [map[string]Tone{}, map[int]Tone{}]',
+		'const uneven = [[Tone.red]!, [.red, .blue]!]',
+		'fn f() {',
+	].join('\n') + '\n v := '
+	cases := {
+		"palette['one']": 'blue,red'
+		'layers[0][0]':   'blue,red'
+		'broken[0]':      ''
+		'mixed[0]':       ''
+		'deep[0]':        ''
+		'foreign[0]':     ''
+		"typed['key']":   'blue,red'
+		'fixed[0]':       'blue,red'
+		'uneven[0][0]':   ''
+		'wide[0][0]':     ''
+		"keys[0]['a']":   ''
+		'symbolic[0][0]': ''
+	}
+	check_enum_completions(header, cases, '\n v in [.|]\n}')!
+}
+
+fn test_enum_context_in_collection_values() {
+	header := [
+		'enum Tone { blue red }',
+		'fn take(xs [][]Tone) {}',
+		'fn f(t Tone) [][]Tone {',
+	].join('\n') + '\n'
+	choice := 'match 1 { 0 { .| } else { .red } }'
+	cases := {
+		'xs := [t, .|]':                         'blue,red'
+		"xs := {'one': t, 'two': .|}":           'blue,red'
+		'xs := [Tone.blue, .red]\n xs[0] == .|': 'blue,red'
+		"xs := map[string]Tone{'key': .|}":      'blue,red'
+		'xs := []Tone{len: 1, init: .|}':        'blue,red'
+		'xs := [..]Tone[.blue, .|]':             'blue,red'
+		'xs := [t, ${choice}]':                  'blue,red'
+		'xs := [t, .red]!\n xs[0] in [.|]':      'blue,red'
+		'xs := [[t], [.|]]':                     'blue,red'
+		'xs := [[t]!, [.|]!]':                   'blue,red'
+		"xs := [{'one': t}, {'two': .|}]":       'blue,red'
+		'xs := [[[t]], [[.|]]]':                 'blue,red'
+		'take([[.red, .|]])':                    'blue,red'
+		'take([[.red], [.|]])':                  'blue,red'
+		'return [[.red], [.|]]':                 'blue,red'
+		'xs := [.blue, .|]':                     ''
+	}
+	check_enum_completions(header, cases, '\n}')!
+}
+
+fn test_nested_collection_projections_require_matching_types() {
+	header := 'enum Tone { blue red }\nfn f(t Tone) {\n xs := '
+	arrays := {
+		'[[t], [.red]]':          'blue,red'
+		'[[t]!, [.red]!]':        'blue,red'
+		'[[t]!, [.red, .blue]!]': ''
+		'[[1]Tone{}, [t]!]':      'blue,red'
+	}
+	maps := {
+		"[{'a': t}, {'b': .red}]":       'blue,red'
+		"[{'a': t}, {1: .red}]":         ''
+		"[map[string]Tone{}, {'a': t}]": 'blue,red'
+	}
+	check_enum_completions(header, arrays, '\n xs[1][0] == .|\n}')!
+	check_enum_completions(header, maps, "\n xs[1]['a'] == .|\n}")!
+}
+
+fn test_imported_constant_element_type_follows_edits_and_close() {
+	mut client := Client.start('utf-16')!
+	api := 'pub enum Tone { blue }\npub enum Light { green }\n'
+	tone := api + "pub const colors = {'one': Tone.blue}"
+	light := api + "pub const colors = {'one': Light.green}"
+	uri := 'untitled:palette'
+	lib := client.store.set_disk(uri, tone)!
+	content := [
+		'import palette',
+		'fn f() {',
+		" v := palette.colors['one']",
+		' v in [.]',
+		'}',
+	].join('\n')
+	file := client.store.open('untitled:completion', 1, content)!
+	app := Module[FileId]{'app', [file]}
+	palette := Module[FileId]{'palette', [lib]}
+	client.modules([app, palette])
+	offset := content.index('.]')? + 1
+	point := client.store.view(file)!.text.position(offset, .utf16)!
+	initial := completion_at(mut client, point)!
+	assert initial.items.map(it.label) == ['blue']
+	client.store.open(uri, 1, light)!
+	edited := completion_at(mut client, point)!
+	assert edited.items.map(it.label) == ['green']
+	client.store.close(uri)!
+	assert completion_at(mut client, point)! == initial
+}
+
 fn check_enum_completions(prefix string, cases map[string]string,
 	suffix string) ! {
 	mut client := Client.initialize('{}')!

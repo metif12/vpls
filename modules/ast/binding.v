@@ -12,6 +12,24 @@ const binding_kinds = [
 	.closure_binding,
 ]!
 
+struct Terms {
+	first  ?Element
+	middle ?Element
+	last   Element
+}
+
+fn Terms.read(node Element) ?Terms {
+	mut first := ?Element(none)
+	mut middle := ?Element(none)
+	mut last := ?Element(none)
+	for child in node.children() {
+		if child.kind == .token && child.token.is_trivia() { continue }
+		if first != none { return none }
+		first, middle, last = middle, last, child
+	}
+	return Terms{first, middle, last?}
+}
+
 @[noinit]
 pub struct Binding {
 pub:
@@ -23,17 +41,18 @@ pub fn Binding.cast(node Element, initial_mut bool) ?Binding {
 	mut name := node
 	if node.kind == .guard_binding { name = node.children().only_node()? }
 	if name.kind !in binding_kinds { return none }
-	mut tokens := name.children()
-	mut word := tokens.token()?
-	explicit := word.token == .kw_mut
-	if explicit { word = tokens.token()? }
-	if word.token in [.kw_shared, .kw_atomic] {
-		if inner := tokens.token() { word = inner }
-	}
+	terms := Terms.read(name)?
+	word := terms.last
 	if !word.token.is_binding_name() { return none }
-	if tokens.token() != none { return none }
-	mutable := initial_mut || explicit || node.kind == .guard_binding
-	return Binding{word, mutable}
+	mutable := initial_mut || node.kind == .guard_binding
+	modifier := terms.middle or { return Binding{word, mutable} }
+	if modifier.token == .kw_mut && terms.first == none {
+		return Binding{word, true}
+	}
+	if modifier.token !in [.kw_shared, .kw_atomic] { return none }
+	first := terms.first or { return Binding{word, mutable} }
+	if first.token != .kw_mut { return none }
+	return Binding{word, true}
 }
 
 pub struct Bindings {
@@ -84,18 +103,22 @@ pub fn VariantPattern.cast(list Element) ?VariantPattern {
 	return VariantPattern{owner, selector.name()?, payload}
 }
 
-pub struct NamedField {
+pub struct KeyValue {
 pub:
-	name  Element
+	key   Element
 	value Element
 }
 
-pub fn NamedField.cast(node Element) ?NamedField {
-	if node.kind != .field_initializer { return none }
-	mut parts := node.children()
-	name := parts.token()?
-	if !name.token.is_word() || parts.token()?.token != .colon { return none }
-	return NamedField{name, parts.only_node()?}
+pub fn KeyValue.read(node Element, form Kind) ?KeyValue {
+	if node.kind != form { return none }
+	parts := Terms.read(node)?
+	key := parts.first?
+	if parts.middle?.token != .colon || parts.last.kind == .token {
+		return none
+	}
+	if form == .map_entry { return KeyValue{key, parts.last} }
+	if form != .field_initializer || !key.token.is_word() { return none }
+	return KeyValue{key, parts.last}
 }
 
 pub enum AssignmentMode as u8 {
@@ -331,14 +354,12 @@ pub:
 
 pub fn Selector.cast(node Element) ?Selector {
 	if node.kind != .member_expression { return none }
-	mut parts := node.children()
-	first := parts.part()?
-	qualified := first.kind != .token
-	dot := if qualified { parts.part()? } else { first }
+	terms := Terms.read(node)?
+	dot := terms.middle?
 	if dot.token != .dot { return none }
-	name := parts.part()?
-	if parts.part() != none { return none }
-	receiver := if qualified { ?Element(first) } else { none }
+	receiver := terms.first
+	if receiver != none && receiver.kind == .token { return none }
+	name := terms.last
 	if name.kind == .missing { return Selector{receiver, dot.start, dot} }
 	if name.kind != .token || !name.token.is_word() { return none }
 	return Selector{receiver, dot.start, name}

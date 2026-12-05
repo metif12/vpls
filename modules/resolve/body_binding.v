@@ -72,7 +72,7 @@ fn (b &BodyBinder) target(id ReferenceId) ?ReferenceTarget {
 	reference := b.body.reference(id)
 	if reference.kind == .computed {
 		mut slot := b.output(id)?
-		formula := b.body.actuals.get(id)?
+		formula := b.body.formula(id)?
 		slot.value = b.compute(formula)
 		return none
 	}
@@ -97,7 +97,7 @@ fn (b &BodyBinder) member_receiver(ref Reference) ?MemberReceiver {
 		typ := b.expected(ref.ReferenceUse)?
 		return MemberReceiver(TypeReceiver{typ})
 	}
-	source := ref.operand(b.body)?
+	source := ref.operand(b.body)?.source
 	if source is ValueOrigin { return b.projected(source) }
 	if source !is hir.ArgumentSlot { return none }
 	value := b.formal(source)?
@@ -115,12 +115,15 @@ fn (b &BodyBinder) expected(use hir.ReferenceUse) ?ValueType {
 	return typ
 }
 
-fn (b &BodyBinder) expected_type(expected hir.TypeSource) ?ValueType {
-	return match expected {
+fn (b &BodyBinder) expected_type(expected hir.ExpectedType) ?ValueType {
+	source := expected.source
+	mut typ := match source {
 		hir.FunctionResult { b.world.value_type(b.body.owner, none)? }
-		ValueOrigin { b.instance(expected)? }
-		hir.ArgumentSlot { b.formal(expected)? }
+		ValueOrigin { b.instance(source)? }
+		hir.ArgumentSlot { b.formal(source)? }
 	}
+	for _ in 0 .. expected.elements { typ = b.project_type(typ, .index)? }
+	return typ
 }
 
 fn (b &BodyBinder) formal(slot hir.ArgumentSlot) ?ValueType {

@@ -131,7 +131,7 @@ fn (mut l BodyLowering) return_value(node Element, scope ScopeId) {
 		l.children(list, scope, .value)
 		return
 	}
-	l.expected_value(value, scope, FunctionResult{})
+	l.expected_value(value, scope, source: FunctionResult{})
 }
 
 fn (mut l BodyLowering) return_type(scope ScopeId) ?TypeSource {
@@ -139,7 +139,7 @@ fn (mut l BodyLowering) return_type(scope ScopeId) ?TypeSource {
 	if index == 0 { return FunctionResult{} }
 	function := l.functions[index - 1]
 	result := Children.new[ast.TypeRef](function.syntax).only()?
-	typ := ShapedType.lower(result, .nominal)?
+	typ := ShapedType.lower(result, LayerKind.nominal)?
 	return TypeSource(l.type_value(typ, function.scope))
 }
 
@@ -278,15 +278,16 @@ fn (mut l BodyLowering) direct_member(id ReferenceId,
 }
 
 fn (mut l BodyLowering) member(kind ReferenceKind,
-	operand TypeSource) ReferenceUse {
-	if operand is ValueOrigin {
+	expected ExpectedType) ReferenceUse {
+	operand := expected.source
+	if expected.elements == 0 && operand is ValueOrigin {
 		if id := operand.direct_reference() {
 			return l.direct_member(id, kind)
 		}
 	}
 	if origin := operand.input() { l.required.include(origin.root) }
 	slot := l.operands.len
-	l.operands << operand
+	l.operands << expected
 	return ReferenceUse{slot, .stored, kind}
 }
 
@@ -399,6 +400,6 @@ fn (mut l BodyLowering) arguments(function Function,
 
 fn (mut l BodyLowering) parameter_type(parameter Parameter,
 	scope ScopeId) ?ValueOrigin {
-	typ := ShapedType.lower(parameter.typ()?, .nominal)?
+	typ := ShapedType.lower(parameter.typ()?, LayerKind.nominal)?
 	return l.type_value(typ, scope)
 }

@@ -223,6 +223,16 @@ fn (w &World) member_at(source &hir.Region, offset int) ?MemberLookup {
 	return binder.member(body.reference(site.id))
 }
 
+fn (m MemberLookup) enum_type(members hir.EnumMembers) ?ValueType {
+	base := m.base?
+	if base.nominal()?.kind != .enumeration { return none }
+	for index, name in members.names {
+		if m.world.control.checkpoint(index) { return none }
+		m.find(.enum_member, name).member?
+	}
+	return base
+}
+
 fn (m MemberLookup) select(name string, offer_method bool) MemberSelection {
 	first := m.find(m.primary, name)
 	if first.member != none || m.primary == m.secondary { return first }

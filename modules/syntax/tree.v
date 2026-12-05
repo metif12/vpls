@@ -38,6 +38,7 @@ pub enum Kind as u8 {
 	type_argument
 	type_expression
 	array_literal
+	fixed_array_literal
 	array_initializer
 	map_expression
 	channel_expression

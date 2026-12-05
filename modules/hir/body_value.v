@@ -1,7 +1,7 @@
 module hir
 
 import modules.ast { Children, NamePath, NominalHead, Selector }
-import modules.syntax { Element, Walk }
+import modules.syntax { Element, Kind, Walk }
 
 pub enum ValueUse as u8 {
 	identity
@@ -121,6 +121,32 @@ pub:
 
 pub type TypeSource = ArgumentSlot | FunctionResult | ValueOrigin
 
+pub struct Expected[T] {
+pub:
+	source   T
+	elements int
+}
+
+pub type ExpectedType = Expected[TypeSource]
+
+type EnumSource = CallSlot | TypeSource
+
+type EnumContext = Expected[EnumSource]
+
+fn (hint EnumContext) member(token Element, scope ScopeId,
+	mut l BodyLowering) ValueInput {
+	source := hint.source
+	if source is CallSlot {
+		mut call := source.call
+		member := ArgumentMember{source.index, hint.elements, scope, token}
+		call.members << member
+		return InputKind.contextual
+	}
+	expected := ExpectedType{source as TypeSource, hint.elements}
+	use := l.member(.implicit_member, expected)
+	return ValueOrigin{ root: l.path_part(token, scope, use) }
+}
+
 fn (want TypeSource) input() ?ValueOrigin {
 	return match want {
 		ValueOrigin { want }
@@ -132,31 +158,40 @@ fn (want TypeSource) input() ?ValueOrigin {
 pub struct TypeCheck {
 pub:
 	range    Span
-	expected TypeSource
+	expected ExpectedType
 	actual   ValueOrigin
 }
 
+const contextual_values = [
+	Kind.match_expression,
+	.group_expression,
+	.array_literal,
+	.fixed_array_literal,
+	.map_expression,
+]!
+
 fn (mut l BodyLowering) expected_value(node Element, scope ScopeId,
-	source TypeSource) {
+	hint ExpectedType) {
 	token := Selector.implicit(node)
-	targeted := node.kind in [.match_expression, .group_expression]
-	if !l.check_types && !targeted && token == none {
-		l.value(node, scope)
+	if !l.check_types && token == none && node.kind !in contextual_values {
+		l.visit(node, scope, .value)
 		return
 	}
-	mut expected := source
+	source := hint.source
+	mut expected := hint
 	if source is FunctionResult {
-		expected = l.return_type(scope) or {
-			l.value(node, scope)
+		base := l.return_type(scope) or {
+			l.visit(node, scope, .value)
 			return
 		}
+		expected = ExpectedType{base, hint.elements}
 	}
 	if token != none {
 		use := l.member(.implicit_member, expected)
 		l.path_part(token, scope, use)
 		return
 	}
-	if expected is ValueOrigin { l.required.include(expected.root) }
+	if input := expected.source.input() { l.required.include(input.root) }
 	range := Span{node.start, node.trimmed_end()}
 	l.value(node, scope, sink: ExpectedValue{range, expected})
 }
@@ -203,33 +238,31 @@ fn Literal.from(node Element) ?Literal {
 	return if fraction { Literal.floating } else { Literal.integer }
 }
 
-pub enum Operation as u8 {
-	call
-	array
+pub fn (literal Literal) builtin() TypeName {
+	name := match literal {
+		.integer { 'int' }
+		.floating { 'f64' }
+		.boolean { 'bool' }
+		.text { 'string' }
+		.rune_value { 'rune' }
+		.c_string { 'u8' }
+	}
+	if literal == .c_string {
+		return TypeName{ name: name, shape: reference_shape }
+	}
+	return TypeName{ name: name }
+}
+
+pub enum Operator as u8 {
 	add
 	arithmetic
 	integral
-	mapping
 	choice
 }
 
-fn Operation.from(node Element) ?Operation {
-	if node.kind == .array_literal { return Operation.array }
-	if node.kind == .map_expression && node.lookup(.map_type) == none {
-		return Operation.mapping
-	}
-	if node.kind != .binary_expression { return none }
-	mut parts := node.children()
-	return match parts.token()?.token {
-		.plus { Operation.add }
-		.minus, .star, .slash { Operation.arithmetic }
-		.percent, .pipe, .caret, .ampersand { Operation.integral }
-		else { none }
-	}
-}
+pub type Operation = TypeLayer | Operator
 
 pub struct Formula {
-	scope ScopeId
 pub:
 	op    Operation
 	range Span
@@ -264,11 +297,17 @@ type ValueStep = ScopeId
 	| Operand
 	| MemberStep
 	| Specialization
+	| Operands
 	| &CallInputs
 	| Walk
 	| InputSlot
 	| Formula
 	| ValueUse
+
+struct InputSlot {
+	index int
+	hint  ?EnumContext
+}
 
 struct PendingSlot {
 	index int
@@ -276,7 +315,7 @@ struct PendingSlot {
 
 struct ExpectedValue {
 	range    Span
-	expected TypeSource
+	expected ExpectedType
 }
 
 struct ValueRun {
@@ -290,41 +329,50 @@ fn (mut l BodyLowering) value(node Element, scope ScopeId,
 	run := ValueRun{l.value_steps.len, scope, request.sink}
 	if request.use != .identity { l.value_steps << request.use }
 	input := Operand{node, request.role, request.sink != none}
-	origin := input.lower(scope, mut l)
+	origin := input.lower(run, mut l)
 	l.resume(run, origin)
 }
 
 fn (mut l BodyLowering) resume(run ValueRun, value ValueInput) {
-	mut scope := run.scope
+	mut active := run
 	mut origin := value
 	for turn := 0; l.value_steps.len > run.base; turn++ {
 		if l.control.checkpoint(turn) { return }
 		step := l.value_steps.pop()
 		if step is ScopeId {
-			scope = step
+			active = ValueRun{ ...active, scope: step }
 			continue
 		}
 		if step is Walk {
-			active := ValueRun{ ...run, scope: scope }
 			l.start_match(step, active, origin)
 			return
 		}
-		origin = l.evaluate(step, scope, origin)
+		origin = l.evaluate(step, active, origin)
 	}
-	if target := run.target { l.deliver(target, scope, origin) }
+	if target := run.target { l.deliver(target, active.scope, origin) }
 }
 
-fn (mut l BodyLowering) computed(formula Formula) ValueOrigin {
+fn (formula Formula) lower(scope ScopeId, mut l BodyLowering) ValueOrigin {
 	id := ReferenceId{l.references.len}
-	l.references << Reference{ scope: formula.scope, kind: .computed }
-	l.actuals.append(id, formula)
+	l.references << Reference{ scope: scope, kind: .computed }
+	l.actuals.append(id, InputRange{scope, formula.range})
+	l.operations.append(id, formula.op)
 	return ValueOrigin{ root: id }
 }
 
-fn (mut l BodyLowering) evaluate(step ValueStep, scope ScopeId,
+fn (mut l BodyLowering) evaluate(step ValueStep, run &ValueRun,
 	value ValueInput) ValueInput {
-	if step is Operand { return step.lower(scope, mut l) }
-	if step is Formula { return l.computed(step) }
+	scope := run.scope
+	if step is Operand { return step.lower(run, mut l) }
+	if step is Formula {
+		seed := l.evidence[step.range.start]
+		if seed is InputKind && seed == .contextual { return seed }
+		return step.lower(scope, mut l)
+	}
+	if step is Operands {
+		step.finish(run, value, mut l)
+		return InputKind.unknown
+	}
 	if step is InputSlot {
 		l.evidence[step.index] = value
 		return InputKind.unknown
@@ -332,7 +380,7 @@ fn (mut l BodyLowering) evaluate(step ValueStep, scope ScopeId,
 	if value !is ValueOrigin { return InputKind.unknown }
 	origin := value as ValueOrigin
 	if step is MemberStep {
-		use := l.member(step.role, origin)
+		use := l.member(step.role, source: origin)
 		id := l.path_part(step.site, scope, use)
 		return ValueOrigin{ root: id }
 	}
@@ -368,11 +416,6 @@ fn (mut l BodyLowering) deliver(target ValueTarget, scope ScopeId,
 
 fn (mut l BodyLowering) projection(input Operand, scope ScopeId) ?Operand {
 	node := input.node
-	if member := Selector.cast(node) {
-		child := member.receiver?
-		l.value_steps << MemberStep{member.site, input.role}
-		return Operand{ node: child }
-	}
 	if node.kind in [.group_expression, .expression_list] {
 		return Operand{ ...input, node: node.children().only_node()? }
 	}
@@ -397,50 +440,38 @@ fn (mut l BodyLowering) projection(input Operand, scope ScopeId) ?Operand {
 	return Operand{ node: child }
 }
 
-fn (mut l BodyLowering) expression(node Element, scope ScopeId) bool {
+fn (mut l BodyLowering) expression(input Operand, scope ScopeId) bool {
+	node := input.node
 	if node.kind == .match_expression {
+		if !input.needed { return false }
 		inputs := ast.MatchInputs.cast(node) or { return false }
 		l.value_steps << inputs.patterns
 		l.value_steps << Operand{ node: inputs.subject }
 		return true
 	}
-	op := Operation.from(node) or { return false }
-	mut root := node
-	if op == .mapping { root = node.lookup(.construction_body) or { node } }
-	at := l.value_steps.len
-	first := l.evidence.len
-	l.value_steps << Formula{ scope: scope }
-	for child in root.children() {
-		if child.kind == .token { continue }
-		slot := InputSlot{ index: l.evidence.len }
-		source := if child.kind == .map_entry {
-			l.map_value(child, scope, slot)
-		} else {
-			l.argument_source(child, scope, slot)
-		}
-		l.evidence << source
-	}
-
-	l.value_steps[at] = Formula{scope, op, Span{first, l.evidence.len}}
+	mut inputs := input.operands() or { return false }
+	first := inputs.items.node() or { return true }
+	value := l.element_value(first, scope)
+	l.value_steps << inputs
+	l.value_steps << Operand{ node: value }
 	return true
 }
 
-fn (mut l BodyLowering) map_value(entry Element, scope ScopeId,
-	slot InputSlot) ValueInput {
-	mut parts := entry.children()
-	key := parts.node() or { return InputKind.unknown }
-	l.frames << BodyFrame{ scope: scope, walk: Walk.single(key) }
-	colon := parts.token() or { return InputKind.unknown }
-	if colon.token != .colon { return InputKind.unknown }
-	value := parts.only_node() or { return InputKind.unknown }
-	return l.argument_source(value, scope, slot)
-}
-
-fn (input Operand) lower(scope ScopeId, mut l BodyLowering) ValueInput {
+fn (input Operand) lower(run &ValueRun, mut l BodyLowering) ValueInput {
+	scope := run.scope
 	mut current := input
 	for step := 1; current.node.kind != .name; step++ {
 		if l.control.checkpoint(step) { return InputKind.unknown }
-		current = l.projection(current, scope) or { break }
+		member := Selector.cast(current.node) or {
+			current = l.projection(current, scope) or { break }
+			continue
+		}
+		parent := member.receiver or {
+			hint := run.context(0, mut l) or { return InputKind.unknown }
+			return hint.member(member.site, scope, mut l)
+		}
+		l.value_steps << MemberStep{member.site, current.role}
+		current = Operand{ node: parent }
 	}
 	node := current.node
 	role := current.role
@@ -449,9 +480,7 @@ fn (input Operand) lower(scope ScopeId, mut l BodyLowering) ValueInput {
 		l.invocation(call, scope)
 		return InputKind.unknown
 	}
-	if current.needed && l.expression(node, scope) {
-		return InputKind.unknown
-	}
+	if l.expression(current, scope) { return InputKind.unknown }
 	if node.kind == .struct_expression {
 		return l.construction(node, scope) or { return InputKind.unknown }
 	}
@@ -482,23 +511,6 @@ fn (mut l BodyLowering) atom(node Element, scope ScopeId,
 	return ValueOrigin{ root: literal }
 }
 
-fn (mut l BodyLowering) container(node Element,
-	scope ScopeId) ?ValueOrigin {
-	mut outer := TypeLayer.nominal
-	if node.kind == .array_initializer {
-		l.array(node, scope)
-		mut children := node.children()
-		children.token()?
-		fixed := children.next()?.token != .right_bracket
-		outer = if fixed { .fixed_array } else { .array }
-	} else {
-		l.children(node, scope, .value)
-	}
-	inner := Children.new[ast.TypeRef](node).first()?
-	typ := ShapedType.lower(inner, outer)?
-	return l.type_value(typ, scope)
-}
-
 fn (mut l BodyLowering) construction(node Element,
 	scope ScopeId) ?ValueOrigin {
 	mut walk := node.children()
@@ -523,40 +535,11 @@ fn (mut l BodyLowering) construction(node Element,
 }
 
 fn (mut l BodyLowering) field(node Element, scope ScopeId, owner ReferenceUse) {
-	binding := ast.NamedField.cast(node) or {
+	binding := ast.KeyValue.read(node, .field_initializer) or {
 		l.frames << BodyFrame.region(node, scope)
 		return
 	}
-	id := l.path_part(binding.name, scope, owner)
-	l.expected_value(binding.value, scope, ValueOrigin{ root: id })
-}
-
-fn (mut l BodyLowering) array(node Element, scope ScopeId) {
-	start := l.frames.len
-	frame := BodyFrame{
-		scope: scope
-		walk:  node.prefix(.construction_body)
-	}
-	l.frames << frame
-	fields := node.lookup(.construction_body) or { return }
-	for entry in fields.children() {
-		l.array_entry(entry, scope)
-	}
-	l.reverse_frames(start)
-}
-
-fn (mut l BodyLowering) array_entry(node Element, parent ScopeId) {
-	if node.kind != .field_initializer { return }
-	mut values := node.children()
-	label := values.token() or { return }
-	element := label.matches('init')
-	if !element && !label.matches('len') && !label.matches('cap') { return }
-	colon := values.token() or { return }
-	if colon.token != .colon { return }
-	scope := if element { l.scope(parent) } else { parent }
-	if element {
-		l.locals << Local{'index', scope, l.references.len, .implicit, false}
-	}
-	frame := BodyFrame{ scope: scope, walk: values }
-	l.frames << frame
+	id := l.path_part(binding.key, scope, owner)
+	origin := ValueOrigin{ root: id }
+	l.expected_value(binding.value, scope, source: origin)
 }

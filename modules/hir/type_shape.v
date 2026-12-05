@@ -1,0 +1,275 @@
+module hir
+
+import modules.ast { Children }
+import modules.syntax { Element }
+import strconv
+import strings
+
+pub enum LayerKind as u8 {
+	nominal
+	reference
+	array
+	fixed_array
+	map
+	optional
+	fallible
+}
+
+type FixedLength = i64
+type MapKey = string
+
+pub type TypeLayer = FixedLength | MapKey | LayerKind
+
+fn (d TypeLayer) kind() LayerKind {
+	return match d {
+		FixedLength { LayerKind.fixed_array }
+		MapKey { LayerKind.map }
+		LayerKind { d }
+	}
+}
+
+fn (d TypeLayer) prefix() ?string {
+	if d is FixedLength { return '[${i64(d)}]' }
+	if d is MapKey { return 'map[${string(d)}]' }
+	return match d as LayerKind {
+		.reference { '&' }
+		.array { '[]' }
+		.optional { '?' }
+		.fallible { '!' }
+		else { none }
+	}
+}
+
+fn (d TypeLayer) known() bool {
+	return d !is LayerKind || d.kind() !in [.map, .fixed_array]
+}
+
+fn (d TypeLayer) matches(other TypeLayer) ?bool {
+	if d.kind() != other.kind() { return none }
+	if !d.known() || !other.known() { return false }
+	if d != other { return none }
+	return true
+}
+
+fn TypeLayer.array(node Element) ?TypeLayer {
+	mut parts := node.children()
+	parts.token()?
+	size := parts.part()?
+	if size.token == .right_bracket { return LayerKind.array }
+	if size.token == .range {
+		values := node.lookup(.array_literal) or {
+			return LayerKind.fixed_array
+		}
+		return FixedLength(values.children().count_nodes())
+	}
+	if size.kind != .literal { return LayerKind.fixed_array }
+	mut number := size.children()
+	word := number.token()?
+	if word.token != .number { return LayerKind.fixed_array }
+	length := strconv.parse_int(word.borrowed_text(), 0, 64) or {
+		return LayerKind.fixed_array
+	}
+	return FixedLength(length)
+}
+
+fn TypeLayer.key(typ ast.TypeRef) TypeLayer {
+	if typ.syntax.kind != .named_type { return LayerKind.map }
+	mut words := typ.syntax.children()
+	name := words.token() or { return LayerKind.map }
+	word := name.borrowed_text()
+	if TypeClass.builtin(word) == none { return LayerKind.map }
+	return MapKey(word.clone())
+}
+
+fn LayerKind.peel(node ast.TypeRef, mut layers []TypeLayer) ?ast.TypeRef {
+	layer := match node.syntax.kind {
+		.reference_type { LayerKind.reference }
+		.array_type { LayerKind.array }
+		.fixed_array_type { LayerKind.fixed_array }
+		.map_type { LayerKind.map }
+		.option_type { LayerKind.optional }
+		.result_type { LayerKind.fallible }
+		.parenthesized_type { LayerKind.nominal }
+		else { return none }
+	}
+	mut children := Children.new[ast.TypeRef](node.syntax)
+	mut dimension := TypeLayer(layer)
+	if layer == .map { dimension = TypeLayer.key(children.next()?) }
+	if layer == .fixed_array { dimension = TypeLayer.array(node.syntax)? }
+	inner := children.only()?
+	if layer == .nominal {
+		return inner
+	}
+	layers << dimension
+	mut tokens := node.syntax.children()
+	if layer == .reference && tokens.token()?.token == .logical_and {
+		layers << layer
+	}
+	return inner
+}
+
+struct LayerRun {
+	layer TypeLayer
+	tail  ?TypeShape
+}
+
+@[noinit]
+pub struct TypeShape {
+	layers &LayerRun @[required]
+	count  int
+}
+
+const basic_shapes = LayerKind.shapes()
+
+pub const nominal_shape = basic_shapes[int(LayerKind.nominal)]
+pub const reference_shape = basic_shapes[int(LayerKind.reference)]
+
+fn LayerKind.shapes() []TypeShape {
+	mut shapes := []TypeShape{}
+	$for value in LayerKind.values {
+		kind := LayerKind(value.value)
+		run := &LayerRun{ layer: kind }
+		shapes << TypeShape{run, int(kind != .nominal)}
+	}
+	return shapes
+}
+
+fn (s TypeShape) drop(count int) TypeShape {
+	if count < s.count { return TypeShape{s.layers, s.count - count} }
+	return s.layers.tail or { nominal_shape }
+}
+
+fn (mut s TypeShape) next() ?TypeLayer {
+	if s.count == 0 { return none }
+	layer := s.layers.layer
+	s = s.drop(1)
+	return layer
+}
+
+pub fn (s TypeShape) head() LayerKind {
+	return s.layers.layer.kind()
+}
+
+fn (s TypeShape) known() bool {
+	mut shape := s
+	for shape.count > 0 {
+		if !shape.layers.layer.known() { return false }
+		shape = shape.drop(shape.count)
+	}
+	return true
+}
+
+pub fn (s TypeShape) dereferenced() TypeShape {
+	return if s.head() == .reference { s.drop(s.count) } else { s }
+}
+
+fn (s TypeShape) collection_element() ?TypeShape {
+	if s.head() !in [.array, .fixed_array, .map] { return none }
+	return s.drop(1)
+}
+
+pub fn (s TypeShape) project(use ValueUse) ?TypeShape {
+	if use == .iteration { return s.dereferenced().collection_element() }
+	if use == .address { return s.prepend(LayerKind.reference, 1) }
+	if use in [.index, .application, .checked_index] {
+		if s.head() != .reference { return s.collection_element() }
+		pointee := s.drop(1)
+		return pointee.collection_element() or { pointee }
+	}
+	head := s.head()
+	valid := match use {
+		.dereference { head == .reference }
+		.option { head == .optional }
+		.result { head == .fallible }
+		.unwrap { head in [.optional, .fallible] }
+		else { false }
+	}
+	return if valid { s.drop(1) } else { none }
+}
+
+pub fn (s TypeShape) label(name string) ?string {
+	if s.count == 0 { return name }
+	mut text := strings.new_builder(name.len)
+	mut shape := s
+	for shape.count > 0 {
+		prefix := shape.layers.layer.prefix()?
+		for _ in 0 .. shape.count { text.write_string(prefix) }
+		shape = shape.drop(shape.count)
+	}
+	text.write_string(name)
+	return text.str()
+}
+
+pub struct ShapeMatch {
+pub:
+	remainder TypeShape
+	known     bool
+}
+
+pub fn (s TypeShape) strip(prefix TypeShape) ?ShapeMatch {
+	mut pattern := prefix
+	mut actual := s
+	mut known := true
+	for pattern.count > 0 {
+		if actual.count == 0 { return none }
+		exact := pattern.layers.layer.matches(actual.layers.layer)?
+		known = known && exact
+		width := int_min(actual.count, pattern.count)
+		pattern = pattern.drop(width)
+		actual = actual.drop(width)
+	}
+	return ShapeMatch{actual, known}
+}
+
+pub fn (s TypeShape) prepend(layer TypeLayer, count int) TypeShape {
+	assert count >= 0
+	if count == 0 { return s }
+	if layer is LayerKind && layer == .nominal { return s }
+	if s.layers.layer == layer {
+		return TypeShape{s.layers, s.count + count}
+	}
+	if s.count > 0 { return TypeShape{&LayerRun{layer, s}, count} }
+	if layer is LayerKind {
+		root := basic_shapes[int(layer)]
+		return TypeShape{root.layers, count}
+	}
+	return TypeShape{&LayerRun{ layer: layer }, count}
+}
+
+pub fn (outer TypeShape) wrapping(inner TypeShape) TypeShape {
+	if outer.count == 0 { return inner }
+	if inner.count == 0 { return outer }
+	mut prefix := []TypeShape{}
+	mut run := outer
+	for {
+		tail := run.layers.tail or { break }
+		prefix << run
+		run = tail
+	}
+	mut shape := inner.prepend(run.layers.layer, run.count)
+	for prefix.len > 0 {
+		run = prefix.pop()
+		shape = shape.prepend(run.layers.layer, run.count)
+	}
+	return shape
+}
+
+fn TypeShape.from(layers []TypeLayer) TypeShape {
+	mut shape := nominal_shape
+	for i := layers.len - 1; i >= 0; i-- {
+		shape = shape.prepend(layers[i], 1)
+	}
+	return shape
+}
+
+pub fn (a TypeShape) == (b TypeShape) bool {
+	mut left := a
+	mut right := b
+	for left.count == right.count {
+		if voidptr(left.layers) == voidptr(right.layers) { return true }
+		if left.layers.layer != right.layers.layer { return false }
+		left = left.drop(left.count)
+		right = right.drop(right.count)
+	}
+	return false
+}

@@ -23,6 +23,7 @@ fn (body &Body) assert_same_semantics(other &Body) {
 	assert body.applications == other.applications
 	assert body.patterns == other.patterns
 	assert body.actuals == other.actuals
+	assert body.operations == other.operations
 	assert body.evidence == other.evidence
 }
 
@@ -83,7 +84,8 @@ api.Item{value: 1}
 	body := body_source(content).bodies[0]
 	sites := body.reference_sites.ordered
 	for site in sites {
-		receiver := body.reference(site.id).operand(body) or { continue }
+		operand := body.reference(site.id).operand(body) or { continue }
+		receiver := operand.source
 		if receiver !is ValueOrigin { continue }
 		root := (receiver as ValueOrigin).reference() or { continue }
 		selection := body.reference_sites.selection(root)?
@@ -156,7 +158,7 @@ fn test_body_scopes_and_qualified_references_keep_distinct_origins() {
 		'field',
 		'x',
 	]
-	receiver := body.references[7].operand(body)?
+	receiver := body.references[7].operand(body)?.source
 	assert receiver is ValueOrigin
 	assert body.reference((receiver as ValueOrigin).reference()?).name == 'x'
 	assert body.references.map(it.name) == names
@@ -666,4 +668,23 @@ fn test_field_labels_preserve_escaped_selections_and_nested_owners() {
 		labels << content[site.selection.start..site.selection.end]
 	}
 	assert labels == ['value', '@type', 'nested', 'value']
+}
+
+fn test_collection_witnesses_preserve_sites_and_positional_arguments() {
+	body := body_source('fn f(t Tone) {
+	x := [t, .red, .red, .blue, .blue]!
+	y := [1, 2, 3]
+	take(1, 1, 1)
+}').bodies[0]
+	mut arities := []int{}
+	for id in body.uses() {
+		formula := body.formula(id) or { continue }
+		arities << body.arguments(formula.range).len
+	}
+	assert arities == [3, 1]
+	members := body.references.filter(it.kind == .implicit_member)
+	assert members.map(it.name) == ['red', 'red', 'blue', 'blue']
+	callee := ReferenceId{body.references.len - 1}
+	assert body.reference(callee).name == 'take'
+	assert body.arguments(body.actuals.get(callee)?.range).len == 3
 }

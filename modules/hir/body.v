@@ -97,17 +97,24 @@ fn (m &SparseMap[K, V]) cost() uint {
 	return uint(m.entries.cap) * sizeof(SparseEntry[K, V])
 }
 
+pub struct InputRange {
+	scope ScopeId
+pub:
+	range Span
+}
+
 struct BodyDetails {
 mut:
 	scopes      LexicalScopes
-	operands    []TypeSource
+	operands    []ExpectedType
 	projections []ValueUse
 	annotations SparseMap[ReferenceId, TypeShape]
 	signatures  SparseMap[LocalId, Span]
 	captures    SparseMap[LocalId, LocalId]
 	evidence    []ValueInput
+	operations  SparseMap[ReferenceId, Operation]
 pub:
-	actuals      SparseMap[ReferenceId, Formula]
+	actuals      SparseMap[ReferenceId, InputRange]
 	applications SparseMap[ReferenceId, TypeArguments]
 	patterns     SparseMap[ReferenceId, ReferenceUse]
 	types        SparseMap[LocalId, ValueOrigin]
@@ -155,12 +162,13 @@ pub fn (b &Body) cache_cost() uint {
 	bytes += uint(b.inputs.words.cap) * sizeof(InputWord)
 	bytes += uint(b.scopes.cap) * sizeof(LexicalScope)
 	bytes += uint(b.references.cap) * sizeof(Reference)
-	bytes += uint(b.operands.cap) * sizeof(TypeSource)
+	bytes += uint(b.operands.cap) * sizeof(ExpectedType)
 	bytes += uint(b.evidence.cap) * sizeof(ValueInput)
 	bytes += uint(b.projections.cap) * sizeof(ValueUse)
 	bytes += b.types.cost() + b.captures.cost()
 	bytes += b.signatures.cost() + b.annotations.cost()
-	bytes += b.actuals.cost() + b.patterns.cost() + b.applications.cost()
+	bytes += b.actuals.cost() + b.operations.cost()
+	bytes += b.patterns.cost() + b.applications.cost()
 	for entry in b.applications.entries {
 		bytes += uint(entry.value.terms.cap) * sizeof(TypeArgument)
 	}
@@ -235,6 +243,12 @@ pub fn (body &Body) names_at(id ReferenceId) NameScope {
 		else { NameUse.lookup }
 	}
 	return NameScope{body, ref.scope, id.index, use}
+}
+
+pub fn (body &Body) formula(id ReferenceId) ?Formula {
+	op := body.operations.get(id)?
+	inputs := body.actuals.get(id)?
+	return Formula{op, inputs.range}
 }
 
 pub fn (body &Body) argument_names(id ReferenceId) ?NameScope {

@@ -211,11 +211,10 @@ fn (mut f DeclarationParameters) add(parameter ast.Parameter, base int,
 	whole := Span{node.start - base, node.trimmed_end() - base}
 	mut names := node.children()
 	for _ in 0 .. group.arity {
-		child := names.seek(.parameter_name) or { node }
-		name := if word := ast.Name.cast(child) {
-			Span{word.start - base, word.last.end - base}
+		name := if child := names.seek(.parameter_name) {
+			Span{child.start - base, child.trimmed_end() - base}
 		} else {
-			Span{}
+			Span{whole.start, whole.start}
 		}
 		label := if group.arity == 1 { whole } else { name }
 		f.sites << ParameterSite{label, name}

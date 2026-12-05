@@ -4,15 +4,17 @@ import modules.syntax { Marker }
 import modules.lexer { Identifier, Kind, Lexed }
 import modules.task { Control }
 
-fn (p &Parse) is_import_section() bool {
+fn (p &Parse) is_import_section(source string, end int) bool {
 	if !p.clean() { return false }
 	mut children := p.tree.root().children()
+	mut declared := false
 	for {
 		node := children.node() or { break }
-		if node.kind in [.module_declaration, .import_declaration] { continue }
-		return false
+		if node.kind == .import_declaration { continue }
+		if node.kind != .module_declaration { return false }
+		declared = true
 	}
-	return true
+	return declared || Identifier.find(source, 'module', end) == none
 }
 
 fn import_token(kind Kind) bool {
@@ -28,7 +30,7 @@ pub fn (mut b ParseBuffer) imports(source string, control Control) !&Parse {
 	if end < source.len && Identifier.find(source, 'import', end) == none {
 		prefix := source.substr_unsafe(0, end)
 		header := b.source(prefix, .declarations, control)!
-		if header.is_import_section() { return header }
+		if header.is_import_section(source, end) { return header }
 	}
 	return b.source(source, .declarations, control)
 }

@@ -45,6 +45,21 @@ fn test_signature_resolves_methods_static_functions_and_interface_members() {
 	}
 }
 
+fn test_signature_keeps_a_missing_parameter_at_its_comma() {
+	header := 'fn target(left int,, right int)'
+	content := header + ' {}\nfn f() { target(1, 2, 3) }'
+	project, id := semantic.single_file(content)!
+	source := project.source(id)?
+	site := source.call(content.last_index('2,')?)?
+	help := project.signature(site)?
+	missing := header.index(',,')? + 1
+	assert help.active == 1
+	assert help.parameters.len == 3
+	assert help.parameters[1].start == missing
+	assert help.parameters[1].end == missing
+	assert help.parameters[2].name.text(header) == 'right'
+}
+
 fn test_signature_unknown_callees_shadowing_empty_and_incomplete_calls() {
 	content := 'struct Box {}\nfn target() {}\n' +
 		'fn f(target int) { target(1)\nBox(2)\nmissing(3) }\n' +

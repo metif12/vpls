@@ -1,6 +1,7 @@
 module server
 
 import os
+import modules.ast { ImportSegment, ImportSummary }
 import modules.lexer { Identifier }
 import modules.analysis {
 	CompletionQuery,
@@ -21,14 +22,27 @@ import modules.lsp {
 	TextEdit,
 }
 import modules.parser { ParseBuffer }
-import modules.project { ImportLookup, ImportPaths }
+import modules.project {
+	ImportModule,
+	ImportLookup,
+	ExportPaths,
+}
 import modules.rpc { Fault }
+import modules.sequence { SortedStrings }
 import modules.vfs { View }
 
 struct ImportScope {
+	exports &Exports
 mut:
-	paths ImportPaths
-	valid map[string]bool
+	names   SortedStrings
+	index   ?ExportPaths
+	modules map[string]ImportModule
+	inputs  map[string]bool
+}
+
+fn (mut scope ImportScope) header(uri string) ?&ImportSummary {
+	scope.inputs[uri] = true
+	return scope.exports.header(uri)
 }
 
 struct ImportCatalog {
@@ -39,8 +53,20 @@ mut:
 	revision u64
 }
 
-fn (mut index ImportCatalog) invalidate_paths() {
-	for _, mut scope in index.scopes { scope.valid.clear() }
+fn (mut index ImportCatalog) invalidate(uri string) {
+	for _, mut scope in index.scopes {
+		if uri !in scope.inputs { continue }
+		scope.modules.clear()
+		scope.inputs.clear()
+	}
+}
+
+fn (index &ImportCatalog) includes(uri string) bool {
+	for _, scope in index.scopes {
+		paths := scope.index or { continue }
+		if uri in paths.files { return true }
+	}
+	return false
 }
 
 struct ImportRequest {
@@ -56,7 +82,7 @@ fn (mut r ImportRequest) resolver() !ImportLookup {
 	d := r.documents
 	inputs := project.ImportInputs{
 		SourceInputs: d.files.inputs()
-		headers:      &d.imports.exports
+		headers:      r.scope
 	}
 	lookup := d.workspace_source.imports(r.uri, inputs)!
 	r.lookup = lookup
@@ -77,9 +103,8 @@ fn (mut d Documents) export_file(uri string,
 	content := d.workspace_source.read(uri)!
 	control := d.files.Control
 	if !content.contains('pub') {
-		if !content.contains('import') { return ExportFile{} }
 		header := buffer.imports(content, control)!
-		return ExportFile.read(header.tree.root())
+		return ExportFile{ imports: ImportSummary.read(header.tree.root()) }
 	}
 	file := buffer.source(content, .declarations, control)!
 	return ExportFile.read(file.tree.root())
@@ -91,17 +116,18 @@ fn (mut d Documents) update_exports(uri string, mut buffer ParseBuffer) ! {
 	file := d.export_file(uri, mut buffer) or {
 		d.files.check()!
 		index.exports.remove(uri)
-		index.invalidate_paths()
+		index.invalidate(uri)
 		return
 	}
-	if previous := index.exports.header(uri) {
-		changed := previous.paths != file.imports.paths
-		if changed { index.invalidate_paths() }
-	}
+	previous := index.exports.header(uri)
 	index.exports.include(uri, file)
+	if header := previous {
+		if *header == *file.imports { return }
+	}
+	index.invalidate(uri)
 }
 
-fn (mut d Documents) sync_exports(mut buffer ParseBuffer) ! {
+fn (mut d Documents) sync_exports() ! {
 	since := d.imports.revision
 	changes := d.store.changes(since)
 	if !changes.complete { d.imports = ImportCatalog{} }
@@ -113,63 +139,108 @@ fn (mut d Documents) sync_exports(mut buffer ParseBuffer) ! {
 		index.dirty[d.store.uri(id)!] = true
 	}
 	index.revision = d.store.visible_revision()
+	mut buffer := ParseBuffer{}
 	for uri, _ in index.dirty {
-		known := index.exports.header(uri) != none
-		if !known { index.invalidate_paths() }
-		if known || d.store.loaded(uri) != none {
+		if index.exports.header(uri) != none || index.includes(uri) {
 			d.update_exports(uri, mut buffer)!
+		} else {
+			index.invalidate(uri)
 		}
 		index.dirty.delete(uri)
 	}
 }
 
 fn (mut d Documents) import_request(uri string) !ImportRequest {
-	mut buffer := ParseBuffer{}
-	d.sync_exports(mut buffer)!
+	d.sync_exports()!
 	mut index := &d.imports
 	dir := if uri.starts_with('file:') { os.dir(uri) } else { uri }
 	if scope := index.scopes[dir] {
 		return ImportRequest{uri, d, scope, none}
 	}
-	mut scope := &ImportScope{}
+	mut scope := &ImportScope{ exports: &index.exports }
 	mut request := ImportRequest{uri, d, scope, none}
 	mut lookup := request.resolver()!
-	scope.paths = lookup.paths()!
-	for path, _ in scope.paths.files {
-		d.files.check()!
-		if index.exports.header(path) != none { continue }
-		d.update_exports(path, mut buffer)!
-	}
+	scope.names = lookup.spellings()!
 	d.files.check()!
-	open := d.store.open_files().map(d.store.uri(it)!)
-	mut visible := index.scopes.values().map(it.paths)
-	visible << scope.paths
-	index.exports.retain(visible, open)
-	if uri in open { index.scopes[dir] = scope }
+	id := d.store.id(uri) or { return request }
+	if d.store.is_open(id) { index.scopes[dir] = scope }
 	return request
 }
 
-fn (mut r ImportRequest) candidate(query ImportQuery,
+struct ExportRequest {
+	ImportRequest
+	paths ExportPaths
+}
+
+fn (mut d Documents) export_request(uri string) !ExportRequest {
+	mut request := d.import_request(uri)!
+	mut scope := request.scope
+	if paths := scope.index { return ExportRequest{request, paths} }
+	mut lookup := request.resolver()!
+	paths := lookup.exports(scope.names)!
+	d.imports.exports.retain(paths, &d.imports)
+	mut buffer := ParseBuffer{}
+	for path, _ in paths.files {
+		d.files.check()!
+		if d.imports.exports.header(path) != none { continue }
+		d.update_exports(path, mut buffer)!
+	}
+	d.files.check()!
+	scope.index = paths
+	return ExportRequest{request, paths}
+}
+
+fn (mut r ImportRequest) resolve(path string) ?ImportModule {
+	mut scope := r.scope
+	group := scope.modules[path] or {
+		mut lookup := r.resolver() or { return none }
+		found := lookup.resolve(path) or { return none }
+		scope.modules[path] = found
+		found
+	}
+	return if group.allows(r.uri) { group } else { none }
+}
+
+fn (mut s Session) module_paths(point DocumentPosition,
+	query ImportSegment) !CompletionList {
+	mut d := &s.documents
+	mut request := d.import_request(point.view.uri) or {
+		d.files.check()!
+		return CompletionList{}
+	}
+	paths := request.scope.names.prefixed(query.prefix)
+	kind := s.completion_options.kind(.module_name)
+	range := point.view.text.range(query.start, query.end, d.encoding)!
+	limit := int_min(completion_limit, paths.len)
+	mut items := []CompletionItem{cap: limit}
+	for path in paths {
+		d.files.check()!
+		name := query.insertion(path) or { continue }
+		request.resolve(path) or { continue }
+		if items.len == limit { return CompletionList{true, items} }
+		edit := TextEdit{range, name}
+		items << CompletionItem{ label: name, kind: kind, text_edit: edit }
+	}
+	d.files.check()!
+	return CompletionList{false, items}
+}
+
+fn (mut r ExportRequest) candidate(query ImportQuery,
 	entry Export) ?ImportCandidate {
 	offer := query.candidate(entry)?
 	if offer.change == none { return offer }
-	mut scope := r.scope
-	if entry.path !in scope.valid {
-		mut lookup := r.resolver() or { return none }
-		ok := lookup.allows(entry.ImportTarget) or { return none }
-		scope.valid[entry.path] = ok
-	}
-	return if scope.valid[entry.path] { offer } else { none }
+	group := r.resolve(entry.path)?
+	return if entry.uri in group.files { offer } else { none }
 }
 
 fn (mut d Documents) import_candidates(query ImportQuery,
 	limit int) ![]ImportCandidate {
-	mut request := d.import_request(query.view.uri) or {
+	mut request := d.export_request(query.view.uri) or {
 		d.files.check()!
 		return []
 	}
 	mut index := &d.imports.exports
-	mut matches := index.search(query.pattern, request.scope.paths)
+	mut matches := index.search(query.pattern, request.paths)
 	mut items := []ImportCandidate{}
 	for items.len < limit {
 		d.files.check()!
@@ -207,7 +278,6 @@ fn (mut s Session) completions(at CompletionQuery) !CompletionList {
 		}
 		list.items << options.imported(site, range, offer, decl)
 	}
-	d.imports.revision = d.store.visible_revision()
 	return list
 }
 
@@ -227,8 +297,8 @@ fn (mut s Session) resolve_import(at CompletionQuery, origin ImportAnchor,
 	mut d := &s.documents
 	snapshot := d.project(at.view)!
 	query := at.imports(snapshot, .suggest) or { return stale_import }
-	mut request := d.import_request(at.view.uri)!
-	paths := request.scope.paths
+	mut request := d.export_request(at.view.uri)!
+	paths := request.paths
 	matches := d.imports.exports.search(query.pattern, paths)
 	name := Identifier.unescape(item.filter_text)
 	target := origin.ImportTarget
@@ -288,7 +358,9 @@ fn (s &Session) pending_imports() ?View {
 	if !s.completion_options.auto_import { return none }
 	d := &s.documents
 	if d.folders.len == 0 { return none }
-	if d.imports.scopes.len > 0 { return none }
+	for _, scope in d.imports.scopes {
+		if scope.index != none { return none }
+	}
 	open := d.store.open_files()
 	if open.len == 0 { return none }
 	return d.project_view(open.last()) or { none }

@@ -68,7 +68,7 @@ fn test_declaration_workspace_is_bounded_and_independent_of_published_files() {
 }
 
 fn test_import_query_normalizes_dependencies_without_semantic_lowering() {
-	content := 'import net.http as api\nimport os\nimport os\n' +
+	content := 'module old\nimport net.http as api\nimport os\nimport os\n' +
 		'$if linux { import time }\nfn run() {}'
 	mut store := &Store{}
 	id := store.open('untitled:imports', 1, content)!
@@ -79,11 +79,13 @@ fn test_import_query_normalizes_dependencies_without_semantic_lowering() {
 	memo := files.files[id] or { panic('missing file cache') }
 	assert memo.value.queries == none
 	assert voidptr(before) == voidptr(files.imports(view)!)
-	changed := 'import time\nimport os\nimport net.http as other\n'
+	files.parse(view, .declarations)!
+	changed := 'module newer\nimport time\nimport os\nimport net.http\n'
 	store.change(view.uri, 2, [Edit{ text: changed }], .utf16)!
 	after := files.imports(store.view(id)!)!
 	assert after.paths == before.paths
-	assert before.paths == ['net.http', 'os', 'time']
+	assert files.cached_imports(view.uri, changed)?.module_name == 'newer'
+	assert files.cached_imports(view.uri, content)?.module_name == 'old'
 }
 
 fn test_old_analysis_survives_text_replacement() {

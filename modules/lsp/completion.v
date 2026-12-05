@@ -2,7 +2,6 @@ module lsp
 
 import strings
 import modules.rpc { Integer }
-import modules.project { ImportTarget }
 import modules.vfs { View }
 import modules.hir { Candidate, CandidateKind }
 import modules.analysis {
@@ -10,6 +9,7 @@ import modules.analysis {
 	Completions,
 	Declaration,
 	ImportCandidate,
+	ImportTarget,
 }
 import modules.text { Range }
 import modules.lexer { Identifier }
@@ -105,8 +105,8 @@ pub struct CompletionItem {
 pub:
 	label       string
 	kind        ?int
-	sort_text   string @[json: 'sortText']
-	filter_text string @[json: 'filterText']
+	sort_text   string @[json: 'sortText'; omitempty]
+	filter_text string @[json: 'filterText'; omitempty]
 pub mut:
 	label_details      ?LabelDetails @[json: 'labelDetails']
 	extra_edits        ?[]TextEdit   @[json: 'additionalTextEdits']

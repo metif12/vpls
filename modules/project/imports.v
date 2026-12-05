@@ -1,10 +1,20 @@
 module project
 
 import os
+import v.pref
 import modules.ast { ImportSummary }
+import modules.sequence { SortedStrings, sort_unique }
 
 pub interface ImportHeaders {
+mut:
 	header(uri string) ?&ImportSummary
+}
+
+pub interface ImportLookup {
+mut:
+	spellings() !SortedStrings
+	exports(names SortedStrings) !ExportPaths
+	resolve(path string) !ImportModule
 }
 
 pub struct ImportInputs {
@@ -13,29 +23,41 @@ pub:
 	headers ImportHeaders
 }
 
-pub struct ImportTarget {
+pub struct ImportModule {
+	imports_caller bool
 pub:
-	path string
-	uri  string
+	files []string
 }
 
-pub struct ImportPaths {
-pub mut:
+pub fn (m ImportModule) allows(uri string) bool {
+	if m.files.len == 0 { return false }
+	return !m.imports_caller || pref.is_test_file_for_backend(uri, 'c')
+}
+
+pub struct ExportPaths {
+pub:
 	files map[string][]string
 }
 
-pub interface ImportLookup {
-mut:
-	paths() !ImportPaths
-	allows(target ImportTarget) !bool
+pub type ImportModules = map[string][]string
+
+pub fn (modules ImportModules) resolve(path string) !ImportModule {
+	return ImportModule{ files: modules[path] }
 }
 
-pub fn (paths ImportPaths) paths() !ImportPaths {
-	return paths
+pub fn (modules ImportModules) spellings() !SortedStrings {
+	mut names := SortedStrings(modules.keys())
+	names.sort()
+	return names
 }
 
-pub fn (paths ImportPaths) allows(target ImportTarget) !bool {
-	return target.path in paths.files[target.uri]
+pub fn (modules ImportModules) exports(names SortedStrings) !ExportPaths {
+	mut files := map[string][]string{}
+	for path in names {
+		sources := modules[path] or { continue }
+		for uri in sources { files[uri] << path }
+	}
+	return ExportPaths{files}
 }
 
 struct DirectoryImports {
@@ -47,7 +69,7 @@ mut:
 
 pub fn (env BuildEnvironment) imports(uri string,
 	inputs ImportInputs) !ImportLookup {
-	if !uri.starts_with('file:') { return ImportPaths{} }
+	if !uri.starts_with('file:') { return ImportModules{} }
 	dir := os.dir(LocalPath.from_uri(uri)!)
 	discovery := Discovery{
 		BuildEnvironment: env
@@ -60,51 +82,81 @@ pub fn (env BuildEnvironment) imports(uri string,
 	return &DirectoryImports{ caller: caller, loader: loader }
 }
 
-fn (mut search DirectoryImports) allows(target ImportTarget) !bool {
+fn (mut search DirectoryImports) binding(path string) !string {
+	dest := search.loader.resolve(search.caller, path)!
+	if dest == '' || dest == search.caller { return '' }
+	if !LocalPath(dest).importable_from(search.caller) { return '' }
+	return dest
+}
+
+fn (mut search DirectoryImports) resolve(path string) !ImportModule {
 	mut loader := search.loader
 	loader.pending.clear()
 	loader.scheduled.clear()
-	dest := loader.resolve(search.caller, target.path)!
-	inventory := loader.capture.modules[dest] or { return false }
-	if target.uri !in inventory.files { return false }
+	dest := search.binding(path)!
+	mut source := loader.capture.modules[dest] or { return ImportModule{} }
+	header := source.header(mut loader.capture)!
+	name := path.all_after_last('.')
+	if header.module_name != name { return ImportModule{} }
 	for i := 0; i < loader.pending.len; i++ {
 		loader.capture.inputs.control.check()!
 		layout := loader.pending[i]
-		if layout.base == search.caller { return false }
+		if layout.base == search.caller {
+			return ImportModule{ imports_caller: true, files: source.files }
+		}
 		if layout.base in search.safe { continue }
 		loader.module(layout)!
 	}
 	for layout in loader.pending { search.safe[layout.base] = true }
-	return true
+	return ImportModule{ files: source.files }
 }
 
-fn (mut search DirectoryImports) paths() !ImportPaths {
-	mut loader := search.loader
+fn (search DirectoryImports) spellings() !SortedStrings {
 	caller := search.caller
-	mut capture := loader.capture
-	mut roots := loader.paths.clone()
+	mut capture := search.loader.capture
+	mut roots := search.loader.paths.clone()
+	mut ancestors := []string{}
+	mut dir := caller
+	for {
+		listing := capture.known(dir) or { break }
+		ancestors << dir
+		if dir in roots || listing.entries.includes('v.mod') {
+			roots << ancestors
+			ancestors.clear()
+		}
+		parent := os.dir(dir)
+		if parent == dir || listing.entries.includes('.v.mod.stop') { break }
+		dir = parent
+	}
 	if caller !in roots { roots << caller }
+	sort_unique(mut roots)
 	mut paths := []string{}
 	for root in roots {
 		capture.import_paths(SourceRoot(root), mut paths)!
 	}
+	sort_unique(mut paths)
+	return SortedStrings(paths)
+}
+
+fn (mut search DirectoryImports) exports(names SortedStrings) !ExportPaths {
+	mut capture := search.loader.capture
+	mut paths := names.clone()
 	paths.sort_with_compare(fn (a &string, b &string) int {
 		if a.len == b.len { return a.compare(*b) }
 		return a.len - b.len
 	})
-	mut sources := ImportPaths{}
-	mut seen := { caller: true }
-	for i, path in paths {
+	mut seen := map[string]bool{}
+	mut files := map[string][]string{}
+	for path in paths {
 		capture.inputs.control.check()!
-		if i > 0 && paths[i - 1] == path { continue }
-		target := loader.resolve(caller, path) or { continue }
-		if target == '' || target in seen { continue }
-		if !LocalPath(target).importable_from(caller) { continue }
-		seen[target] = true
-		inventory := capture.modules[target] or { continue }
-		for uri in inventory.files { sources.files[uri] << path }
+		dest := search.binding(path) or { continue }
+		sources := capture.modules[dest] or { continue }
+		key := os.join_path_single(dest, path.all_after_last('.'))
+		if key in seen { continue }
+		seen[key] = true
+		for uri in sources.files { files[uri] << path }
 	}
-	return sources
+	return ExportPaths{files}
 }
 
 fn (mut c Capture) import_paths(root SourceRoot, mut paths []string) ! {

@@ -73,8 +73,8 @@ fn (m SignatureModel) check(header string, labels []string, points []int) ! {
 		label := help.signature
 		mut previous := 0
 		for span in help.parameters {
-			assert previous <= span.start && span.start <= span.end
-			assert span.end <= label.len, m.content
+			assert previous <= span.start, m.content
+			assert span.start <= span.end && span.end <= label.len, m.content
 			previous = span.end
 		}
 		assert help.active >= -1 && help.active < help.parameters.len

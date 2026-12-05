@@ -215,5 +215,5 @@ fn (mut s Session) prime_workspace(imports ?View) ! {
 		if id !in d.lost && uri !in d.symbols.entries { index.file(uri)! }
 		cache.warmed++
 	}
-	if view := imports { d.import_request(view.uri)! }
+	if view := imports { d.export_request(view.uri)! }
 }

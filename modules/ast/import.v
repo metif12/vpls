@@ -1,13 +1,13 @@
 module ast
 
 import modules.syntax { Element, Walk }
-import strings
-import modules.sequence { deduplicate }
+import modules.sequence { sort_unique }
 
 @[heap; noinit]
 pub struct ImportSummary {
 pub:
-	paths []string
+	module_name string
+	paths       []string
 }
 
 pub fn ImportSummary.read(root Element) &ImportSummary {
@@ -15,13 +15,26 @@ pub fn ImportSummary.read(root Element) &ImportSummary {
 	for path in Imports.from(root) {
 		paths << path.name
 	}
-	if paths.len == 0 { return no_imports }
-	paths.sort()
-	deduplicate(mut paths)
-	return &ImportSummary{paths}
+	name := root.module_name()
+	if name == '' && paths.len == 0 { return no_imports }
+	sort_unique(mut paths)
+	return &ImportSummary{name.clone(), paths}
 }
 
-pub const no_imports = &ImportSummary{[]string{}}
+pub fn ImportSummary.merge(files []&ImportSummary) &ImportSummary {
+	first := files[0] or { return no_imports }
+	if files.len == 1 { return first }
+	mut name := first.module_name
+	mut paths := []string{}
+	for file in files {
+		if file.module_name != name { name = '' }
+		paths << file.paths
+	}
+	sort_unique(mut paths)
+	return &ImportSummary{name, paths}
+}
+
+pub const no_imports = &ImportSummary{}
 
 @[noinit]
 pub struct Imports {
@@ -58,23 +71,69 @@ pub fn ImportPath.read(spec Element) ?ImportPath {
 	if spec.kind != .import_spec || spec.lookup(.missing) != none {
 		return none
 	}
-	mut bytes := strings.new_builder(32)
-	mut expect_name := true
-	mut end := spec.start
-	mut tokens := spec.children()
+	word := Name.spelling(spec)?
+	if !word.last.kind.is_word() { return none }
+	name := word.text()
+	if name.contains_u8(`@`) { return none }
+	return ImportPath{name, word.start, word.last.end}
+}
+
+pub struct ImportSegment {
+	base   int
+	suffix string
+pub:
+	prefix string
+	start  int
+	end    int
+}
+
+pub fn ImportSegment.at(decl Element, offset int) ?ImportSegment {
+	mut parts := decl.children()
+	keyword := parts.token()?
+	if offset <= keyword.end { return none }
+	spec := parts.seek(.import_spec) or {
+		return ImportSegment.after(keyword, offset, '')
+	}
+	path := Name.spelling(spec)?
+	name := path.borrowed_text()
+	if name.contains_u8(`@`) { return none }
+	mut last := keyword
+	mut width := 0
+	parts = spec.children()
 	for {
-		token := tokens.token() or { break }
-		word := token.token.is_word()
-		allowed := if expect_name { word } else { token.token == .dot }
-		if !allowed { return none }
-		spelling := token.borrowed_text()
-		if spelling[0] == `@` { return none }
-		bytes.write_string(spelling)
-		end = token.end
-		expect_name = !expect_name
+		token := parts.token() or { break }
+		last = token
+		base := width
+		width += token.end - token.start
+		if token.token == .dot { continue }
+		if offset < token.start || offset > token.end { continue }
+		prefix := name.substr_unsafe(0, base + offset - token.start)
+		suffix := name.substr_unsafe(width, name.len)
+		return ImportSegment{base, suffix, prefix, token.start, token.end}
 	}
-	if expect_name {
-		return none
+	if last.token != .dot { return none }
+	return ImportSegment.after(last, offset, name)
+}
+
+fn ImportSegment.after(token Element, at int, prefix string) ?ImportSegment {
+	if at < token.end { return none }
+	mut rest := token.tree.walk()
+	rest.skip_children(token)
+	for part in rest {
+		if part.start >= at { break }
+		if part.kind != .token { continue }
+		if part.token == .block_comment && part.end <= at { continue }
+		if part.token != .whitespace { return none }
+		end := int_min(at, part.end)
+		gap := part.tree.source.substr_unsafe(part.start, end)
+		if gap.contains_any('\r\n') { return none }
 	}
-	return ImportPath{bytes.str(), spec.start, end}
+	return ImportSegment{prefix.len, '', prefix, at, at}
+}
+
+pub fn (s ImportSegment) insertion(path string) ?string {
+	if !path.ends_with(s.suffix) { return none }
+	end := path.len - s.suffix.len
+	if end < s.prefix.len || end <= s.base { return none }
+	return path.substr_unsafe(s.base, end)
 }

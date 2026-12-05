@@ -4,7 +4,7 @@ import hash { sum64_string }
 import modules.ast { Children, DeclarationKind, ImportSummary, Name }
 import modules.hir { Modifiers }
 import modules.lexer { Identifier }
-import modules.project { ImportPaths, ImportTarget }
+import modules.project { ExportPaths }
 import modules.sequence { SortedStrings }
 import modules.syntax { Element }
 import modules.task { Control }
@@ -26,7 +26,7 @@ pub:
 pub fn ExportFile.read(root Element) ExportFile {
 	header := ImportSummary.read(root)
 	private_file := ExportFile{ imports: header }
-	if root.module_name() == 'main' { return private_file }
+	if header.module_name == 'main' { return private_file }
 	mut sites := []ExportSite{}
 	for node in root.children() {
 		kind := DeclarationKind.of(node) or { continue }
@@ -53,6 +53,12 @@ fn (f ExportFile) same_names(other ExportFile) bool {
 		if site.name != other.sites[i].name { return false }
 	}
 	return true
+}
+
+pub struct ImportTarget {
+pub:
+	path string
+	uri  string
 }
 
 pub struct Export {
@@ -94,10 +100,9 @@ pub fn (x &Exports) header(uri string) ?&ImportSummary {
 	return file.imports
 }
 
-pub fn (mut x Exports) retain(scopes []ImportPaths, open []string) {
+pub fn (mut x Exports) retain[T](current ExportPaths, catalog T) {
 	for uri, _ in x.files {
-		if uri in open { continue }
-		if scopes.any(uri in it.files) { continue }
+		if uri in current.files || catalog.includes(uri) { continue }
 		x.remove(uri)
 	}
 }
@@ -137,7 +142,7 @@ pub fn (mut x Exports) include(uri string, file ExportFile) {
 	x.files[uri] = file
 }
 
-fn (x &Exports) named(name string, paths ImportPaths) []Export {
+fn (x &Exports) named(name string, paths ExportPaths) []Export {
 	mut matches := []Export{}
 	for location in x.names[name].sites {
 		uri := location.uri
@@ -178,7 +183,7 @@ pub struct ExportPattern {
 pub struct ExportMatches {
 	pattern ExportPattern
 	index   &Exports
-	paths   ImportPaths
+	paths   ExportPaths
 mut:
 	prefix []string
 	rest   []string
@@ -188,7 +193,7 @@ mut:
 }
 
 pub fn (mut x Exports) search(p ExportPattern,
-	paths ImportPaths) ExportMatches {
+	paths ExportPaths) ExportMatches {
 	mut matches := ExportMatches{ pattern: p, index: x, paths: paths }
 	if p.mode == .exact {
 		matches.prefix = [p.name]

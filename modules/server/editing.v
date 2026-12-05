@@ -140,6 +140,9 @@ fn (mut s Session) completion(request Call) !Payload {
 	point := s.position(params)!
 
 	source := point.Source
+	if path := source.module_path_at(point.offset) {
+		return Payload.from(s.module_paths(point, path)!)
+	}
 	control := request.Control
 	query := CompletionQuery.at(source, point.offset, control) or {
 		control.check()!

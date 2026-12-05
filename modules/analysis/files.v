@@ -34,6 +34,15 @@ fn (m &FileMemo) cache_cost() uint {
 	return bytes + rows + uint(outline.entries.cap) * sizeof(int)
 }
 
+fn (m &FileMemo) header(content string) ?&ImportSummary {
+	if known := m.imports {
+		if m.view.text.content == content { return known }
+	}
+	file := m.parsed?
+	if file.tree.source != content { return none }
+	return ImportSummary.read(file.tree.root())
+}
+
 fn (m &FileMemo) symbols(query OutlineQuery) ?Outline {
 	outline := m.outline?
 	if outline.query.entries_only && !query.entries_only { return none }
@@ -193,13 +202,10 @@ pub fn (mut d Files) source(view View) !Source {
 
 pub fn (mut d Files) imports(view View) !&ImportSummary {
 	mut memo := d.input(view)
-	if previous := memo.value.imports { return previous }
-	if !view.text.content.contains('import') {
-		memo.value.imports = ast.no_imports
-		return ast.no_imports
+	summary := memo.value.header(view.text.content) or {
+		header := d.parsing.imports(view.text.content, d.Control)!
+		ImportSummary.read(header.tree.root())
 	}
-	file := d.parse_cached(mut memo, .declarations)!
-	summary := ImportSummary.read(file.syntax.tree.root())
 	memo.value.imports = summary
 	return summary
 }
@@ -249,10 +255,8 @@ fn (d &Files) matching_file(uri string, content string) ?&CacheEntry[FileMemo] {
 }
 
 pub fn (d &Files) cached_imports(uri string, content string) ?&ImportSummary {
-	memo := d.matching_file(uri, content)?
-	if known := memo.value.imports { return known }
-	file := memo.value.parsed?
-	return ImportSummary.read(file.tree.root())
+	memo := d.files[d.store.id(uri)?] or { return none }
+	return memo.value.header(content)
 }
 
 pub fn (mut d Files) release(id FileId) {

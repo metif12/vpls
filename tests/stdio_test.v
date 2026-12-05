@@ -186,6 +186,13 @@ fn (mut c Client) document[T](method string, params string) !T {
 	return json2.decode[T](reply.json_str())
 }
 
+fn (mut c Client) complete(uri string, point Position) !CompletionList {
+	document := json2.encode(lsp.DocumentIdentifier{uri})
+	position := json2.encode(point)
+	params := '{"textDocument":${document},"position":${position}}'
+	return c.document[CompletionList]('completion', params)
+}
+
 fn (mut client Client) initialize_workspace(folders []WorkspaceFolder,
 	encoding string) ! {
 	general := '"general":{"positionEncodings":["${encoding}"]}'
@@ -1185,6 +1192,16 @@ fn check_stdio_workspace(encoding string) ! {
 	assert client.process.stderr_slurp() == ''
 }
 
+type FixtureFiles = map[string]string
+
+fn (files FixtureFiles) write(root string) ! {
+	for name, content in files {
+		path := os.join_path_single(root, name)
+		os.mkdir_all(os.dir(path))!
+		os.write_file(path, content)!
+	}
+}
+
 struct WorkspaceFixture {
 	folder    lsp.WorkspaceFolder
 	type_name string
@@ -1213,8 +1230,7 @@ fn (f WorkspaceFixture) verify(mut client Client) ! {
 	signature := client.call('textDocument/signatureHelp', params)!
 	help := json2.decode[SignatureHelp](signature.json_str())!
 	assert help.signatures[0].label == 'fn target(value ${type_name})'
-	completion := params.replace('"character":8', '"character":13')
-	items := client.document[CompletionList]('completion', completion)!.items
+	items := client.complete(uri, Position{2, 13})!.items
 	expected := [type_name, 'data', 'f', 'index', 'target']
 	assert items.map(it.label) == expected
 	assert items[1].text_edit.range == Range{Position{2, 13}, Position{2, 13}}
@@ -1320,7 +1336,7 @@ fn test_stdio_imports_are_resolved_in_their_own_module() {
 	two := header + '\nfn f(value api.Two) {}'
 	clash := header + '\nimport other as api\nfn f(value api.One) {}'
 	exported := 'pub struct One {}\npub struct Taken {}\nstruct Hidden {}'
-	files := {
+	files := FixtureFiles({
 		'v.mod':             'Module {}'
 		'one/main.v':        one + '\nstruct Taken {}'
 		'one/dep/types.v':   exported
@@ -1330,13 +1346,9 @@ fn test_stdio_imports_are_resolved_in_their_own_module() {
 		'clash/main.v':      clash
 		'clash/dep/lib.v':   'pub struct One {}'
 		'clash/other/lib.v': 'pub struct Other {}'
-	}
-	for name, content in files {
-		path := os.join_path_single(root, name)
-		os.mkdir_all(os.dir(path))!
-		os.write_file(path, content)!
-	}
+	})
 	defer { os.rmdir_all(root) or {} }
+	files.write(root)!
 	mut client := Client.start()
 	defer { client.close() }
 	url := urllib.URL{ scheme: 'file', path: root }
@@ -1347,12 +1359,11 @@ fn test_stdio_imports_are_resolved_in_their_own_module() {
 		content: 'import dep { '
 	}
 	partial.open(mut client)
-	eof := json2.encode(Position{0, partial.content.len})
-	query := '{"textDocument":{"uri":"${partial.uri}"},"position":${eof}}'
-	options := client.document[CompletionList]('completion', query)!
+	eof := Position{0, partial.content.len}
+	options := client.complete(partial.uri, eof)!
 	assert options.items.map(it.label) == ['One', 'Taken']
 	client.close_document(partial.uri)
-	inside := json2.encode(Position{0, header.index('}')?})
+	inside := Position{0, header.index('}')?}
 	expected := {
 		'one':   ['One']
 		'two':   ['Two']
@@ -1364,8 +1375,7 @@ fn test_stdio_imports_are_resolved_in_their_own_module() {
 		source := files[path]
 		uri := folder.uri + '/' + path
 		doc := '{"textDocument":{"uri":"${uri}"}'
-		selection := doc + ',"position":${inside}}'
-		report := client.document[CompletionList]('completion', selection)!
+		report := client.complete(uri, inside)!
 		assert report.items.map(it.label) == names, name
 		snapshot := Snapshot.new(source)!
 		member := source.index('api.')? + 'api.'.len + 1
@@ -2198,6 +2208,54 @@ fn test_stdio_runnable_plans_are_bound_to_the_saved_declaration() {
 	client.shutdown()!
 }
 
+fn test_stdio_import_paths_respect_module_headers_and_build_contexts() {
+	root := os.join_path(os.temp_dir(), 'vpls_paths_${os.getpid()}')
+	defer { os.rmdir_all(root) or {} }
+	files := FixtureFiles({
+		'v.mod':                  'Module {}'
+		'group/caller/v.mod':     'Module {}'
+		'group/caller/item.v':    'module caller'
+		'group/kits/local/lib.v': 'module local'
+		'kits/back/lib.v':        'module back\nimport group.caller'
+		'kits/wrong/lib.v':       'module wrong'
+		'kits/wrong/main.v':      'module main'
+	})
+	files.write(root)!
+	mut client := Client.start()
+	defer { client.close() }
+	base := urllib.URL{ scheme: 'file', path: root }.str()
+	client.initialize_repository(base)!
+	mut changed := RepositoryDocument{
+		uri:     base + '/kits/wrong/main.v'
+		content: 'module main'
+	}
+	changed.open(mut client)
+	source := 'module caller\nimport kits.'
+	point := Position{1, 'import kits.'.len}
+	caller := base + '/group/caller'
+	mut doc := RepositoryDocument{ uri: caller + '/item.v', content: source }
+	doc.open(mut client)
+	test_doc := RepositoryDocument{ ...doc, uri: caller + '/item_test.v' }
+	test_doc.open(mut client)
+	for uri in [doc.uri, test_doc.uri, doc.uri] {
+		list := client.complete(uri, point)!
+		names := if uri == doc.uri { ['local'] } else { ['back', 'local'] }
+		assert list.items.map(it.label) == names
+		assert list.items.all(it.kind == ?int(9) && it.data == none)
+	}
+	changed.change([Edit{ text: 'module wrong' }], mut client)!
+	list := client.complete(doc.uri, point)!
+	assert list.items.map(it.label) == ['local', 'wrong']
+	edit := list.items[1].text_edit
+	doc.change([Edit{edit.range, edit.new_text}], mut client)!
+	assert doc.content == 'module caller\nimport kits.wrong'
+	alternate := 'import group.kits.l'
+	doc.change([Edit{ text: alternate }], mut client)!
+	other := client.complete(doc.uri, Position{0, alternate.len})!
+	assert other.items.map(it.label) == ['local']
+	client.shutdown()!
+}
+
 fn test_stdio_auto_import_resolves_visible_modules_at_one_version() {
 	root := os.join_path(os.temp_dir(), 'vpls_import_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -2236,14 +2294,13 @@ fn test_stdio_auto_import_resolves_visible_modules_at_one_version() {
 	start := source.index('editor_sum')?
 	span := snapshot.range(start, start + 'editor_sum'.len, .utf16)!
 	text_doc := '{"textDocument":{"uri":"${doc.uri}"}'
-	query := text_doc + ',"position":${json2.encode(span.end)}}'
 	request := text_doc + ',"range":${json2.encode(span)},' +
 		'"context":{"diagnostics":[],"only":["quickfix"]}}'
 	fixes := client.document[[]CodeAction]('codeAction', request)!
 	assert fixes.len == 2
 	fix := fixes[0].edit?.changes?[doc.uri][0]
 	assert fix.new_text == '\r\nimport first.helpers { editor_sum }'
-	report := client.document[CompletionList]('completion', query)!
+	report := client.complete(doc.uri, span.end)!
 	options := report.items.filter(it.label == 'editor_sum')
 	assert options.len == 2
 	first, second := options[0], options[1]
@@ -2270,10 +2327,7 @@ fn test_stdio_auto_import_resolves_visible_modules_at_one_version() {
 	call := 'fn main(){ helpers.editor_sum'
 	updated := ['module main', guarded, call + '(1, 2) }'].join('\n')
 	doc.change([Edit{ text: updated }], mut client)!
-	point := json2.encode(Position{2, call.len})
-	qualified := text_doc + ',"position":${point}}'
-	method := 'completion'
-	reported := client.document[CompletionList](method, qualified)!
+	reported := client.complete(doc.uri, Position{2, call.len})!
 	matches := reported.items.filter(it.label == 'editor_sum')
 	assert matches.len == 1
 	origin := matches[0].label_details?

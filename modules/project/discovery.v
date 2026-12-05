@@ -9,7 +9,6 @@ import modules.vfs { Store }
 import modules.text { EditBuffer }
 import modules.parser { Parse, ParseBuffer }
 import modules.task { Control }
-import modules.sequence { sort_unique }
 
 pub interface SourceCache {
 	cached_imports(uri string, content string) ?&ImportSummary
@@ -48,7 +47,6 @@ fn (s &SourceInputs) capture(uri string, disk ?string) !CapturedFile {
 			return CapturedFile{ disk: disk, imports: imports }
 		}
 	}
-	if !content.contains('import') { return CapturedFile{ disk: disk } }
 	mut buffer := s.parsing
 	parsed := buffer.imports(content, s.control)!
 	imports := ImportSummary.read(parsed.tree.root())
@@ -122,7 +120,7 @@ fn Capture.open(input Discovery) !&Capture {
 }
 
 fn (mut c Capture) file(uri string, on_disk bool) !&ImportSummary {
-	if cache := c.headers {
+	if mut cache := c.headers {
 		if header := cache.header(uri) { return header }
 	}
 	if known := c.sources[uri] {
@@ -188,20 +186,19 @@ struct ModuleSources {
 	files   []string
 	unsaved map[string]bool
 mut:
-	imports ?[]string
+	summary ?&ImportSummary
 }
 
-fn (mut m ModuleSources) dependencies(mut capture Capture) ![]string {
-	if paths := m.imports { return paths }
-	mut imports := []string{}
+fn (mut m ModuleSources) header(mut capture Capture) !&ImportSummary {
+	if known := m.summary { return known }
+	mut files := []&ImportSummary{cap: m.files.len}
 	for uri in m.files {
 		capture.inputs.control.check()!
-		header := capture.file(uri, uri !in m.unsaved)!
-		imports << header.paths
+		files << capture.file(uri, uri !in m.unsaved)!
 	}
-	sort_unique(mut imports)
-	m.imports = imports
-	return imports
+	result := ImportSummary.merge(files)
+	m.summary = result
+	return result
 }
 
 fn (mut c Capture) inventory(layout ModuleLayout) !&ModuleSources {
@@ -211,7 +208,7 @@ fn (mut c Capture) inventory(layout ModuleLayout) !&ModuleSources {
 		header := c.file(uri, false)!
 		return &ModuleSources{
 			files:   [uri]
-			imports: header.paths
+			summary: header
 		}
 	}
 	mut result := SourceInventory{
@@ -422,7 +419,7 @@ fn (mut d Loader) schedule(layout ModuleLayout) string {
 fn (mut d Loader) module(layout ModuleLayout) !Module[string] {
 	root := layout.base
 	mut source := d.capture.inventory(layout)!
-	imports := source.dependencies(mut d.capture)!
+	imports := source.header(mut d.capture)!.paths
 	search_root := if os.is_abs_path(root) { root } else { d.paths[0] }
 	capacity := imports.len + d.capture.implicit.len
 	mut targets := []Directory{cap: capacity}

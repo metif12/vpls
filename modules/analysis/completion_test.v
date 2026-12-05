@@ -4,6 +4,40 @@ import modules.hir { Span }
 import modules.testkit.semantic { LocalModel }
 import modules.task { Cancellation }
 
+fn test_module_paths_edit_only_the_active_segment() {
+	cases := {
+		'import |':                    'import lib.io'
+		'import lib.|':                'import lib.io'
+		'import li|wrong.io as api':   'import lib.io as api'
+		'import lib./*中*/i|x { X }':  'import lib./*中*/io { X }'
+		'$if linux { import lib.i| }': '$if linux { import lib.io }'
+		'import lib.io as al|':        ''
+		'import lib.io { Na| }':       ''
+		'import /*中*/ |':             'import /*中*/ lib.io'
+		'import lib. /*中*/ |':        'import lib. /*中*/ io'
+		'import lib./*中*/|':          'import lib./*中*/io'
+		'import lib. /* /* open */|':  ''
+		'import lib. /*unfinished |':  ''
+		'import lib. // |':            ''
+		'import \n|fn main() {}':      ''
+	}
+	for marked, expected in cases {
+		offset := marked.index('|')?
+		content := marked.replace('|', '')
+		model := LocalModel.new(content)!
+		source := model.project.source(model.id)?
+		query := source.module_path_at(offset) or {
+			assert expected == '', marked
+			continue
+		}
+		path := 'lib.io'
+		assert path.starts_with(query.prefix)
+		name := query.insertion(path)?
+		edited := content[..query.start] + name + content[query.end..]
+		assert edited == expected, marked
+	}
+}
+
 fn completion_case(marked string, expected []string) !Completions {
 	offset := marked.index('|') or { return error('missing cursor') }
 	content := marked.replace('|', '')

@@ -1,6 +1,6 @@
 module analysis
 
-import modules.ast { Selector }
+import modules.ast { ImportSegment, Selector }
 import modules.hir { Candidates, Span }
 import modules.lexer { Identifier }
 import modules.resolve {
@@ -13,6 +13,18 @@ import modules.resolve {
 import modules.syntax { Element }
 import modules.task { Control }
 import modules.vfs { View }
+
+pub fn (s Source) module_path_at(offset int) ?ImportSegment {
+	parsed := s.queries.syntax
+	mut node := parsed.tree.root()
+	for node.kind in [.root, .comptime_if, .comptime_block] {
+		mut children := node.children()
+		node = children.enclosing(offset - 1, offset)?
+	}
+	if node.kind != .import_declaration { return none }
+	if parsed.lexical.any(it.start < offset && offset <= it.end) { return none }
+	return ImportSegment.at(node, offset)
+}
 
 pub struct CompletionSite {
 pub:

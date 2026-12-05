@@ -107,10 +107,12 @@ fn test_construction_fields_obey_sections_and_layout_can_name_private_fields() {
 fn test_constructor_labels_remain_separate_from_values_and_nested_types() {
 	content := 'struct Inner { value int }\n' +
 		'struct Outer { value Inner\nother int }\n' +
+		'struct Defaults { Inner = Inner{value: 4} }\n' +
 		'union Choice { value int\nother f64 }\n' +
 		'fn f(value int) { Outer{value: Inner{value: value}, other: value}\n' +
 		'Choice{value: value}\n__offsetof(Outer, other) }'
 	expected := {
+		'value: 4':     content.index('value int }')?
 		'value: Inner': content.index('value Inner')?
 		'value: value': content.index('value int }')?
 		'value},':      content.index('value int)')?
@@ -121,16 +123,18 @@ fn test_constructor_labels_remain_separate_from_values_and_nested_types() {
 	case.check()
 }
 
-fn test_members_do_not_fall_back_through_aliases_or_generic_origins() {
+fn test_concrete_alias_fields_resolve_and_shadowed_types_stay_unknown() {
 	content := 'struct Record[T] { value int }\ntype Alias = Record[int]\n' +
 		'fn f[Record]() { Record{value: 1}\n__offsetof(Record, value) }\n' +
-		'fn g() { Alias{value: 1}\n__offsetof(Alias, value)\n' +
+		'fn g() { Alias{value: 2}\n__offsetof(Alias, value)\n' +
 		'Record[int]{value: 1} }'
+	field := content.index('value int')?
 	expected := {
 		'value: 1':    -1
 		'value) }':    -1
-		'value)\n':    -1
-		'value: 1} }': content.index('value int')?
+		'value)\n':    field
+		'value: 2':    field
+		'value: 1} }': field
 	}
 	case := MemberCase{content, '', expected}
 	case.check()
@@ -956,13 +960,13 @@ fn test_invalid_alias_graphs_and_preferred_methods_block_fallback() {
 		'number\nfailed',
 		'number\ngeneric',
 		'number\napplied',
-		'number\nchoice',
 		'number\n}',
 	]
 	mut expected := map[string]int{}
 	for query in queries {
 		expected[query] = -1
 	}
+	expected['number\nchoice'] = library.last_index('number int')?
 	case := MemberCase{content, library, expected}
 	case.check()
 }

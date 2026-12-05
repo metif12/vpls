@@ -1,11 +1,18 @@
 module analysis
 
-import modules.ast { ImportSegment, Selector }
+import modules.ast {
+	ImportSegment,
+	NamedField,
+	NominalHead,
+	Selector,
+}
+import modules.sequence { SortedStrings }
 import modules.hir { Candidates, Span }
 import modules.lexer { Identifier }
 import modules.resolve {
 	CompletionFilter,
 	CompletionScope,
+	RecordFields,
 	ImportSelection,
 	Namespace,
 	ReferenceCursor,
@@ -26,13 +33,19 @@ pub fn (s Source) module_path_at(offset int) ?ImportSegment {
 	return ImportSegment.at(node, offset)
 }
 
+pub enum CompletionSuffix {
+	plain
+	call
+	field
+}
+
 pub struct CompletionSite {
 pub:
-	view        View
-	offset      int
-	range       Span
-	escaped     bool
-	append_call bool
+	view    View
+	offset  int
+	range   Span
+	escaped bool
+	suffix  CompletionSuffix
 }
 
 pub struct Completions {
@@ -58,49 +71,122 @@ const opaque_nodes = [
 enum Hole {
 	value
 	member
-	field
 	import_name
 }
 
-type Anchor = Hole | int | resolve.Namespace
-
-struct CursorPath {
-	token Element
-	site  ?Anchor
+struct FieldSlot {
+	owner int
+	used  SortedStrings
 }
 
-fn CursorPath.at(root Element, byte int, offset int) ?CursorPath {
-	if byte < root.start { return none }
+type Anchor = FieldSlot | Hole | int | resolve.Namespace
+
+struct CompletionCursor {
+	token  Element
+	offset int
+}
+
+fn CompletionCursor.at(root Element, offset int) ?CompletionCursor {
+	mut tokens := root.walk()
+	tokens.skip_before(offset - 1)
+	token := tokens.seek(.token)?
+	if offset < token.start || offset > token.end { return none }
+	left := CompletionCursor{token, offset}
+	if offset != token.end || offset == root.end { return left }
+	if token.token.is_word() || token.token == .line_comment { return left }
+	right := tokens.seek(.token) or { return left }
+	if right.token.is_word() { return CompletionCursor{right, offset} }
+	return match token.token {
+		.whitespace, .dot, .colon, .left_brace, .right_brace { left }
+		else { CompletionCursor{right, offset} }
+	}
+}
+
+fn (c CompletionCursor) anchor(root Element, control Control) ?Anchor {
+	token := c.token
+	interior := token.start < c.offset && c.offset < token.end
+	blocked := match token.token {
+		.whitespace { false }
+		.line_comment, .block_comment, .shebang, .directive { true }
+		.string_start, .string_text, .string_end { true }
+		.raw_string, .character, .number { true }
+		else { interior && !token.token.is_word() }
+	}
+	dots := token.token in [.range, .ellipsis]
+	half_dot := dots && c.offset == token.start + 1
+	if blocked && !half_dot { return none }
 	mut walk := root.walk()
 	mut site := ?Anchor(none)
 	mut condition := false
+	closed := token.token == .right_brace && c.offset == token.end
 	for {
-		node := walk.enclosing(byte, byte)?
+		node := walk.enclosing(token.start, token.end)?
 		kind := node.kind
-		named := kind in [.declaration_name, .parameter_name]
-		if named || kind in opaque_nodes { return none }
+		if kind in [.declaration_name, .parameter_name] { return none }
+		if kind in opaque_nodes { return none }
 		if kind == .comptime_if { condition = true }
 		if kind == .comptime_block { condition = false }
-		if kind == .token && condition { return none }
-		if kind == .token { return CursorPath{node, site} }
-		if anchor := Anchor.at(node, offset) { site = anchor }
+		if kind == .token { break }
+		if condition || half_dot { continue }
+		if kind == .struct_expression {
+			if closed && node.trimmed_end() == c.offset { return none }
+			if fields := FieldSlot.at(node, c, control) { return fields }
+		}
+		if anchor := Anchor.at(node, c.offset) { site = anchor }
 	}
-	return none
+	if condition { return none }
+	if half_dot { return Hole.member }
+	if token.token == .dot && token.end == c.offset {
+		return site or { Anchor(Hole.member) }
+	}
+	return site
+}
+
+fn FieldSlot.at(node Element, c CompletionCursor,
+	control Control) ?FieldSlot {
+	mut parts := node.children()
+	head := parts.node()?
+	fields := parts.seek(.construction_body)?
+	if c.offset <= fields.start { return none }
+	if c.offset > fields.trimmed_end() { return none }
+	mut entries := fields.children()
+	entry := entries.enclosing(c.token.start, c.token.end)?
+	if !c.field_key(entry) { return none }
+	name := NominalHead.cast(head)?.path.terminal()
+	mut used := SortedStrings{}
+	word := c.token.token.is_word()
+	entries = fields.children()
+	for {
+		child := entries.seek(.field_initializer) or { break }
+		if control.checkpoint(used.len) { return none }
+		if word && c.token.start == child.start { continue }
+		mut key := child.children()
+		label := key.token() or { return none }
+		if !label.token.is_word() { continue }
+		used << Identifier.unescape(label.borrowed_text())
+	}
+	used.sort()
+	return FieldSlot{name.start, used}
+}
+
+fn (c CompletionCursor) field_key(entry Element) bool {
+	if entry.kind == .token { return true }
+	if field := NamedField.cast(entry) {
+		if c.token.start == field.name.start { return true }
+		if field.value.kind == .missing { return false }
+	} else if c.token.start == entry.start {
+		if entry.kind != .field_initializer { return false }
+		if c.token.token == .colon { return c.offset == entry.start }
+		value := entry.children().only_node() or { return false }
+		return value.kind == .name && c.token.token.is_word()
+	}
+	end := entry.trimmed_end()
+	if c.offset <= end { return false }
+	gap := entry.tree.source.substr_unsafe(end, c.offset)
+	return gap.contains_any('\r\n')
 }
 
 fn Anchor.at(node Element, at int) ?Anchor {
-	if node.kind == .field_initializer {
-		mut parts := node.children()
-		if name := parts.token() {
-			if !name.token.is_word() { return Hole.value }
-			if at <= name.end { return name.start }
-			return Hole.value
-		}
-		if value := node.children().only_node() {
-			if value.kind == .name { return Hole.field }
-		}
-		return Hole.value
-	}
 	match node.kind {
 		.import_symbols {
 			if at <= node.start { return none }
@@ -122,59 +208,29 @@ fn Anchor.at(node Element, at int) ?Anchor {
 			if at < sel.site.start { return Hole.member }
 			if at <= sel.site.end { return sel.site.start }
 		}
-		.struct_expression {
-			fields := node.lookup(.construction_body)?
-			if at <= fields.start || at >= fields.end { return none }
-			mut children := fields.children()
-			part := children.enclosing(at, at)?
-			if part.kind == .token { return Hole.field }
+		.field_initializer {
+			field := NamedField.cast(node) or { return Hole.value }
+			if at <= field.name.end { return field.name.start }
+			return Hole.value
 		}
 		else {}
 	}
 	return none
 }
 
-fn (p CursorPath) has_arguments(root Element, end int) bool {
-	mut token := p.token
-	if end >= token.end || !token.is_significant_token() {
+fn (c CompletionCursor) suffix(root Element,
+	scope CompletionScope) CompletionSuffix {
+	if scope is ImportSelection { return .plain }
+	mut next := c.token.token
+	if next.is_word() || next.is_trivia() || c.offset == c.token.end {
 		mut rest := root.walk()
-		rest.skip_children(token)
-		token = rest.token() or { return false }
+		rest.skip_children(c.token)
+		next = if token := rest.token() { token.token } else { .eof }
 	}
-	return token.token in [.left_paren, .left_bracket]
-}
-
-fn (p CursorPath) anchor(point int) ?Anchor {
-	token := p.token
-	if token.start + 1 == point && token.token in [.range, .ellipsis] {
-		return Hole.member
+	if scope is RecordFields {
+		return if next == .colon { .plain } else { .field }
 	}
-	if token.token == .dot && point == token.end {
-		return p.site or { Anchor(Hole.member) }
-	}
-	interior := token.start < point && point < token.end
-	blocked := match token.token {
-		.whitespace { false }
-		.line_comment, .block_comment, .shebang, .directive { true }
-		.string_start, .string_text, .string_end { true }
-		.raw_string, .character, .number { true }
-		else { interior && !token.token.is_word() }
-	}
-	if blocked { return none }
-	return p.site
-}
-
-fn CursorPath.select(root Element, offset int) ?CursorPath {
-	left := CursorPath.at(root, offset - 1, offset) or {
-		return CursorPath.at(root, offset, offset)
-	}
-	token := left.token
-	if token.token.is_word() || offset == root.end { return left }
-	if token.token == .line_comment || offset < token.end { return left }
-	right := CursorPath.at(root, offset, offset)?
-	if right.token.token.is_word() { return right }
-	if token.token in [.whitespace, .dot, .colon, .left_brace] { return left }
-	return right
+	return if next in [.left_paren, .left_bracket] { .plain } else { .call }
 }
 
 pub struct CompletionQuery {
@@ -188,17 +244,17 @@ pub fn CompletionQuery.at(source Source, offset int,
 	control Control) ?CompletionQuery {
 	point := Span{offset, offset}
 	root := source.region(point, control) or { return none }
-	path := CursorPath.select(root, offset)?
-	token := path.token
+	cursor := CompletionCursor.at(root, offset)?
+	token := cursor.token
 	word := token.token.is_word()
 	range := if word { Span{token.start, token.end} } else { point }
 	text := token.tree.source.substr_unsafe(range.start, offset)
-	anchor := path.anchor(offset)?
+	anchor := cursor.anchor(root, control)?
 	scope := source.completion_scope(root, range, anchor, control)?
 	prefix := Identifier.unescape(text)
 	escaped := word && token.tree.source[range.start] == `@`
-	call := scope !is ImportSelection && !path.has_arguments(root, range.end)
-	site := CompletionSite{source.view, offset, range, escaped, call}
+	suffix := cursor.suffix(root, scope)
+	site := CompletionSite{source.view, offset, range, escaped, suffix}
 	return CompletionQuery{site, scope, prefix}
 }
 
@@ -213,29 +269,32 @@ fn (s Source) completion_scope(root Element, range Span, anchor Anchor,
 		name := Identifier.unescape(range.text(s.view.text.content))
 		return ImportSelection{source, name}
 	}
-	if anchor is Hole && anchor != .value {
-		cursor := s.recover_completion(range, anchor, control)?
+	if anchor == Anchor(Hole.member) {
+		cursor := s.recover_completion(range, control)?
 		return cursor
 	}
 	prepared := s.prepare(root, control) or { return none }
 	body := prepared.region.enclosing(range)?
+	if anchor is FieldSlot {
+		owner := ReferenceCursor.at(body, anchor.owner)?
+		return RecordFields{owner, anchor.used}
+	}
 	offset := if anchor is int { anchor } else { range.start }
 	if cursor := ReferenceCursor.at(body, offset) { return cursor }
 	if anchor is int { return none }
-	if cursor := s.recover_completion(range, .value, control) { return cursor }
+	if cursor := s.recover_completion(range, control) { return cursor }
 	return Namespace{}
 }
 
-fn (s Source) recover_completion(range Span, hole Hole,
+fn (s Source) recover_completion(range Span,
 	control Control) ?ReferenceCursor {
 	index := s.index()
 	id := s.query_id(range) or { return none }
 	origin := index.surface.region_origin(int(id) - 1)?.range
-	name := if hole == .field { 'completion: 0' } else { 'completion' }
 	text := s.view.text.content
 	left := text.substr_unsafe(origin.start, range.start)
 	right := text.substr_unsafe(range.end, origin.end)
-	input := [left, right].join(name)
+	input := [left, right].join('completion')
 	mut buffer := s.queries.parsing
 	parsed := buffer.source(input, .file, control) or { return none }
 	at := range.start - origin.start
@@ -283,7 +342,7 @@ pub fn (q CompletionQuery) complete(project ?&Project,
 pub fn (s Source) import_targets(selection Span,
 	control Control) []CompletionQuery {
 	root := s.region(selection, control) or { return [] }
-	path := CursorPath.select(root, selection.start) or { return [] }
+	path := CompletionCursor.at(root, selection.start) or { return [] }
 	word := path.token
 	if !word.token.is_word() || selection.end > word.end { return [] }
 	mut queries := []CompletionQuery{cap: 2}

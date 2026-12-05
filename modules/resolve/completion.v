@@ -2,12 +2,13 @@ module resolve
 
 import arrays
 import modules.ast
-import modules.hir { Candidate, Candidates, Import }
-import modules.sequence { sort_unique }
+import modules.hir { Candidate, Candidates, Import, TypeHint }
+import modules.sequence { SortedStrings, sort_unique }
 import modules.vfs { FileId }
 
 pub struct CompletionFilter {
 	types_only bool
+	excluded   SortedStrings
 pub:
 	prefix string
 	limit  int
@@ -17,6 +18,7 @@ fn (f CompletionFilter) collect[T](keys []string, scope T) ?Candidates {
 	mut items := []Candidate{cap: int_min(keys.len, f.limit)}
 	for i, name in keys {
 		if scope.world.control.checkpoint(i) { return none }
+		if f.excluded.len > 0 && f.excluded.includes(name) { continue }
 		item := scope.candidate(name) or { continue }
 		if f.types_only && !item.kind.in_type_position() { continue }
 		if items.len == f.limit { return Candidates{items, true} }
@@ -88,13 +90,35 @@ fn (m ModuleMembers) candidate(name string) ?Candidate {
 	return Candidate.declared(name, found.kind, found.id)
 }
 
+pub struct RecordFields {
+	ReferenceCursor
+pub:
+	used SortedStrings
+}
+
+fn (s RecordFields) candidates(file FileScope,
+	filter CompletionFilter) ?Candidates {
+	env := TypeEnvironment{
+		world:   file.world
+		context: TypeContext.from(file.index, s.body.owner)?
+		site:    s.ReferenceCursor
+	}
+	hint := TypeHint.reference(s.body, s.id)?
+	owner := TypeReceiver{env.instantiate(hint)?}
+	lookup := MemberLookup.from(owner, file.world, file.module, .field)?
+	return lookup.candidates(CompletionFilter{ ...filter, excluded: s.used })
+}
+
 struct VisibleNames {
 	FileScope
 	local ?ReferenceCursor
 	types ?TypeContext
 }
 
-pub type CompletionScope = ImportSelection | Namespace | ReferenceCursor
+pub type CompletionScope = ImportSelection
+	| Namespace
+	| RecordFields
+	| ReferenceCursor
 
 pub fn (s CompletionScope) locals(f CompletionFilter) Candidates {
 	if s is ReferenceCursor {
@@ -111,6 +135,7 @@ pub fn (w &World) completions(file FileId, scope CompletionScope,
 		if target !is ModuleName { return none }
 		return filter.members(caller, target, scope)
 	}
+	if scope is RecordFields { return scope.candidates(caller, filter) }
 	if scope is Namespace { return scope.candidates(caller, filter) }
 	site := scope as ReferenceCursor
 	ref := site.body.reference(site.id)
@@ -193,22 +218,19 @@ pub fn (w &World) import_search(file FileId,
 	scope CompletionScope) ?ImportSearch {
 	caller := w.scope(file)?
 	if !caller.index.surface.imports_complete { return none }
-	if scope is ImportSelection { return none }
 	if scope is Namespace {
 		types := scope.context(caller.index)
 		typed := scope.type_at != none
 		visible := VisibleNames{caller, none, types}
 		return ImportSearch{visible, scope.qualifier, typed}
 	}
+	if scope !is ReferenceCursor { return none }
 	site := scope as ReferenceCursor
 	ref := site.body.reference(site.id)
 	visible := VisibleNames{caller, site, none}
 	if ref.unqualified() { return ImportSearch{visible, '', false} }
-	operand := ref.operand(site.body)?
-	base := operand.reference()?
+	base := ref.qualifier(site.body)?
 	receiver := site.body.reference(base)
-	if !operand.plain() || !receiver.unqualified() { return none }
-	if ref.kind in [.field, .layout_field] { return none }
 	root := ReferenceCursor{site.body, base}
 	receiver_scope := VisibleNames{caller, root, none}
 	return ImportSearch{receiver_scope, receiver.name, false}

@@ -25,16 +25,16 @@ import modules.vfs { FileId }
 
 type RegionEntry = storage.CacheEntry[RegionMemo]
 
-struct ParsedRegions {
-	file   &Parse
-	source BodySource
+struct ParsedRegion {
+	BodySource
+	file ?&Parse
 }
 
 struct RegionMemo {
 	id    BodyId
 	owner &Regions
 mut:
-	parsed   ?ParsedRegions
+	parsed   ?ParsedRegion
 	header   ?HeaderRefs
 	prepared ?&Region
 	bound    ?BindingFacts
@@ -49,7 +49,10 @@ fn (v &RegionMemo) cache_cost() uint {
 	if bound := v.bound {
 		cost += bound.cache_cost()
 	}
-	if full := v.parsed { cost += uint(full.file.tree.source.len) }
+	if parsed := v.parsed {
+		cost += parsed.tree.packed_bytes()
+		if file := parsed.file { cost += uint(file.tree.source.len) }
+	}
 	prepared := v.prepared or { return cost }
 	for body in prepared.bodies {
 		cost += body.cache_cost()
@@ -83,11 +86,11 @@ mut:
 fn (mut q Regions) input(parsed &Parse) {
 	if parsed.entry != .file { return }
 	mut query := q.query(BodyId(0))
-	if previous := query.value.parsed {
-		if voidptr(previous.file) == voidptr(parsed) { return }
+	if previous := q.parsed() {
+		if voidptr(previous) == voidptr(parsed) { return }
 	}
 	source := BodySource{ tree: parsed.tree }
-	query.value.parsed = ParsedRegions{parsed, source}
+	query.value.parsed = ParsedRegion{source, parsed}
 	query.changed()
 }
 
@@ -96,7 +99,7 @@ fn (q &Regions) inputs(node syntax.Element, control Control) hir.RegionInputs {
 	root := q.cached(BodyId(0)) or { return empty }
 	parsed := root.value.parsed or { return empty }
 	mut regions := []&Region{}
-	base := hir.RegionInputs{ control: control, source: parsed.source }
+	base := hir.RegionInputs{ control: control, source: parsed.BodySource }
 	if node.kind != .root { return base }
 	for entry in q.slots {
 		if region := entry.value.prepared { regions << region }

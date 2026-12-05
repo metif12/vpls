@@ -67,7 +67,7 @@ fn test_alias_hints_keep_shape_and_reject_unresolved_representations() {
 		'[3]Row':          'fixed_array'
 		'map[string]?Row': 'map,optional'
 		'!Row':            'unknown'
-		'Box[int]':        'unknown'
+		'Row[int]':        ''
 		'Row | Other':     'unknown'
 		'fn () Row':       'unknown'
 	}

@@ -111,8 +111,9 @@ fn (mut t TypeTemplates) declaration(node Element) ?&TypeHint {
 	hint := t.template(inner)?
 	restricted := node.kind in [.type_declaration, .embedded_type]
 	if !restricted { return hint }
+	applied := node.kind == .embedded_type && hint.arguments.arity > 0
 	container := hint.shape.head() in [.array, .fixed_array, .map]
-	if hint.arguments.arity != 0 && !container { return none }
+	if applied && !container { return none }
 	if TypeLayer.fallible in hint.shape.layers.items { return none }
 	return hint
 }
@@ -130,6 +131,20 @@ fn TypeHint.from(typ ShapedType) ?TypeHint {
 	name := TypeName.from(typ)?
 	walk := typ.head.arguments or { return TypeHint{ TypeName: name } }
 	args := TypeArguments.read(walk)?
+	return TypeHint{name, &args}
+}
+
+pub fn TypeHint.reference(body &Body, id ReferenceId) ?TypeHint {
+	ref := body.reference(id)
+	if ref.kind != .type_name { return none }
+	alias := if ref.unqualified() {
+		''
+	} else {
+		body.reference(ref.qualifier(body)?).name
+	}
+	name := TypeName{ name: ref.name, qualifier: alias }
+	args := body.applications.get(id) or { return TypeHint{ TypeName: name } }
+	if args.arity == 0 { return none }
 	return TypeHint{name, &args}
 }
 

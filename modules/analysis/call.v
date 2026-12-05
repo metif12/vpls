@@ -15,9 +15,6 @@ pub struct CallSite {
 }
 
 pub fn (s Source) call(offset int, control Control) ?CallSite {
-	if control.checkpoint(0) {
-		return none
-	}
 	prepared := s.region(Span{offset, offset}, control) or { return none }
 	call := Call.at(prepared, offset)?
 	name := call.name()?

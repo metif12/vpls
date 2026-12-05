@@ -61,15 +61,30 @@ fn (s Source) query_id(target RegionTarget) !BodyId {
 }
 
 fn (s Source) select_region(id BodyId) Element {
-	parsed := s.queries.parsed() or { s.queries.syntax }
-	tree := parsed.tree
+	mut tree := s.queries.syntax.tree
+	for key in [BodyId(0), id]! {
+		entry := s.queries.cached(key) or { continue }
+		parsed := entry.value.parsed or { continue }
+		tree = parsed.tree
+		break
+	}
 	mut walk := tree.walk()
 	return s.index().surface.region_node(id, mut walk) or { tree.root() }
 }
 
 fn (s Source) region(selection Span, control Control) !Element {
+	control.check()!
 	id := s.query_id(selection)!
-	return s.expand(s.select_region(id), control)
+	node := s.select_region(id)
+	expanded := s.expand(node, control)!
+	if expanded.kind == .root { return expanded }
+	if voidptr(expanded.tree) == voidptr(node.tree) { return expanded }
+	mut queries := s.queries
+	mut entry := queries.query(id)
+	source := hir.BodySource{ tree: expanded.tree }
+	entry.value.parsed = ParsedRegion{source, none}
+	entry.changed()
+	return expanded
 }
 
 fn (s Source) expand(node Element, control Control) !Element {

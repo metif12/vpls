@@ -38,6 +38,35 @@ fn test_module_paths_edit_only_the_active_segment() {
 	}
 }
 
+fn test_record_completion_respects_the_current_literal_and_result_budget() {
+	header := 'struct Pair { left int\n right int }\n' +
+		'struct Row { pair Pair\n right int }\nfn f(local int) { _ := '
+	cases := {
+		'Pair{left: 1, |: 2}':                    'right'
+		'Pair{left: 1, |}':                       'right'
+		'Pair{ |\nright: 2 }':                    'left'
+		'Row{pair: Pair{left: 1\n |}, right: 2}': 'right'
+		'Pair{...base, left: 1, |}':              'right'
+		'Pair{left: 1\n ri|':                     'right'
+		'Pair{left: 1, right: 2, |}':             ''
+		'Pair{left: 1, l|eft: 2}':                ''
+		'Pair{left: lo|}':                        'local'
+		'Pair{1, lo|}':                           'local'
+		'Pair{lo|, 2}':                           'local'
+		'Unknown{f|}':                            ''
+	}
+	for literal, expected in cases {
+		offset := header.len + literal.index('|')?
+		model := LocalModel.new(header + literal.replace('|', '') + '\n}')!
+		source := model.project.source(model.id)?
+		query := CompletionQuery.at(source, offset)?
+		found := query.complete(model.project, 1)!
+		names := if expected == '' { []string{} } else { [expected] }
+		assert found.candidates.map(it.name) == names, literal
+		assert !found.incomplete, literal
+	}
+}
+
 fn completion_case(marked string, expected []string) !Completions {
 	offset := marked.index('|') or { return error('missing cursor') }
 	content := marked.replace('|', '')
@@ -84,6 +113,7 @@ fn test_completion_recovers_empty_and_incomplete_expressions() {
 		'fn f(value int) { next := |',
 		'fn f(value int) {\n|',
 		'fn f(value int) { return | }',
+		'fn f(value int) { if true {}| }',
 		'fn f(value int) { use(va|',
 		'fn f(value int) { use(items[|]) }',
 		"fn f(value int) { use('text'[|]) }",

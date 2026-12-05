@@ -185,8 +185,7 @@ pub fn Name.embedded(node Element) ?Element {
 		typ = Children.new[TypeRef](typ.syntax).first()?
 	}
 	head := NominalHead.cast(typ.syntax)?
-	parts := head.path.members
-	return parts[parts.len - 1] or { head.path.root }
+	return head.path.terminal()
 }
 
 pub fn Name.spelling(node Element) ?Name {
@@ -250,6 +249,10 @@ pub fn NamePath.cast(node Element) ?NamePath {
 	}
 	if word || !root.token.is_binding_name() { return none }
 	return NamePath{root, members}
+}
+
+pub fn (p NamePath) terminal() Element {
+	return p.members[p.members.len - 1] or { p.root }
 }
 
 @[noinit]

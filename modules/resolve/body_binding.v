@@ -246,12 +246,9 @@ fn (b &BodyBinder) locals(mut out SourceBinder) {
 }
 
 fn (b &BodyBinder) namespace(reference Reference) ?ModuleName {
-	receiver := reference.operand(b.body)?
 	body := b.body
-	id_root := receiver.reference()?
+	id_root := reference.qualifier(body)?
 	root := body.reference(id_root)
-	if !receiver.plain() || !root.unqualified() { return none }
-	if reference.kind in [.field, .layout_field] { return none }
 	if body.visible(id_root, root.name) != none { return none }
 	file := b.world.scope(body.owner.file)?
 	return file.namespace(root.name, b.context?)

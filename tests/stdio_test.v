@@ -1856,6 +1856,49 @@ fn test_stdio_fix_all_resolves_the_verified_edits_for_one_document_version() {
 	client.shutdown()!
 }
 
+fn test_stdio_field_edits_preserve_values_and_use_the_visible_record() {
+	root := os.join_path(os.temp_dir(), 'vpls-fields-${os.getpid()}')
+	defer { os.rmdir_all(root) or {} }
+	library := 'module model\npub struct Pair[T] {\n hidden int\npub:\n' +
+		' first T\n second T\n}\npub type IntPair = Pair[int]'
+	content := 'module main\nimport model as m\nfn main() {\n' +
+		' _ := m.IntPair{\n first: 1\n /* 😀 */ \n }\n}'
+	files := FixtureFiles({
+		'v.mod':        'Module {}'
+		'main.v':       content
+		'model/pair.v': library
+	})
+	files.write(root)!
+	mut client := Client.start()
+	defer { client.close() }
+	base := urllib.URL{ scheme: 'file', path: root }.str()
+	client.initialize_repository(base)!
+	mut doc := RepositoryDocument{ uri: base + '/main.v', content: content }
+	doc.open(mut client)
+	start := content.index('*/ ')? + 3
+	point := Snapshot.new(content)!.position(start, .utf16)!
+	options := client.complete(doc.uri, point)!
+	assert options.items.map(it.label) == ['second']
+	item := options.items[0]
+	assert item.kind? == 5
+	edit := item.text_edit
+	gap := Range{point, point}
+	assert edit == lsp.TextEdit{gap, 'second: '}
+	doc.change([Edit{edit.range, edit.new_text + '2'}], mut client)!
+	updated := Snapshot.new(doc.content)!
+	inside := updated.position(start + 2, .utf16)!
+	labels := client.complete(doc.uri, inside)!
+	assert labels.items.len == 1
+	range := updated.range(start, start + 'second'.len, .utf16)!
+	replacement := lsp.TextEdit{range, 'second'}
+	assert labels.items[0].text_edit == replacement
+	doc.change([Edit{range, ''}], mut client)!
+	missing := client.complete(doc.uri, point)!
+	assert missing.items.map(it.label) == ['second']
+	assert missing.items[0].text_edit == lsp.TextEdit{gap, 'second'}
+	client.shutdown()!
+}
+
 fn test_stdio_expected_enum_completion_and_instantiated_type_hints() {
 	content := 'module main\nenum Tone { blue red }\nstruct Point { x int }\n' +
 		'fn echo[T](v T) T { return v }\n' +

@@ -47,10 +47,15 @@ fn test_syntax_regions_do_not_reconstruct_or_retain_unrelated_bodies() {
 	assert node.start == content.index('fn second')?
 	assert node.end == content.len
 	assert node.text() == 'fn second() { two() }'
-	assert source.queries.slots.len == 0
+	again := source.region(region)!
+	assert voidptr(again.tree) == voidptr(node.tree)
+	assert region_entry(source, content.index('one()')?) == none
 	mut nodes := node.walk()
 	assert nodes.seek(.call_expression)?.text() == 'two() '
 	assert nodes.seek(.unparsed_body) == none
+	files.budget(0)
+	files.trim()
+	assert source.queries.slots.len == 0
 	files.clear()
 	gc_collect()
 	assert node.text() == 'fn second() { two() }'

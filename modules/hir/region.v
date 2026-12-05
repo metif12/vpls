@@ -205,7 +205,8 @@ pub fn (mut buffer BodyBuffer) body(node Element, owner ItemId) ?&Body {
 			node.lookup(.block)?
 		}
 		.enum_declaration { node.lookup(.member_list)? }
-		.const_declaration, .global_binding, .field_declaration {
+		.const_declaration, .global_binding,
+		.field_declaration, .embedded_type {
 			mut values := node.after(.assign)?
 			values.node()?
 		}

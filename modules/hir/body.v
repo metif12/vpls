@@ -98,6 +98,12 @@ pub fn (r Reference) operand(body &Body) ?ValueOrigin {
 	return body.operands[r.receiver] or { none }
 }
 
+pub fn (r Reference) qualifier(body &Body) ?ReferenceId {
+	if r.kind in [.field, .layout_field] { return none }
+	id := r.operand(body)?.direct_reference()?
+	return if body.reference(id).unqualified() { id } else { none }
+}
+
 pub enum ReferenceKind as u8 {
 	value
 	discarded

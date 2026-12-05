@@ -202,7 +202,7 @@ pub fn (c CompletionOptions) report(found Completions,
 pub fn (c CompletionOptions) needs_header(offer ImportCandidate,
 	site CompletionSite) bool {
 	if c.detail == .list || c.docs == .list { return true }
-	return site.append_call && offer.kind == .function
+	return site.suffix == .call && offer.kind == .function
 }
 
 pub fn (c CompletionOptions) imported(site CompletionSite, range Range,
@@ -222,7 +222,8 @@ pub:
 pub fn (c CompletionOptions) insertion(name string, site CompletionSite,
 	declaration ?Declaration) Insertion {
 	plain := Insertion{ text: name }
-	if !site.append_call { return plain }
+	if site.suffix == .field { return Insertion{ text: name + ': ' } }
+	if site.suffix != .call { return plain }
 	decl := declaration or { return plain }
 	if !decl.item.is_function() { return plain }
 	params := decl.origin.formals

@@ -81,20 +81,21 @@ fn (mut p Parser) construct_item(owner Kind) Dispatch {
 		p.bump()
 		return p.wrap(Node{marker, .update_expression}, field_expr)
 	}
-	if current in [.comma, .colon, .semicolon, .range] {
-		p.report(.expected_expression, .eof)
-		p.bump()
-		return p.complete(marker, .error)
-	}
-	word := current.is_word()
-	if word && p.peek() == .colon {
-		p.bump()
+	word := current.is_word() && p.peek() == .colon
+	missing := current == .colon && owner == .struct_expression
+	if word || missing {
+		if word { p.bump() } else { p.expect(.identifier) }
 		p.bump()
 		kind := match owner {
 			.map_expression { Kind.map_entry }
 			else { Kind.field_initializer }
 		}
 		return p.wrap(Node{marker, kind}, field_expr)
+	}
+	if current in [.comma, .colon, .semicolon, .range] {
+		p.report(.expected_expression, .eof)
+		p.bump()
+		return p.complete(marker, .error)
 	}
 	node := Node{marker, owner}
 	return p.then(field_expr, node, Parser.entry_value)

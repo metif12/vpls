@@ -25,8 +25,6 @@ pub struct ReferenceUse {
 	source OperandKind
 pub:
 	kind ReferenceKind
-mut:
-	needed bool
 }
 
 @[noinit]
@@ -92,8 +90,20 @@ const input_word_bits = 64
 
 struct InputWord {
 	first int
-mut:
-	bits u64
+	bits  u64
+}
+
+type InputSet = []u64
+
+fn (id ReferenceId) bit() u64 {
+	return u64(1) << (id.index % input_word_bits)
+}
+
+fn (mut s InputSet) include(root ValueRoot) {
+	if root !is ReferenceId { return }
+	index := root.index / input_word_bits
+	for s.len <= index { s << u64(0) }
+	s[index] |= root.bit()
 }
 
 @[noinit]
@@ -103,15 +113,23 @@ pub:
 	len int
 }
 
-fn BodyInputs.from(refs []Reference) BodyInputs {
-	mut words := []InputWord{}
+fn (mut s InputSet) resolve(body &BodyDetails) BodyInputs {
+	for i := body.actuals.entries.len - 1; i >= 0; i-- {
+		entry := body.actuals.entries[i]
+		id := entry.id
+		word := s[id.index / input_word_bits] or { continue }
+		if word & id.bit() == 0 { continue }
+		args := entry.value.range
+		for slot in args.start .. args.end {
+			arg := body.evidence[slot]
+			if arg is ValueOrigin { s.include(arg.root) }
+		}
+	}
+	mut words := []InputWord{cap: s.len}
 	mut count := 0
-	for i, ref in refs {
-		if !ref.needed { continue }
-		word := i / input_word_bits
-		for words.len <= word { words << InputWord{ first: count } }
-		words[word].bits |= u64(1) << (i % input_word_bits)
-		count++
+	for bits in s {
+		words << InputWord{count, bits}
+		count += ones_count_64(bits)
 	}
 	return BodyInputs{words, count}
 }
@@ -119,7 +137,7 @@ fn BodyInputs.from(refs []Reference) BodyInputs {
 pub fn (b BodyInputs) slot(id ReferenceId) ?int {
 	if id.index < 0 { return none }
 	word := b.words[id.index / input_word_bits] or { return none }
-	bit := u64(1) << (id.index % input_word_bits)
+	bit := id.bit()
 	if word.bits & bit == 0 { return none }
 	return word.first + ones_count_64(word.bits & (bit - 1))
 }

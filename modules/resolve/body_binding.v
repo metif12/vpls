@@ -60,6 +60,7 @@ fn (b &BodyBinder) output(id ReferenceId) ?&ReceiverSlot {
 }
 
 fn (b &BodyBinder) value(root hir.ValueRoot) ?MemberReceiver {
+	if root is hir.Never { return MemberReceiver(root) }
 	if root is hir.Literal { return MemberReceiver(ValueType.literal(root)) }
 	id := root as ReferenceId
 	mut store := &b.values
@@ -141,7 +142,8 @@ fn (b &BodyBinder) variant(id ReferenceId, owner ItemId,
 		result = subject
 	}
 	if !item.modifiers.has(.payload) { return MemberReceiver(result) }
-	return MemberReceiver(VariantConstructor{Callable{owner, result.arguments, false}})
+	call := Callable{ owner: owner, arguments: result.arguments }
+	return MemberReceiver(VariantConstructor{call})
 }
 
 fn (b &BodyBinder) unqualified(id ReferenceId,
@@ -195,7 +197,7 @@ fn (b &BodyBinder) projected(origin ValueOrigin) ?MemberReceiver {
 	return projected
 }
 
-fn (b &BodyBinder) instance(source hir.ArgumentSource) ?ValueType {
+fn (b &BodyBinder) instance(source hir.ValueInput) ?ValueType {
 	if source !is ValueOrigin { return none }
 	value := b.projected(source)?
 	if value is ValueType { return value }
@@ -204,8 +206,9 @@ fn (b &BodyBinder) instance(source hir.ArgumentSource) ?ValueType {
 
 fn (b &BodyBinder) locals(mut out SourceBinder) {
 	body := b.body
-	for id in body.declarations() {
-		selection := body.local_sites.selection(id) or { continue }
+	for site in body.local_sites.ordered {
+		id := site.id
+		selection := site.selection
 		symbol := b.local_symbol(id) or { continue }
 		reference := symbol.occurrence(body, .declaration) or { continue }
 		out.sites << NameSite[SymbolReference]{reference, selection}
@@ -296,7 +299,7 @@ fn (b &BodyBinder) type_receiver(id ReferenceId,
 		actual := b.body.actuals.get(id)?
 		if actual.range.end - actual.range.start != 1 { return none }
 		arg := b.body.arguments(actual.range)[0]
-		contextual := arg is hir.ArgumentKind && arg == .contextual
+		contextual := arg is hir.InputKind && arg == .contextual
 		if contextual && typ.head is string { return none }
 	}
 	actual := b.body.applications.get(id) or {

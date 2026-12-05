@@ -103,20 +103,20 @@ pub fn (site LocalSource) occurrences(control Control) !LocalOccurrences {
 	file := body.owner.file
 	mut items := [Occurrence{file, declaration, .declaration}]
 	mut incomplete := false
-	for id in body.uses() {
-		if control.checkpoint(id.index) {
+	for slot, reference in body.reference_sites.ordered {
+		if control.checkpoint(slot) {
 			return error('request cancelled')
 		}
+		id := reference.id
 		use := body.reference(id)
 		if !use.unqualified() || use.name != name { continue }
-		selection := body.reference_sites.selection(id) or { continue }
 		resolved := body.resolve(id) or {
 			incomplete = true
 			continue
 		}
 		original := body.original(resolved) or { continue }
 		if original != site.id { continue }
-		items << Occurrence{file, selection, use.occurrence(body)}
+		items << Occurrence{file, reference.selection, use.occurrence(body)}
 	}
 	sort_unique(mut items)
 	return LocalOccurrences{incomplete, items}

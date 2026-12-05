@@ -52,6 +52,7 @@ struct Callable {
 	owner     ItemId
 	arguments ?&Substitution
 	unbound   bool
+	diverges  bool
 }
 
 struct Parameters {
@@ -82,7 +83,11 @@ struct VariantConstructor {
 	Callable
 }
 
-type MemberReceiver = Callable | ValueType | TypeReceiver | VariantConstructor
+type MemberReceiver = Callable
+	| ValueType
+	| TypeReceiver
+	| VariantConstructor
+	| hir.Never
 
 @[noinit]
 struct Nominal {

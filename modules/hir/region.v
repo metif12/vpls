@@ -123,7 +123,7 @@ pub fn (index &Index) walk(root Element, control Control,
 struct RegionBuilder {
 	index &Index @[required]
 mut:
-	work      &BodyBuffer
+	work      &BodyLowering
 	input     ?&BodyOrigin
 	covered   BodyRanges
 	previous  []&Body
@@ -159,11 +159,11 @@ fn (mut s RegionBuilder) visit(header DeclarationHeader, owner ItemId) !Span {
 }
 
 pub fn (index &Index) lower(root Element, inputs RegionInputs) !Region {
-	mut buffer := BodyBuffer{}
+	mut buffer := BodyLowering{}
 	return buffer.lower(index, root, inputs)
 }
 
-pub fn (mut buffer BodyBuffer) lower(index &Index, root Element,
+pub fn (mut buffer BodyLowering) lower(index &Index, root Element,
 	inputs RegionInputs) !Region {
 	control := inputs.control
 	buffer.control = control
@@ -181,7 +181,7 @@ pub fn (mut buffer BodyBuffer) lower(index &Index, root Element,
 
 pub fn (index &Index) fragment_body(root Element, start int, at int,
 	control Control) ?&Body {
-	mut buffer := BodyBuffer{ control: control }
+	mut buffer := BodyLowering{ control: control }
 	mut walk := root.walk()
 	for {
 		node := walk.enclosing(at, at)?
@@ -196,7 +196,7 @@ pub fn (index &Index) fragment_body(root Element, start int, at int,
 	return none
 }
 
-pub fn (mut buffer BodyBuffer) body(node Element, owner ItemId) ?&Body {
+pub fn (mut l BodyLowering) body(node Element, owner ItemId) ?&Body {
 	region := match node.kind {
 		.function_declaration, .function_expression, .interface_method,
 		.foreign_function {
@@ -210,20 +210,20 @@ pub fn (mut buffer BodyBuffer) body(node Element, owner ItemId) ?&Body {
 		}
 		else { return none }
 	}
-	buffer.frames.clear()
-	buffer.value_steps.clear()
-	buffer.pending.clear()
-	buffer.checks.clear()
-	root := root_scope
-	count := region.walk().count(.identifiers, buffer.control)
-	mut l := BodyLowering{
-		work:       &buffer
-		references: []Reference{cap: count}
-	}
-	l.reference_sites.spans = []Span{cap: count}
+	l.BodyDetails = BodyDetails{}
+	l.required.clear()
+	l.functions.clear()
+	l.frames.clear()
+	l.value_steps.clear()
+	l.pending.clear()
+	l.checks.clear()
+	l.locals.clear()
+	l.references.clear()
+	l.local_sites.clear()
+	l.reference_sites.clear()
 	if callable := Function.cast(node) {
-		l.parameters(node, root)
-		l.arguments(callable, root, root)
+		l.parameters(node, root_scope)
+		l.arguments(callable, root_scope, root_scope)
 	}
 	if !l.run(region) { return none }
 	return l.build(owner, Span{region.start, region.end})

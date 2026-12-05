@@ -3,7 +3,7 @@ module resolve
 import modules.ast { ImportPath }
 import modules.hir {
 	Body,
-	BodyBuffer,
+	BodyLowering,
 	DeclarationHeader,
 	HeaderRefs,
 	ItemId,
@@ -40,7 +40,7 @@ struct DiagnosticQuery {
 	TypeLabels
 mut:
 	damaged []Span
-	bodies  BodyBuffer
+	bodies  BodyLowering
 	issues  []SemanticDiagnostic
 }
 
@@ -53,7 +53,7 @@ pub fn (w &World) diagnostics(file FileId, root Element,
 	mut query := DiagnosticQuery{
 		TypeLabels: labels
 		damaged:    damaged
-		bodies:     BodyBuffer.checking(w.control)
+		bodies:     BodyLowering.checking(w.control)
 	}
 	labels.index.walk(root, w.control, mut query)!
 	query.issues.sort(a.start < b.start)
@@ -189,14 +189,14 @@ fn (b &BodyBinder) call_issue(id ReferenceId, ref hir.Reference,
 	return SemanticDiagnostic{range, .argument_count, message}
 }
 
-fn (call Callable) arity(w &World, args []hir.ArgumentSource) ?string {
+fn (call Callable) arity(w &World, args []hir.ValueInput) ?string {
 	params := call.parameters(w)?
 	item := params.context.item()
 	formals := item.formals
 	count := args.len
 	declared := formals.len + int(call.unbound)
 	if count == declared || item.modifiers.has(.incomplete) { return none }
-	if args.any(it is hir.ArgumentKind && it == .spread) { return none }
+	if args.any(it is hir.InputKind && it == .spread) { return none }
 	variadic := formals.len > 0 && formals.last().passing == .variadic
 	if count > declared {
 		if variadic { return none }

@@ -66,23 +66,22 @@ pub fn (mut b Bindings) next() ?Binding {
 @[noinit]
 pub struct VariantPattern {
 pub:
-	callee  Element
+	owner   NominalHead
+	name    Element
 	binding Binding
-	block   Element
 }
 
-pub fn VariantPattern.cast(branch Element) ?VariantPattern {
-	list := branch.lookup(.match_patterns)?
+pub fn VariantPattern.cast(list Element) ?VariantPattern {
 	pattern := list.children().only_node()?
 	call := pattern.lookup(.call_expression)?
 	mut children := call.children()
-	callee := children.node()?
-	if callee.kind != .member_expression { return none }
+	selector := Selector.cast(children.node()?)?
+	owner := NominalHead.cast(selector.receiver?)?
 	arg := children.only_node()?
 	mutable := arg.kind == .argument && arg.after(.kw_mut) != none
 	name := if mutable { arg.children().only_node()? } else { arg }
 	payload := Binding.cast(name, mutable)?
-	return VariantPattern{callee, payload, branch.lookup(.block)?}
+	return VariantPattern{owner, selector.name()?, payload}
 }
 
 pub struct NamedField {
@@ -158,7 +157,7 @@ pub fn (a Assignment) value_offset(control Control) ?int {
 		if names { Binding.cast(target, false)? }
 		count++
 	}
-	width := a.values.count(.nodes, control)
+	width := a.values.count_nodes(control)
 	valid := match a.mode {
 		.declaration, .parallel { width > 0 && width == count }
 		.compound { width == 1 && count == 1 }

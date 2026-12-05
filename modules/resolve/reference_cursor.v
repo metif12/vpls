@@ -1,7 +1,7 @@
 module resolve
 
 import modules.ast { FieldArgument }
-import modules.hir { ArgumentSource, Body, ReferenceId }
+import modules.hir { ValueInput, Body, ReferenceId }
 
 @[noinit]
 pub struct ReferenceCursor {
@@ -45,11 +45,11 @@ fn (s ReferenceCursor) parameter(entry hir.LocalEntry, name hir.TypeName,
 }
 
 struct CallEvidence {
-	sources []ArgumentSource
+	sources []ValueInput
 	edit    ?FieldArgument
 }
 
-fn (e CallEvidence) at(slot int) ?ArgumentSource {
+fn (e CallEvidence) at(slot int) ?ValueInput {
 	mut at := slot
 	if edit := e.edit {
 		if slot == edit.record { return none }

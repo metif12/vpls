@@ -122,7 +122,7 @@ pub fn Outline.read(tree &Tree, control Control) !Outline {
 
 fn (q OutlineQuery) collect(walk Walk, prefix []Symbol,
 	control Control) !Outline {
-	count := if q.entries_only { 0 } else { walk.count(.nodes, control) }
+	count := if q.entries_only { 0 } else { walk.count_nodes(control) }
 	mut rows := SymbolRows{ cap: count + prefix.len }
 	rows << prefix
 	q.visit(walk, prefix.len, control, mut rows)!

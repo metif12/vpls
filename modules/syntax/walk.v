@@ -99,20 +99,12 @@ fn (w Walk) common(other Walk, identity bool) int {
 	return cursor
 }
 
-pub enum Count {
-	nodes
-	identifiers
-}
-
-pub fn (w Walk) count(kind Count, control Control) int {
+pub fn (w Walk) count_nodes(control Control) int {
 	mut count, mut index := 0, w.index
 	for step := 0; index < w.end; step++ {
 		if control.checkpoint(step) { break }
 		entry := w.tree.entry(index)
-		count += match kind {
-			.nodes { int(entry.kind != .token) }
-			.identifiers { int(entry.token == .identifier) }
-		}
+		count += int(entry.kind != .token)
 		index += if w.deep { 1 } else { entry.next }
 	}
 	return count

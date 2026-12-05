@@ -24,6 +24,7 @@ pub enum Modifiers as u16 {
 	parameterized
 	flag_enum
 	options
+	no_return
 	incomplete
 }
 
@@ -45,6 +46,7 @@ pub fn Modifiers.read(node Element) Modifiers {
 		if node.kind == .struct_declaration && child.has_attribute('params') {
 			flags.set(.options)
 		}
+		if child.has_attribute('noreturn') { flags.set(.no_return) }
 		mut walk := child.walk()
 		if walk.seek(.attribute_condition) != none { flags.set(.conditional) }
 	}

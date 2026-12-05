@@ -1,6 +1,5 @@
 module hir
 
-import modules.testkit.semantic
 import modules.parser { EntryPoint }
 import modules.vfs { FileId }
 
@@ -11,21 +10,59 @@ fn body_source(content string) Region {
 	return registry.source(parsed.tree) or { panic(err) }
 }
 
+fn (body &Body) assert_same_semantics(other &Body) {
+	assert body.locals == other.locals
+	assert body.references == other.references
+	assert body.inputs == other.inputs
+	assert body.scopes == other.scopes
+	assert body.types == other.types
+	assert body.captures == other.captures
+	assert body.operands == other.operands
+	assert body.projections == other.projections
+	assert body.annotations == other.annotations
+	assert body.applications == other.applications
+	assert body.patterns == other.patterns
+	assert body.actuals == other.actuals
+	assert body.evidence == other.evidence
+}
+
 fn test_body_input_slots_follow_live_references_across_empty_words() {
 	required := [0, 63, 64, 71, 320, 511]
-	mut refs := []Reference{len: 520}
-	for id in required { refs[id].needed = true }
-	inputs := BodyInputs.from(refs)
+	mut live := InputSet{}
+	for i in required { live.include(ReferenceId{i}) }
+	live.include(ReferenceId{64})
+	inputs := live.resolve(&BodyDetails{})
+	live.clear()
+	live.include(ReferenceId{5})
 	assert inputs.len == required.len
-	for id, ref in refs {
-		slot := inputs.slot(ReferenceId{id}) or {
-			assert !ref.needed
+	for i in 0 .. 520 {
+		slot := inputs.slot(ReferenceId{i}) or {
+			assert i !in required
 			continue
 		}
-		assert required[slot] == id
+		assert required[slot] == i
 	}
 	assert inputs.slot(ReferenceId{-1}) == none
-	assert inputs.slot(ReferenceId{refs.len}) == none
+}
+
+fn test_site_index_keeps_sparse_ids_and_stable_source_order() {
+	starts := [12, 4, 12, 8, 2, 4, 2, 10, 6]
+	mut sites := []NameSite[ReferenceId]{}
+	for i, start in starts {
+		id := ReferenceId{2 * i + 1}
+		sites << NameSite[ReferenceId]{id, Span{start, start + 1}}
+	}
+	ranges := SiteRanges.from(sites)
+	expected := [9, 13, 3, 11, 17, 7, 15, 1, 5]
+	assert ranges.ordered.map(it.id.index) == expected
+	for site in sites {
+		span := ranges.selection(site.id)?
+		assert span == site.selection
+		assert ranges.selection(ReferenceId{site.id.index - 1}) == none
+		assert ranges.at(span.end) == none
+	}
+	assert ranges.at(2)?.id == ReferenceId{9}
+	assert ranges.at(12)?.id == ReferenceId{1}
 }
 
 fn test_membership_shorthands_link_directly_to_the_same_subject() {
@@ -44,14 +81,13 @@ api.Item{value: 1}
 ' +
 		'__offsetof(api.Item, value) }'
 	body := body_source(content).bodies[0]
-	sites := semantic.reference_sites(body)
+	sites := body.reference_sites.ordered
 	for site in sites {
 		receiver := body.reference(site.id).operand(body) or { continue }
 		if receiver !is ValueOrigin { continue }
 		root := (receiver as ValueOrigin).reference() or { continue }
-		inputs := sites.filter(it.id == root)
-		assert inputs.len == 1
-		assert inputs[0].selection.start < site.selection.start
+		selection := body.reference_sites.selection(root)?
+		assert selection.start < site.selection.start
 	}
 	assert body.references.filter(it.kind == .field).len == 1
 	assert body.references.filter(it.kind == .layout_field).len == 1
@@ -67,14 +103,8 @@ fn test_language_regions_keep_semantics_separate_from_positions() {
 	assert after.bodies.len == before.bodies.len
 	for index, body in before.bodies {
 		expected_body := after.bodies[index]
-		assert body.scopes == expected_body.scopes
-		assert body.projections == expected_body.projections
-		assert body.annotations == expected_body.annotations
-		assert body.locals == expected_body.locals
-		assert body.references == expected_body.references
-
-		assert body.types == expected_body.types
-		assert body.range != after.bodies[index].range
+		body.assert_same_semantics(expected_body)
+		assert body.range != expected_body.range
 	}
 }
 
@@ -85,15 +115,9 @@ fn test_body_semantics_are_separate_from_source_positions() {
 	after := body_source(changed)
 	first := before.bodies[0]
 	second := after.bodies[0]
-	assert first.scopes == second.scopes
-	assert first.projections == second.projections
-	assert first.annotations == second.annotations
-	assert first.locals == second.locals
-	assert first.references == second.references
-
-	assert first.types == second.types
-	assert semantic.reference_sites(first) != semantic.reference_sites(second)
-	assert semantic.local_sites(first) != semantic.local_sites(second)
+	first.assert_same_semantics(second)
+	assert first.reference_sites.ordered != second.reference_sites.ordered
+	assert first.local_sites.ordered != second.local_sites.ordered
 	assert before.index.surface.items == after.index.surface.items
 	names := ['s', 'x', 'y']
 	kinds := [LocalKind.receiver, .parameter, .variable]
@@ -102,7 +126,7 @@ fn test_body_semantics_are_separate_from_source_positions() {
 	expected := ['Item', 'int', 'x', 's', 'y', 'use']
 	assert first.references.map(it.name) == expected
 	assert first.locals[2].visible == 3
-	for site in semantic.local_sites(first) {
+	for site in first.local_sites.ordered {
 		selection := first.local_sites.selection(site.id)?
 		assert selection == site.selection
 		assert content[selection.start..selection.end] ==
@@ -113,8 +137,7 @@ fn test_body_semantics_are_separate_from_source_positions() {
 fn test_body_scopes_and_qualified_references_keep_distinct_origins() {
 	content := 'fn f(x int) { if x > 0 { y := x\nuse(y) }\n' +
 		'use(x.field, Foo{field: x}) }'
-	source := body_source(content).bodies[0]
-	body := source
+	body := body_source(content).bodies[0]
 	assert body.scopes.len == 1
 	root := body.locals[0].scope
 	inner := body.locals[1].scope
@@ -138,13 +161,13 @@ fn test_body_scopes_and_qualified_references_keep_distinct_origins() {
 	assert body.reference((receiver as ValueOrigin).reference()?).name == 'x'
 	assert body.references.map(it.name) == names
 	assert body.references[5].kind == .type_name
-	for site in semantic.reference_sites(source) {
-		found := source.reference_sites.at(site.selection.start)?
+	for site in body.reference_sites.ordered {
+		found := body.reference_sites.at(site.selection.start)?
 		assert found == site
-		assert source.reference_sites.at(site.selection.end) == none
+		assert body.reference_sites.at(site.selection.end) == none
 	}
-	assert source.reference_sites.at(-1) == none
-	assert source.local_sites.at(content.len) == none
+	assert body.reference_sites.at(-1) == none
+	assert body.local_sites.at(content.len) == none
 }
 
 fn test_parallel_writes_and_reads_keep_source_order() {
@@ -165,7 +188,7 @@ fn test_body_ids_and_initializers_keep_function_ownership() {
 	assert source.bodies[1].owner == source.index.id(1)
 	first := source.bodies[0]
 	assert first.locals.map(it.name) == ['a', 'y', 'x']
-	sites := semantic.local_sites(first)
+	sites := first.local_sites.ordered
 	assert sites.map(first.local(it.id).name) == ['a', 'x', 'y']
 	assert source.bodies[1].locals.map(it.name) == ['a', 'z']
 }
@@ -181,6 +204,21 @@ fn test_body_lowering_uses_an_explicit_stack() {
 	outer := source.locals[0].scope
 	inner := source.references[1].scope
 	assert source.contains(outer, inner)
+}
+
+fn test_nested_match_results_keep_dependencies_before_their_consumers() {
+	depth := 3000
+	arm := 'match n { 0 { v := '
+	tail := '\n v } else { return } }'
+	header := 'fn f(n int) { output := '
+	source := header + arm.repeat(depth) + 'n' + tail.repeat(depth) + '}'
+	body := body_source(source).bodies[0]
+	assert body.actuals.entries.len == 0
+	assert body.locals.len == depth + 2
+	for id in body.declarations() {
+		origin := body.types.get(id)?
+		assert origin.reference()?.index < body.local(id).visible
+	}
 }
 
 fn test_body_lowering_recovers_without_inventing_member_bindings() {
@@ -204,12 +242,11 @@ fn test_body_sparse_origins_keep_implicit_and_capture_bindings_distinct() {
 	content := 'fn f(x int) { if value := get(x) {\n' +
 		'cb := fn [value] (p int) { use(value, p) }\n' +
 		'} else { failure(err) } }'
-	source := body_source(content).bodies[0]
-	body := source
+	body := body_source(content).bodies[0]
 	expected_kinds := [
 		LocalKind.parameter,
-		.guard,
 		.implicit,
+		.guard,
 		.capture,
 		.parameter,
 		.variable,
@@ -225,7 +262,7 @@ fn test_body_sparse_origins_keep_implicit_and_capture_bindings_distinct() {
 	mut ids := []LocalId{}
 	for id in body.declarations() {
 		ids << id
-		present := source.local_sites.selection(id) != none
+		present := body.local_sites.selection(id) != none
 		assert present == expected_origins[body.local(id).kind]
 	}
 	captures := ids.filter(body.local(it).kind == .capture)
@@ -243,15 +280,9 @@ fn test_guard_and_closure_body_facts_ignore_trivia() {
 	before := body_source(content).bodies[0]
 	changed := '// 中😀\n' + content.replace('get(x)', 'get( /* 中 */ x)')
 	after := body_source(changed).bodies[0]
-	assert before.scopes == after.scopes
-	assert before.projections == after.projections
-	assert before.annotations == after.annotations
-	assert before.locals == after.locals
-	assert before.references == after.references
-
-	assert before.types == after.types
-	assert semantic.local_sites(before) != semantic.local_sites(after)
-	assert semantic.reference_sites(before) != semantic.reference_sites(after)
+	before.assert_same_semantics(after)
+	assert before.local_sites.ordered != after.local_sites.ordered
+	assert before.reference_sites.ordered != after.reference_sites.ordered
 }
 
 fn test_scope_indexing_preserves_guard_initializers_as_siblings() {
@@ -277,15 +308,9 @@ fn test_body_type_and_value_paths_keep_trivia_out_of_semantics() {
 	before := body_source(content).bodies[0]
 	changed := '// 中😀\n' + content.replace('api.', 'api. /* 中 */ ')
 	after := body_source(changed).bodies[0]
-	assert before.scopes == after.scopes
-	assert before.projections == after.projections
-	assert before.annotations == after.annotations
-	assert before.locals == after.locals
-	assert before.references == after.references
-
-	assert before.types == after.types
-	assert semantic.reference_sites(before) != semantic.reference_sites(after)
-	assert semantic.local_sites(before) != semantic.local_sites(after)
+	before.assert_same_semantics(after)
+	assert before.reference_sites.ordered != after.reference_sites.ordered
+	assert before.local_sites.ordered != after.local_sites.ordered
 	kinds := before.locals.map(it.kind)
 	assert kinds.contains(.type_parameter)
 	names := before.references.filter(it.kind == .type_name)
@@ -303,16 +328,10 @@ fn test_initializer_bodies_own_disjoint_regions_and_ignore_trivia() {
 	assert before.bodies.len == after.bodies.len
 	for slot, region in before.bodies {
 		expected_body := after.bodies[slot]
-		assert region.scopes == expected_body.scopes
-		assert region.projections == expected_body.projections
-		assert region.annotations == expected_body.annotations
-		assert region.locals == expected_body.locals
-		assert region.references == expected_body.references
-
-		assert region.types == expected_body.types
-		assert region.range != after.bodies[slot].range
-		previous := semantic.reference_sites(region)
-		assert previous != semantic.reference_sites(expected_body)
+		region.assert_same_semantics(expected_body)
+		assert region.range != expected_body.range
+		previous := region.reference_sites.ordered
+		assert previous != expected_body.reference_sites.ordered
 	}
 	assert before.bodies[0].range.end <= before.bodies[1].range.start
 	assert before.bodies[1].range.end <= before.bodies[2].range.start
@@ -323,7 +342,7 @@ fn test_array_index_shadowing_selects_each_actual_implicit_binding() {
 		'a := [][]int{len: index, init: []int{len: index, init: index}} }'
 	body := body_source(content).bodies[0]
 	mut uses := []ReferenceId{}
-	for site in semantic.reference_sites(body) {
+	for site in body.reference_sites.ordered {
 		if body.reference(site.id).name == 'index' {
 			uses << site.id
 		}
@@ -350,15 +369,9 @@ fn test_concurrent_regions_keep_semantics_separate_from_trivia() {
 	before := body_source(content).bodies[0]
 	changed := '// 中😀\n' + content.replace('<-input', '<- /* 中 */ input')
 	after := body_source(changed).bodies[0]
-	assert before.scopes == after.scopes
-	assert before.projections == after.projections
-	assert before.annotations == after.annotations
-	assert before.locals == after.locals
-	assert before.references == after.references
-
-	assert before.types == after.types
-	assert semantic.reference_sites(before) != semantic.reference_sites(after)
-	assert semantic.local_sites(before) != semantic.local_sites(after)
+	before.assert_same_semantics(after)
+	assert before.reference_sites.ordered != after.reference_sites.ordered
+	assert before.local_sites.ordered != after.local_sites.ordered
 	kinds := before.locals.map(it.kind)
 	assert kinds == [LocalKind.parameter, .parameter, .receive]
 }
@@ -371,7 +384,7 @@ fn test_select_headers_and_bodies_have_distinct_scope_ownership() {
 	for id in body.declarations() {
 		ids << id
 	}
-	sites := semantic.reference_sites(body)
+	sites := body.reference_sites.ordered
 	uses := sites.filter(body.reference(it.id).name == 'value')
 	assert ids.len == 2
 	assert uses.len == 3
@@ -386,8 +399,7 @@ fn test_local_type_edges_keep_signature_origins_separate() {
 	content := 'struct Record[T] { value T }\n' +
 		'fn (self Record[int]) f(input &Record[int], array []Record[int]) {\n' +
 		'local := Record[int]{}\ncb := fn [local] () { local.value } }'
-	source := body_source(content).bodies[0]
-	body := source
+	body := body_source(content).bodies[0]
 	mut names := []string{}
 	for id in body.declarations() {
 		origin := body.types.get(id) or { continue }
@@ -396,7 +408,7 @@ fn test_local_type_edges_keep_signature_origins_separate() {
 		names << body.local(id).name
 	}
 	assert names == ['self', 'input', 'array', 'local']
-	for site in semantic.reference_sites(source) {
+	for site in body.reference_sites.ordered {
 		assert body.reference(site.id).kind != .signature_type
 	}
 	header := content.index('self Record')? + 'self '.len
@@ -412,21 +424,14 @@ fn test_expression_origins_preserve_projections_and_trivia_independence() {
 		'((called)).leaf.value }'
 	before := body_source(content).bodies[0]
 	after := body_source(content.replace('.', ' /*中😀*/ .')).bodies[0]
-	assert before.scopes == after.scopes
-	assert before.projections == after.projections
-	assert before.annotations == after.annotations
-	assert before.locals == after.locals
-	assert before.references == after.references
-
-	assert before.types == after.types
-	assert semantic.reference_sites(before) != semantic.reference_sites(after)
-	body := before
+	before.assert_same_semantics(after)
+	assert before.reference_sites.ordered != after.reference_sites.ordered
 	mut uses := map[string][]ValueUse{}
-	for id in body.declarations() {
-		origin := body.types.get(id) or { continue }
-		projections := body.projections[origin.start..origin.end]
-		uses[body.local(id).name] = projections
-		assert body.local(id).visible > origin.reference()?.index
+	for id in before.declarations() {
+		origin := before.types.get(id) or { continue }
+		projections := before.projections(origin)
+		uses[before.local(id).name] = projections
+		assert before.local(id).visible > origin.reference()?.index
 	}
 	annotation := [ValueUse.typed]
 	copy := []ValueUse{}
@@ -547,7 +552,7 @@ fn test_array_fields_bind_index_only_inside_the_initializer() {
 	assert body.locals[0].name == 'index'
 	assert body.locals[0].kind == .implicit
 	index_name := 'index'
-	for site in semantic.reference_sites(body) {
+	for site in body.reference_sites.ordered {
 		name := body.reference(site.id).name
 		visible := body.names_at(site.id).visible(index_name) != none
 		assert visible == (name == 'index')
@@ -656,7 +661,7 @@ fn test_field_labels_preserve_escaped_selections_and_nested_owners() {
 	content := 'fn f() { _ = Item{${fields}} }'
 	body := body_source(content).bodies[0]
 	mut labels := []string{}
-	for site in semantic.reference_sites(body) {
+	for site in body.reference_sites.ordered {
 		if body.reference(site.id).kind != .field { continue }
 		labels << content[site.selection.start..site.selection.end]
 	}

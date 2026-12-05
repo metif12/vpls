@@ -186,7 +186,7 @@ struct BoundRange {
 
 struct RegionBuffers {
 mut:
-	bodies   hir.BodyBuffer
+	bodies   hir.BodyLowering
 	bindings resolve.BindingBuffer
 }
 

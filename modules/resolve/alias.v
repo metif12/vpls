@@ -71,6 +71,7 @@ fn (w &World) representation(value ValueType, view TypeView) ?ValueType {
 fn (s FileScope) project(receiver MemberReceiver,
 	use ValueUse) ?MemberReceiver {
 	w := s.world
+	if receiver is hir.Never { return receiver }
 	if receiver is ValueType {
 		return MemberReceiver(s.project_type(receiver, use)?)
 	}
@@ -80,6 +81,7 @@ fn (s FileScope) project(receiver MemberReceiver,
 	if use in [.application, .specialize] { return receiver }
 	if receiver is Callable {
 		if use != .call { return none }
+		if receiver.diverges { return MemberReceiver(hir.Never{}) }
 		args := receiver.arguments
 		if args != none && args.types.any(it == none) { return none }
 		typ := w.value_type(receiver.owner, args)?

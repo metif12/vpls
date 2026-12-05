@@ -1,6 +1,5 @@
 module hir
 
-import modules.testkit.semantic
 import modules.parser { EntryPoint }
 import modules.syntax { Kind }
 import modules.vfs { FileId }
@@ -169,9 +168,8 @@ fn test_nested_type_defaults_preserve_pending_outer_initializer_coverage() {
 		item := source.index.item(body.owner)?
 		assert item.names == [expected[slot]]
 	}
-	first := semantic.reference_sites(source.bodies[0]).map(it.selection.start)
-	second := semantic.reference_sites(source.bodies[1]).map(it.selection.start)
-	for point in first {
-		assert point !in second
+	outer, nested := source.bodies[0], source.bodies[1]
+	for site in outer.reference_sites.ordered {
+		assert nested.reference_sites.at(site.selection.start) == none
 	}
 }

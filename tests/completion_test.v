@@ -174,7 +174,7 @@ fn test_enum_comparisons_follow_only_the_typed_operand() {
 		't < .|':                            ''
 		't in [[.|]]':                       ''
 	}
-	check_enum_completions(header, cases)!
+	check_enum_completions(header, cases, '\n}')!
 }
 
 fn test_parallel_values_keep_their_own_enum_context() {
@@ -199,17 +199,77 @@ fn test_parallel_values_keep_their_own_enum_context() {
 		'mut a, mut b := t, l\n a, b = t, .|':  'green'
 		'mut a, mut b := t, l\n a, b = .|':     ''
 	}
-	check_enum_completions(header, cases)!
+	check_enum_completions(header, cases, '\n}')!
 }
 
-fn check_enum_completions(header string, cases map[string]string) ! {
+fn test_match_results_follow_each_value_producing_branch() {
+	header := [
+		'enum Tone { blue }',
+		'enum Light { green }',
+		'type Event = Changed(Light) | Idle',
+		'@[noreturn]\nfn stop() { panic("stop") }',
+		'fn idle() {}',
+		'fn f(t Tone, l Light, n int, event Event) {',
+		'v := match n {',
+	].join('\n')
+	nested := 'match t { .blue { l } }'
+	payload := 'match event { Event.Changed(x) { x } else { l } }'
+	cases := {
+		'0 { t } else { .blue }':        'blue'
+		'0 { t } else { .green }':       ''
+		'0 { t } else { stop() }':       'blue'
+		'0 { idle() } else { t }':       ''
+		'0 { stop() } else { stop() }':  ''
+		'0 { .blue } else { t }':        ''
+		'0 { Tone.blue } else { t }':    'blue'
+		'0 { l } else { return }':       'green'
+		'0 { return } else { t }':       'blue'
+		'0 { t } else { l }':            ''
+		'0 { unresolved() } else { t }': ''
+		'0 { l } else { unresolved() }': ''
+		'0 { return } else { return }':  ''
+		'0 { t := l\n t } else { l }':   'green'
+		'0 { t := l\n t } else { t }':   ''
+		'0 { ${nested} } else { l }':    'green'
+		'0 { ${payload} } else { l }':   'green'
+	}
+	check_enum_completions(header, cases, '}\n v in [.|]\n}')!
+}
+
+fn test_match_branch_completion_in_expected_and_inferred_contexts() {
+	header := [
+		'enum Tone { blue }',
+		'enum Light { green }',
+		'fn id[T](x T) T { return x }',
+		'fn take(t Tone) Tone { return t }',
+		'fn first[T](a T, b T) T { return a }',
+		'fn f(n int, t Tone, l Light) Tone {',
+	].join('\n') + '\n'
+	choice := 'match n { 0 { .| } else { .blue } }'
+	outer := 'match n { 0 { ${choice} } else { t } }'
+	mixed := 'match n { 0 { t } else { ${choice} } }'
+	cases := {
+		'return ${choice}':           'blue'
+		'return ${outer}':            'blue'
+		'return take(${outer})':      'blue'
+		'x := id(${mixed})':          'blue'
+		'x := first(${outer}, t)':    'blue'
+		'mut x := l\n x = ${choice}': 'green'
+		'v := ${choice}':             ''
+	}
+	check_enum_completions(header, cases, '\n}')!
+}
+
+fn check_enum_completions(prefix string, cases map[string]string,
+	suffix string) ! {
 	mut client := Client.initialize('{}')!
 	for expression, labels in cases {
-		source := header + expression.replace('|', '') + '\n}'
+		marked := expression + suffix
+		cursor := marked.index('|') or { return error(expression) }
+		offset := prefix.len + cursor
+		source := prefix + marked.replace_once('|', '')
 		id := client.store.set_disk('untitled:completion', source)!
 		view := client.store.view(id)!
-		cursor := expression.index('|') or { return error(expression) }
-		offset := header.len + cursor
 		point := view.text.position(offset, .utf16)!
 		items := completion_at(mut client, point)!.items
 		names := items.map(it.label)

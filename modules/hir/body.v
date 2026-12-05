@@ -1,5 +1,6 @@
 module hir
 
+import arrays { stable_sort }
 import modules.sequence { partition_point }
 
 @[noinit]
@@ -104,16 +105,12 @@ mut:
 	annotations SparseMap[ReferenceId, TypeShape]
 	signatures  SparseMap[LocalId, Span]
 	captures    SparseMap[LocalId, LocalId]
-	evidence    []ArgumentSource
+	evidence    []ValueInput
 pub:
-	actuals         SparseMap[ReferenceId, Formula]
-	applications    SparseMap[ReferenceId, TypeArguments]
-	patterns        SparseMap[ReferenceId, ReferenceUse]
-	local_sites     SiteRanges[LocalId]
-	reference_sites SiteRanges[ReferenceId]
-	locals          []Local
-	references      []Reference
-	types           SparseMap[LocalId, ValueOrigin]
+	actuals      SparseMap[ReferenceId, Formula]
+	applications SparseMap[ReferenceId, TypeArguments]
+	patterns     SparseMap[ReferenceId, ReferenceUse]
+	types        SparseMap[LocalId, ValueOrigin]
 }
 
 @[heap; noinit]
@@ -121,26 +118,27 @@ pub struct Body {
 	BodyDetails
 	names LocalNames
 pub:
-	owner  ItemId
-	range  Span
-	inputs BodyInputs
+	locals          []Local
+	references      []Reference
+	local_sites     SiteRanges[LocalId]
+	reference_sites SiteRanges[ReferenceId]
+	owner           ItemId
+	range           Span
+	inputs          BodyInputs
 }
 
 fn (mut l BodyLowering) build(owner ItemId, range Span) &Body {
-	for i := l.actuals.entries.len - 1; i >= 0; i-- {
-		entry := l.actuals.entries[i]
-		if !l.references[entry.id.index].needed { continue }
-		args := entry.value.range
-		for arg in l.evidence[args.start..args.end] {
-			if arg is ValueOrigin { l.require_value(arg) }
-		}
-	}
+	locals := BodyLowering.snapshot(l.locals)
 	mut body := &Body{
-		BodyDetails: l.BodyDetails
-		owner:       owner
-		range:       range
-		names:       LocalNames.from(l.locals)
-		inputs:      BodyInputs.from(l.references)
+		locals:          locals
+		BodyDetails:     l.BodyDetails
+		references:      BodyLowering.snapshot(l.references)
+		local_sites:     SiteRanges.from(l.local_sites)
+		reference_sites: SiteRanges.from(l.reference_sites)
+		owner:           owner
+		range:           range
+		names:           LocalNames.from(locals)
+		inputs:          l.required.resolve(&l.BodyDetails)
 	}
 	for id in body.declarations() {
 		capture := body.local(id).capture_reference() or { continue }
@@ -158,7 +156,7 @@ pub fn (b &Body) cache_cost() uint {
 	bytes += uint(b.scopes.cap) * sizeof(LexicalScope)
 	bytes += uint(b.references.cap) * sizeof(Reference)
 	bytes += uint(b.operands.cap) * sizeof(TypeSource)
-	bytes += uint(b.evidence.cap) * sizeof(ArgumentSource)
+	bytes += uint(b.evidence.cap) * sizeof(ValueInput)
 	bytes += uint(b.projections.cap) * sizeof(ValueUse)
 	bytes += b.types.cost() + b.captures.cost()
 	bytes += b.signatures.cost() + b.annotations.cost()
@@ -303,7 +301,7 @@ pub fn (s NameScope) completions(prefix string, limit int) Candidates {
 	return Candidates{candidates, false}
 }
 
-pub fn (b &Body) arguments(range Span) []ArgumentSource {
+pub fn (b &Body) arguments(range Span) []ValueInput {
 	return b.evidence[range.start..range.end]
 }
 
@@ -313,48 +311,40 @@ pub fn (b &Body) annotation(id ReferenceId) TypeShape {
 
 @[noinit]
 pub struct SiteRanges[T] {
-mut:
-	spans []Span
-	runs  []int
+	first int
+	slots []int
+pub:
+	ordered []NameSite[T]
+}
+
+fn SiteRanges.from[T](sites []NameSite[T]) SiteRanges[T] {
+	if sites.len == 0 { return SiteRanges[T]{} }
+	first := sites[0].id.index
+	width := sites.last().id.index - first + 1
+	mut ordered := BodyLowering.snapshot(sites)
+	reordered := NameSite.order(mut ordered)
+	if !reordered && width == sites.len {
+		return SiteRanges[T]{ first: first, ordered: ordered }
+	}
+	mut slots := []int{len: width, init: -1}
+	for slot, site in ordered { slots[site.id.index - first] = slot }
+	return SiteRanges[T]{first, slots, ordered}
 }
 
 pub fn (s &SiteRanges[T]) selection(id T) ?Span {
-	span := s.spans[id.index] or { return none }
-	return if span.end == 0 { none } else { span }
+	index := id.index - s.first
+	slot := s.slots[index] or { index }
+	site := s.ordered[slot] or { return none }
+	return site.selection
 }
 
-pub fn (ranges &SiteRanges[T]) at(offset int) ?NameSite[T] {
-	mut start := 0
-	for run in 0 .. ranges.runs.len + 1 {
-		end := ranges.runs[run] or { ranges.spans.len }
-		base := start
-		start = end
-		spans := ranges.spans[base..end]
-		if spans.len == 0 || offset < spans[0].start { continue }
-		if offset >= spans.last().end { continue }
-		index := partition_point(spans, offset, fn (s Span, at int) bool {
-			return s.end <= at
-		})
-		span := spans[index]
-		if span.start > offset { continue }
-		id := T{ index: base + index }
-		return NameSite[T]{id, span}
-	}
-	return none
+pub fn (s &SiteRanges[T]) at(offset int) ?NameSite[T] {
+	return NameSite.at(s.ordered, offset)
 }
 
 fn (s &SiteRanges[T]) cost() uint {
-	return uint(s.spans.cap) * sizeof(Span) + uint(s.runs.cap) * sizeof(int)
-}
-
-fn (mut s SiteRanges[T]) append(id T, span Span) {
-	slot := id.index
-	reordered := s.spans.len > 0 && span.start < s.spans.last().end
-	if reordered || slot > s.spans.len {
-		s.runs << s.spans.len
-	}
-	for s.spans.len < slot { s.spans << Span{} }
-	s.spans << span
+	sites := uint(s.ordered.cap) * sizeof(NameSite[T])
+	return sites + uint(s.slots.cap) * sizeof(int)
 }
 
 pub struct NameSite[T] {
@@ -363,14 +353,27 @@ pub:
 	selection Span @[required]
 }
 
-pub fn NameSite.order[T](mut sites []NameSite[T]) {
+pub fn NameSite.order[T](mut sites []NameSite[T]) bool {
+	mut moves := 0
 	for slot in 1 .. sites.len {
-		if sites[slot - 1].selection.start <= sites[slot].selection.start {
-			continue
+		site := sites[slot]
+		mut at := slot
+		for at > 0 {
+			previous := sites[at - 1]
+			if previous.selection.start <= site.selection.start { break }
+			sites[at] = previous
+			at--
 		}
-		sites.sort(a.selection.start < b.selection.start)
-		return
+		if at == slot { continue }
+		sites[at] = site
+		moves += slot - at
+		if moves < sites.len { continue }
+		stable_sort(mut sites, fn (a NameSite[T], b NameSite[T]) bool {
+			return a.selection.start < b.selection.start
+		})
+		return true
 	}
+	return moves > 0
 }
 
 pub fn NameSite.first_at[T](sites []NameSite[T], offset int) int {

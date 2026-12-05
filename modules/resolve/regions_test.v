@@ -1,6 +1,5 @@
 module resolve
 
-import modules.testkit.semantic
 import modules.project { Module }
 import modules.hir { Region, Registry }
 import modules.parser { EntryPoint }
@@ -126,7 +125,7 @@ fn test_anonymous_aggregate_initializer_is_lowered_once() {
 	bindings, source := bound_regions(content, '')
 	assert source.bodies.len == 1
 	mut points := map[int]bool{}
-	for site in semantic.reference_sites(source.bodies[0]) {
+	for site in source.bodies[0].reference_sites.ordered {
 		assert site.selection.start !in points
 		points[site.selection.start] = true
 	}
@@ -178,7 +177,7 @@ fn test_nested_arrays_and_closure_captures_preserve_implicit_index() {
 	body := source.bodies[0]
 	implicit := body.locals.filter(it.kind == .implicit)
 	assert implicit.len == 3
-	for site in semantic.reference_sites(body) {
+	for site in body.reference_sites.ordered {
 		if body.reference(site.id).name != 'index' {
 			continue
 		}

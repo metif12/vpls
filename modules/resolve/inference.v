@@ -142,9 +142,10 @@ fn (b &BodyBinder) callable(id ReferenceId, target BoundDefinition) ?MemberRecei
 		receiver := b.member_receiver(b.body.reference(id))?
 		unbound = receiver is TypeReceiver
 	}
-	call := Callable{owner, target.arguments, unbound}
 	index := b.world.scope(owner.file)?.index
 	item := index.item(owner)?
+	diverges := item.modifiers.has(.no_return)
+	call := Callable{owner, target.arguments, unbound, diverges}
 	params := item.parameters?
 	explicit := b.body.applications.get(id)
 	if params.names.len == 0 && explicit == none {
@@ -191,38 +192,49 @@ fn (b &BodyBinder) infer_actuals(args CallEvidence, call Callable,
 
 fn (b &BodyBinder) compute(formula hir.Formula) ?MemberReceiver {
 	inputs := b.body.arguments(formula.range)
-	head := b.instance(inputs[0] or { return none })
+	mut head := ?ValueType(none)
 	mut complete := true
-	for slot in 1 .. inputs.len {
+	for slot, input in inputs {
 		if b.world.control.checkpoint(slot) { return none }
-		value := b.instance(inputs[slot]) or {
+		if input !is hir.ValueOrigin { return none }
+		value := b.projected(input) or {
 			complete = false
 			continue
 		}
-		if head != none && !head.same(value) { return none }
+		if value is hir.Never && formula.op == .choice { continue }
+		if value !is ValueType { return none }
+		if head == none {
+			head = value
+		} else if !head.same(value) {
+			return none
+		}
 	}
 	if !complete { return none }
-	first := head or { return none }
-	if formula.op in [.array, .mapping] {
-		outer := match formula.op {
-			.array { hir.array_shape }
-			else { hir.map_shape }
-		}
-		shape := outer.wrapping(first.shape)
-		return MemberReceiver(ValueType{ ...first, shape: shape })
+	if head != none {
+		return MemberReceiver(head.operation(formula.op, inputs.len)?)
 	}
-	if inputs.len != 2 || first.shape.head() != .nominal { return none }
+	if formula.op == .choice { return MemberReceiver(hir.Never{}) }
+	return none
+}
+
+fn (first ValueType) operation(op hir.Operation, arity int) ?ValueType {
+	if op == .choice { return first }
+	if op in [.array, .mapping] {
+		outer := if op == .array { hir.array_shape } else { hir.map_shape }
+		return ValueType{ ...first, shape: outer.wrapping(first.shape) }
+	}
+	if arity != 2 || first.shape.head() != .nominal { return none }
 	name := first.head
 	if name !is string { return none }
 	kind := TypeClass.builtin(name) or { return none }
 	number := kind in [.integer, .floating]
-	valid := match formula.op {
+	valid := match op {
 		.add { number || kind == .text }
 		.arithmetic { number }
 		.integral { kind == .integer }
 		else { false }
 	}
-	return if valid { MemberReceiver(first) } else { none }
+	return if valid { first } else { none }
 }
 
 enum TypeMatch as u8 {

@@ -82,8 +82,8 @@ fn (c TokenCursor) labels(children Walk, control Control) ?SortedStrings {
 		mut key := child.children()
 		label := key.token()?
 		if !label.token.is_word() { continue }
-		name := Identifier.unescape(label.borrowed_text())
-		if name.starts_with(prefix) { used << name }
+		name := label.borrowed_text()
+		if Identifier.unescape(name).starts_with(prefix) { used << name }
 	}
 	sort_unique(mut used)
 	return used

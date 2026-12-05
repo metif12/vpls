@@ -95,14 +95,23 @@ pub:
 	body BodyId
 }
 
-pub fn (i &Index) owner(region Span) ?RegionOwner {
+pub fn (i &Index) enclosing(region Span) ?ItemId {
 	mut slot := i.surface.partition(region.start, true) - 1
+	for slot >= 0 {
+		origin := &i.surface.origins[slot]
+		if origin.range.contains(region) { return i.id(slot) }
+		slot = i.surface.items[slot].parent
+	}
+	return none
+}
+
+pub fn (i &Index) owner(region Span) ?RegionOwner {
+	mut slot := i.enclosing(region)?.ordinal - 1
 	mut nearest, mut outer := -1, -1
 	for slot >= 0 {
 		current := slot
 		slot = i.surface.items[current].parent
-		origin := i.surface.region_origin(current) or { continue }
-		if !origin.range.contains(region) { continue }
+		if i.surface.region_origin(current) == none { continue }
 		if nearest < 0 { nearest = current }
 		outer = current
 	}

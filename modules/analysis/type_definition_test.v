@@ -583,6 +583,25 @@ fn test_grouped_interface_fields_and_promoted_interface_methods() {
 	assert targets == expected
 }
 
+fn test_interface_fields_preserve_keyword_spelling() {
+	content := [
+		'interface Plain { type int }',
+		'interface Escaped { @type int }',
+		'struct First { type int }',
+		'struct Second { @type int }',
+	].join('\n')
+	project, file := semantic.single_file(content)!
+	expected := {
+		'Plain':   'First'
+		'Escaped': 'Second'
+	}
+	for name, target in expected {
+		point := content.index(name)?
+		query := project.implementation_at(file, point)?
+		assert query.offsets(project)! == [content.index(target)?], name
+	}
+}
+
 fn test_interface_relationships_follow_snapshot_and_signature_edits() {
 	api := 'interface Lens { focus() int }'
 	source := 'struct Camera {}\nfn (c Camera) focus() int { return 1 }'

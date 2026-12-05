@@ -99,7 +99,7 @@ fn (m &SparseMap[K, V]) cost() uint {
 struct BodyDetails {
 mut:
 	scopes      LexicalScopes
-	operands    []MemberOperand
+	operands    []TypeSource
 	projections []ValueUse
 	annotations SparseMap[ReferenceId, TypeShape]
 	signatures  SparseMap[LocalId, Span]
@@ -108,7 +108,7 @@ mut:
 pub:
 	actuals         SparseMap[ReferenceId, Formula]
 	applications    SparseMap[ReferenceId, TypeArguments]
-	expectations    SparseMap[ReferenceId, ExpectedType]
+	patterns        SparseMap[ReferenceId, ReferenceUse]
 	local_sites     SiteRanges[LocalId]
 	reference_sites SiteRanges[ReferenceId]
 	locals          []Local
@@ -157,12 +157,12 @@ pub fn (b &Body) cache_cost() uint {
 	bytes += uint(b.inputs.words.cap) * sizeof(InputWord)
 	bytes += uint(b.scopes.cap) * sizeof(LexicalScope)
 	bytes += uint(b.references.cap) * sizeof(Reference)
-	bytes += uint(b.operands.cap) * sizeof(MemberOperand)
+	bytes += uint(b.operands.cap) * sizeof(TypeSource)
 	bytes += uint(b.evidence.cap) * sizeof(ArgumentSource)
 	bytes += uint(b.projections.cap) * sizeof(ValueUse)
 	bytes += b.types.cost() + b.captures.cost()
 	bytes += b.signatures.cost() + b.annotations.cost()
-	bytes += b.actuals.cost() + b.expectations.cost() + b.applications.cost()
+	bytes += b.actuals.cost() + b.patterns.cost() + b.applications.cost()
 	for entry in b.applications.entries {
 		bytes += uint(entry.value.terms.cap) * sizeof(TypeArgument)
 	}

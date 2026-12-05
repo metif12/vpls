@@ -129,7 +129,7 @@ fn (mut p Parser) field_declaration(marker Marker, owner Kind) Dispatch {
 	}
 	for p.take(.comma) {
 		name = p.builder.start()
-		p.expect(.identifier)
+		p.expect_word()
 		p.builder.complete(name, .declaration_name)
 	}
 	return p.typed_member(Node{marker, .field_declaration})

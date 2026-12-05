@@ -68,10 +68,11 @@ fn (w &World) representation(value ValueType, view TypeView) ?ValueType {
 	return none
 }
 
-fn (w &World) project(receiver MemberReceiver, use ValueUse) ?MemberReceiver {
+fn (s FileScope) project(receiver MemberReceiver,
+	use ValueUse) ?MemberReceiver {
+	w := s.world
 	if receiver is ValueType {
-		typ := w.project_type(receiver, use)?
-		return MemberReceiver(typ)
+		return MemberReceiver(s.project_type(receiver, use)?)
 	}
 	if receiver is VariantConstructor {
 		return MemberReceiver(w.variant_projection(receiver, use)?)
@@ -89,6 +90,22 @@ fn (w &World) project(receiver MemberReceiver, use ValueUse) ?MemberReceiver {
 	if use !in [.typed, .construct] { return none }
 	if use == .construct && !w.constructible(typ) { return none }
 	return MemberReceiver(typ)
+}
+
+fn (s FileScope) iterator_element(value ValueType) ?ValueType {
+	w := s.world
+	base := w.representation(value, .receiver)?
+	if element := base.project(.iteration) { return element }
+	lookup := s.members(value, .callee)?
+	method := lookup.find(.method, 'next').member?
+	owner := method.id.owner
+	item := w.scope(owner.file)?.index.item(owner)?
+	if item.formals.len > 0 { return none }
+	args := method.arguments
+	if args == none && item.parameters?.names.len > 0 { return none }
+	if args != none && args.types.any(it == none) { return none }
+	result := w.value_type(owner, args)?
+	return result.project(.option)
 }
 
 fn (w &World) constructible(typ ValueType) bool {
@@ -109,7 +126,9 @@ fn (w &World) variant_projection(value VariantConstructor, use ValueUse) ?ValueT
 	return ValueType{nominal, hir.nominal_shape, value.arguments}
 }
 
-fn (w &World) project_type(value ValueType, use ValueUse) ?ValueType {
+fn (s FileScope) project_type(value ValueType, use ValueUse) ?ValueType {
+	if use == .iteration { return s.iterator_element(value) }
+	w := s.world
 	nominal := value.nominal() or { return value.project(use) }
 	if nominal.kind != .alias || use == .address {
 		return value.project(use)

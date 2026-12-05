@@ -130,7 +130,7 @@ fn (s RecordFields) constructor(file FileScope) ?ValueType {
 fn (f CompletionFilter) fields(file FileScope, typ ?ValueType) ?Candidates {
 	record := file.world.representation(typ?, .initializer)?
 	owner := TypeReceiver{record}
-	members := MemberLookup.from(owner, file.world, file.module, .field)?
+	members := file.members(owner, .field)?
 	return members.candidates(f)
 }
 
@@ -167,7 +167,10 @@ pub type CompletionScope = ImportSelection
 pub fn (s CompletionScope) locals(f CompletionFilter) Candidates {
 	names := match s {
 		RecordFields { s.value_names(none) or { return Candidates{} } }
-		ReferenceCursor { s.body.names_at(s.id) }
+		ReferenceCursor {
+			if !s.body.reference(s.id).unqualified() { return Candidates{} }
+			s.body.names_at(s.id)
+		}
 		else { return Candidates{} }
 	}
 	return names.completions(f.prefix, f.limit)
@@ -190,7 +193,7 @@ pub fn (w &World) completions(file FileId, scope CompletionScope,
 		return names.candidates(filter)
 	}
 	binder := site.binder(w, CallEvidence{})?
-	if lookup := binder.member(site.id, ref) {
+	if lookup := binder.member(ref) {
 		return lookup.candidates(filter)
 	}
 	target := binder.namespace(ref)?

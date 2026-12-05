@@ -8,6 +8,7 @@ import modules.ast {
 	NamePath,
 	NominalHead,
 	Parameter,
+	Selector,
 }
 import modules.lexer { Identifier }
 import modules.syntax { Element, Walk }
@@ -131,48 +132,51 @@ fn (mut l BodyLowering) lambda(node Element, parent ScopeId) {
 	l.work.frames << frame
 }
 
-struct MatchPatterns {
-	subject ?ValueOrigin
-}
-
 fn (mut l BodyLowering) match_subject(node Element, scope ScopeId) {
-	mut parts := node.children()
-	head := parts.node() or { return }
-	body := parts.seek(.match_body) or {
+	inputs := ast.MatchInputs.cast(node) or {
 		l.children(node, scope, .value)
 		return
 	}
-	subject := l.value(head, scope)
-	l.work.frames << BodyFrame{scope, MatchPatterns{subject}, body.children()}
+	mut pattern := ReferenceUse{ kind: .pattern }
+	if subject := l.value(inputs.subject, scope) {
+		pattern = l.member(.pattern, subject)
+	}
+	l.work.frames << BodyFrame{pattern, scope, inputs.patterns}
 }
 
-fn (mut l BodyLowering) match_arm(node Element, parent ScopeId, subject ?ValueOrigin) {
+fn (mut l BodyLowering) pattern(node Element, scope ScopeId,
+	use ReferenceUse) {
+	if node.kind == .match_branch {
+		l.match_arm(node, scope, use)
+		return
+	}
+	if node.kind == .match_patterns {
+		l.work.frames << BodyFrame{use, scope, node.children()}
+		return
+	}
+	if token := Selector.implicit(node) {
+		l.path_part(token, scope, use)
+		return
+	}
+	l.visit(node, scope, .value)
+}
+
+fn (mut l BodyLowering) match_arm(node Element, parent ScopeId,
+	use ReferenceUse) {
 	scope := l.scope(parent)
 	arm := ast.VariantPattern.cast(node) or {
-		l.children(node, scope, .value)
-		if value := subject { l.enum_patterns(node, scope, value) }
+		l.work.frames << BodyFrame{use, scope, node.children()}
 		return
 	}
 	l.work.frames << BodyFrame.region(arm.block, scope)
-	constructor := l.value(arm.callee, parent, role: .callee) or { return }
-	if value := subject {
-		l.require_value(value)
-		id := constructor.reference() or { return }
-		l.expectations.append(id, MatchedValue{value})
+	variant := l.value(arm.callee, parent, role: .callee) or { return }
+	if use.source != .none {
+		id := variant.reference() or { return }
+		l.patterns.append(id, use)
 	}
 	first := l.locals.len
 	l.binding(arm.binding, .pattern, scope)
-	l.local_types(first, l.locals.len, l.project(constructor, .payload))
-}
-
-fn (mut l BodyLowering) enum_patterns(branch Element, scope ScopeId,
-	subject ValueOrigin) {
-	patterns := branch.lookup(.match_patterns) or { return }
-	for pattern in patterns.children() {
-		if pattern.kind != .match_pattern { continue }
-		token := ast.Selector.implicit(pattern) or { continue }
-		l.implicit(token, scope, MatchedValue{subject})
-	}
+	l.local_types(first, l.locals.len, l.project(variant, .payload))
 }
 
 fn (mut l BodyLowering) return_value(node Element, scope ScopeId) {
@@ -181,7 +185,7 @@ fn (mut l BodyLowering) return_value(node Element, scope ScopeId) {
 		l.children(list, scope, .value)
 		return
 	}
-	shorthand := ast.Selector.implicit(value)
+	shorthand := Selector.implicit(value)
 	if !l.work.check_types && shorthand == none {
 		l.children(list, scope, .value)
 		return
@@ -193,30 +197,13 @@ fn (mut l BodyLowering) return_value(node Element, scope ScopeId) {
 	l.expected_value(value, scope, expected)
 }
 
-fn (mut l BodyLowering) return_type(scope ScopeId) ?ExpectedType {
+fn (mut l BodyLowering) return_type(scope ScopeId) ?TypeSource {
 	index := l.scopes.environment(scope).function
 	if index == 0 { return FunctionResult{} }
 	function := l.functions[index - 1]
 	result := Children.new[ast.TypeRef](function.syntax).only()?
 	typ := ShapedType.lower(result, .nominal)?
-	return ExpectedType(l.type_value(typ, function.scope))
-}
-
-fn (mut l BodyLowering) binary(node Element, scope ScopeId) {
-	mut parts := node.children()
-	left := parts.node() or { return }
-	op := parts.token() or { return }
-	right := parts.node() or { return }
-	if op.token !in [.equal, .not_equal] {
-		l.children(node, scope, .value)
-		return
-	}
-	token := ast.Selector.implicit(right) or {
-		l.children(node, scope, .value)
-		return
-	}
-	origin := l.value(left, scope) or { return }
-	l.implicit(token, scope, MatchedValue{origin})
+	return TypeSource(l.type_value(typ, function.scope))
 }
 
 fn (mut l BodyLowering) select_arm(node Element, parent ScopeId) {
@@ -309,7 +296,7 @@ fn (mut l BodyLowering) sql_region(node Element, scope ScopeId) {
 	}
 	if word !in ['select', 'delete'] {
 		role := sql_reference_roles[word] or { return }
-		frame := BodyFrame{ scope: scope, role: role, walk: children }
+		frame := BodyFrame{ scope: scope, kind: role, walk: children }
 		l.work.frames << frame
 		return
 	}
@@ -332,7 +319,7 @@ fn (mut l BodyLowering) reference(node Element, scope ScopeId,
 	mut id := l.nominal(head, scope)
 	for token in children {
 		if !token.is_significant_token() || !token.token.is_word() { continue }
-		use := id.member(kind)
+		use := l.direct_member(id, kind)
 		id = l.path_part(token, scope, use)
 	}
 }
@@ -341,20 +328,26 @@ fn (mut l BodyLowering) path(path NamePath, scope ScopeId,
 	kind ReferenceKind) ReferenceId {
 	mut receiver := l.path_part(path.root, scope, kind: kind)
 	for name in path.members {
-		use := receiver.member(kind)
+		use := l.direct_member(receiver, kind)
 		receiver = l.path_part(name, scope, use)
 	}
 	return receiver
 }
 
+fn (mut l BodyLowering) direct_member(id ReferenceId,
+	kind ReferenceKind) ReferenceUse {
+	l.references[id.index].needed = true
+	return ReferenceUse{id.index, .reference, kind, false}
+}
+
 fn (mut l BodyLowering) member(kind ReferenceKind,
-	operand MemberOperand) ReferenceUse {
+	operand TypeSource) ReferenceUse {
 	if operand is ValueOrigin {
 		if id := operand.direct_reference() {
-			return id.member(kind)
+			return l.direct_member(id, kind)
 		}
-		l.require_value(operand)
 	}
+	if origin := operand.input() { l.require_value(origin) }
 	slot := l.operands.len
 	l.operands << operand
 	return ReferenceUse{slot, .stored, kind, false}
@@ -363,11 +356,10 @@ fn (mut l BodyLowering) member(kind ReferenceKind,
 fn (mut l BodyLowering) path_part(token Element, scope ScopeId,
 	use ReferenceUse) ReferenceId {
 	id := ReferenceId{l.references.len}
-	spelling := if token.token == .dot { '' } else { token.borrowed_text() }
-	name := l.work.names.intern(Identifier.unescape(spelling))
-	if use.source == .reference {
-		l.references[use.slot].needed = true
-	}
+	mut word := token.borrowed_text()
+	if token.token == .dot { word = '' }
+	if use.source == .none { word = Identifier.unescape(word) }
+	name := l.work.names.intern(word)
 	l.references << Reference{use, name, scope}
 	if use.kind != .signature_type {
 		l.reference_sites.append(id, Span{token.start, token.end})
@@ -399,7 +391,7 @@ fn (mut l BodyLowering) builtin(node Element, scope ScopeId) {
 	name := tokens.token() or { return }
 	valid := name.token.is_word()
 	if valid && tokens.token() == none {
-		use := receiver.member(.layout_field)
+		use := l.direct_member(receiver, .layout_field)
 		l.path_part(name, scope, use)
 	}
 }
@@ -408,7 +400,7 @@ fn (mut l BodyLowering) nominal(head NominalHead, scope ScopeId) ReferenceId {
 	receiver := l.path(head.path, scope, .type_name)
 	walk := head.arguments or { return receiver }
 	l.specialize(receiver, walk)
-	frame := BodyFrame{scope, ReferenceKind.type_name, walk}
+	frame := BodyFrame{ scope: scope, kind: .type_name, walk: walk }
 	l.work.frames << frame
 	return receiver
 }

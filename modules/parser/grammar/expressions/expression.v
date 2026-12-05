@@ -7,7 +7,6 @@ import modules.syntax { Completed, Marker }
 enum ExprRules as u8 {
 	line_sensitive
 	control_head
-	stop_in
 	pattern
 	fields
 	sql
@@ -16,8 +15,6 @@ enum ExprRules as u8 {
 const line_expr = Expression{ rules: .line_sensitive }
 
 const head_expr = Expression{ rules: line_expr.rules | .control_head }
-
-const iterator_expr = Expression{ rules: head_expr.rules | .stop_in }
 
 const pattern_expr = Expression{ rules: head_expr.rules | .pattern }
 
@@ -175,9 +172,6 @@ fn (tail ExpressionTail) resume(mut p Parser) Dispatch {
 		return p.emit(left)
 	}
 	if rules.has(.line_sensitive) && p.line_break && !continued {
-		return p.emit(left)
-	}
-	if rules.has(.stop_in) && current == .kw_in {
 		return p.emit(left)
 	}
 	operator := p.operator(p.cursor)

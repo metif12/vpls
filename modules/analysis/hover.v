@@ -47,8 +47,8 @@ pub fn (s Source) declaration(ordinal int, slot int) ?Declaration {
 pub fn (s Source) declaration_at(offset int) ?Declaration {
 	point := Span{offset, offset}
 	index := s.index()
-	owner := index.owner(point)?
-	link := index.declaration_at(owner.item, point)?
+	owner := index.enclosing(point)?
+	link := index.declaration_at(owner, point)?
 	return Declaration.from(s, link.target)
 }
 

@@ -142,7 +142,7 @@ pub fn TypeHint.reference(body &Body, id ReferenceId) ?TypeHint {
 	} else {
 		body.reference(ref.qualifier(body)?).name
 	}
-	name := TypeName{ name: ref.name, qualifier: alias }
+	name := TypeName{ name: ref.identifier(), qualifier: alias }
 	args := body.applications.get(id) or { return TypeHint{ TypeName: name } }
 	if args.arity == 0 { return none }
 	return TypeHint{name, &args}

@@ -150,6 +150,99 @@ fn test_completion_isolates_dependency_sync_and_checks_unicode_boundaries() {
 	assert (lost.outcome as RemoteError).code == -32801
 }
 
+fn test_enum_comparisons_follow_only_the_typed_operand() {
+	header := [
+		'enum Tone { blue red }',
+		'enum Light { green none red }',
+		'type Shade = Tone',
+		'struct Lamp { light Light }',
+		'fn f(t Tone, l Lamp, s Shade, opt ?Tone) {',
+	].join('\n') + '\n'
+	cases := {
+		't in [.|]':                         'blue,red'
+		't !in [.red, .b|ad]':               'blue'
+		's in [Tone.red, (.|)]':             'blue,red'
+		'l.light == .|':                     'green,none,red'
+		'.| != l.light':                     'green,none,red'
+		'for l.light in [.|] { break }':     'green,none,red'
+		't in [check(l.light == .|), .red]': 'green,none,red'
+		'l.light in [.no|bad]':              'none'
+		'l.light in [.@no|bad]':             '@none'
+		'opt in [.|]':                       ''
+		'.| in [Tone.red]':                  ''
+		'.| == .red':                        ''
+		't < .|':                            ''
+		't in [[.|]]':                       ''
+	}
+	mut client := Client.initialize('{}')!
+	for expression, labels in cases {
+		source := header + expression.replace('|', '') + '\n}'
+		id := client.store.set_disk('untitled:completion', source)!
+		view := client.store.view(id)!
+		offset := header.len + expression.index('|')?
+		point := view.text.position(offset, .utf16)!
+		items := completion_at(mut client, point)!.items
+		assert items.map(it.label).join(',') == labels, expression
+		assert items.map(it.text_edit.new_text) == items.map(it.label)
+		assert items.all(it.kind == ?int(20))
+	}
+}
+
+fn test_escaped_fields_keep_distinct_selector_and_initializer_edits() {
+	mut client := Client.initialize('{}')!
+	header := 'struct Row { @type, type int }\nfn f(r Row) { '
+	cases := {
+		'r.ty|':                     '@type,type'
+		'r.@ty|':                    '@type,type'
+		'Row{@type: 1, ty|}':        'type: '
+		'Row{type: 0, @ty|}':        '@type: '
+		'Row{type: 0, @type: 1, |}': ''
+	}
+	for expression, edits in cases {
+		source := header + expression.replace('|', '') + ' }'
+		id := client.store.set_disk('untitled:completion', source)!
+		offset := header.len + expression.index('|')?
+		snapshot := client.store.view(id)!.text
+		point := snapshot.position(offset, .utf16)!
+		items := completion_at(mut client, point)!.items
+		actual := items.map(it.text_edit.new_text)
+		assert actual.join(',') == edits, expression
+		for item in items {
+			start := snapshot.offset(item.text_edit.range.start, .utf16)!
+			assert item.filter_text.starts_with(source[start..offset])
+		}
+	}
+}
+
+fn test_enum_completion_follows_the_imported_iterator_revision() {
+	mut client := Client.initialize('{}')!
+	library := [
+		'pub enum Tone { blue }',
+		'pub enum Light { green }',
+		'pub struct Stream {}',
+		'pub fn (s Stream) next() ?Tone { return none }',
+	].join('\n')
+	uri := 'untitled:palette'
+	palette := client.store.set_disk(uri, library)!
+	content := 'import palette\nfn f(s palette.Stream) { for t in s {' +
+		' if t in [.] { break } } }'
+	caller := client.store.open('untitled:completion', 1, content)!
+	modules := [
+		Module[FileId]{'palette', [palette]},
+		Module[FileId]{'main', [caller]},
+	]
+	client.modules(modules)
+	offset := content.index('.]')? + 1
+	point := client.store.view(caller)!.text.position(offset, .utf16)!
+	first := completion_at(mut client, point)!
+	assert first.items.map(it.label) == ['blue']
+	client.store.open(uri, 1, library.replace('?Tone', '?Light'))!
+	changed := completion_at(mut client, point)!
+	assert changed.items.map(it.label) == ['green']
+	client.store.close(uri)!
+	assert completion_at(mut client, point)! == first
+}
+
 fn test_completion_filters_escaped_and_unescaped_prefixes() {
 	cases := {
 		'ty':  '@type'
@@ -167,6 +260,24 @@ fn test_completion_filters_escaped_and_unescaped_prefixes() {
 		assert report.items[0].label == expected
 		assert report.items[0].filter_text.starts_with(prefix)
 	}
+}
+
+fn test_completion_resolves_embedded_field_declarations() {
+	item_caps := '{"resolveSupport":{"properties":["detail"]}}'
+	caps := '{"textDocument":{"completion":{"completionItem":${item_caps}}}}'
+	mut client := Client.initialize(caps)!
+	content := 'struct Part {}\nstruct Whole { Part }\nfn f(w Whole) { w.P }'
+	id := client.store.open('untitled:completion', 1, content)!
+	offset := content.index('P }')? + 1
+	point := client.store.view(id)!.text.position(offset, .utf16)!
+	items := completion_at(mut client, point)!.items
+	assert items.map(it.label) == ['Part']
+	item := items[0]
+	assert item.kind == ?int(5)
+	reply := client.request('completionItem/resolve', json2.encode(item))!
+	resolved := (reply.outcome as Payload).decode[lsp.CompletionItem]()!
+	assert resolved.detail? == 'Part'
+	assert resolved.text_edit == item.text_edit
 }
 
 fn test_type_completion_obeys_generic_parameter_scope() {

@@ -1,6 +1,7 @@
 module hir
 
 import math.bits { ones_count_64 }
+import modules.lexer { Identifier }
 
 @[noinit]
 pub struct ReferenceId {
@@ -12,8 +13,6 @@ pub fn (a ReferenceId) < (b ReferenceId) bool {
 	return a.index < b.index
 }
 
-pub type MemberOperand = ArgumentSlot | ValueOrigin
-
 enum OperandKind as u8 {
 	none
 	reference
@@ -21,7 +20,7 @@ enum OperandKind as u8 {
 }
 
 @[params]
-struct ReferenceUse {
+pub struct ReferenceUse {
 	slot   int
 	source OperandKind
 pub:
@@ -38,28 +37,29 @@ pub:
 	scope ScopeId
 }
 
-pub fn (r Reference) unqualified() bool {
-	if r.source != .none { return false }
-	return r.kind !in [.implicit_member, .field, .computed]
+pub fn (r Reference) identifier() string {
+	return Identifier.unescape(r.name)
 }
 
-pub fn (r Reference) operand(body &Body) ?MemberOperand {
+pub fn (r Reference) unqualified() bool {
+	if r.source != .none { return false }
+	return r.kind !in [.implicit_member, .pattern, .field, .computed]
+}
+
+pub fn (r ReferenceUse) operand(body &Body) ?TypeSource {
 	return match r.source {
 		.none { none }
-		.reference { MemberOperand(ValueOrigin{ root: ReferenceId{r.slot} }) }
+		.reference { TypeSource(ValueOrigin{ root: ReferenceId{r.slot} }) }
 		.stored { body.operands[r.slot] }
 	}
 }
 
 pub fn (r Reference) qualifier(body &Body) ?ReferenceId {
 	if r.source != .reference { return none }
+	if r.kind.enum_shorthand() { return none }
 	if r.kind in [.field, .layout_field] { return none }
 	id := ReferenceId{r.slot}
 	return if body.reference(id).unqualified() { id } else { none }
-}
-
-fn (id ReferenceId) member(kind ReferenceKind) ReferenceUse {
-	return ReferenceUse{id.index, .reference, kind, false}
 }
 
 pub enum ReferenceKind as u8 {
@@ -74,6 +74,11 @@ pub enum ReferenceKind as u8 {
 	field
 	layout_field
 	implicit_member
+	pattern
+}
+
+pub fn (kind ReferenceKind) enum_shorthand() bool {
+	return kind in [.implicit_member, .pattern]
 }
 
 pub fn (r Reference) occurrence(body &Body) OccurrenceKind {

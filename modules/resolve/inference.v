@@ -139,8 +139,7 @@ fn (b &BodyBinder) callable(id ReferenceId, target BoundDefinition) ?MemberRecei
 	owner := target.id.owner
 	mut unbound := false
 	if target.kind == .method {
-		operand := b.body.reference(id).operand(b.body)?
-		receiver := b.projected(operand)?
+		receiver := b.member_receiver(b.body.reference(id))?
 		unbound = receiver is TypeReceiver
 	}
 	call := Callable{owner, target.arguments, unbound}

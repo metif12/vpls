@@ -224,30 +224,36 @@ fn (mut p Parser) named_argument() bool {
 }
 
 struct Series {
-	marker Marker @[required]
-	kind   Kind
-	rules  ExprRules
+	marker   Marker @[required]
+	kind     Kind
+	rules    ExprRules
+	iterator bool
 }
 
 fn (series Series) resume(mut p Parser) Dispatch {
 	p.pending << SeriesTail(series)
-	return match series.kind {
-		.implements_clause, .sum_type { TypeMode.normal.resume(mut p) }
-		.named_variants { p.sum_variant() }
-		.match_patterns { p.match_pattern() }
-		.guard_bindings { p.guard_operand() }
-		.lock_clause { head_expr }
-		.sql_clause { p.sql_assignment() }
-		else {
-			p.take(.kw_mut)
-			Expression{ rules: series.rules }.resume(mut p)
-		}
+	match series.kind {
+		.implements_clause, .sum_type { return TypeMode.normal }
+		.named_variants { return p.sum_variant() }
+		.match_patterns { return p.match_pattern() }
+		.guard_bindings { return p.guard_operand() }
+		.lock_clause { return head_expr }
+		.sql_clause { return p.sql_assignment() }
+		else {}
 	}
+	p.take(.kw_mut)
+	if series.iterator && p.current().is_binding_name() {
+		if p.peek() == .kw_in { return p.complete(p.open(), .name) }
+	}
+	return Expression{ rules: series.rules }.resume(mut p)
 }
 
 fn (mut p Parser) values(expr Expression) Series {
-	marker := p.builder.start()
-	return Series{marker, .expression_list, expr.rules}
+	return Series{
+		marker: p.builder.start()
+		kind:   .expression_list
+		rules:  expr.rules
+	}
 }
 
 fn (tail SeriesTail) resume(mut p Parser) Dispatch {

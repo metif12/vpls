@@ -3,7 +3,6 @@ module resolve
 import modules.ast { DeclarationKind }
 import modules.hir { TypeHint, ItemId, SymbolId }
 import modules.sequence { sort_unique }
-import modules.lexer { Identifier }
 
 enum BoundCheck {
 	instance
@@ -169,7 +168,7 @@ fn (mut c InterfaceContract) require(context TypeContext, args ?&Substitution) ?
 	if kind !in [.field, .method] { return none }
 	if item.parameters?.names.len != 0 { return none }
 	for spelling in item.names {
-		name := Identifier.unescape(spelling)
+		name := kind.member_name(spelling)
 		c.members << Requirement{name, kind, context, args}
 	}
 }

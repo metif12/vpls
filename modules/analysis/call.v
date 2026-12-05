@@ -95,7 +95,7 @@ mut:
 
 pub fn (p &Project) inlay_hints(file FileId, range Span) ![]Inlay {
 	mut query := p.regions(file, range, .local_types)!
-	labels := TypeLabels{ world: p.world, index: query.input.index() }
+	labels := p.world.type_labels(file) or { return error('missing source') }
 	mut hints := InlayHints{ types: labels }
 	for {
 		node := query.next() or { break }

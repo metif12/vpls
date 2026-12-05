@@ -156,6 +156,16 @@ fn test_references_preserve_alias_member_and_embedding_declarations() {
 	project.check_sites(file, content, 'Base { value', base)
 }
 
+fn test_reference_sets_distinguish_escaped_field_names() {
+	content := 'struct Row { type int\n @type string }\n' +
+		'fn f(r Row) { _ := Row{type: r.type, @type: r.@type} }'
+	project, file := semantic.single_file(content)!
+	plain := ['type int', 'type:', 'type,']
+	escaped := ['@type string', '@type:', '@type}']
+	project.check_sites(file, content, 'type,', plain)
+	project.check_sites(file, content, '@type}', escaped)
+}
+
 fn test_references_keep_distinct_names_in_a_shared_item_and_ignore_ambiguity() {
 	content := 'struct Pair { left, right int }\n' +
 		'fn f(p Pair) { p.left\np.right }\n' +

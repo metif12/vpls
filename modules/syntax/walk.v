@@ -175,6 +175,7 @@ pub fn (mut w Walk) enclosing(start int, end int) ?Element {
 
 enum ElementClass as u8 {
 	any
+	part
 	node
 	significant
 }
@@ -186,6 +187,7 @@ fn (f ElementFilter) accepts(entry NativeEntry) bool {
 	if f is Kind { return f == entry.kind }
 	return match f as ElementClass {
 		.any { true }
+		.part { entry.kind != .token || !entry.token.is_trivia() }
 		.node { entry.kind != .token }
 		.significant { entry.kind == .token && !entry.token.is_trivia() }
 	}
@@ -193,6 +195,10 @@ fn (f ElementFilter) accepts(entry NativeEntry) bool {
 
 pub fn (mut w Walk) seek(kind Kind) ?Element {
 	return w.read(kind)
+}
+
+pub fn (mut w Walk) part() ?Element {
+	return w.read(ElementClass.part)
 }
 
 pub fn (mut w Walk) node() ?Element {

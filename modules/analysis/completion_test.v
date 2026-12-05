@@ -46,6 +46,35 @@ fn project_completions(marked string, limit int) !Completions {
 	return query.complete(model.project, limit)
 }
 
+fn test_iterator_comparison_uses_the_next_method_result() {
+	header := [
+		'enum Tone { red }',
+		'type Shades = []Tone',
+		'struct Stream[T] {}',
+		'fn (mut s Stream[T]) next() ?T { return none }',
+		'interface Source { next() ?Tone }',
+		'struct Plain {}',
+		'fn (s Plain) next() Tone { return .red }',
+		'struct NeedsArg {}',
+		'fn (s NeedsArg) next(n int) ?Tone { return none }',
+	].join('\n')
+	cases := {
+		'Stream[Tone]': true
+		'Source':       true
+		'[]Tone':       true
+		'&Shades':      true
+		'Plain':        false
+		'NeedsArg':     false
+	}
+	for typ, valid in cases {
+		body := 'for value in stream { if value in [.|] {} }'
+		source := '${header}\nfn f(stream ${typ}) { ${body} }'
+		result := project_completions(source, 1)!
+		names := if valid { ['red'] } else { []string{} }
+		assert result.candidates.map(it.name) == names, typ
+	}
+}
+
 fn test_record_completion_respects_the_current_literal_and_result_budget() {
 	header := 'struct Pair { left int\n right int }\n' +
 		'struct Row { pair Pair\n right int }\nfn f(local int) { _ := '
@@ -231,6 +260,7 @@ fn test_completion_obeys_closure_loop_guard_and_implicit_scopes() {
 fn test_completion_rejects_unmodeled_or_nonvalue_contexts() {
 	sources := [
 		'fn f(value int) { value.fi|eld }',
+		'fn f(field int) { value.fi|eld }',
 		'fn f(value int) { value.| }',
 		'fn f(value int) { use(.|) }',
 		'fn f(value int) { local := Va|lue{} }',

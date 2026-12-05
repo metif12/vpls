@@ -11,7 +11,6 @@ import modules.hir {
 	Occurrence,
 	Span,
 }
-import modules.lexer { Identifier }
 import modules.ast { Imports }
 
 @[heap; noinit]
@@ -211,11 +210,10 @@ pub fn (mut p Project) declaration_references(symbol SymbolId) References {
 	} else {
 		[]Occurrence{}
 	}
-	spelling := decl.item.names[symbol.slot]
-	name := if word := Identifier.new(spelling) { word.name } else { '' }
+	name := decl.name()
 	mut search := ReferenceSearch{
 		symbol:  symbol
-		name:    name
+		name:    if name.is_identifier() { name } else { '' }
 		entries: entries
 	}
 	if !reuse || symbol.owner.file in ids {

@@ -163,7 +163,7 @@ pub fn (b &SourceBindings) local_label(target DefinitionTarget) ?string {
 	local := b.semantics.local(target.symbol)?
 	if local.has_explicit_type() { return none }
 	site := NameSite.at(b.inferred, target.selection.start)?
-	mut labels := TypeLabels{ world: b.world, index: b.semantics.index }
+	mut labels := b.world.type_labels(b.semantics.index.file)?
 	return labels.format(site.id.typ)
 }
 
@@ -181,7 +181,7 @@ pub fn (q NameQuery) candidates(w &World) !BindingSites {
 fn (q NameQuery) bind(w &World, mut scratch BindingBuffer) !BindingFacts {
 	source := q.source
 	control := w.control
-	w.source_scope(source) or {
+	file := w.source_scope(source) or {
 		return error('body source belongs to a different world snapshot')
 	}
 	start, end := source.slots()
@@ -197,7 +197,7 @@ fn (q NameQuery) bind(w &World, mut scratch BindingBuffer) !BindingFacts {
 	}
 	mut binder := SourceBinder{
 		BindingBuffer: scratch
-		world:         w
+		FileScope:     file
 		source:        source
 		name:          q.name
 		sites:         []hir.NameSite[hir.SymbolReference]{cap: count}
@@ -251,9 +251,9 @@ pub fn (mut buffer BindingBuffer) bind(w &World, source &Region) !SourceBindings
 }
 
 struct SourceBinder {
+	FileScope
 	BindingBuffer
 	name   string
-	world  &World
 	source &Region
 mut:
 	inferred []NameSite[TypedLocal]
@@ -263,21 +263,21 @@ mut:
 }
 
 fn (mut b SourceBinder) collect(slot int) {
-	owner := b.source.index.id(slot)
+	owner := b.index.id(slot)
 	bodies := b.source.bodies
 	has_body := b.body < bodies.len && bodies[b.body].owner == owner
 	fragments := b.source.fragments
 	types := b.fragment < fragments.len && fragments[b.fragment].owner == owner
-	parameters := b.source.index.surface.items[slot].parameters
+	parameters := b.index.surface.items[slot].parameters
 	count := if names := parameters { names.names.len } else { 0 }
 	if !has_body && !types && count == 0 {
 		return
 	}
-	context := TypeContext.from(b.source.index, owner)
+	context := TypeContext.from(b.index, owner)
 	if has_body {
 		active := bodies[b.body]
 		for i in 0 .. active.inputs.len { b.receivers[i].value = none }
-		binder := BodyBinder{b.world, active, context, b.receivers}
+		binder := BodyBinder{b.FileScope, active, context, b.receivers}
 		b.body++
 		binder.collect(mut b)
 		if b.name == '' { binder.locals(mut b) }
@@ -285,14 +285,14 @@ fn (mut b SourceBinder) collect(slot int) {
 	b.types(owner, context)
 	if context == none || b.name != '' { return }
 	for ordinal in 0 .. count {
-		symbol := b.source.index.parameter(owner, ordinal) or { continue }
+		symbol := b.index.parameter(owner, ordinal) or { continue }
 		target := b.world.definition(symbol) or { continue }
-		b.sites << target.binding(target.selection, b.source.index.file)
+		b.sites << target.binding(target.selection, b.index.file)
 	}
 }
 
 fn (mut b SourceBinder) declare(slot int) {
-	index := b.source.index
+	index := b.index
 	item := index.surface.items[slot]
 	if item.kind != .embedded_type {
 		DeclarationKind.from(item.kind) or { return }
@@ -323,7 +323,7 @@ fn (mut b SourceBinder) type_sites(references hir.HeaderRefs, context TypeContex
 	for site in references.sites {
 		if !site.id.ends_with(b.name) { continue }
 		target := b.world.header_name(context, site.id) or { continue }
-		b.sites << target.binding(site.selection, b.source.index.file)
+		b.sites << target.binding(site.selection, b.index.file)
 	}
 }
 

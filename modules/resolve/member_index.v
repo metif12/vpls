@@ -3,7 +3,6 @@ module resolve
 import modules.ast { DeclarationKind }
 import modules.hir { Index, Item, ItemId }
 import modules.task { Control }
-import modules.lexer { Identifier }
 import modules.sequence { partition_point }
 
 struct NamedDefinition {
@@ -37,7 +36,8 @@ mut:
 }
 
 fn (mut s MemberNames) append(name string, definition Definition) {
-	s.entries << NamedDefinition{definition, Identifier.unescape(name)}
+	key := definition.kind.member_name(name)
+	s.entries << NamedDefinition{definition, key}
 }
 
 fn (mut names MemberNames) embedded(kind NominalKind, index &Index, slot int) {
@@ -85,11 +85,14 @@ fn (s &MemberNames) contains(name string) bool {
 	return entry.name == name
 }
 
-fn (s &MemberNames) collect(prefix string, mut keys []string) {
-	for i in s.lower_bound(prefix) .. s.entries.len {
-		name := s.entries[i].name
-		if !name.starts_with(prefix) { break }
-		keys << name
+fn (s &MemberNames) collect(prefixes [2]string, mut keys []string) {
+	for prefix in prefixes {
+		for i in s.lower_bound(prefix) .. s.entries.len {
+			name := s.entries[i].name
+			if !name.starts_with(prefix) { break }
+			keys << name
+		}
+		if prefix == '' { break }
 	}
 }
 
@@ -276,7 +279,7 @@ fn (w &World) scope_names(slot int) ?&MemberNames {
 	index := file.index
 	owner := index.slot(scope.owner)?
 	receiver := &index.surface.items[owner]
-	base := w.base_scope(scope.Nominal, file.module)
+	base := file.base_scope(scope.Nominal)
 	mut names := &MemberNames{ base: base }
 	for i in index.children(owner, w.control) {
 		item := &index.surface.items[i]
@@ -297,9 +300,10 @@ fn (w &World) scope_names(slot int) ?&MemberNames {
 	return names
 }
 
-fn (w &World) base_scope(nominal Nominal, module_id int) ?MemberBase {
+fn (s FileScope) base_scope(nominal Nominal) ?MemberBase {
+	w := s.world
 	typ := w.alias_type(nominal.alias_owner()?)?
-	base := w.member_owner(typ, module_id, true)?
+	base := s.member_owner(typ, true)?
 	return MemberBase{w.member_scope(base.owner)?, typ.arguments}
 }
 

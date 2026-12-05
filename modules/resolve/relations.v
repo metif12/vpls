@@ -1,8 +1,8 @@
 module resolve
 
 import arrays
-import modules.hir { ItemId, SymbolId }
-import modules.lexer { Identifier }
+import modules.hir { Item, ItemId, SymbolId }
+import modules.ast { DeclarationKind }
 import modules.sequence { deduplicate }
 
 pub enum HierarchyDirection {
@@ -57,7 +57,7 @@ fn (mut c TypeCatalog) include(w &World, file FileScope, typ Nominal) ! {
 		item := &index.surface.items[i]
 		if item.modifiers.has(.conditional) { continue }
 		if item.kind == .embedded_type { indirect = true }
-		if item.kind == .field_declaration { c.provide(provider, item.names) }
+		if item.kind == .field_declaration { c.provide(provider, item) }
 	}
 	if indirect {
 		c.indirect << provider
@@ -70,13 +70,14 @@ fn (mut c TypeCatalog) include(w &World, file FileScope, typ Nominal) ! {
 		if w.control.checkpoint(i) { return error('request cancelled') }
 		source := w.scope(method.file) or { continue }
 		item := source.index.item(method) or { continue }
-		c.provide(provider, item.names)
+		c.provide(provider, item)
 	}
 }
 
-fn (mut c TypeCatalog) provide(slot int, names []string) {
-	for spelling in names {
-		name := Identifier.unescape(spelling)
+fn (mut c TypeCatalog) provide(slot int, item &Item) {
+	kind := DeclarationKind.from(item.kind) or { return }
+	for spelling in item.names {
+		name := kind.member_name(spelling)
 		c.providers[name] << slot
 	}
 }

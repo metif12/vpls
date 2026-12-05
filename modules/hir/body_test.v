@@ -28,6 +28,16 @@ fn test_body_input_slots_follow_live_references_across_empty_words() {
 	assert inputs.slot(ReferenceId{refs.len}) == none
 }
 
+fn test_membership_shorthands_link_directly_to_the_same_subject() {
+	rows := ['.red'].repeat(128).join(', ')
+	body := body_source('fn f(t Tone) { if t in [${rows}] {} }').bodies[0]
+	members := body.references.filter(it.kind == .pattern)
+	assert members.len == 128
+	assert members.all(it.slot == members[0].slot)
+	assert members.all(it.source == .reference)
+	assert body.operands.len == 0
+}
+
 fn test_member_edges_keep_typed_reference_handles() {
 	content := 'fn f() { api.Color.red
 api.Item{value: 1}

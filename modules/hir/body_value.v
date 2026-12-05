@@ -141,23 +141,17 @@ fn (mut l BodyLowering) project(origin ValueOrigin,
 
 pub struct FunctionResult {}
 
-pub struct MatchedValue {
-pub:
-	origin ValueOrigin
-}
-
 pub struct ArgumentSlot {
 pub:
 	callee ValueOrigin
 	index  int
 }
 
-pub type ExpectedType = ArgumentSlot | FunctionResult | MatchedValue | ValueOrigin
+pub type TypeSource = ArgumentSlot | FunctionResult | ValueOrigin
 
-pub fn (want ExpectedType) input() ?ValueOrigin {
+fn (want TypeSource) input() ?ValueOrigin {
 	return match want {
 		ValueOrigin { want }
-		MatchedValue { want.origin }
 		ArgumentSlot { want.callee }
 		FunctionResult { none }
 	}
@@ -166,14 +160,15 @@ pub fn (want ExpectedType) input() ?ValueOrigin {
 pub struct TypeCheck {
 pub:
 	range    Span
-	expected ExpectedType
+	expected TypeSource
 	actual   ValueOrigin
 }
 
 fn (mut l BodyLowering) expected_value(node Element, scope ScopeId,
-	expected ExpectedType) {
+	expected TypeSource) {
 	if token := Selector.implicit(node) {
-		l.implicit(token, scope, expected)
+		use := l.member(.implicit_member, expected)
+		l.path_part(token, scope, use)
 		return
 	}
 	if !l.work.check_types {
@@ -227,13 +222,6 @@ fn Literal.from(node Element) ?Literal {
 	if radix { return Literal.integer }
 	fraction := spelling.contains_any('.eE')
 	return if fraction { Literal.floating } else { Literal.integer }
-}
-
-fn (mut l BodyLowering) implicit(token Element, scope ScopeId,
-	expected ExpectedType) {
-	if input := expected.input() { l.require_value(input) }
-	id := l.path_part(token, scope, kind: .implicit_member)
-	l.expectations.append(id, expected)
 }
 
 pub enum Operation as u8 {
@@ -476,11 +464,12 @@ fn (mut l BodyLowering) bind_arguments(inputs CallInputs, callee ValueOrigin) {
 		slot := ArgumentSlot{callee, arg.slot}
 		if arg.value.kind == .field_initializer {
 			if owner.source == .none { owner = l.member(.field, slot) }
-			l.work.frames << BodyFrame{scope, owner, Walk.single(arg.value)}
+			l.work.frames << BodyFrame{owner, scope, Walk.single(arg.value)}
 			continue
 		}
 		if token := Selector.implicit(arg.value) {
-			l.implicit(token, scope, slot)
+			use := l.member(.implicit_member, slot)
+			l.path_part(token, scope, use)
 			continue
 		}
 		if !l.work.check_types { continue }
@@ -515,7 +504,7 @@ fn (mut l BodyLowering) read_operand(input Operand, scope ScopeId) ?ValueOrigin 
 		return none
 	}
 	frame := if node.kind in value_expressions {
-		BodyFrame{scope, role, node.children()}
+		BodyFrame{ scope: scope, kind: role, walk: node.children() }
 	} else {
 		BodyFrame.region(node, scope)
 	}
@@ -557,15 +546,19 @@ fn (mut l BodyLowering) construction(node Element,
 	name := walk.node()?
 	head := NominalHead.cast(name) or {
 		l.work.frames << BodyFrame{ scope: scope, walk: walk }
-		typ := BodyFrame{scope, ReferenceKind.type_name, Walk.single(name)}
+		typ := BodyFrame{
+			scope: scope
+			kind:  .type_name
+			walk:  Walk.single(name)
+		}
 		l.work.frames << typ
 		return none
 	}
 	receiver := l.nominal(head, scope)
 	origin := ValueOrigin{ root: receiver }
 	if fields := node.lookup(.construction_body) {
-		use := receiver.member(.field)
-		l.work.frames << BodyFrame{scope, use, fields.children()}
+		use := l.direct_member(receiver, .field)
+		l.work.frames << BodyFrame{use, scope, fields.children()}
 	}
 	return l.project(origin, .construct)
 }

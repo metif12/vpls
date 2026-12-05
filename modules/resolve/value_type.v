@@ -16,6 +16,7 @@ import modules.hir {
 	DefinitionTarget,
 }
 import modules.lexer { Identifier }
+import modules.vfs { FileId }
 import modules.syntax { Kind }
 import modules.ast { DeclarationKind }
 
@@ -198,18 +199,21 @@ fn (w &World) type_name(context TypeContext, hint TypeName) Resolution {
 	return target.member(w, hint.name)
 }
 
+@[noinit]
 pub struct TypeLabels {
-pub:
-	world &World @[required]
-	index &Index @[required]
+	FileScope
 mut:
 	names map[&hir.Item]string
+}
+
+pub fn (w &World) type_labels(file FileId) ?TypeLabels {
+	return TypeLabels{ FileScope: w.scope(file)? }
 }
 
 fn (s &TypeLabels) spelling(owner ItemId, name string) ?string {
 	w := s.world
 	file := s.index.file
-	plain := w.unqualified(file, name)
+	plain := s.unqualified(name)
 	if plain is Definition && plain.id.owner == owner { return name }
 	for edge in s.index.surface.imports {
 		found := w.qualified(file, edge.alias, name)

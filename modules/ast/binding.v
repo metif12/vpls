@@ -272,6 +272,34 @@ pub fn NominalHead.cast(node Element) ?NominalHead {
 }
 
 @[noinit]
+pub struct MatchInputs {
+pub:
+	subject  Element @[required]
+	patterns Walk    @[required]
+}
+
+pub fn MatchInputs.cast(node Element) ?MatchInputs {
+	mut parts := node.children()
+	left := parts.node()?
+	if node.kind == .match_expression {
+		return MatchInputs{left, parts.seek(.match_body)?.children()}
+	}
+	if node.kind != .binary_expression { return none }
+	mut op := parts.token()?.token
+	if op == .bang { op = parts.token()?.token }
+	right := parts.node()?
+	if op == .kw_in && right.kind == .array_literal {
+		return MatchInputs{left, right.children()}
+	}
+	if op !in [.equal, .not_equal] { return none }
+	if Selector.shorthand(right) != none {
+		return MatchInputs{left, Walk.single(right)}
+	}
+	Selector.shorthand(left)?
+	return MatchInputs{right, Walk.single(left)}
+}
+
+@[noinit]
 pub struct Selector {
 pub:
 	receiver ?Element
@@ -281,20 +309,14 @@ pub:
 
 pub fn Selector.cast(node Element) ?Selector {
 	if node.kind != .member_expression { return none }
-	mut parts := [node, node, node]!
-	mut count := 0
-	for part in node.children() {
-		if part.kind == .token && part.token.is_trivia() { continue }
-		if count == parts.len { return none }
-		parts[count] = part
-		count++
-	}
-	if count < 2 { return none }
-	dot := parts[count - 2]
-	name := parts[count - 1]
+	mut parts := node.children()
+	first := parts.part()?
+	qualified := first.kind != .token
+	dot := if qualified { parts.part()? } else { first }
 	if dot.token != .dot { return none }
-	if count == 3 && parts[0].kind == .token { return none }
-	receiver := if count == 3 { ?Element(parts[0]) } else { none }
+	name := parts.part()?
+	if parts.part() != none { return none }
+	receiver := if qualified { ?Element(first) } else { none }
 	if name.kind == .missing { return Selector{receiver, dot.start, dot} }
 	if name.kind != .token || !name.token.is_word() { return none }
 	return Selector{receiver, dot.start, name}
@@ -309,7 +331,10 @@ pub fn Selector.implicit(node Element) ?Element {
 	for value.kind in [.expression_list, .group_expression, .match_pattern] {
 		value = value.children().only_node()?
 	}
-	selector := Selector.cast(value)?
-	if selector.receiver != none { return none }
-	return selector.site
+	return Selector.shorthand(value)
+}
+
+fn Selector.shorthand(node Element) ?Element {
+	selector := Selector.cast(node)?
+	return if selector.receiver == none { selector.site } else { none }
 }

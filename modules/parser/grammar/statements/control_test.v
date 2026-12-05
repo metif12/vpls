@@ -52,7 +52,10 @@ fn test_conditionals_compose_with_existing_expressions() {
 
 fn test_for_headers_have_distinct_structures() {
 	cases := {
-		'for ready {}':                      Kind.condition_clause
+		'for node.kind in kinds {}':         Kind.condition_clause
+		'for next() in kinds {}':            .condition_clause
+		'for ok && state in kinds {}':       .condition_clause
+		'for ready {}':                      .condition_clause
 		'for (value in items) {}':           .condition_clause
 		'for value !in items {}':            .condition_clause
 		'for value in items {}':             .iterator_clause

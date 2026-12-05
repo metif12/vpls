@@ -16,10 +16,10 @@ pub fn ReferenceCursor.at(body &Body, offset int) ?ReferenceCursor {
 }
 
 fn (s ReferenceCursor) binder(w &World, call CallEvidence) ?BodyBinder {
-	index := w.scope(s.body.owner.file)?.index
+	file := w.scope(s.body.owner.file)?
 	query := &ReceiverQuery{ focus: s.id, call: call }
-	context := TypeContext.from(index, s.body.owner)
-	return BodyBinder{w, s.body, context, query}
+	context := TypeContext.from(file.index, s.body.owner)
+	return BodyBinder{file, s.body, context, query}
 }
 
 fn (site ReferenceCursor) parameters(w &World, edit FieldArgument) ?Parameters {

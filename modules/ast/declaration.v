@@ -1,6 +1,6 @@
 module ast
 
-import modules.lexer
+import modules.lexer { Identifier }
 import modules.syntax { Element, Kind, Walk }
 
 pub enum DeclarationKind as u8 {
@@ -17,6 +17,11 @@ pub enum DeclarationKind as u8 {
 	global
 	sum_type
 	variant
+}
+
+pub fn (kind DeclarationKind) member_name(spelling string) string {
+	if kind == .field { return spelling }
+	return Identifier.unescape(spelling)
 }
 
 pub fn DeclarationKind.of(node Element) ?DeclarationKind {

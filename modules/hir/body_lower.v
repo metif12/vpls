@@ -8,8 +8,6 @@ import modules.syntax { Element, Kind, Walk }
 
 type BodyStep = BodyFrame | LocalDeclaration
 
-type FrameRole = MatchPatterns | ReferenceKind | ReferenceUse
-
 struct LocalOrigin {
 	selection Span
 	signature Span
@@ -24,8 +22,8 @@ struct LocalDeclaration {
 }
 
 struct BodyFrame {
+	ReferenceUse
 	scope ScopeId
-	role  FrameRole = ReferenceKind.value
 mut:
 	walk Walk
 }
@@ -135,35 +133,26 @@ fn (mut l BodyLowering) binding(binding Binding,
 	l.declare(name, origin, kind, scope)
 }
 
-fn (mut l BodyLowering) visit(node Element, frame BodyFrame) {
-	input := frame.role
-	if input is MatchPatterns {
-		l.match_arm(node, frame.scope, input.subject)
-		return
-	}
-	if input is ReferenceUse {
-		l.field(node, frame.scope, input)
-		return
-	}
-	role := input as ReferenceKind
+fn (mut l BodyLowering) visit(node Element, scope ScopeId,
+	role ReferenceKind) {
 	rule := body_rules[int(node.kind)]
 	if rule is ScopedRule {
 		action := rule as ScopedRule
-		action(mut l, node, frame.scope)
+		action(mut l, node, scope)
 		return
 	}
 	action := rule as BodyTraversal
 	match action {
 		.ignore {}
-		.children { l.children(node, frame.scope, role) }
-		.value { l.value(node, frame.scope, role: role, needed: false) }
-		.type_name { l.reference(node, frame.scope, .type_name) }
+		.children { l.children(node, scope, role) }
+		.value { l.value(node, scope, role: role, needed: false) }
+		.type_name { l.reference(node, scope, .type_name) }
 	}
 }
 
 fn (mut l BodyLowering) children(node Element, scope ScopeId,
 	role ReferenceKind) {
-	frame := BodyFrame{ scope: scope, role: role, walk: node.children() }
+	frame := BodyFrame{ scope: scope, kind: role, walk: node.children() }
 	l.work.frames << frame
 }
 
@@ -189,7 +178,13 @@ fn (mut l BodyLowering) run(region Element) bool {
 			l.work.frames.delete_last()
 			continue
 		}
-		l.visit(node, *frame)
+		scope := frame.scope
+		use := frame.ReferenceUse
+		match use.kind {
+			.field { l.field(node, scope, use) }
+			.pattern { l.pattern(node, scope, use) }
+			else { l.visit(node, scope, use.kind) }
+		}
 	}
 	return !l.work.control.checkpoint(0)
 }
@@ -205,7 +200,7 @@ fn (mut l BodyLowering) statement(node Element, scope ScopeId) {
 fn (mut l BodyLowering) assignment(node Element, scope ScopeId) {
 	mut children := node.children()
 	left := children.node() or { return }
-	write := BodyFrame{scope, ReferenceKind.write, Walk.single(left)}
+	write := BodyFrame{ scope: scope, kind: .write, walk: Walk.single(left) }
 	right := children.only_node() or {
 		l.work.frames << write
 		return
@@ -358,9 +353,10 @@ fn BodyTraversal.rules() [256]BodyRule {
 	rules[int(Kind.comptime_block)] = ScopedRule(BodyLowering.scoped)
 	rules[int(Kind.block)] = ScopedRule(BodyLowering.scoped)
 	rules[int(Kind.for_statement)] = ScopedRule(BodyLowering.scoped)
-	rules[int(Kind.match_expression)] = ScopedRule(BodyLowering.match_subject)
+	matching := ScopedRule(BodyLowering.match_subject)
+	rules[int(Kind.match_expression)] = matching
 	rules[int(Kind.return_statement)] = ScopedRule(BodyLowering.return_value)
-	rules[int(Kind.binary_expression)] = ScopedRule(BodyLowering.binary)
+	rules[int(Kind.binary_expression)] = matching
 	rules[int(Kind.sql_statement)] = ScopedRule(BodyLowering.sql_region)
 	rules[int(Kind.sql_clause)] = ScopedRule(BodyLowering.sql_region)
 	rules[int(Kind.select_branch)] = ScopedRule(BodyLowering.select_arm)

@@ -141,64 +141,47 @@ fn CompletionAnchor.at(view View, offset int,
 	return CompletionAnchor{file, offset, origin}
 }
 
-struct CompletionEntry {
-	symbol   Candidate
-	decl     ?Declaration
-	spelling string
-	origin   ?ImportAnchor
+fn (c CompletionOptions) named(symbol Candidate, site CompletionSite,
+	range Range) CompletionItem {
+	name := symbol.name
+	field := symbol.kind == .field
+	mut filter := Identifier.unescape(name)
+	if site.escaped { filter = '@' + filter }
+	bare := field || (symbol.kind == .enum_member && !site.escaped)
+	label := if bare { name } else { Identifier.escape(name) }
+	key := field && site.suffix == .field
+	spelling := if key { label + ': ' } else { label }
+	return CompletionItem{
+		label:       label
+		kind:        c.kind(symbol.kind)
+		sort_text:   if key { '0' + name } else { name }
+		filter_text: filter
+		text_edit:   TextEdit{range, spelling}
+	}
 }
 
-fn (entry CompletionEntry) item(c CompletionOptions, site CompletionSite,
-	range Range) CompletionItem {
-	name := entry.symbol.name
-	mut label := Identifier.escape(name)
-	mut order := name
-	mut spelling := entry.spelling
-	mut labels := ?LabelDetails(none)
-	mut anchor := ?CompletionAnchor(none)
-	if from := entry.origin {
-		anchor = CompletionAnchor.at(site.view, site.offset, from)
-		path := from.path
-		order = '~' + name + ' ' + path
-		if c.label_details {
-			labels = LabelDetails{path}
-		} else {
-			label = '${label} (${path})'
-		}
-	} else if site.suffix == .field && entry.symbol.kind == .field {
-		order = '0' + name
-		spelling += ': '
+fn (mut item CompletionItem) bind(decl Declaration, site CompletionSite,
+	options CompletionOptions) {
+	edit := item.text_edit
+	insert := options.insertion(edit.new_text, site, decl)
+	item.text_edit = TextEdit{edit.range, insert.text}
+	item.insert_text_format = insert.format
+	deferred := options.detail == .resolve || options.docs == .resolve
+	if item.data == none && deferred {
+		view := decl.source.view
+		item.data = CompletionAnchor.at(view, decl.selection.start, none)
 	}
-	insert := c.insertion(spelling, site, entry.decl)
-	filter := if site.escaped { '@' + name } else { name }
-	mut item := CompletionItem{
-		label:              label
-		data:               anchor
-		label_details:      labels
-		sort_text:          order
-		filter_text:        filter
-		kind:               c.kind(entry.symbol.kind)
-		text_edit:          TextEdit{range, insert.text}
-		insert_text_format: insert.format
-	}
-	decl := entry.decl or { return item }
-	deferred := c.detail == .resolve || c.docs == .resolve
-	if anchor == none && deferred {
-		view, at := decl.source.view, decl.selection.start
-		item.data = CompletionAnchor.at(view, at, none)
-	}
-	item.describe(decl, c, .list)
-	return item
+	item.describe(decl, options, .list)
 }
 
 pub fn (c CompletionOptions) report(found Completions,
 	range Range) CompletionList {
 	mut items := []CompletionItem{cap: found.candidates.len}
+	site := found.CompletionSite
 	for symbol in found.candidates {
-		name := Identifier.escape(symbol.name)
-		decl := found.declaration(symbol)
-		entry := CompletionEntry{symbol, decl, name, none}
-		items << entry.item(c, found.CompletionSite, range)
+		mut item := c.named(symbol, site, range)
+		if decl := found.declaration(symbol) { item.bind(decl, site, c) }
+		items << item
 	}
 	return CompletionList{found.incomplete, items}
 }
@@ -212,9 +195,21 @@ pub fn (c CompletionOptions) needs_header(offer ImportCandidate,
 pub fn (c CompletionOptions) imported(site CompletionSite, range Range,
 	offer ImportCandidate, decl ?Declaration) CompletionItem {
 	symbol := Candidate.declared(offer.name, offer.kind, none)
+	base := c.named(symbol, site, range)
+	path := offer.path
+	mut label := base.label
+	if !c.label_details { label += ' (${path})' }
 	origin := ImportAnchor{offer.ImportTarget, offer.stamp}
-	entry := CompletionEntry{symbol, decl, offer.spelling, origin}
-	return entry.item(c, site, range)
+	mut item := CompletionItem{
+		...base
+		label:     label
+		sort_text: '~' + offer.name + ' ' + path
+		text_edit: TextEdit{range, offer.spelling}
+		data:      CompletionAnchor.at(site.view, site.offset, origin)
+	}
+	if c.label_details { item.label_details = LabelDetails{path} }
+	if decl != none { item.bind(decl, site, c) }
+	return item
 }
 
 pub struct Insertion {

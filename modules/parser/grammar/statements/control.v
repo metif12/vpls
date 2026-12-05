@@ -61,7 +61,8 @@ fn (mut p Parser) for_statement(outer Marker) Dispatch {
 	if p.current() == .semicolon {
 		return p.for_condition(marker)
 	}
-	return p.then(p.values(iterator_expr), marker, Parser.for_head)
+	head := Series{ ...p.values(head_expr), iterator: true }
+	return p.then(head, marker, Parser.for_head)
 }
 
 fn (mut p Parser) for_head(marker Marker) Dispatch {

@@ -46,14 +46,16 @@ mut:
 
 pub fn (w &World) diagnostics(file FileId, root Element,
 	mut damaged []Span) ![]SemanticDiagnostic {
-	index := w.scope(file) or { return error('diagnostic source missing') }.index
+	labels := w.type_labels(file) or {
+		return error('diagnostic source missing')
+	}
 	damaged.sort(a.start > b.start)
 	mut query := DiagnosticQuery{
-		TypeLabels: TypeLabels{ world: w, index: index }
+		TypeLabels: labels
 		damaged:    damaged
 		bodies:     BodyBuffer.checking(w.control)
 	}
-	index.walk(root, w.control, mut query)!
+	labels.index.walk(root, w.control, mut query)!
 	query.issues.sort(a.start < b.start)
 	return query.issues
 }
@@ -96,7 +98,7 @@ fn (d &DiagnosticQuery) missing_module(node Element,
 	item &hir.Item) ?SemanticDiagnostic {
 	edge := item.imported?
 	if edge.conditional || !edge.complete { return none }
-	module_id := d.world.slots[d.index.file].module
+	module_id := d.module
 	if edge.path in d.world.imports.bindings[module_id] { return none }
 	if d.world.modules[module_id].path !is ResolvedModule { return none }
 	spec := node.lookup(.import_spec)?
@@ -109,7 +111,7 @@ fn (d &DiagnosticQuery) missing_module(node Element,
 fn (mut d DiagnosticQuery) check(body &Body) ! {
 	context := TypeContext.from(d.index, body.owner)
 	values := ReceiverSlots{ len: body.inputs.len }
-	binder := BodyBinder{d.world, body, context, values}
+	binder := BodyBinder{d.FileScope, body, context, values}
 	for id in body.uses() {
 		if d.world.control.checkpoint(id.index) { return error('request cancelled') }
 		target := binder.target(id) or { continue }

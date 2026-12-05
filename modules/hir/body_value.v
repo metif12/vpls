@@ -68,12 +68,16 @@ fn (mut l BodyLowering) argument_scope(call ast.Invocation,
 		'sort' { comparison_locals }
 		else { return parent }
 	}
-	mut argument := call.arguments.only_node() or { return parent }
-	for argument.kind in [.group_expression, .argument] {
-		argument = argument.children().only_node() or { return parent }
-	}
-	if argument.kind in [.function_expression, .lambda_expression] {
-		return parent
+	mut children := call.arguments
+	if first := children.node() {
+		if children.node() != none { return parent }
+		mut arg := first
+		for arg.kind in [.group_expression, .argument] {
+			arg = arg.children().only_node() or { return parent }
+		}
+		if arg.kind in [.function_expression, .lambda_expression] {
+			return parent
+		}
 	}
 	scope := l.scope(parent)
 	for name in names {
@@ -150,6 +154,15 @@ pub:
 
 pub type ExpectedType = ArgumentSlot | FunctionResult | MatchedValue | ValueOrigin
 
+pub fn (want ExpectedType) input() ?ValueOrigin {
+	return match want {
+		ValueOrigin { want }
+		MatchedValue { want.origin }
+		ArgumentSlot { want.callee }
+		FunctionResult { none }
+	}
+}
+
 pub struct TypeCheck {
 pub:
 	range    Span
@@ -218,13 +231,8 @@ fn Literal.from(node Element) ?Literal {
 
 fn (mut l BodyLowering) implicit(token Element, scope ScopeId,
 	expected ExpectedType) {
-	match expected {
-		ValueOrigin { l.require_value(expected) }
-		MatchedValue { l.require_value(expected.origin) }
-		ArgumentSlot { l.require_value(expected.callee) }
-		FunctionResult {}
-	}
-	id := l.path_part(token, scope, .implicit_member, none)
+	if input := expected.input() { l.require_value(input) }
+	id := l.path_part(token, scope, kind: .implicit_member)
 	l.expectations.append(id, expected)
 }
 
@@ -253,6 +261,7 @@ fn Operation.from(node Element) ?Operation {
 }
 
 pub struct Formula {
+	scope ScopeId
 pub:
 	op    Operation
 	range Span
@@ -280,8 +289,9 @@ struct Specialization {
 }
 
 struct CallInputs {
+	scope ScopeId
 	range Span
-	sites ?Walk
+	sites ?ast.Arguments
 }
 
 type InputSlot = int
@@ -325,16 +335,16 @@ fn (mut l BodyLowering) evaluate(step ValueStep, scope ScopeId,
 	}
 	origin := value?
 	if step is MemberStep {
-		id := l.path_part(step.site, scope, step.role, origin)
+		use := l.member(step.role, origin)
+		id := l.path_part(step.site, scope, use)
 		return ValueOrigin{ root: id }
 	}
 	if step is InputSlot {
-		l.require_value(origin)
 		l.evidence[int(step)] = origin
 		return none
 	}
 	if step is CallInputs {
-		l.bind_arguments(step, origin, scope)
+		l.bind_arguments(step, origin)
 		return l.project(origin, .call)
 	}
 	if step is Specialization {
@@ -381,7 +391,7 @@ fn (mut l BodyLowering) expression(node Element, scope ScopeId) bool {
 	if op == .mapping { root = node.lookup(.construction_body) or { node } }
 	at := l.work.value_steps.len
 	first := l.evidence.len
-	l.work.value_steps << Formula{}
+	l.work.value_steps << Formula{ scope: scope }
 	for child in root.children() {
 		if child.kind == .token { continue }
 		source := if child.kind == .map_entry {
@@ -392,7 +402,7 @@ fn (mut l BodyLowering) expression(node Element, scope ScopeId) bool {
 		l.evidence << source
 	}
 
-	l.work.value_steps[at] = Formula{op, Span{first, l.evidence.len}}
+	l.work.value_steps[at] = Formula{scope, op, Span{first, l.evidence.len}}
 	return true
 }
 
@@ -406,45 +416,32 @@ fn (mut l BodyLowering) map_value(entry Element, scope ScopeId) ArgumentSource {
 	return l.argument_source(value, scope)
 }
 
-fn (mut l BodyLowering) invocation(call ast.Invocation, scope ScopeId, needed bool) {
-	at := l.work.value_steps.len
+fn (mut l BodyLowering) invocation(call ast.Invocation, scope ScopeId) {
+	steps := l.work.value_steps.len
 	l.work.value_steps << ValueUse.call
 	l.work.value_steps << Operand{call.callee, ValueRequest{ role: .callee }}
 	inner := l.argument_scope(call, scope)
-	positional := ast.PositionalArguments.from(call.arguments)
-	if !l.work.check_types && !needed && !positional.contextual() {
-		l.work.frames << BodyFrame{ scope: inner, walk: call.arguments }
-		return
-	}
 	if inner != scope { l.work.value_steps << scope }
-	first := l.evidence.len
-	mut shorthand := false
-	mut args := positional
-	for {
-		arg := args.next() or { break }
-		slot := first + arg.slot
-		for l.evidence.len < slot { l.evidence << ArgumentKind.unknown }
+	start := l.evidence.len
+	mut sites := l.work.check_types
+	for arg in call.inputs() {
+		if start + arg.slot < l.evidence.len { continue }
 		source := l.argument_source(arg.value, inner)
 		l.evidence << source
-		if source is ArgumentKind && source == .contextual { shorthand = true }
+		if source is ArgumentKind && source == .contextual { sites = true }
 	}
 	if inner != scope { l.work.value_steps << inner }
-	if args.named() != none {
-		l.evidence << ArgumentKind.contextual
-		shorthand = true
-	}
-	if l.evidence.len == first && !l.work.check_types { return }
-	sites := if shorthand || l.work.check_types { ?Walk(call.arguments) } else { none }
-	l.work.value_steps[at] = CallInputs{Span{first, l.evidence.len}, sites}
+	range := Span{start, l.evidence.len}
+	args := if sites { ?ast.Arguments(call.inputs()) } else { none }
+	l.work.value_steps[steps] = CallInputs{inner, range, args}
 }
 
 fn (mut l BodyLowering) argument_source(node Element,
 	scope ScopeId) ArgumentSource {
+	if node.kind == .token { return ArgumentKind.unknown }
+	if node.kind == .field_initializer { return ArgumentKind.contextual }
 	if Selector.implicit(node) != none { return ArgumentKind.contextual }
-	if origin := l.atom(node, scope, .value) {
-		l.require_value(origin)
-		return origin
-	}
+	if origin := l.atom(node, scope, .value) { return origin }
 	if node.kind == .argument && node.after(.ellipsis) != none {
 		l.children(node, scope, .value)
 		return ArgumentKind.spread
@@ -457,32 +454,42 @@ fn (mut l BodyLowering) argument_source(node Element,
 	return ArgumentKind.unknown
 }
 
-fn (mut l BodyLowering) bind_arguments(inputs CallInputs, callee ValueOrigin,
-	scope ScopeId) {
-	id := callee.direct_reference()
-	if id != none && l.references[id.index].kind != .computed {
-		l.actuals.append(id, Formula{.call, inputs.range})
+fn (l &BodyLowering) call_target(callee ValueOrigin) ?ReferenceId {
+	id := callee.reference()?
+	if l.references[id.index].kind != .callee { return none }
+	if callee.plain() { return id }
+	if callee.end - callee.start != 1 { return none }
+	use := l.projections[callee.start]
+	return if use in [.specialize, .application] { id } else { none }
+}
+
+fn (mut l BodyLowering) bind_arguments(inputs CallInputs, callee ValueOrigin) {
+	scope := inputs.scope
+	if id := l.call_target(callee) {
+		l.actuals.append(id, Formula{scope, .call, inputs.range})
 	}
-	walk := inputs.sites or { return }
+	args := inputs.sites or { return }
 	l.require_value(callee)
-	mut args := ast.PositionalArguments.from(walk)
-	for {
-		arg := args.next() or { break }
-		expected := ArgumentSlot{callee, arg.slot}
+	start := l.work.frames.len
+	mut owner := ReferenceUse{ kind: .field }
+	for arg in args {
+		slot := ArgumentSlot{callee, arg.slot}
+		if arg.value.kind == .field_initializer {
+			if owner.source == .none { owner = l.member(.field, slot) }
+			l.work.frames << BodyFrame{scope, owner, Walk.single(arg.value)}
+			continue
+		}
 		if token := Selector.implicit(arg.value) {
-			l.implicit(token, scope, expected)
+			l.implicit(token, scope, slot)
 			continue
 		}
 		if !l.work.check_types { continue }
 		actual := l.evidence[inputs.range.start + arg.slot]
 		if actual !is ValueOrigin { continue }
 		range := Span{arg.value.start, arg.value.trimmed_end()}
-		l.work.checks << TypeCheck{range, expected, actual as ValueOrigin}
+		l.work.checks << TypeCheck{range, slot, actual as ValueOrigin}
 	}
-	named := args.named() or { return }
-	slot := inputs.range.end - inputs.range.start - 1
-	owner := FieldOwner(ArgumentSlot{callee, slot})
-	l.work.frames << BodyFrame{scope, owner, named}
+	l.work.reverse_frames(start)
 }
 
 fn (mut l BodyLowering) read_operand(input Operand, scope ScopeId) ?ValueOrigin {
@@ -494,7 +501,7 @@ fn (mut l BodyLowering) read_operand(input Operand, scope ScopeId) ?ValueOrigin 
 	node := current.node
 	role := current.request.role
 	if call := ast.Invocation.cast(node) {
-		l.invocation(call, scope, current.request.needed)
+		l.invocation(call, scope)
 		return none
 	}
 	if current.request.needed && l.expression(node, scope) { return none }
@@ -557,19 +564,18 @@ fn (mut l BodyLowering) construction(node Element,
 	receiver := l.nominal(head, scope)
 	origin := ValueOrigin{ root: receiver }
 	if fields := node.lookup(.construction_body) {
-		l.work.frames << BodyFrame{scope, FieldOwner(origin), fields.children()}
+		use := receiver.member(.field)
+		l.work.frames << BodyFrame{scope, use, fields.children()}
 	}
 	return l.project(origin, .construct)
 }
 
-fn (mut l BodyLowering) field(node Element, scope ScopeId, owner FieldOwner) {
+fn (mut l BodyLowering) field(node Element, scope ScopeId, owner ReferenceUse) {
 	binding := ast.NamedField.cast(node) or {
 		l.work.frames << BodyFrame.region(node, scope)
 		return
 	}
-	receiver := if owner is ValueOrigin { ?ValueOrigin(owner) } else { none }
-	id := l.path_part(binding.name, scope, .field, receiver)
-	if owner is ArgumentSlot { l.expectations.append(id, owner) }
+	id := l.path_part(binding.name, scope, owner)
 	l.expected_value(binding.value, scope, ValueOrigin{ root: id })
 }
 

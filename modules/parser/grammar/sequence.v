@@ -61,7 +61,7 @@ fn (list &Sequence) operand(mut p Parser) Dispatch {
 		return p.parameter_declaration()
 	}
 	return match list.kind {
-		.call_expression { p.argument(p.named_argument()) }
+		.call_expression { p.argument() }
 		.array_initializer, .array_literal { p.array_item() }
 		.construction_body { p.construct_item(list.scope.owner) }
 		.attribute_list, .attribute_arguments {
@@ -124,7 +124,8 @@ fn (mut p Parser) sequence_boundary(list &Sequence) bool {
 		.interpolation_end, .string_end { true }
 		.kw_else { !branches }
 		.kw_or { !typed && !branches }
-		.semicolon, .colon { typed || call }
+		.semicolon { typed || call }
+		.colon { typed || (call && list.checkpoint >= 0 && !p.line_break) }
 		.range { call }
 		.left_brace { typed }
 		else { !parameter && p.declaration_start() }
@@ -169,7 +170,9 @@ fn (mut p Parser) sequence_separator(list &Sequence) lexer.Kind {
 		return current
 	}
 	optional := match kind {
-		.call_expression { p.line_break && p.named_argument() }
+		.call_expression {
+			p.line_break && (current == .colon || p.named_argument())
+		}
 		.array_initializer, .array_literal { current != .comma && p.line_break }
 		.construction_body { p.line_break || p.named_argument() }
 		else { false }

@@ -225,5 +225,5 @@ pub fn (mut buffer BodyBuffer) body(node Element, owner ItemId) ?&Body {
 		l.arguments(callable, root, root)
 	}
 	if !l.run(region) { return none }
-	return Body.from(l.BodyDetails, owner, Span{region.start, region.end})
+	return l.build(owner, Span{region.start, region.end})
 }

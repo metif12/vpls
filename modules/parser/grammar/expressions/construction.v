@@ -81,16 +81,14 @@ fn (mut p Parser) construct_item(owner Kind) Dispatch {
 		p.bump()
 		return p.wrap(Node{marker, .update_expression}, field_expr)
 	}
-	word := current.is_word() && p.peek() == .colon
+	word := p.named_argument()
 	missing := current == .colon && owner == .struct_expression
 	if word || missing {
-		if word { p.bump() } else { p.expect(.identifier) }
-		p.bump()
 		kind := match owner {
 			.map_expression { Kind.map_entry }
 			else { Kind.field_initializer }
 		}
-		return p.wrap(Node{marker, kind}, field_expr)
+		return p.field_value(Node{marker, kind}, field_expr)
 	}
 	if current in [.comma, .colon, .semicolon, .range] {
 		p.report(.expected_expression, .eof)
@@ -99,6 +97,12 @@ fn (mut p Parser) construct_item(owner Kind) Dispatch {
 	}
 	node := Node{marker, owner}
 	return p.then(field_expr, node, Parser.entry_value)
+}
+
+fn (mut p Parser) field_value(node Node, value Expression) Dispatch {
+	if p.current().is_word() { p.bump() } else { p.expect(.identifier) }
+	p.bump()
+	return p.wrap(node, value)
 }
 
 fn (mut p Parser) entry_value(node Node) Dispatch {

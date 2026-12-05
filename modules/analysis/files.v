@@ -309,14 +309,20 @@ fn (mut d Files) pin(ids map[FileId]bool) {
 }
 
 pub fn (mut d Files) trim() []string {
-	for d.bodies.cost > d.parsing.limit {
-		entry := d.bodies.oldest or { break }
+	limit := d.parsing.limit
+	for {
+		mut entry := d.bodies.excess(limit) or { break }
+		if reduced := entry.value.retained(limit) {
+			entry.value = reduced
+			entry.changed()
+			continue
+		}
 		mut owner := entry.value.owner
 		owner.remove(entry.value.id)
 	}
 	mut removed := []string{}
-	for d.recency.cost > d.parsing.limit {
-		entry := d.recency.oldest or { break }
+	for {
+		entry := d.recency.excess(limit) or { break }
 		removed << entry.value.view.uri
 		d.release(entry.value.view.id)
 	}

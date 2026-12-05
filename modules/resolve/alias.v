@@ -41,20 +41,31 @@ fn (w &World) alias_type(owner ItemId) ?ValueType {
 enum TypeView {
 	value
 	receiver
+	initializer
 }
 
 fn (w &World) representation(value ValueType, view TypeView) ?ValueType {
 	mut typ := value
+	mut borrowed := false
 	for {
-		if view == .receiver && typ.shape.head() == .reference {
-			typ = ValueType{ ...typ, shape: typ.shape.dereferenced() }
+		layer := typ.shape.head()
+		if layer == .nominal {
+			nominal := typ.nominal() or { return typ }
+			owner := nominal.alias_owner() or { return typ }
+			typ = w.alias_type(owner)?
+			continue
 		}
-		if typ.shape.head() != .nominal { break }
-		nominal := typ.nominal() or { break }
-		owner := nominal.alias_owner() or { break }
-		typ = w.alias_type(owner)?
+		if view == .value { return typ }
+		if layer == .reference {
+			if view == .initializer && borrowed { return none }
+			borrowed = true
+			typ = typ.project(.dereference)?
+			continue
+		}
+		if view != .initializer { return typ }
+		typ = typ.project(.option)?
 	}
-	return typ
+	return none
 }
 
 fn (w &World) project(receiver MemberReceiver, use ValueUse) ?MemberReceiver {
@@ -68,7 +79,9 @@ fn (w &World) project(receiver MemberReceiver, use ValueUse) ?MemberReceiver {
 	if use in [.application, .specialize] { return receiver }
 	if receiver is Callable {
 		if use != .call { return none }
-		typ := w.value_type(receiver.owner, receiver.arguments)?
+		args := receiver.arguments
+		if args != none && args.types.any(it == none) { return none }
+		typ := w.value_type(receiver.owner, args)?
 		return MemberReceiver(typ)
 	}
 	typ := (receiver as TypeReceiver).ValueType

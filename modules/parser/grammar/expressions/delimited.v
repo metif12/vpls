@@ -21,11 +21,10 @@ fn (mut p Parser) interpolation_end(marker Marker) Dispatch {
 	return p.delimiter_end(node)
 }
 
-fn (mut p Parser) argument(named bool) Dispatch {
-	if named {
-		marker := p.open()
-		p.bump()
-		return p.wrap(Node{marker, .field_initializer}, Expression{})
+fn (mut p Parser) argument() Dispatch {
+	if p.named_argument() || p.current() == .colon {
+		node := Node{p.builder.start(), .field_initializer}
+		return p.field_value(node, Expression{})
 	}
 	sharing := p.current() == .kw_shared && p.peek() == .identifier
 	if !sharing && p.current() !in [.kw_mut, .ellipsis] {

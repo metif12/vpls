@@ -53,12 +53,28 @@ struct Callable {
 	unbound   bool
 }
 
-fn (c Callable) formal(item &hir.Item, slot int) ?hir.Formal {
-	if c.unbound && slot == 0 {
+struct Parameters {
+	TypeEnvironment
+	unbound bool
+}
+
+fn (c Callable) parameters(w &World) ?Parameters {
+	env := w.type_scope(c.owner, c.arguments, .instance)?
+	return Parameters{env, c.unbound}
+}
+
+fn (p Parameters) at(slot int) ?hir.Formal {
+	item := p.context.item()
+	if p.unbound && slot == 0 {
 		method := item.method?
 		return hir.Formal{&method.receiver, method.passing}
 	}
-	return item.formals[slot - int(c.unbound)] or { none }
+	return item.formal_at(slot - int(p.unbound))
+}
+
+fn (p Parameters) type_at(slot int) ?ValueType {
+	formal := p.at(slot)?
+	return p.instantiate(formal.typ?)
 }
 
 struct VariantConstructor {

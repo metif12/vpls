@@ -8,9 +8,7 @@ import modules.syntax { Element, Kind, Walk }
 
 type BodyStep = BodyFrame | LocalDeclaration
 
-type FieldOwner = ValueOrigin | ArgumentSlot
-
-type FrameRole = MatchPatterns | ReferenceKind | FieldOwner
+type FrameRole = MatchPatterns | ReferenceKind | ReferenceUse
 
 struct LocalOrigin {
 	selection Span
@@ -143,7 +141,7 @@ fn (mut l BodyLowering) visit(node Element, frame BodyFrame) {
 		l.match_arm(node, frame.scope, input.subject)
 		return
 	}
-	if input is FieldOwner {
+	if input is ReferenceUse {
 		l.field(node, frame.scope, input)
 		return
 	}

@@ -38,6 +38,14 @@ fn test_module_paths_edit_only_the_active_segment() {
 	}
 }
 
+fn project_completions(marked string, limit int) !Completions {
+	at := marked.index('|') or { return error('missing cursor') }
+	model := LocalModel.new(marked.replace('|', ''))!
+	source := model.project.source(model.id) or { return error(marked) }
+	query := CompletionQuery.at(source, at) or { return error(marked) }
+	return query.complete(model.project, limit)
+}
+
 fn test_record_completion_respects_the_current_literal_and_result_budget() {
 	header := 'struct Pair { left int\n right int }\n' +
 		'struct Row { pair Pair\n right int }\nfn f(local int) { _ := '
@@ -56,15 +64,87 @@ fn test_record_completion_respects_the_current_literal_and_result_budget() {
 		'Unknown{f|}':                            ''
 	}
 	for literal, expected in cases {
-		offset := header.len + literal.index('|')?
-		model := LocalModel.new(header + literal.replace('|', '') + '\n}')!
-		source := model.project.source(model.id)?
-		query := CompletionQuery.at(source, offset)?
-		found := query.complete(model.project, 1)!
+		found := project_completions(header + literal + '\n}', 1)!
 		names := if expected == '' { []string{} } else { [expected] }
 		assert found.candidates.map(it.name) == names, literal
 		assert !found.incomplete, literal
 	}
+}
+
+fn test_call_fields_follow_the_formal_and_the_active_argument() {
+	header := [
+		'struct Pair { first int\n second int }',
+		'fn take(n int, p Pair) {}',
+		'fn infer[T](n T, p T) {}',
+		'fn (p Pair) apply(n int, other Pair) {}',
+		'fn many(p ...Pair) {}',
+		'fn gather[T](values ...T) {}',
+		'fn parts[T, U](a T, pair T, rest U) {}',
+		'fn fixed[T](pair Pair, rest T) {}',
+		'fn maybe(p ?&Pair) {}',
+		'fn indirect(p &&Pair) {}',
+		'fn mix(p Pair, n int) {}',
+		'fn work(p Pair, first int) {',
+	].join('\n') + '\n'
+	cases := {
+		'take(1, |)':                        'first,second'
+		'take(, f|)':                        'first'
+		'take(1,, f|)':                      ''
+		'mix(fi|rst: 0, 7)':                 'first'
+		'mix(first: 0, sec|ond: 1, 7)':      'second'
+		'mix(first: 0, fi|rst)':             ''
+		'indirect(|)':                       ''
+		'take(1, fi|rst)':                   'first'
+		'take(1, first: 1, |)':              'second'
+		'take(1, first: 1\n se|)':           'second'
+		'take(1, |: 1, second: 2)':          'first'
+		'take(1, first: 1\n |: 2)':          'second'
+		'take(1, first: 1, |: 2)':           'second'
+		'take(1, first: 1, second: 2, |)':   ''
+		'take(1, first: |first)':            ''
+		'take(1, first: 1) |':               ''
+		'take(|, p)':                        ''
+		'take(1 + fi|rst, p)':               ''
+		'take(1, first: take(1, fi|rst))':   'first'
+		'fixed(fi|rst, missing)':            'first'
+		'parts(p, fi|rst, missing)':         'first'
+		'infer(first: 1, se|cond, p)':       'second'
+		'fixed(fi|rst, 7)':                  'first'
+		'parts(p, fi|rst, 7)':               'first'
+		'parts(1, fi|rst, p)':               ''
+		'infer(fi|rst, p)':                  'first'
+		'infer(fi|rst, 7)':                  ''
+		'infer(p, fi|rst)':                  'first'
+		'infer[Pair](p, |)':                 'first,second'
+		'p.apply(1, |)':                     'first,second'
+		'Pair.apply(p, 1, |)':               ''
+		'cb := Pair.apply\n cb(p, 1, |)':    'first,second'
+		'gather(p, |)':                      'first,second'
+		'many(p, |)':                        'first,second'
+		'maybe(|)':                          'first,second'
+		'callback := take\n callback(1, |)': 'first,second'
+		'take := 0\n take(1, |)':            ''
+	}
+	for expression, labels in cases {
+		found := project_completions(header + expression + '\n}', 32)!
+		fields := found.candidates.filter(it.kind == .field)
+		assert fields.map(it.name).join(',') == labels, expression
+	}
+}
+
+fn test_field_and_value_alternatives_respect_the_formal_and_budget() {
+	header := 'struct Pair { first int }\nfn mix(p Pair, n int) {}\n' +
+		'fn f(first int) { '
+	input := header + 'mix(fi|rst, 7) }'
+	both := project_completions(input, 2)!
+	assert both.candidates.map(it.kind) == [.field, .variable]
+	limited := project_completions(input, 1)!
+	assert limited.candidates.map(it.kind) == [.field]
+	assert limited.incomplete
+	next := project_completions(header + 'mix(first: 0, fi|rst) }', 2)!
+	assert next.candidates.map(it.kind) == [.variable]
+	unknown := project_completions(header + 'other(first: 0, fi|rst) }', 2)!
+	assert unknown.candidates.map(it.kind) == [.variable]
 }
 
 fn completion_case(marked string, expected []string) !Completions {
@@ -131,6 +211,9 @@ fn test_completion_recovers_empty_and_incomplete_expressions() {
 
 fn test_completion_obeys_closure_loop_guard_and_implicit_scopes() {
 	cases := {
+		'fn f(it int, items []int) { items.map(i|t) }':       'items'
+		'fn f(it int, items []int) { items.map(|) }':         'items'
+		'fn f(a int, items []int) { items.sort(a|) }':        ''
 		'fn f(value int) { cb := fn () { use(|) } }':         ''
 		'fn f(value int) { cb := fn [value] () { use(|) } }': 'value'
 		'fn f() { for item in items { use(|) } }':            'item'

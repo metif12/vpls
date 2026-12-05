@@ -2,11 +2,11 @@ module analysis
 
 import modules.ast {
 	ImportSegment,
+	FieldSlot,
+	TokenCursor,
 	NamedField,
-	NominalHead,
 	Selector,
 }
-import modules.sequence { SortedStrings }
 import modules.hir { Candidates, Span }
 import modules.lexer { Identifier }
 import modules.resolve {
@@ -74,35 +74,9 @@ enum Hole {
 	import_name
 }
 
-struct FieldSlot {
-	owner int
-	used  SortedStrings
-}
-
 type Anchor = FieldSlot | Hole | int | resolve.Namespace
 
-struct CompletionCursor {
-	token  Element
-	offset int
-}
-
-fn CompletionCursor.at(root Element, offset int) ?CompletionCursor {
-	mut tokens := root.walk()
-	tokens.skip_before(offset - 1)
-	token := tokens.seek(.token)?
-	if offset < token.start || offset > token.end { return none }
-	left := CompletionCursor{token, offset}
-	if offset != token.end || offset == root.end { return left }
-	if token.token.is_word() || token.token == .line_comment { return left }
-	right := tokens.seek(.token) or { return left }
-	if right.token.is_word() { return CompletionCursor{right, offset} }
-	return match token.token {
-		.whitespace, .dot, .colon, .left_brace, .right_brace { left }
-		else { CompletionCursor{right, offset} }
-	}
-}
-
-fn (c CompletionCursor) anchor(root Element, control Control) ?Anchor {
+fn Anchor.at(root Element, c TokenCursor, control Control) ?Anchor {
 	token := c.token
 	interior := token.start < c.offset && c.offset < token.end
 	blocked := match token.token {
@@ -128,11 +102,11 @@ fn (c CompletionCursor) anchor(root Element, control Control) ?Anchor {
 		if kind == .comptime_block { condition = false }
 		if kind == .token { break }
 		if condition || half_dot { continue }
-		if kind == .struct_expression {
-			if closed && node.trimmed_end() == c.offset { return none }
-			if fields := FieldSlot.at(node, c, control) { return fields }
+		if closed && kind == .struct_expression {
+			if node.trimmed_end() == c.offset { return none }
 		}
-		if anchor := Anchor.at(node, c.offset) { site = anchor }
+		if fields := c.fields(node, control) { return fields }
+		if anchor := Anchor.from(node, c.offset) { site = anchor }
 	}
 	if condition { return none }
 	if half_dot { return Hole.member }
@@ -142,51 +116,7 @@ fn (c CompletionCursor) anchor(root Element, control Control) ?Anchor {
 	return site
 }
 
-fn FieldSlot.at(node Element, c CompletionCursor,
-	control Control) ?FieldSlot {
-	mut parts := node.children()
-	head := parts.node()?
-	fields := parts.seek(.construction_body)?
-	if c.offset <= fields.start { return none }
-	if c.offset > fields.trimmed_end() { return none }
-	mut entries := fields.children()
-	entry := entries.enclosing(c.token.start, c.token.end)?
-	if !c.field_key(entry) { return none }
-	name := NominalHead.cast(head)?.path.terminal()
-	mut used := SortedStrings{}
-	word := c.token.token.is_word()
-	entries = fields.children()
-	for {
-		child := entries.seek(.field_initializer) or { break }
-		if control.checkpoint(used.len) { return none }
-		if word && c.token.start == child.start { continue }
-		mut key := child.children()
-		label := key.token() or { return none }
-		if !label.token.is_word() { continue }
-		used << Identifier.unescape(label.borrowed_text())
-	}
-	used.sort()
-	return FieldSlot{name.start, used}
-}
-
-fn (c CompletionCursor) field_key(entry Element) bool {
-	if entry.kind == .token { return true }
-	if field := NamedField.cast(entry) {
-		if c.token.start == field.name.start { return true }
-		if field.value.kind == .missing { return false }
-	} else if c.token.start == entry.start {
-		if entry.kind != .field_initializer { return false }
-		if c.token.token == .colon { return c.offset == entry.start }
-		value := entry.children().only_node() or { return false }
-		return value.kind == .name && c.token.token.is_word()
-	}
-	end := entry.trimmed_end()
-	if c.offset <= end { return false }
-	gap := entry.tree.source.substr_unsafe(end, c.offset)
-	return gap.contains_any('\r\n')
-}
-
-fn Anchor.at(node Element, at int) ?Anchor {
+fn Anchor.from(node Element, at int) ?Anchor {
 	match node.kind {
 		.import_symbols {
 			if at <= node.start { return none }
@@ -218,7 +148,7 @@ fn Anchor.at(node Element, at int) ?Anchor {
 	return none
 }
 
-fn (c CompletionCursor) suffix(root Element,
+fn CompletionSuffix.after(root Element, c TokenCursor,
 	scope CompletionScope) CompletionSuffix {
 	if scope is ImportSelection { return .plain }
 	mut next := c.token.token
@@ -244,24 +174,22 @@ pub fn CompletionQuery.at(source Source, offset int,
 	control Control) ?CompletionQuery {
 	point := Span{offset, offset}
 	root := source.region(point, control) or { return none }
-	cursor := CompletionCursor.at(root, offset)?
+	cursor := TokenCursor.at(root, offset)?
 	token := cursor.token
 	word := token.token.is_word()
 	range := if word { Span{token.start, token.end} } else { point }
-	text := token.tree.source.substr_unsafe(range.start, offset)
-	anchor := cursor.anchor(root, control)?
+	anchor := Anchor.at(root, cursor, control)?
 	scope := source.completion_scope(root, range, anchor, control)?
-	prefix := Identifier.unescape(text)
 	escaped := word && token.tree.source[range.start] == `@`
-	suffix := cursor.suffix(root, scope)
+	suffix := CompletionSuffix.after(root, cursor, scope)
 	site := CompletionSite{source.view, offset, range, escaped, suffix}
-	return CompletionQuery{site, scope, prefix}
+	return CompletionQuery{site, scope, cursor.prefix()}
 }
 
 fn (s Source) completion_scope(root Element, range Span, anchor Anchor,
 	control Control) ?CompletionScope {
 	if anchor is Namespace { return anchor }
-	if anchor == Anchor(Hole.import_name) {
+	if anchor is Hole && anchor == .import_name {
 		at := range.start - 1
 		index := s.index()
 		owner := index.owner(Span{at, at})?.item
@@ -269,7 +197,7 @@ fn (s Source) completion_scope(root Element, range Span, anchor Anchor,
 		name := Identifier.unescape(range.text(s.view.text.content))
 		return ImportSelection{source, name}
 	}
-	if anchor == Anchor(Hole.member) {
+	if anchor is Hole && anchor == .member {
 		cursor := s.recover_completion(range, control)?
 		return cursor
 	}
@@ -277,12 +205,11 @@ fn (s Source) completion_scope(root Element, range Span, anchor Anchor,
 	body := prepared.region.enclosing(range)?
 	if anchor is FieldSlot {
 		owner := ReferenceCursor.at(body, anchor.owner)?
-		return RecordFields{owner, anchor.used}
+		return RecordFields{owner, anchor}
 	}
-	offset := if anchor is int { anchor } else { range.start }
-	if cursor := ReferenceCursor.at(body, offset) { return cursor }
-	if anchor is int { return none }
-	if cursor := s.recover_completion(range, control) { return cursor }
+	if anchor is int { return ReferenceCursor.at(body, anchor) }
+	if site := ReferenceCursor.at(body, range.start) { return site }
+	if site := s.recover_completion(range, control) { return site }
 	return Namespace{}
 }
 
@@ -342,7 +269,7 @@ pub fn (q CompletionQuery) complete(project ?&Project,
 pub fn (s Source) import_targets(selection Span,
 	control Control) []CompletionQuery {
 	root := s.region(selection, control) or { return [] }
-	path := CompletionCursor.at(root, selection.start) or { return [] }
+	path := TokenCursor.at(root, selection.start) or { return [] }
 	word := path.token
 	if !word.token.is_word() || selection.end > word.end { return [] }
 	mut queries := []CompletionQuery{cap: 2}

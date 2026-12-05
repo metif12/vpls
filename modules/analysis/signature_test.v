@@ -1,5 +1,6 @@
 module analysis
 
+import modules.hir { Span }
 import modules.testkit.semantic
 
 fn test_signature_projects_grouped_discarded_mutable_and_variadic_slots() {
@@ -43,6 +44,21 @@ fn test_signature_resolves_methods_static_functions_and_interface_members() {
 		assert help.parameters.len == 1
 		assert help.active == 0
 	}
+}
+
+fn test_signature_and_hints_share_slots_after_a_struct_argument() {
+	content := 'struct Pair { x int\n y int }\n' +
+		'fn mix(pair Pair, count int) {}\nfn f() { mix(x: 1, y: 2, 7) }'
+	project, id := semantic.single_file(content)!
+	source := project.source(id)?
+	at := content.index('7)')?
+	site := source.call(at)?
+	assert project.signature(site)?.active == 1
+	hints := project.inlay_hints(id, Span{0, content.len})!
+	assert hints.len == 1
+	hint := hints[0] as ParameterHint
+	assert hint.slot == 1 && hint.offset == at
+	assert hint.label == 'count'
 }
 
 fn test_signature_keeps_a_missing_parameter_at_its_comma() {

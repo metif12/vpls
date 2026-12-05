@@ -108,7 +108,7 @@ fn (e TypeEnvironment) arguments(arguments TypeArguments) []?ValueType {
 fn (e TypeEnvironment) resolve(name TypeName) ?ValueType {
 	key := if name.qualifier == '' { name.name } else { name.qualifier }
 	if site := e.site {
-		local := site.body.visible(site.id, key)
+		local := site.body.names_at(site.id).visible(key)
 		if local != none { return site.parameter(local, name, e.context) }
 	}
 	if name.qualifier == '' && TypeClass.builtin(key) != none {
@@ -152,45 +152,58 @@ fn (b &BodyBinder) callable(id ReferenceId, target BoundDefinition) ?MemberRecei
 		return MemberReceiver(call)
 	}
 	context := TypeContext.from(index, owner)?
-	env := TypeEnvironment{ world: b.world, context: context }
+	env := TypeEnvironment{ world: b.world, context: context, mode: .partial }
 	mut inference := CallInference.start(env, params, target.arguments)
 	if inputs := explicit {
 		actual := b.type_environment(id)?.arguments(inputs)
 		inference.pin(actual)?
 	} else if formula := b.body.actuals.get(id) {
-		sources := b.body.arguments(formula.range)
-		start := int(unbound)
-		if start > sources.len { return none }
-		b.infer_actuals(sources[start..], item, mut inference)?
-	}
-	for value in inference.bindings.types {
-		if value == none { return none }
+		query := &b.values
+		sources := if query is &ReceiverQuery && id == query.focus {
+			query.call
+		} else {
+			CallEvidence{ sources: b.body.arguments(formula.range) }
+		}
+		b.infer_actuals(sources, call, mut inference)?
 	}
 	args := env.substitute(inference.bindings, params)?
 	return MemberReceiver(Callable{ ...call, arguments: args })
 }
 
-fn (b &BodyBinder) infer_actuals(sources []hir.ArgumentSource, item &hir.Item,
+fn (b &BodyBinder) infer_actuals(args CallEvidence, call Callable,
 	mut inference CallInference) ? {
-	for slot, entry in item.formals {
-		if entry.passing == .variadic { continue }
+	item := inference.env.context.item()
+	start := int(call.unbound)
+	for i, entry in item.formals {
+		at := i + start
+		if at >= args.sources.len { break }
 		formal := entry.typ or { continue }
 		if !inference.mentions(formal) { continue }
-		source := sources[slot] or { return none }
-		if source is hir.ArgumentKind && source == .contextual { continue }
-		value := b.instance(source)?
-		inference.unify(formal, value)?
+		tail := i + 1 == item.formals.len && entry.passing == .variadic
+		end := if tail { args.sources.len } else { at + 1 }
+		for slot in at .. end {
+			if b.world.control.checkpoint(slot) { return none }
+			source := args.at(slot) or { continue }
+			value := b.instance(source) or { continue }
+			inference.unify(formal, value)?
+		}
 	}
 }
 
 fn (b &BodyBinder) compute(formula hir.Formula) ?MemberReceiver {
 	inputs := b.body.arguments(formula.range)
-	first := b.instance(inputs[0] or { return none })?
-	for at in 1 .. inputs.len {
-		if b.world.control.checkpoint(at) { return none }
-		value := b.instance(inputs[at])?
-		if !first.same(value) { return none }
+	head := b.instance(inputs[0] or { return none })
+	mut complete := true
+	for slot in 1 .. inputs.len {
+		if b.world.control.checkpoint(slot) { return none }
+		value := b.instance(inputs[slot]) or {
+			complete = false
+			continue
+		}
+		if head != none && !head.same(value) { return none }
 	}
+	if !complete { return none }
+	first := head or { return none }
 	if formula.op in [.array, .mapping] {
 		outer := match formula.op {
 			.array { hir.array_shape }
@@ -200,9 +213,9 @@ fn (b &BodyBinder) compute(formula hir.Formula) ?MemberReceiver {
 		return MemberReceiver(ValueType{ ...first, shape: shape })
 	}
 	if inputs.len != 2 || first.shape.head() != .nominal { return none }
-	head := first.head
-	if head !is string { return none }
-	kind := TypeClass.builtin(head) or { return none }
+	name := first.head
+	if name !is string { return none }
+	kind := TypeClass.builtin(name) or { return none }
 	number := kind in [.integer, .floating]
 	valid := match formula.op {
 		.add { number || kind == .text }

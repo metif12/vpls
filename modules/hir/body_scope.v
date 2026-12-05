@@ -115,7 +115,7 @@ fn (mut l BodyLowering) capture_list(node Element,
 		token := binding.token
 		spelling := token.borrowed_text()
 		if Identifier.unescape(spelling) == '_' { continue }
-		id := l.path_part(token, parent, .capture, none)
+		id := l.path_part(token, parent, kind: .capture)
 		name := l.references[id.index].name
 		l.locals << Local{name, scope, id.index + 1, .capture, binding.mutable}
 	}
@@ -332,33 +332,44 @@ fn (mut l BodyLowering) reference(node Element, scope ScopeId,
 	mut id := l.nominal(head, scope)
 	for token in children {
 		if !token.is_significant_token() || !token.token.is_word() { continue }
-		id = l.path_part(token, scope, kind, ValueOrigin{ root: id })
+		use := id.member(kind)
+		id = l.path_part(token, scope, use)
 	}
 }
 
 fn (mut l BodyLowering) path(path NamePath, scope ScopeId,
 	kind ReferenceKind) ReferenceId {
-	mut receiver := l.path_part(path.root, scope, kind, none)
+	mut receiver := l.path_part(path.root, scope, kind: kind)
 	for name in path.members {
-		origin := ValueOrigin{ root: receiver }
-		receiver = l.path_part(name, scope, kind, origin)
+		use := receiver.member(kind)
+		receiver = l.path_part(name, scope, use)
 	}
 	return receiver
 }
 
+fn (mut l BodyLowering) member(kind ReferenceKind,
+	operand MemberOperand) ReferenceUse {
+	if operand is ValueOrigin {
+		if id := operand.direct_reference() {
+			return id.member(kind)
+		}
+		l.require_value(operand)
+	}
+	slot := l.operands.len
+	l.operands << operand
+	return ReferenceUse{slot, .stored, kind, false}
+}
+
 fn (mut l BodyLowering) path_part(token Element, scope ScopeId,
-	kind ReferenceKind, receiver ?ValueOrigin) ReferenceId {
+	use ReferenceUse) ReferenceId {
 	id := ReferenceId{l.references.len}
 	spelling := if token.token == .dot { '' } else { token.borrowed_text() }
 	name := l.work.names.intern(Identifier.unescape(spelling))
-	mut operand := -1
-	if origin := receiver {
-		l.require_value(origin)
-		operand = l.operands.len
-		l.operands << origin
+	if use.source == .reference {
+		l.references[use.slot].needed = true
 	}
-	l.references << Reference{operand, name, scope, kind, 0}
-	if kind != .signature_type {
+	l.references << Reference{use, name, scope}
+	if use.kind != .signature_type {
 		l.reference_sites.append(id, Span{token.start, token.end})
 	}
 	return id
@@ -366,11 +377,7 @@ fn (mut l BodyLowering) path_part(token Element, scope ScopeId,
 
 fn (mut l BodyLowering) require_value(origin ValueOrigin) {
 	id := origin.reference() or { return }
-	index := id.index
-	reference := l.references[index]
-	if reference.input != 0 { return }
-	l.inputs++
-	l.references[index] = Reference{ ...reference, input: l.inputs }
+	l.references[id.index].needed = true
 }
 
 fn (mut l BodyLowering) builtin(node Element, scope ScopeId) {
@@ -392,8 +399,8 @@ fn (mut l BodyLowering) builtin(node Element, scope ScopeId) {
 	name := tokens.token() or { return }
 	valid := name.token.is_word()
 	if valid && tokens.token() == none {
-		origin := ValueOrigin{ root: receiver }
-		l.path_part(name, scope, .layout_field, origin)
+		use := receiver.member(.layout_field)
+		l.path_part(name, scope, use)
 	}
 }
 

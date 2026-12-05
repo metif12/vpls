@@ -33,6 +33,38 @@ fn (mut projects Projects) snapshot(input Workspace, base &Project) !&Project {
 	return projects.workspace(membership.modules, base)
 }
 
+fn test_oversized_region_keeps_reusable_syntax_and_other_bodies() {
+	small := 'fn small(seed int) { use(seed) }'
+	calls := 'use(seed)\n'.repeat(128)
+	content := small + '\nfn large(seed int) {\n' + calls + '}'
+	mut store := &Store{}
+	id := store.open('untitled:oversized', 1, content)!
+	mut files := Files.new(store)
+	source := files.source(store.view(id)!)!
+	first := content.index('use(seed)')? + 5
+	last := content.last_index('use(seed)')? + 5
+	source.completions(first, 8)!
+	older := region_entry(source, first)?.value.prepared?
+	old_cost := files.bodies.cost
+	source.completions(last, 8)!
+	entry := region_entry(source, last)?
+	tree := entry.value.parsed?.tree
+	limit := old_cost + tree.packed_bytes() + 1
+	assert entry.value.cache_cost() > limit
+	files.budget(limit)
+	for _ in 0 .. 2 {
+		files.trim()
+		assert files.bodies.cost <= limit
+		assert entry.value.prepared == none
+		assert voidptr(region_entry(source, first)?.value.prepared?) ==
+			voidptr(older)
+		found := source.completions(last, 8)!
+		assert found.candidates.map(it.name) == ['seed']
+		assert voidptr(region_entry(source, last)?.value.parsed?.tree) ==
+			voidptr(tree)
+	}
+}
+
 fn test_syntax_regions_do_not_reconstruct_or_retain_unrelated_bodies() {
 	mut store := &Store{}
 	content := 'fn first() { one() }\nfn second() { two() }'

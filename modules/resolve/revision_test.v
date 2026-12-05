@@ -469,6 +469,20 @@ fn test_repeated_member_queries_share_semantic_generation() {
 	assert world.facts.types.len == 0
 }
 
+fn test_receiver_inference_reads_only_arguments_used_by_the_signature() {
+	header := 'struct Row { x int }\nstruct Extra { ignored int }\n' +
+		'fn pick[T](row T, extra int) T { return row }\n'
+	content := header + 'fn f(row Row, e Extra) { pick(row, e.ignored).x }'
+	mut registry := Registry{ file: FileId(1) }
+	parsed := EntryPoint.file.source(content)!
+	source := registry.source(parsed.tree)!
+	world := World.new([Module[&Index]{'app', [source.index]}], none)!
+	index := content.last_index('.x')? + 1
+	lookup := world.member_at(&source, index)?
+	assert lookup.select('x', false).member != none
+	assert world.facts.members.scopes.len == 1
+}
+
 fn test_namespace_changes_recheck_missing_import_targets() {
 	mut app_registry := Registry{ file: FileId(1) }
 	mut lib_registry := Registry{ file: FileId(2) }

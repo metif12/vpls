@@ -153,6 +153,7 @@ fn (entry CompletionEntry) item(c CompletionOptions, site CompletionSite,
 	name := entry.symbol.name
 	mut label := Identifier.escape(name)
 	mut order := name
+	mut spelling := entry.spelling
 	mut labels := ?LabelDetails(none)
 	mut anchor := ?CompletionAnchor(none)
 	if from := entry.origin {
@@ -164,8 +165,11 @@ fn (entry CompletionEntry) item(c CompletionOptions, site CompletionSite,
 		} else {
 			label = '${label} (${path})'
 		}
+	} else if site.suffix == .field && entry.symbol.kind == .field {
+		order = '0' + name
+		spelling += ': '
 	}
-	insert := c.insertion(entry.spelling, site, entry.decl)
+	insert := c.insertion(spelling, site, entry.decl)
 	filter := if site.escaped { '@' + name } else { name }
 	mut item := CompletionItem{
 		label:              label
@@ -202,7 +206,7 @@ pub fn (c CompletionOptions) report(found Completions,
 pub fn (c CompletionOptions) needs_header(offer ImportCandidate,
 	site CompletionSite) bool {
 	if c.detail == .list || c.docs == .list { return true }
-	return site.suffix == .call && offer.kind == .function
+	return site.suffix != .plain && offer.kind == .function
 }
 
 pub fn (c CompletionOptions) imported(site CompletionSite, range Range,
@@ -222,8 +226,7 @@ pub:
 pub fn (c CompletionOptions) insertion(name string, site CompletionSite,
 	declaration ?Declaration) Insertion {
 	plain := Insertion{ text: name }
-	if site.suffix == .field { return Insertion{ text: name + ': ' } }
-	if site.suffix != .call { return plain }
+	if site.suffix == .plain { return plain }
 	decl := declaration or { return plain }
 	if !decl.item.is_function() { return plain }
 	params := decl.origin.formals

@@ -36,23 +36,40 @@ pub fn (c Invocation) name() ?Element {
 	return tokens.token()
 }
 
-pub struct PositionalArguments {
+struct ArgumentSlots {
 mut:
-	walk Walk
-	slot int
+	count  int
+	record int = -1
+	filled bool
 }
 
-pub fn PositionalArguments.from(children Walk) PositionalArguments {
-	return PositionalArguments{ walk: children }
-}
-
-pub fn (args PositionalArguments) contextual() bool {
-	mut rest := args
-	for {
-		arg := rest.next() or { return rest.named() != none }
-		if Selector.implicit(arg.value) != none { return true }
+fn (mut slots ArgumentSlots) claim(node Element) ?Argument {
+	if node.kind == .missing { return none }
+	if node.kind == .token {
+		if node.token != .comma { return none }
+		filled := slots.filled
+		slots.filled = false
+		if filled { return none }
+	} else {
+		slots.filled = true
 	}
-	return false
+	if node.kind == .field_initializer {
+		if slots.record >= 0 { return Argument{slots.record, node} }
+		slots.record = slots.count
+	}
+	slot := slots.count
+	slots.count++
+	return Argument{slot, node}
+}
+
+pub struct Arguments {
+	ArgumentSlots
+mut:
+	nodes Walk
+}
+
+pub fn (c Invocation) inputs() Arguments {
+	return Arguments{ nodes: c.arguments }
 }
 
 pub struct Argument {
@@ -61,30 +78,19 @@ pub:
 	value Element
 }
 
-pub fn (mut args PositionalArguments) next() ?Argument {
-	mut start := args.walk
-	mut child := args.walk.next()?
-	for child.kind == .token {
-		if child.token == .comma { args.slot++ }
-		start = args.walk
-		child = args.walk.next()?
+pub fn (mut args Arguments) next() ?Argument {
+	for {
+		node := args.nodes.next()?
+		if arg := args.claim(node) { return arg }
 	}
-	if child.kind == .field_initializer {
-		args.walk = start
-		return none
-	}
-	return Argument{args.slot, child}
-}
-
-pub fn (args PositionalArguments) named() ?Walk {
-	mut tail := args.walk
-	if tail.node()?.kind != .field_initializer { return none }
-	return args.walk
+	return none
 }
 
 @[noinit]
 pub struct Call {
 	Invocation
+	ArgumentSlots
+	entry ?Element
 pub:
 	argument int
 }
@@ -108,19 +114,20 @@ pub fn Call.at(root Element, offset int) ?Call {
 fn Call.inside(node Element, offset int) ?Call {
 	call := Invocation.cast(node)?
 	if offset < call.open { return none }
-	mut argument, mut positional := 0, 0
-	mut fields := false
+	mut slots := ArgumentSlots{}
+	mut active := 0
+	mut entry := ?Element(none)
 	for child in call.arguments {
 		if child.start > offset { break }
-		fields = fields || child.kind == .field_initializer
-		if fields { argument = int_max(argument, positional) }
-		value := child.kind !in [.token, .missing]
-		positional += int(value && !fields)
-		if child.kind != .token { continue }
-		closed := child.token == .right_paren && offset > child.start
-		if closed { return none }
-		separator := child.token == .comma && child.end <= offset
-		argument += int(!fields && separator)
+		if child.kind == .token && child.end > offset { continue }
+		if child.token == .right_paren { return none }
+		if arg := slots.claim(child) {
+			active = arg.slot
+			entry = child
+		}
+		if child.token != .comma { continue }
+		entry = none
+		if active != slots.record { active = slots.count }
 	}
-	return Call{call, argument}
+	return Call{call, slots, entry, active}
 }

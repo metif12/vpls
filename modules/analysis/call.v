@@ -132,10 +132,11 @@ fn (mut h InlayHints) arguments(call Invocation, region &BoundRange) {
 	count := decl.origin.formals.len
 	if count == 0 { return }
 	range := region.range
-	for arg in ast.PositionalArguments.from(call.arguments) {
+	for arg in call.inputs() {
 		child := arg.value
 		if child.start >= range.end || arg.slot >= count { break }
 		if child.start < range.start { continue }
+		if child.kind in [.field_initializer, .token] { continue }
 		hint := decl.argument_hint(arg) or { continue }
 		h.items << hint
 	}

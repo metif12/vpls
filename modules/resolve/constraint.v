@@ -8,6 +8,7 @@ import modules.lexer { Identifier }
 enum BoundCheck {
 	instance
 	receiver
+	partial
 	template
 }
 
@@ -24,7 +25,7 @@ fn (env TypeEnvironment) substitute(bindings TypeBindings,
 	for slot, hint in params.bounds {
 		bound := hint or { continue }
 		value := args.types[slot]
-		if value == none && env.mode == .receiver { continue }
+		if value == none && env.mode != .instance { continue }
 		actual := value or { return none }
 		expected := proof.instantiate(bound)?
 		if !env.world.satisfies(actual, expected) { return none }

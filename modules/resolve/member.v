@@ -214,7 +214,7 @@ fn (w &World) member_at(source &hir.Region, offset int) ?MemberLookup {
 	w.source_scope(source)?
 	body := source.enclosing(hir.Span{offset, offset})?
 	site := ReferenceCursor.at(body, offset)?
-	binder := site.binder(w)?
+	binder := site.binder(w, CallEvidence{})?
 	return binder.member(site.id, body.reference(site.id))
 }
 

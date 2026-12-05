@@ -60,6 +60,16 @@ fn (v &RegionMemo) cache_cost() uint {
 	return cost
 }
 
+fn (v RegionMemo) retained(limit uint) ?RegionMemo {
+	if limit == 0 || v.prepared == none { return none }
+	if v.cache_cost() <= limit { return none }
+	mut reduced := RegionMemo{ ...v, bound: none }
+	if v.bound != none && reduced.cache_cost() <= limit { return reduced }
+	if v.parsed == none && v.header == none { return none }
+	reduced.prepared = none
+	return if reduced.cache_cost() <= limit { reduced } else { none }
+}
+
 struct PreparedRegion {
 	region &Region
 	entry  &RegionEntry

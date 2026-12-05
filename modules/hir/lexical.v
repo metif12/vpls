@@ -47,15 +47,47 @@ fn LocalNames.from(locals []Local) LocalNames {
 	return names
 }
 
-fn (names LocalNames) group(name string) []ScopedLocal {
+type LocalGroup = []ScopedLocal
+
+fn (names LocalNames) group(name string) LocalGroup {
 	start := names.lower_bound(name)
+	if start == names.len || names[start].local.name != name {
+		return names[start..start]
+	}
+	return names.group_at(start)
+}
+
+fn (names LocalNames) group_at(start int) LocalGroup {
 	tail := names[start..]
-	if tail.len == 0 || tail[0].local.name != name { return tail[..0] }
+	name := tail[0].local.name
 	if tail.len == 1 || tail[1].local.name != name { return tail[..1] }
 	end := partition_point(tail, name, fn (l ScopedLocal, key string) bool {
 		return l.local.name == key
 	})
 	return tail[..end]
+}
+
+fn (group LocalGroup) visible(s NameScope) ?LocalEntry {
+	if group.len == 0 { return none }
+	mut scope := s.scope
+	if group.len == 1 {
+		key := group[0]
+		if key.local.visible > s.at { return none }
+		if !s.body.contains(key.local.scope, scope) { return none }
+		return LocalEntry{key.id, false}
+	}
+	for scope.index >= group[0].local.scope.index {
+		point := [scope.index, s.at]!
+		end := partition_point(group, point, ScopedLocal.visible_before)
+		key := group[end - 1] or { return none }
+		if key.local.scope == scope {
+			duplicate := end > 1 && group[end - 2].local.scope == scope
+			return LocalEntry{key.id, duplicate}
+		}
+		if scope == root_scope { break }
+		scope = s.body.scopes[scope.index - 1].parent
+	}
+	return none
 }
 
 pub enum CandidateKind as u8 {
@@ -170,10 +202,10 @@ pub fn (r &LocalRename) check(name Identifier) ! {
 		if !reference.unqualified() {
 			continue
 		}
-		before := r.body.visible(id, reference.name)
+		before := r.body.names_at(id).visible(reference.name)
 		selected := if entry := before { r.selected(entry.id) } else { false }
 		key := if selected { name.name } else { reference.name }
-		after := changed.visible(id, key)
+		after := changed.names_at(id).visible(key)
 		if before == after {
 			continue
 		}

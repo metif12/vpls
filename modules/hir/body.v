@@ -23,16 +23,6 @@ pub fn (id LocalId) symbol(owner ItemId) SymbolId {
 }
 
 @[noinit]
-pub struct ReferenceId {
-pub:
-	index int @[required]
-}
-
-pub fn (a ReferenceId) < (b ReferenceId) bool {
-	return a.index < b.index
-}
-
-@[noinit]
 pub struct Ids[T] {
 	end int
 mut:
@@ -79,52 +69,6 @@ fn (l Local) capture_reference() ?ReferenceId {
 	return ReferenceId{l.visible - 1}
 }
 
-@[noinit]
-pub struct Reference {
-	receiver int = -1
-pub:
-	name  string
-	scope ScopeId
-	kind  ReferenceKind
-	input int
-}
-
-pub fn (r Reference) unqualified() bool {
-	if r.receiver >= 0 { return false }
-	return r.kind !in [.implicit_member, .field, .computed]
-}
-
-pub fn (r Reference) operand(body &Body) ?ValueOrigin {
-	return body.operands[r.receiver] or { none }
-}
-
-pub fn (r Reference) qualifier(body &Body) ?ReferenceId {
-	if r.kind in [.field, .layout_field] { return none }
-	id := r.operand(body)?.direct_reference()?
-	return if body.reference(id).unqualified() { id } else { none }
-}
-
-pub enum ReferenceKind as u8 {
-	value
-	discarded
-	computed
-	write
-	callee
-	type_name
-	signature_type
-	capture
-	field
-	layout_field
-	implicit_member
-}
-
-pub fn (r Reference) occurrence(body &Body) OccurrenceKind {
-	if r.kind == .write { return .modification }
-	if r.kind != .callee { return .reference }
-	function := body.scopes.environment(r.scope).function
-	return if function == 0 { OccurrenceKind.call } else { .reference }
-}
-
 struct SparseEntry[K, V] {
 	id    K
 	value V
@@ -155,7 +99,7 @@ fn (m &SparseMap[K, V]) cost() uint {
 struct BodyDetails {
 mut:
 	scopes      LexicalScopes
-	operands    []ValueOrigin
+	operands    []MemberOperand
 	projections []ValueUse
 	annotations SparseMap[ReferenceId, TypeShape]
 	signatures  SparseMap[LocalId, Span]
@@ -167,7 +111,6 @@ pub:
 	expectations    SparseMap[ReferenceId, ExpectedType]
 	local_sites     SiteRanges[LocalId]
 	reference_sites SiteRanges[ReferenceId]
-	inputs          int
 	locals          []Local
 	references      []Reference
 	types           SparseMap[LocalId, ValueOrigin]
@@ -178,16 +121,26 @@ pub struct Body {
 	BodyDetails
 	names LocalNames
 pub:
-	owner ItemId
-	range Span
+	owner  ItemId
+	range  Span
+	inputs BodyInputs
 }
 
-fn Body.from(details BodyDetails, owner ItemId, range Span) &Body {
+fn (mut l BodyLowering) build(owner ItemId, range Span) &Body {
+	for i := l.actuals.entries.len - 1; i >= 0; i-- {
+		entry := l.actuals.entries[i]
+		if !l.references[entry.id.index].needed { continue }
+		args := entry.value.range
+		for arg in l.evidence[args.start..args.end] {
+			if arg is ValueOrigin { l.require_value(arg) }
+		}
+	}
 	mut body := &Body{
-		BodyDetails: details
+		BodyDetails: l.BodyDetails
 		owner:       owner
 		range:       range
-		names:       LocalNames.from(details.locals)
+		names:       LocalNames.from(l.locals)
+		inputs:      BodyInputs.from(l.references)
 	}
 	for id in body.declarations() {
 		capture := body.local(id).capture_reference() or { continue }
@@ -200,10 +153,15 @@ fn Body.from(details BodyDetails, owner ItemId, range Span) &Body {
 
 pub fn (b &Body) cache_cost() uint {
 	mut bytes := uint(b.locals.cap) * sizeof(Local)
+	bytes += uint(b.names.cap) * sizeof(ScopedLocal)
+	bytes += uint(b.inputs.words.cap) * sizeof(InputWord)
 	bytes += uint(b.scopes.cap) * sizeof(LexicalScope)
 	bytes += uint(b.references.cap) * sizeof(Reference)
-	bytes += uint(b.operands.cap) * sizeof(ValueOrigin)
+	bytes += uint(b.operands.cap) * sizeof(MemberOperand)
 	bytes += uint(b.evidence.cap) * sizeof(ArgumentSource)
+	bytes += uint(b.projections.cap) * sizeof(ValueUse)
+	bytes += b.types.cost() + b.captures.cost()
+	bytes += b.signatures.cost() + b.annotations.cost()
 	bytes += b.actuals.cost() + b.expectations.cost() + b.applications.cost()
 	for entry in b.applications.entries {
 		bytes += uint(entry.value.terms.cap) * sizeof(TypeArgument)
@@ -255,48 +213,55 @@ pub fn (body &Body) original(id LocalId) ?LocalId {
 	return id
 }
 
-pub fn (body &Body) resolve(id ReferenceId) ?LocalId {
-	reference := body.reference(id)
-	if !reference.unqualified() {
-		return none
-	}
-	first := body.visible(id, reference.name)?
-	return body.binding(id, first)
+enum NameUse {
+	lookup
+	type_name
+	value
 }
 
-pub fn (body &Body) binding(id ReferenceId, first LocalEntry) ?LocalId {
-	local := body.local(first.id)
-	use := body.reference(id)
-	type_name := local.kind in [.type_name, .type_parameter]
-	boundary := body.scopes.environment(use.scope).boundary
-	if !type_name && local.scope.index < boundary.index { return none }
-	compatible := use.kind !in [.type_name, .signature_type] || type_name
-	if !compatible || first.duplicate { return none }
-	return first.id
+@[noinit]
+pub struct NameScope {
+	body  &Body
+	scope ScopeId
+	at    int
+	use   NameUse
 }
 
-pub fn (body &Body) visible(id ReferenceId, name &string) ?LocalEntry {
-	group := body.names.group(*name)
-	if group.len == 0 { return none }
-	mut scope := body.reference(id).scope
-	if group.len == 1 {
-		key := group[0]
-		if key.local.visible > id.index { return none }
-		if !body.contains(key.local.scope, scope) { return none }
-		return LocalEntry{key.id, false}
-	}
-	for scope.index >= group[0].local.scope.index {
-		point := [scope.index, id.index]!
-		end := partition_point(group, point, ScopedLocal.visible_before)
-		key := group[end - 1] or { return none }
-		if key.local.scope == scope {
-			duplicate := end > 1 && group[end - 2].local.scope == scope
-			return LocalEntry{key.id, duplicate}
+pub fn (body &Body) names_at(id ReferenceId) NameScope {
+	ref := body.reference(id)
+	use := match ref.kind {
+		.type_name, .signature_type { NameUse.type_name }
+		.value, .write, .callee {
+			if ref.unqualified() { NameUse.value } else { .lookup }
 		}
-		if scope == root_scope { break }
-		scope = body.scopes[scope.index - 1].parent
+		else { NameUse.lookup }
 	}
-	return none
+	return NameScope{body, ref.scope, id.index, use}
+}
+
+pub fn (body &Body) argument_names(id ReferenceId) ?NameScope {
+	inputs := body.actuals.get(id)?
+	return NameScope{body, inputs.scope, id.index, .value}
+}
+
+pub fn (body &Body) resolve(id ReferenceId) ?LocalId {
+	ref := body.reference(id)
+	if !ref.unqualified() { return none }
+	names := body.names_at(id)
+	return names.binding(names.visible(ref.name)?)
+}
+
+pub fn (s NameScope) binding(first LocalEntry) ?LocalId {
+	if first.duplicate { return none }
+	local := s.body.local(first.id)
+	if local.kind in [.type_name, .type_parameter] { return first.id }
+	if s.use == .type_name { return none }
+	boundary := s.body.scopes.environment(s.scope).boundary
+	return if local.scope.index < boundary.index { none } else { first.id }
+}
+
+pub fn (s NameScope) visible(name &string) ?LocalEntry {
+	return s.body.names.group(*name).visible(s)
 }
 
 pub fn (body &Body) definition_at(offset int) ?LocalMatch {
@@ -313,26 +278,23 @@ pub fn (body &Body) definition_at(offset int) ?LocalMatch {
 	return local.at(site.selection)
 }
 
-pub fn (body &Body) completions(id ReferenceId, prefix string, limit int) Candidates {
-	reference := body.reference(id)
-	allowed := match reference.kind {
-		.value, .write, .callee { reference.receiver < 0 }
-		else { false }
-	}
-	if !allowed || limit <= 0 { return Candidates{} }
-	names := body.names
+pub fn (s NameScope) completions(prefix string, limit int) Candidates {
+	if s.use != .value || limit <= 0 { return Candidates{} }
+	names := s.body.names
 	start := names.lower_bound(prefix)
 	mut candidates := []Candidate{cap: int_min(limit, names.len - start)}
-	for slot in start .. names.len {
+	mut slot := start
+	for slot < names.len {
 		name := names[slot].local.name
 		if !name.starts_with(prefix) { break }
-		if slot > start && name == names[slot - 1].local.name { continue }
-		entry := body.visible(id, name) or { continue }
-		local := body.binding(id, entry) or { continue }
-		kind := body.local(local).kind
+		group := names.group_at(slot)
+		slot += group.len
+		entry := group.visible(s) or { continue }
+		local := s.binding(entry) or { continue }
+		kind := s.body.local(local).kind
 		if kind in [.type_name, .type_parameter] { continue }
 		if kind in [.reflection, .pattern, .contextual] { continue }
-		if kind == .capture && body.original(local) == none { continue }
+		if kind == .capture && s.body.original(local) == none { continue }
 		if candidates.len == limit {
 			return Candidates{candidates, true}
 		}

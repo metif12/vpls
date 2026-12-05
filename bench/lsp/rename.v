@@ -48,7 +48,7 @@ fn (b Benchmark) rename_size(size int) ! {
 	request := Codec{}.decode(packet)! as Request
 	response := client.session.handle(request) as Response
 	report := (response.outcome as Payload).decode[WorkspaceEdit]()!
-	if report.document_changes[0].edits.len != size + 2 {
+	if report.documents[0].edits.len != size + 2 {
 		panic('rename: benchmark expectation failed')
 	}
 	b.request_sample(mut client.session, request, 'rename/${size}/request')

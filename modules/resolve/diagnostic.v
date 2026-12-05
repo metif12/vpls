@@ -107,7 +107,9 @@ fn (d &DiagnosticQuery) missing_module(node Element,
 }
 
 fn (mut d DiagnosticQuery) check(body &Body) ! {
-	mut binder := BodyBinder.new(d.world, body, d.index)
+	context := TypeContext.from(d.index, body.owner)
+	values := ReceiverSlots{ len: body.inputs.len }
+	binder := BodyBinder{d.world, body, context, values}
 	for id in body.uses() {
 		if d.world.control.checkpoint(id.index) { return error('request cancelled') }
 		target := binder.target(id) or { continue }
@@ -172,7 +174,7 @@ fn (target ReferenceTarget) diagnostic(name string,
 fn (b &BodyBinder) call_issue(id ReferenceId, ref hir.Reference,
 	range Span) ?SemanticDiagnostic {
 	inputs := b.body.actuals.get(id)?
-	callee := b.receivers[ref.input - 1] or { return none }
+	callee := b.output(id)?.value?
 	if callee is ValueType {
 		typ := b.world.representation(callee, .value)?
 		if typ.value_class() == .opaque { return none }
@@ -186,8 +188,8 @@ fn (b &BodyBinder) call_issue(id ReferenceId, ref hir.Reference,
 }
 
 fn (call Callable) arity(w &World, args []hir.ArgumentSource) ?string {
-	index := w.scope(call.owner.file)?.index
-	item := index.item(call.owner)?
+	params := call.parameters(w)?
+	item := params.context.item()
 	formals := item.formals
 	count := args.len
 	declared := formals.len + int(call.unbound)
@@ -198,10 +200,9 @@ fn (call Callable) arity(w &World, args []hir.ArgumentSource) ?string {
 		if variadic { return none }
 		return 'expected at most ${declared} arguments, got ${count}'
 	}
-	env := w.type_scope(call.owner, call.arguments, .instance)?
 	for end := declared; end > count; end-- {
-		formal := call.formal(item, end - 1)?
-		if !env.required(formal) { continue }
+		formal := params.at(end - 1)?
+		if !params.required(formal) { continue }
 		return 'expected at least ${end} arguments, got ${count}'
 	}
 	return none

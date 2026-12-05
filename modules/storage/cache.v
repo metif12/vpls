@@ -20,6 +20,12 @@ pub fn (mut c Cache[T]) insert(value T, retention Retention) &CacheEntry[T] {
 	return entry
 }
 
+pub fn (c &Cache[T]) excess(limit uint) ?&CacheEntry[T] {
+	if c.cost <= limit { return none }
+	recent := c.latest?
+	return if limit > 0 && recent.cost > limit { recent } else { c.oldest }
+}
+
 fn (mut c Cache[T]) link(mut entry CacheEntry[T]) {
 	entry.previous = c.latest
 	if mut previous := c.latest {

@@ -188,12 +188,12 @@ fn (q NameQuery) bind(w &World, mut scratch BindingBuffer) !BindingFacts {
 	mut count := end - start
 	mut inputs := 0
 	for body in source.bodies {
-		inputs = int_max(inputs, body.inputs)
+		inputs = int_max(inputs, body.inputs.len)
 		if q.name != '' { continue }
 		count += body.locals.len + body.references.len
 	}
 	if inputs > scratch.receivers.len {
-		scratch.receivers = []?MemberReceiver{len: inputs, init: none}
+		scratch.receivers = ReceiverSlots{ len: inputs }
 	}
 	mut binder := SourceBinder{
 		BindingBuffer: scratch
@@ -242,7 +242,7 @@ pub struct BindingBuffer {
 pub:
 	detail BindingDetail = .local_types
 mut:
-	receivers []?MemberReceiver
+	receivers ReceiverSlots
 }
 
 pub fn (mut buffer BindingBuffer) bind(w &World, source &Region) !SourceBindings {
@@ -276,8 +276,8 @@ fn (mut b SourceBinder) collect(slot int) {
 	context := TypeContext.from(b.source.index, owner)
 	if has_body {
 		active := bodies[b.body]
-		for i in 0 .. active.inputs { b.receivers[i] = none }
-		mut binder := BodyBinder{b.world, active, context, b.receivers}
+		for i in 0 .. active.inputs.len { b.receivers[i].value = none }
+		binder := BodyBinder{b.world, active, context, b.receivers}
 		b.body++
 		binder.collect(mut b)
 		if b.name == '' { binder.locals(mut b) }

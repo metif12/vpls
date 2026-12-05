@@ -109,6 +109,13 @@ pub:
 	modifiers Modifiers
 }
 
+pub fn (i &Item) formal_at(slot int) ?Formal {
+	if slot < i.formals.len { return i.formals[slot] or { none } }
+	if i.formals.len == 0 { return none }
+	last := i.formals.last()
+	return if last.passing == .variadic { last } else { none }
+}
+
 pub fn (a Item) == (b Item) bool {
 	if a.kind != b.kind || a.parent != b.parent { return false }
 	if a.modifiers != b.modifiers || a.names != b.names { return false }

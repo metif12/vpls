@@ -11,6 +11,23 @@ fn body_source(content string) Region {
 	return registry.source(parsed.tree) or { panic(err) }
 }
 
+fn test_body_input_slots_follow_live_references_across_empty_words() {
+	required := [0, 63, 64, 71, 320, 511]
+	mut refs := []Reference{len: 520}
+	for id in required { refs[id].needed = true }
+	inputs := BodyInputs.from(refs)
+	assert inputs.len == required.len
+	for id, ref in refs {
+		slot := inputs.slot(ReferenceId{id}) or {
+			assert !ref.needed
+			continue
+		}
+		assert required[slot] == id
+	}
+	assert inputs.slot(ReferenceId{-1}) == none
+	assert inputs.slot(ReferenceId{refs.len}) == none
+}
+
 fn test_member_edges_keep_typed_reference_handles() {
 	content := 'fn f() { api.Color.red
 api.Item{value: 1}
@@ -20,7 +37,8 @@ api.Item{value: 1}
 	sites := semantic.reference_sites(body)
 	for site in sites {
 		receiver := body.reference(site.id).operand(body) or { continue }
-		root := receiver.reference() or { continue }
+		if receiver !is ValueOrigin { continue }
+		root := (receiver as ValueOrigin).reference() or { continue }
 		inputs := sites.filter(it.id == root)
 		assert inputs.len == 1
 		assert inputs[0].selection.start < site.selection.start
@@ -71,7 +89,7 @@ fn test_body_semantics_are_separate_from_source_positions() {
 	kinds := [LocalKind.receiver, .parameter, .variable]
 	assert first.locals.map(it.name) == names
 	assert first.locals.map(it.kind) == kinds
-	expected := ['Item', 'int', 'x', 'use', 's', 'y']
+	expected := ['Item', 'int', 'x', 's', 'y', 'use']
 	assert first.references.map(it.name) == expected
 	assert first.locals[2].visible == 3
 	for site in semantic.local_sites(first) {
@@ -96,19 +114,20 @@ fn test_body_scopes_and_qualified_references_keep_distinct_origins() {
 		'int',
 		'x',
 		'x',
-		'use',
 		'y',
 		'use',
+		'Foo',
 		'x',
 		'field',
-		'Foo',
+		'use',
 		'field',
 		'x',
 	]
 	receiver := body.references[7].operand(body)?
-	assert body.reference(receiver.reference()?).name == 'x'
-	assert body.references[8].kind == .type_name
+	assert receiver is ValueOrigin
+	assert body.reference((receiver as ValueOrigin).reference()?).name == 'x'
 	assert body.references.map(it.name) == names
+	assert body.references[5].kind == .type_name
 	for site in semantic.reference_sites(source) {
 		found := source.reference_sites.at(site.selection.start)?
 		assert found == site
@@ -139,9 +158,9 @@ fn test_body_lowering_uses_an_explicit_stack() {
 	source := body_source(content).bodies[0]
 	assert source.scopes.len == depth
 	assert source.locals.len == 1
-	assert source.references.map(it.name) == ['int', 'use', 'x']
+	assert source.references.map(it.name) == ['int', 'x', 'use']
 	outer := source.locals[0].scope
-	inner := source.references[2].scope
+	inner := source.references[1].scope
 	assert source.contains(outer, inner)
 }
 
@@ -251,7 +270,7 @@ fn test_body_type_and_value_paths_keep_trivia_out_of_semantics() {
 	kinds := before.locals.map(it.kind)
 	assert kinds.contains(.type_parameter)
 	names := before.references.filter(it.kind == .type_name)
-	assert names.filter(it.name == 'Item' && it.receiver >= 0).len == 2
+	assert names.filter(it.name == 'Item' && it.source != .none).len == 2
 }
 
 fn test_initializer_bodies_own_disjoint_regions_and_ignore_trivia() {
@@ -444,7 +463,7 @@ fn test_body_names_share_owned_storage_after_unescaping() {
 	content := 'fn f(@type int) { copy := @type\nuse(copy) }'.clone()
 	body := body_source(content).bodies[0]
 	assert body.locals.map(it.name) == ['type', 'copy']
-	assert body.references.map(it.name) == ['int', 'type', 'use', 'copy']
+	assert body.references.map(it.name) == ['int', 'type', 'copy', 'use']
 	start := uint(content.str)
 	end := start + uint(content.len)
 	mut names := body.locals.map(it.name)
@@ -454,7 +473,7 @@ fn test_body_names_share_owned_storage_after_unescaping() {
 		assert address < start || address >= end
 	}
 	assert body.locals[0].name.str == body.references[1].name.str
-	assert body.locals[1].name.str == body.references[3].name.str
+	assert body.locals[1].name.str == body.references[2].name.str
 }
 
 fn test_local_origins_preserve_ids_after_implicit_and_capture_bindings() {
@@ -511,7 +530,7 @@ fn test_array_fields_bind_index_only_inside_the_initializer() {
 	index_name := 'index'
 	for site in semantic.reference_sites(body) {
 		name := body.reference(site.id).name
-		visible := body.visible(site.id, index_name) != none
+		visible := body.names_at(site.id).visible(index_name) != none
 		assert visible == (name == 'index')
 	}
 }
@@ -527,12 +546,12 @@ fn test_select_regions_keep_headers_outside_receive_binding_scopes() {
 	names := body.references.map(it.name)
 	expected := [
 		'input',
-		'use',
 		'value',
+		'use',
 		'value',
 		'input',
-		'use',
 		'value',
+		'use',
 		'output',
 		'value',
 		'done',

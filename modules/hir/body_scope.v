@@ -4,7 +4,7 @@ import modules.ast {
 	Binding,
 	Children,
 	Function,
-	Initializer,
+	Assignment,
 	NamePath,
 	NominalHead,
 	Parameter,
@@ -55,14 +55,12 @@ fn (mut l BodyLowering) branch(node Element, scope ScopeId) {
 		l.children(node, scope, .value)
 		return
 	}
-	initializer := Initializer.cast(guard) or { return }
+	initializer := Assignment.cast(guard) or { return }
 	mut children := node.children()
 	children.skip_children(guard)
 	block := children.seek(.block) or { return }
 	positive := l.scope(scope)
-	start := l.locals.len
-	l.bindings(initializer.names, .guard, positive)
-	end := l.locals.len
+	mut locals := l.bindings(initializer.targets, .guard, positive)
 	if failure := children.node() {
 		negative := l.scope(scope)
 		l.locals << Local{'err', negative, l.references.len, .implicit, false}
@@ -77,8 +75,8 @@ fn (mut l BodyLowering) branch(node Element, scope ScopeId) {
 		return
 	}
 	origin := l.value(expression, scope) or { return }
-	typ := l.project(origin, .unwrap)
-	l.local_types(start, end, typ)
+	id := locals.next() or { return }
+	l.local_type(id, l.project(origin, .unwrap))
 }
 
 fn (mut l BodyLowering) handler(node Element, scope ScopeId) ?Element {
@@ -174,9 +172,8 @@ fn (mut l BodyLowering) match_arm(node Element, parent ScopeId,
 		id := variant.reference() or { return }
 		l.patterns.append(id, use)
 	}
-	first := l.locals.len
-	l.binding(arm.binding, .pattern, scope)
-	l.local_types(first, l.locals.len, l.project(variant, .payload))
+	id := l.binding(arm.binding, .pattern, scope) or { return }
+	l.local_type(id, l.project(variant, .payload))
 }
 
 fn (mut l BodyLowering) return_value(node Element, scope ScopeId) {
@@ -213,7 +210,7 @@ fn (mut l BodyLowering) select_arm(node Element, parent ScopeId) {
 	first := children.node() or { return }
 	scope := l.scope(parent)
 	received := if first.kind == .local_declaration {
-		initializer := Initializer.cast(first) or { return }
+		initializer := Assignment.cast(first) or { return }
 		head = initializer.values
 		initializer.receive()
 	} else {
@@ -246,7 +243,7 @@ fn (mut l BodyLowering) reflection_loop(node Element, parent ScopeId) {
 	scope := l.scope(parent)
 	for child in node.children() {
 		if child.kind != .parameter_name { continue }
-		binding := Binding.cast(child) or { continue }
+		binding := Binding.cast(child, false) or { continue }
 		l.binding(binding, .reflection, scope)
 	}
 	iterable := BodyFrame{ scope: parent, walk: Walk.single(value) }

@@ -1,6 +1,7 @@
 module ast
 
 import modules.lexer
+import modules.task { Control }
 import modules.syntax { Element, Kind, Walk }
 import strings
 
@@ -18,31 +19,26 @@ pub:
 	mutable bool
 }
 
-pub fn Binding.cast(node Element) ?Binding {
+pub fn Binding.cast(node Element, initial_mut bool) ?Binding {
 	mut name := node
-	if node.kind == .guard_binding { name = node.lookup(.name)? }
+	if node.kind == .guard_binding { name = node.children().only_node()? }
 	if name.kind !in binding_kinds { return none }
-	mut word := name
-	mut mutable := false
-	mut complete := false
-	for token in name.children() {
-		if !token.is_significant_token() { continue }
-		if complete { return none }
-		first := word.kind != .token
-		if first && !mutable && token.token == .kw_mut {
-			mutable = true
-			continue
-		}
-		word = token
-		complete = !first || word.token !in [.kw_shared, .kw_atomic]
+	mut tokens := name.children()
+	mut word := tokens.token()?
+	explicit := word.token == .kw_mut
+	if explicit { word = tokens.token()? }
+	if word.token in [.kw_shared, .kw_atomic] {
+		if inner := tokens.token() { word = inner }
 	}
 	if !word.token.is_binding_name() { return none }
-	return Binding{word, mutable || node.kind == .guard_binding}
+	if tokens.token() != none { return none }
+	mutable := initial_mut || explicit || node.kind == .guard_binding
+	return Binding{word, mutable}
 }
 
 pub struct Bindings {
+	Walk
 mut:
-	walk    Walk
 	mutable bool
 }
 
@@ -53,20 +49,18 @@ pub fn Binding.names(node Element) Bindings {
 		}
 		else { Walk.single(node) }
 	}
-	return Bindings{ walk: walk }
+	return Bindings{ Walk: walk }
 }
 
 pub fn (mut b Bindings) next() ?Binding {
 	for {
-		child := b.walk.next()?
+		child := b.Walk.next()?
 		if child.token == .kw_mut { b.mutable = true }
 		if child.kind == .token { continue }
 		mutable := b.mutable
 		b.mutable = false
-		binding := Binding.cast(child) or { continue }
-		return Binding{binding.token, mutable || binding.mutable}
+		if name := Binding.cast(child, mutable) { return name }
 	}
-	return none
 }
 
 @[noinit]
@@ -87,8 +81,7 @@ pub fn VariantPattern.cast(branch Element) ?VariantPattern {
 	arg := children.only_node()?
 	mutable := arg.kind == .argument && arg.after(.kw_mut) != none
 	name := if mutable { arg.children().only_node()? } else { arg }
-	binding := Binding.cast(name)?
-	payload := Binding{binding.token, mutable}
+	payload := Binding.cast(name, mutable)?
 	return VariantPattern{callee, payload, branch.lookup(.block)?}
 }
 
@@ -106,57 +99,87 @@ pub fn NamedField.cast(node Element) ?NamedField {
 	return NamedField{name, parts.only_node()?}
 }
 
-@[noinit]
-pub struct Initializer {
-pub:
-	names  Bindings @[required]
-	values Walk     @[required]
+pub enum AssignmentMode as u8 {
+	declaration
+	parallel
+	compound
+	iteration
 }
 
-pub fn Initializer.cast(node Element) ?Initializer {
-	expected := match node.kind {
-		.local_declaration, .guard_expression { lexer.Kind.declare }
-		.iterator_clause { lexer.Kind.kw_in }
+@[noinit]
+pub struct Assignment {
+pub:
+	targets Bindings
+	values  Walk
+	mode    AssignmentMode
+}
+
+pub fn Assignment.cast(node Element) ?Assignment {
+	mut parts := node.children()
+	mut left := parts.part()?
+	mut mutable := false
+	for left.kind == .token {
+		mutable = mutable || left.token == .kw_mut
+		left = parts.part()?
+	}
+	op := parts.token()?.token
+	mode := match node.kind {
+		.local_declaration, .guard_expression {
+			if op != .declare { return none }
+			AssignmentMode.declaration
+		}
+		.iterator_clause {
+			if op != .kw_in { return none }
+			AssignmentMode.iteration
+		}
+		.assignment_statement {
+			if op == .assign { AssignmentMode.parallel } else { .compound }
+		}
 		else { return none }
 	}
-	mut values := node.children()
-	names := values.node()?
-	operator := values.token()?
-	if operator.token != expected {
-		return none
+	right := parts.node()?
+	values := if right.kind == .expression_list {
+		right.children()
+	} else {
+		Walk.single(right)
 	}
-	mut bindings := Binding.names(names)
-	bindings.mutable = node.after(.kw_mut) != none
-	return Initializer{bindings, values}
+	mut names := Binding.names(left)
+	names.mutable = mutable
+	return Assignment{names, values, mode}
 }
 
-pub fn (i Initializer) value() ?Element {
-	mut names := i.names
-	names.next()?
-	if names.next() != none { return none }
-	mut node := i.values.only_node()?
-	for node.kind == .expression_list {
-		node = node.children().only_node()?
+pub fn (a Assignment) value_offset(control Control) ?int {
+	mut left := a.targets.Walk
+	mut count := 0
+	names := a.mode in [.declaration, .iteration]
+	for {
+		if control.checkpoint(count) { return none }
+		target := left.node() or { break }
+		if names { Binding.cast(target, false)? }
+		count++
 	}
-	return node
+	width := a.values.count(.nodes, control)
+	valid := match a.mode {
+		.declaration, .parallel { width > 0 && width == count }
+		.compound { width == 1 && count == 1 }
+		.iteration { width == 1 && count in [1, 2] }
+	}
+	return if valid { count - width } else { none }
 }
 
-pub fn (initializer Initializer) receive() ?Binding {
-	mut values := initializer.values
-	receive := values.node()?
-	if receive.kind != .prefix_expression {
-		return none
-	}
-	mut operands := receive.children()
-	if operands.token()?.token != .arrow {
-		return none
-	}
-	channel := operands.node()?
-	if channel.kind in [.missing, .error] {
-		return none
-	}
-	mut names := initializer.names
-	return names.next()
+pub fn (a Assignment) value() ?Element {
+	Binding.cast(a.targets.only_node()?, false)?
+	return a.values.only_node()
+}
+
+pub fn (a Assignment) receive() ?Binding {
+	receive := a.values.only_node()?
+	if receive.kind != .prefix_expression { return none }
+	mut parts := receive.children()
+	if parts.token()?.token != .arrow { return none }
+	channel := parts.only_node()?
+	if channel.kind in [.missing, .error] { return none }
+	return Binding.cast(a.targets.only_node()?, a.targets.mutable)
 }
 
 @[noinit]

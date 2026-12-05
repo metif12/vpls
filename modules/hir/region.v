@@ -167,8 +167,6 @@ pub fn (mut buffer BodyBuffer) lower(index &Index, root Element,
 	inputs RegionInputs) !Region {
 	control := inputs.control
 	buffer.control = control
-	buffer.frames.clear()
-	buffer.value_steps.clear()
 	mut lowering := RegionBuilder{ index: index, work: &buffer }
 	lowering.reuse(root, inputs)
 	id := index.walk(root, control, mut lowering)!
@@ -212,6 +210,9 @@ pub fn (mut buffer BodyBuffer) body(node Element, owner ItemId) ?&Body {
 		}
 		else { return none }
 	}
+	buffer.frames.clear()
+	buffer.value_steps.clear()
+	buffer.pending.clear()
 	buffer.checks.clear()
 	root := root_scope
 	count := region.walk().count(.identifiers, buffer.control)

@@ -22,8 +22,8 @@ fn test_initializer_binding_views_distinguish_names_from_expressions() {
 fn initializer_names(tree &syntax.Tree) []string {
 	mut names := []string{}
 	for node in tree.walk() {
-		initializer := Initializer.cast(node) or { continue }
-		names << binding_names(initializer.names)
+		initializer := Assignment.cast(node) or { continue }
+		names << binding_names(initializer.targets)
 	}
 	return names
 }
@@ -46,7 +46,7 @@ fn test_capture_and_lambda_views_keep_modifier_and_name_boundaries() {
 		if node.kind !in [Kind.closure_binding, .lambda_parameter] {
 			continue
 		}
-		binding := Binding.cast(node)?
+		binding := Binding.cast(node, false)?
 		name := binding.token.text()
 		names << name
 		if binding.mutable { writable << name }
@@ -60,8 +60,8 @@ fn test_initializer_views_reject_missing_operators_and_member_targets() {
 	parsed := EntryPoint.file.source(content)!
 	mut names := []string{}
 	for node in parsed.tree.walk() {
-		initializer := Initializer.cast(node) or { continue }
-		names << binding_names(initializer.names)
+		initializer := Assignment.cast(node) or { continue }
+		names << binding_names(initializer.targets)
 	}
 	assert names.len == 0
 }
@@ -81,7 +81,7 @@ fn test_initializer_values_require_one_binding_and_one_expression() {
 		parsed := EntryPoint.file.source('fn f() { ${statement} }')!
 		mut nodes := parsed.tree.walk()
 		node := nodes.seek(.local_declaration)?
-		initializer := Initializer.cast(node)?
+		initializer := Assignment.cast(node)?
 		assert (initializer.value() != none) == expected, statement
 	}
 }

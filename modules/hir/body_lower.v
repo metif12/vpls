@@ -3,10 +3,10 @@ module hir
 import intern { Pool }
 import modules.task { Control }
 import modules.lexer { Identifier }
-import modules.ast { Binding, Initializer }
+import modules.ast { Binding, Assignment }
 import modules.syntax { Element, Kind, Walk }
 
-type BodyStep = BodyFrame | LocalDeclaration
+type BodyStep = BodyFrame | LocalDeclarations
 
 struct LocalOrigin {
 	selection Span
@@ -14,11 +14,11 @@ struct LocalOrigin {
 	mutable   bool
 }
 
-struct LocalDeclaration {
+struct LocalDeclarations {
 	scope ScopeId
-	names ast.Bindings
 	kind  LocalKind
-	typ   ?ValueOrigin
+	names ast.Bindings
+	first int
 }
 
 struct BodyFrame {
@@ -45,6 +45,7 @@ mut:
 	names       Pool
 	frames      []BodyStep
 	value_steps []ValueStep
+	pending     []?ValueOrigin
 }
 
 pub fn BodyBuffer.checking(control Control) BodyBuffer {
@@ -69,26 +70,22 @@ mut:
 
 fn (mut l BodyLowering) declarations(node Element,
 	kind LocalKind, scope ScopeId, typ ?ValueOrigin) {
-	start := l.locals.len
 	signature := SignatureSpan.read(node).Span
 	mutable := node.after(.kw_mut) != none
 	names := ast.Children.new[ast.Name](node)
 	for name in names {
 		span := Span{name.start, name.last.end}
 		origin := LocalOrigin{span, signature, mutable}
-		l.declare(name.borrowed_text(), origin, kind, scope)
-	}
-	if origin := typ {
-		l.local_types(start, l.locals.len, origin)
+		word := name.borrowed_text()
+		id := l.declare(word, origin, kind, scope) or { continue }
+		if typ != none { l.local_type(id, typ) }
 	}
 }
 
 fn (mut l BodyLowering) declare(name string, origin LocalOrigin,
-	kind LocalKind, scope ScopeId) {
+	kind LocalKind, scope ScopeId) ?LocalId {
 	key := Identifier.unescape(name)
-	if key == '_' || key.len == 0 {
-		return
-	}
+	if key == '_' || key.len == 0 { return none }
 	id := LocalId{l.locals.len}
 	name_id := l.work.names.intern(key)
 	l.locals << Local{name_id, scope, l.references.len, kind, origin.mutable}
@@ -96,41 +93,40 @@ fn (mut l BodyLowering) declare(name string, origin LocalOrigin,
 	if origin.signature != origin.selection {
 		l.signatures.append(id, origin.signature)
 	}
+	return id
 }
 
-fn (mut l BodyLowering) finish(binding LocalDeclaration) {
-	mut start := l.locals.len
-	for name in binding.names {
-		if binding.kind == .iterator { start = l.locals.len }
-		l.binding(name, binding.kind, binding.scope)
+fn (mut l BodyLowering) finish(group LocalDeclarations) {
+	mut work := l.work
+	mut names := group.names
+	for slot := group.first; ; slot++ {
+		name := names.next() or { break }
+		id := l.binding(name, group.kind, group.scope) or { continue }
+		typ := work.pending[slot] or { continue }
+		l.local_type(id, typ)
 	}
-	if start == l.locals.len { return }
-	mut typ := binding.typ or { return }
-	if binding.kind == .iterator { typ = l.project(typ, .iteration) }
-	l.local_types(start, l.locals.len, typ)
+	work.pending.trim(group.first)
 }
 
-fn (mut l BodyLowering) local_types(start int, end int, typ ValueOrigin) {
-	if start < end { l.require_value(typ) }
-	for index in start .. end {
-		l.types.append(LocalId{index}, typ)
-	}
+fn (mut l BodyLowering) local_type(id LocalId, typ ValueOrigin) {
+	l.require_value(typ)
+	l.types.append(id, typ)
 }
 
 fn (mut l BodyLowering) bindings(names ast.Bindings,
-	kind LocalKind, scope ScopeId) {
-	for binding in names {
-		l.binding(binding, kind, scope)
-	}
+	kind LocalKind, scope ScopeId) Ids[LocalId] {
+	first := l.locals.len
+	for name in names { l.binding(name, kind, scope) }
+	return Ids[LocalId]{ end: l.locals.len, next: first }
 }
 
 fn (mut l BodyLowering) binding(binding Binding,
-	kind LocalKind, scope ScopeId) {
+	kind LocalKind, scope ScopeId) ?LocalId {
 	token := binding.token
 	span := Span{token.start, token.end}
 	origin := LocalOrigin{span, span, binding.mutable}
 	name := token.borrowed_text()
-	l.declare(name, origin, kind, scope)
+	return l.declare(name, origin, kind, scope)
 }
 
 fn (mut l BodyLowering) visit(node Element, scope ScopeId,
@@ -168,7 +164,7 @@ fn (mut l BodyLowering) run(region Element) bool {
 		steps++
 		last := l.work.frames.len - 1
 		mut step := &l.work.frames[last]
-		if mut step is LocalDeclaration {
+		if mut step is LocalDeclarations {
 			l.finish(step)
 			l.work.frames.delete_last()
 			continue
@@ -198,24 +194,35 @@ fn (mut l BodyLowering) statement(node Element, scope ScopeId) {
 }
 
 fn (mut l BodyLowering) assignment(node Element, scope ScopeId) {
-	mut children := node.children()
-	left := children.node() or { return }
-	write := BodyFrame{ scope: scope, kind: .write, walk: Walk.single(left) }
-	right := children.only_node() or {
-		l.work.frames << write
+	mut work := l.work
+	stmt := Assignment.cast(node) or { return }
+	check := work.check_types && stmt.mode == .parallel
+	if stmt.value_offset(work.control) == none {
+		reads := BodyFrame{ scope: scope, walk: stmt.values }
+		targets := stmt.targets.Walk
+		writes := BodyFrame{ scope: scope, kind: .write, walk: targets }
+		work.frames << reads
+		work.frames << writes
 		return
 	}
-	check := l.work.check_types && node.after(.assign) != none
-	if !check && ast.Selector.implicit(right) == none {
-		l.work.frames << BodyFrame{ scope: scope, walk: children }
-		l.work.frames << write
-		return
+	first := work.pending.len
+	mut targets := stmt.targets.Walk
+	for {
+		target := targets.node() or { break }
+		work.pending << l.value(target, scope, role: .write)
 	}
-	origin := l.value(left, scope, role: .write) or {
-		l.work.frames << BodyFrame.region(right, scope)
-		return
+	mut values := stmt.values
+	for slot in first .. work.pending.len {
+		value := values.node() or { break }
+		typ := work.pending[slot]
+		needed := check || ast.Selector.implicit(value) != none
+		if needed && typ != none {
+			l.expected_value(value, scope, typ)
+			continue
+		}
+		l.visit(value, scope, .value)
 	}
-	l.expected_value(right, scope, origin)
+	work.pending.trim(first)
 }
 
 fn (mut l BodyLowering) argument(node Element, scope ScopeId) {
@@ -225,24 +232,26 @@ fn (mut l BodyLowering) argument(node Element, scope ScopeId) {
 }
 
 fn (mut l BodyLowering) initializer(node Element, scope ScopeId) {
-	initializer := Initializer.cast(node) or { return }
-	kind := match node.kind {
-		.iterator_clause { LocalKind.iterator }
-		else { LocalKind.variable }
-	}
-	slot := l.work.frames.len
-	binding := LocalDeclaration{scope, initializer.names, kind, none}
-	l.work.frames << binding
-	value := match kind {
-		.iterator { initializer.values.only_node() }
-		else { initializer.value() }
-	}
-	expression := value or {
-		l.work.frames << BodyFrame{ scope: scope, walk: initializer.values }
+	mut work := l.work
+	stmt := Assignment.cast(node) or { return }
+	iterator := stmt.mode == .iteration
+	kind := if iterator { LocalKind.iterator } else { .variable }
+	group := LocalDeclarations{scope, kind, stmt.targets, work.pending.len}
+	work.frames << group
+	offset := stmt.value_offset(work.control) or {
+		work.frames << BodyFrame{ scope: scope, walk: stmt.values }
 		return
 	}
-	origin := l.value(expression, scope)
-	l.work.frames[slot] = LocalDeclaration{ ...binding, typ: origin }
+	for _ in 0 .. offset {
+		work.pending << ?ValueOrigin(none)
+	}
+	mut values := stmt.values
+	for {
+		value := values.node() or { break }
+		mut typ := l.value(value, scope)
+		if iterator && typ != none { typ = l.project(typ, .iteration) }
+		work.pending << typ
+	}
 }
 
 const value_expressions = [

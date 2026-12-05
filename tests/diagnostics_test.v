@@ -214,6 +214,30 @@ fn test_semantic_diagnostics_compare_values_and_refresh_imported_signatures() {
 	assert current.items?.map(it.range.start.line) == [4, 6, 7, 9]
 }
 
+fn test_parallel_assignment_checks_each_destination() {
+	source := [
+		'fn f() {',
+		"mut n, mut s := 1, 'ok'",
+		"n, s = 'wrong', 2",
+		"n, s = 3, 'ok'",
+		'}',
+	].join('\n')
+	mut client := Client.initialize('{}')!
+	uri := 'untitled:parallel'
+	client.store.open(uri, 1, source)!
+	params := '{"textDocument":{"uri":"${uri}"}}'
+	reply := client.request('textDocument/diagnostic', params)!
+	report := (reply.outcome as Payload).decode[DiagnosticReport]()!
+	items := report.items?
+	expected := [
+		'expected `int`, got `string`',
+		'expected `string`, got `int`',
+	]
+	assert items.map(it.message) == expected
+	assert items.all(it.code == 'semantic.type_mismatch')
+	assert items.map(it.range.start.character) == [7, 16]
+}
+
 fn test_diagnostics_distinguish_missing_bindings_from_incomplete_receivers() {
 	mut client := Client.start('utf-16')!
 	library := 'pub fn combine(left int, right int) int { return left + right }'

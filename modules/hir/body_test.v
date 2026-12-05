@@ -147,6 +147,15 @@ fn test_body_scopes_and_qualified_references_keep_distinct_origins() {
 	assert source.local_sites.at(content.len) == none
 }
 
+fn test_parallel_writes_and_reads_keep_source_order() {
+	content := 'fn f(mut a int, mut b int) { a, b = b, a }'
+	body := body_source(content).bodies[0]
+	refs := body.references.filter(it.kind in [.write, .value])
+	assert refs.map(it.name) == ['a', 'b', 'b', 'a']
+	kinds := [ReferenceKind.write, .write, .value, .value]
+	assert refs.map(it.kind) == kinds
+}
+
 fn test_body_ids_and_initializers_keep_function_ownership() {
 	content := 'fn first(a int) { x := if a > 0 { y := a\ny } else { a } }\n' +
 		'fn second(a int) { z := a }'

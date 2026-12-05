@@ -174,16 +174,47 @@ fn test_enum_comparisons_follow_only_the_typed_operand() {
 		't < .|':                            ''
 		't in [[.|]]':                       ''
 	}
+	check_enum_completions(header, cases)!
+}
+
+fn test_parallel_values_keep_their_own_enum_context() {
+	header := [
+		'enum Tone { blue }',
+		'enum Light { green }',
+		'fn pair() (Tone, Light) { return Tone.blue, Light.green }',
+		'fn f(t Tone, l Light) {',
+	].join('\n') + '\n'
+	cases := {
+		'a, b := t, l\n a in [.|]':             'blue'
+		'a, _, b := t, 3, l\n b in [.|]':       'green'
+		'a, b := unknown(), t\n b in [.|]':     'blue'
+		'{ t, l := l, t\n l in [.|] }':         'blue'
+		'for x, y, z in [t] { z in [.|] }':     ''
+		'mut a, mut b := t, l\n a, b += .|, l': ''
+		'mut xs := [t]\n xs[0], _ = .|, 0':     'blue'
+		'a, b := pair()\n a in [.|]':           ''
+		'a, x.y, b := t, t, l\n b in [.|]':     ''
+		'a, b := t, l, l\n b in [.|]':          ''
+		'mut a, mut b := t, l\n a, b = .|, l':  'blue'
+		'mut a, mut b := t, l\n a, b = t, .|':  'green'
+		'mut a, mut b := t, l\n a, b = .|':     ''
+	}
+	check_enum_completions(header, cases)!
+}
+
+fn check_enum_completions(header string, cases map[string]string) ! {
 	mut client := Client.initialize('{}')!
 	for expression, labels in cases {
 		source := header + expression.replace('|', '') + '\n}'
 		id := client.store.set_disk('untitled:completion', source)!
 		view := client.store.view(id)!
-		offset := header.len + expression.index('|')?
+		cursor := expression.index('|') or { return error(expression) }
+		offset := header.len + cursor
 		point := view.text.position(offset, .utf16)!
 		items := completion_at(mut client, point)!.items
-		assert items.map(it.label).join(',') == labels, expression
-		assert items.map(it.text_edit.new_text) == items.map(it.label)
+		names := items.map(it.label)
+		assert names.join(',') == labels, expression
+		assert items.map(it.text_edit.new_text) == names
 		assert items.all(it.kind == ?int(20))
 	}
 }

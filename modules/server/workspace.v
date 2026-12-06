@@ -5,7 +5,7 @@ import modules.lsp { FileEvent }
 import modules.rpc { Fault, Payload }
 import modules.project {
 	CapturedSources,
-	EntryPoints,
+	WorkspaceInputs,
 	LocalPath,
 	Membership,
 	Reachability,
@@ -84,13 +84,15 @@ fn (mut d Documents) workspace() !WorkspaceRead {
 	if mut cached := d.graph {
 		if cached.validate(mut d)! { return WorkspaceRead{ graph: cached } }
 	}
+	sources := d.files.inputs()
 	entries := if d.folders.len > 0 {
-		EntryPoints{ directories: d.folders.map(string(it.path)) }
+		dirs := d.folders.map(string(it.path))
+		WorkspaceInputs{ directories: dirs, sources: sources }
 	} else {
 		uris := d.store.open_files().map(d.store.uri(it)!)
-		EntryPoints{ files: uris }
+		WorkspaceInputs{ files: uris, sources: sources }
 	}
-	input := d.workspace_source.resolve(entries, d.files.inputs())!
+	input := d.workspace_source.discover(entries)!
 	graph := input.graph()!
 	d.files.check()!
 	d.projects.structure++
@@ -148,8 +150,8 @@ fn (read &WorkspaceRead) membership(uri string, mut d Documents) !Membership {
 		inputs := modules.inputs(d.store)!
 		return Membership.from([inputs], read.graph.SourceSelection)
 	}
-	entries := EntryPoints{ files: [uri] }
-	loaded := d.workspace_source.resolve(entries, d.files.inputs())!
+	entries := WorkspaceInputs{ files: [uri], sources: d.files.inputs() }
+	loaded := d.workspace_source.discover(entries)!
 	membership := Membership.load(mut d.store, loaded)!
 	d.files.seed(loaded.files)
 	return membership

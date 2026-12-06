@@ -12,12 +12,9 @@ pub struct InputPosition {
 }
 
 pub fn (p InputPosition) position() !text.Position {
-	line := Integer.parse(p.line)!
-	character := Integer.parse(p.character)!
-	if line < 0 || character < 0 {
-		return error('expected a nonnegative position')
-	}
-	return text.Position{int(line), int(character)}
+	line := Integer.unsigned(p.line, 'line')!
+	character := Integer.unsigned(p.character, 'character')!
+	return text.Position{line, character}
 }
 
 pub fn (p InputPosition) offset(snapshot &Snapshot, encoding Encoding) !int {

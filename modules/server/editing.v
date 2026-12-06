@@ -134,9 +134,7 @@ fn (mut s Session) rename_edit(plan WorkspaceRename) !Payload {
 }
 
 fn (mut s Session) completion(request Call) !Payload {
-	fault := Fault{.invalid_params, 'expected completion parameters'}
 	params := request.arguments[lsp.CompletionParams]()!
-	params.validate() or { return fault }
 	point := s.position(params)!
 
 	source := point.Source

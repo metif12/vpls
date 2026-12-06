@@ -1,8 +1,8 @@
 module server
 
 import modules.testkit.protocol
-import modules.host { Workspaces }
-import modules.project { WorkspaceRoots, LocalPath }
+import modules.host { Toolchain, Workspaces }
+import modules.project { WorkspaceInputs, WorkspaceRoots, LocalPath }
 import modules.lsp { DocumentIdentifier, InputPosition, PositionParams }
 import modules.rpc { Codec, Notification, Payload, Response }
 import modules.text { Edit }
@@ -39,7 +39,7 @@ fn (f DemandFixture) folders(children ...string) !WorkspaceRoots {
 }
 
 fn (f DemandFixture) session(extra ...string) !&Session {
-	provider := Workspaces.system()!
+	provider := Toolchain.system()!.workspace
 	mut session := Session.new(&Store{}, provider)
 	session.documents.folders = f.folders(...extra)!
 	session.state = .running
@@ -100,7 +100,7 @@ fn test_completion_keeps_semantic_projects_and_needs_no_local_world() {
 fn test_open_modules_keep_independent_discovery_and_project_queries() {
 	fixture := DemandFixture.new()!
 	defer { os.rmdir_all(fixture.root) or { panic(err) } }
-	provider := ObservedWorkspace{Workspaces.system()!, &WorkspaceReads{}}
+	provider := ObservedWorkspace.system()!
 	mut session := Session.new(&Store{}, provider)
 	mut documents := &session.documents
 	first := documents.store.open(fixture.uri, 1, fixture.main)!
@@ -258,7 +258,7 @@ fn test_global_references_load_callers_without_expanding_interactive_project() {
 fn test_loose_document_loads_real_dependencies_without_workspace_inventory() {
 	fixture := DemandFixture.new()!
 	defer { os.rmdir_all(fixture.root) or { panic(err) } }
-	provider := Workspaces.system()!
+	provider := Toolchain.system()!.workspace
 	mut session := Session.new(&Store{}, provider)
 	mut documents := &session.documents
 	id := documents.store.open(fixture.uri, 1, fixture.main)!
@@ -437,7 +437,7 @@ fn test_watched_files_refresh_symbols_references_and_keep_old_snapshots() {
 }
 
 fn test_watch_registration_follows_client_capability_and_reports_failure() {
-	provider := Workspaces.system()!
+	provider := Toolchain.system()!.workspace
 	mut session := Session.new(&Store{}, provider)
 	packet := '{"jsonrpc":"2.0","id":1,"method":"initialize",' +
 		'"params":{"capabilities":{"workspace":{"didChangeWatchedFiles":' +
@@ -481,12 +481,17 @@ fn test_watched_creation_and_disk_changes_preserve_open_overlays() {
 struct WorkspaceReads {
 mut:
 	files    []string
-	resolved []project.EntryPoints
+	resolved [][]string
 }
 
 struct ObservedWorkspace {
 	Workspaces
 	reads &WorkspaceReads
+}
+
+fn ObservedWorkspace.system() !ObservedWorkspace {
+	workspace := Toolchain.system()!.workspace
+	return ObservedWorkspace{workspace, &WorkspaceReads{}}
 }
 
 fn (w ObservedWorkspace) read(uri string) !string {
@@ -495,17 +500,16 @@ fn (w ObservedWorkspace) read(uri string) !string {
 	return w.Workspaces.read(uri)
 }
 
-fn (w ObservedWorkspace) resolve(entries project.EntryPoints,
-	inputs project.SourceInputs) !project.Workspace {
+fn (w ObservedWorkspace) discover(entries WorkspaceInputs) !project.Workspace {
 	mut reads := w.reads
-	reads.resolved << entries
-	return w.Workspaces.resolve(entries, inputs)
+	reads.resolved << entries.files
+	return w.Workspaces.discover(entries)
 }
 
 fn test_primed_graph_supplies_interactive_dependencies_after_detached_open() {
 	fixture := DemandFixture.new()!
 	defer { os.rmdir_all(fixture.root) or { panic(err) } }
-	provider := ObservedWorkspace{Workspaces.system()!, &WorkspaceReads{}}
+	provider := ObservedWorkspace.system()!
 	mut session := Session.new(&Store{}, provider)
 	session.documents.folders = fixture.folders()!
 	session.prime_workspace(none)!
@@ -545,7 +549,7 @@ fn test_implicit_toolchain_dependency_resolves_without_explicit_import() {
 fn test_import_spelling_changes_keep_the_same_dependency_closure() {
 	fixture := DemandFixture.new()!
 	defer { os.rmdir_all(fixture.root) or { panic(err) } }
-	provider := ObservedWorkspace{Workspaces.system()!, &WorkspaceReads{}}
+	provider := ObservedWorkspace.system()!
 	mut session := Session.new(&Store{}, provider)
 	mut documents := &session.documents
 	forms := [
@@ -561,14 +565,14 @@ fn test_import_spelling_changes_keep_the_same_dependency_closure() {
 		snapshot := documents.project(documents.store.view(id)!)!
 		point := content.last_index('Item')?
 		assert snapshot.definition(id, point) != none
-		assert provider.reads.resolved.map(it.files) == [[fixture.uri]]
+		assert provider.reads.resolved == [[fixture.uri]]
 	}
 	content := 'import other\nfn work(x other.Other) {}'
 	edit := Edit{ text: content }
 	documents.store.change(fixture.uri, 10, [edit], .utf16)!
 	snapshot := documents.project(documents.store.view(id)!)!
 	assert snapshot.definition(id, content.last_index('Other')?) != none
-	assert provider.reads.resolved.map(it.files) == [[fixture.uri], [fixture.uri]]
+	assert provider.reads.resolved == [[fixture.uri], [fixture.uri]]
 }
 
 fn test_local_selection_preserves_platform_default_replacement() {
@@ -727,7 +731,7 @@ fn test_notifications_normalize_localhost_and_escaped_uri() {
 fn test_local_queries_do_not_load_dependencies_and_semantic_queries_upgrade() {
 	fixture := DemandFixture.new()!
 	defer { os.rmdir_all(fixture.root) or { panic(err) } }
-	provider := ObservedWorkspace{Workspaces.system()!, &WorkspaceReads{}}
+	provider := ObservedWorkspace.system()!
 	mut session := Session.new(&Store{}, provider)
 	mut documents := &session.documents
 	id := documents.store.open(fixture.uri, 1, fixture.main)!
@@ -746,7 +750,7 @@ fn test_local_queries_do_not_load_dependencies_and_semantic_queries_upgrade() {
 	imported := DocumentPosition{source, fixture.main.index('Item')?, .utf16}
 	resolved := imported.resolve(mut documents)!
 	assert resolved.project.definition(id, imported.offset) != none
-	assert provider.reads.resolved.map(it.files) == [[fixture.uri]]
+	assert provider.reads.resolved == [[fixture.uri]]
 	assert documents.files.len() == documents.projects.modules().owners.len
 	assert source.local(point, documents.files.Control)?.link == link
 	second_uri := 'untitled:other-open'
@@ -762,7 +766,7 @@ fn test_local_queries_do_not_load_dependencies_and_semantic_queries_upgrade() {
 }
 
 fn test_untitled_document_resolves_builtin_without_inventing_a_directory() {
-	provider := Workspaces.system()!
+	provider := Toolchain.system()!.workspace
 	mut session := Session.new(&Store{}, provider)
 	mut documents := &session.documents
 	content := 'fn main() { unbuffer_stdout() }'
@@ -781,7 +785,7 @@ fn test_untitled_document_resolves_builtin_without_inventing_a_directory() {
 fn test_local_edits_reuse_declarations_without_reloading_dependencies() {
 	fixture := DemandFixture.new()!
 	defer { os.rmdir_all(fixture.root) or { panic(err) } }
-	provider := ObservedWorkspace{Workspaces.system()!, &WorkspaceReads{}}
+	provider := ObservedWorkspace.system()!
 	mut session := Session.new(&Store{}, provider)
 	mut documents := &session.documents
 	id := documents.store.open(fixture.uri, 1, fixture.main)!
@@ -801,7 +805,7 @@ fn test_local_edits_reuse_declarations_without_reloading_dependencies() {
 	assert voidptr(cached) == voidptr(before.project)
 	after := fixture.query(mut session)!
 	assert after.project.definition(id, after.offset) != none
-	assert provider.reads.resolved.map(it.files) == [[fixture.uri]]
+	assert provider.reads.resolved == [[fixture.uri]]
 	current := documents.files.source(documents.store.view(dep)!)!
 	assert current.view.text == declaration.view.text
 	assert before.project.definition(id, before.offset) != none
@@ -825,7 +829,7 @@ fn test_closing_last_unrelated_document_releases_disk_project() {
 }
 
 fn test_rootless_references_include_virtual_documents() {
-	provider := Workspaces.system()!
+	provider := Toolchain.system()!.workspace
 	mut session := Session.new(&Store{}, provider)
 	mut documents := &session.documents
 	content := 'fn main() { unbuffer_stdout() }'
@@ -868,7 +872,7 @@ fn test_discovery_never_promotes_unsaved_import_text_to_disk() {
 fn test_rootless_references_keep_the_closed_requesting_module() {
 	fixture := DemandFixture.new()!
 	defer { os.rmdir_all(fixture.root) or { panic(err) } }
-	mut session := Session.new(&Store{}, Workspaces.system()!)
+	mut session := Session.new(&Store{}, Toolchain.system()!.workspace)
 	mut documents := &session.documents
 	id := session.documents.store.open(fixture.uri, 1, fixture.main)!
 	fixture.query(mut session)!
@@ -918,7 +922,7 @@ fn test_empty_manifest_is_a_project_boundary_for_reference_candidates() {
 fn test_reference_body_edits_reuse_discovery_but_new_members_revalidate() {
 	fixture := DemandFixture.new()!
 	defer { os.rmdir_all(fixture.root) or { panic(err) } }
-	provider := ObservedWorkspace{Workspaces.system()!, &WorkspaceReads{}}
+	provider := ObservedWorkspace.system()!
 	mut session := Session.new(&Store{}, provider)
 	mut documents := &session.documents
 	session.documents.folders = fixture.folders('caller')!
@@ -981,7 +985,7 @@ fn test_import_added_on_disk_or_in_overlay_adds_a_caller() {
 fn test_reference_target_positions_and_options_preserve_the_import_closure() {
 	fixture := DemandFixture.new()!
 	defer { os.rmdir_all(fixture.root) or { panic(err) } }
-	provider := ObservedWorkspace{Workspaces.system()!, &WorkspaceReads{}}
+	provider := ObservedWorkspace.system()!
 	mut session := Session.new(&Store{}, provider)
 	mut documents := &session.documents
 	session.documents.folders = fixture.folders('caller')!
@@ -1007,7 +1011,7 @@ fn test_reference_target_positions_and_options_preserve_the_import_closure() {
 fn test_reference_body_changes_replace_only_the_edited_files_sites() {
 	fixture := DemandFixture.new()!
 	defer { os.rmdir_all(fixture.root) or { panic(err) } }
-	provider := ObservedWorkspace{Workspaces.system()!, &WorkspaceReads{}}
+	provider := ObservedWorkspace.system()!
 	mut session := Session.new(&Store{}, provider)
 	mut documents := &session.documents
 	documents.folders = fixture.folders()!
@@ -1071,7 +1075,7 @@ fn test_reference_scope_is_reused_when_switching_targets_within_its_inputs() {
 	os.write_file(fixture.root + '/dep/item.v', dep)!
 	os.write_file(fixture.root + '/main.v', main)!
 	os.write_file(caller_path, caller)!
-	provider := ObservedWorkspace{Workspaces.system()!, &WorkspaceReads{}}
+	provider := ObservedWorkspace.system()!
 	mut session := Session.new(&Store{}, provider)
 	mut documents := &session.documents
 	session.documents.folders = fixture.folders('caller')!
@@ -1117,7 +1121,7 @@ fn test_symbol_search_preserves_qualified_names_with_trivia() {
 fn test_bounded_workspace_symbol_search_reuses_resident_files() {
 	fixture := DemandFixture.new()!
 	defer { os.rmdir_all(fixture.root) or { panic(err) } }
-	provider := ObservedWorkspace{Workspaces.system()!, &WorkspaceReads{}}
+	provider := ObservedWorkspace.system()!
 	mut session := Session.new(&Store{}, provider)
 	session.documents.folders = fixture.folders()!
 	session.state = .running
@@ -1153,7 +1157,7 @@ fn test_symbol_summaries_reuse_all_positions_across_queries() {
 	defer { os.rmdir_all(fixture.root) or { panic(err) } }
 	content := '// commentOnly\nstruct Present {}\nfn next() { absent() }'
 	os.write_file(fixture.root + '/main.v', content)!
-	provider := ObservedWorkspace{Workspaces.system()!, &WorkspaceReads{}}
+	provider := ObservedWorkspace.system()!
 	mut session := Session.new(&Store{}, provider)
 	session.state = .running
 	session.documents.folders = fixture.folders()!
@@ -1208,7 +1212,7 @@ fn test_method_visibility_limits_reference_search_to_eligible_modules() {
 	os.write_file(dir + '/peer.v', peer_code)!
 	external := 'module caller\nimport dep\nfn use(x dep.Item) { x.hidden() }'
 	os.write_file(fixture.root + '/caller/item.v', external)!
-	provider := ObservedWorkspace{Workspaces.system()!, &WorkspaceReads{}}
+	provider := ObservedWorkspace.system()!
 	mut session := Session.new(&Store{}, provider)
 	session.documents.folders = fixture.folders('caller')!
 	mut documents := &session.documents

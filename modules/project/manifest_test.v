@@ -100,8 +100,8 @@ fn test_empty_and_trivia_only_manifests_stop_parent_lookup() {
 
 fn capture_search(fs FileSystem, directory string, roots []string) !&Loader {
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	input := Discovery{ fs: fs, config: config, roots: roots }
-	mut capture := Capture{ Discovery: input }
+	input := Discovery.new(fs, config, roots)!
+	mut capture := Capture.open(input, SourceInputs{})!
 	return capture.loader(capture.listing(directory)!)
 }
 

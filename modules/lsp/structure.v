@@ -16,9 +16,10 @@ pub:
 }
 
 pub fn (c FoldingCapabilities) options() !FoldingOptions {
-	limit := if raw := c.limit { int(Integer.parse(raw)!) } else { -1 }
-	if c.limit != none && limit < 0 {
-		return error('folding rangeLimit must be nonnegative')
+	limit := if raw := c.limit {
+		Integer.unsigned(raw, 'folding rangeLimit')!
+	} else {
+		-1
 	}
 	defaults := FoldingOptions{ line_only: c.line_only, limit: limit }
 	kinds := c.kinds or { return defaults }

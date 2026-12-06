@@ -23,12 +23,8 @@ fn workspace_files() Memory {
 fn test_workspace_notifications_refresh_navigation_and_keep_old_snapshots() {
 	mut fs := workspace_files()
 	mut store := &Store{}
-	search := ['/']
-	loader := Discovery{
-		fs:     &fs
-		config: BuildConfig.from_platform('linux', 'amd64')!
-		roots:  search
-	}
+	config := BuildConfig.from_platform('linux', 'amd64')!
+	loader := Discovery.new(&fs, config, ['/'])!
 	provider := protocol.Workspace{ store: store, loader: loader }
 	mut session := Session.new(store, provider)
 	view := session.documents.view('file:///app/main.v')!
@@ -62,7 +58,7 @@ fn test_watch_batch_reads_the_final_disk_state_of_each_file() {
 	path := '/lib/item.v'
 	store.set_disk(uri, fs.contents[path])!
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	loader := Discovery{ fs: &fs, config: config, roots: ['/'] }
+	loader := Discovery.new(&fs, config, ['/'])!
 	provider := protocol.Workspace{ store: store, loader: loader }
 	mut session := Session.new(store, provider)
 	changed := FileEvent{uri, .changed}
@@ -81,12 +77,8 @@ fn test_watch_batch_reads_the_final_disk_state_of_each_file() {
 fn test_failed_dependency_notification_preserves_inputs_and_queries() {
 	mut fs := workspace_files()
 	store := &Store{}
-	search := ['/']
-	loader := Discovery{
-		fs:     &fs
-		config: BuildConfig.from_platform('linux', 'amd64')!
-		roots:  search
-	}
+	config := BuildConfig.from_platform('linux', 'amd64')!
+	loader := Discovery.new(&fs, config, ['/'])!
 	provider := protocol.Workspace{ store: store, loader: loader }
 	mut session := Session.new(store, provider)
 	view := session.documents.view('file:///app/main.v')!

@@ -29,9 +29,8 @@ fn Campaign.import_contexts() ! {
 		expected['file://' + source] = 'file://' + dependency
 	}
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	search := []string{}
-	workspace_input := Discovery{ fs: fs, config: config, roots: search }
-	workspace := workspace_input.discover(directories: entries)!
+	discovery := Discovery{ fs: &fs, config: config }
+	workspace := discovery.discover(directories: entries)!
 	mut store := &Store{}
 	membership := Membership.load(mut store, workspace)!
 	mut inputs := []Module[analysis.Source]{cap: membership.modules.len}

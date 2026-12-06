@@ -48,8 +48,7 @@ fn Campaign.workspaces() ! {
 		'/lib/item_default.v':  'pub struct Item {}'
 	}
 	mut fs := Memory{ directories: listing, contents: contents }
-	search := ['/']
-	loader := Discovery{ fs: &fs, config: config, roots: search }
+	loader := Discovery.new(&fs, config, ['/'])!
 	provider := protocol.Workspace{ store: &vfs.Store{}, loader: loader }
 	mut client := Client.initialize('{}', source: provider)!
 	params := '{"textDocument":{"uri":"file:///app/main.v"},' +

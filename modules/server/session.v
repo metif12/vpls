@@ -13,11 +13,10 @@ import modules.rpc {
 import modules.task { Control }
 import modules.vfs
 import modules.project {
-	EntryPoints,
+	WorkspaceInputs,
 	ImportInputs,
 	ImportLookup,
 	RunFile,
-	SourceInputs,
 	Workspace,
 }
 
@@ -26,7 +25,7 @@ pub interface WorkspaceSource {
 	read(uri string) !string
 	run_file(uri string) !RunFile
 	imports(uri string, inputs ImportInputs) !ImportLookup
-	resolve(entries EntryPoints, inputs SourceInputs) !Workspace
+	discover(input WorkspaceInputs) !Workspace
 }
 
 enum State {
@@ -95,6 +94,7 @@ fn (mut q RefreshQueue) dispatch() Action {
 
 @[heap; noinit]
 pub struct Session {
+	formatter ?DocumentFormatter
 mut:
 	state                 State
 	documents             Documents
@@ -115,9 +115,11 @@ mut:
 	completion_options    lsp.CompletionOptions
 }
 
-pub fn Session.new(store &vfs.Store, source WorkspaceSource) &Session {
+pub fn Session.new(store &vfs.Store, source WorkspaceSource,
+	formatter ?DocumentFormatter) &Session {
 	synchronization := Documents.new(store, source)
 	return &Session{
+		formatter: formatter
 		documents: synchronization
 	}
 }
@@ -129,12 +131,13 @@ pub:
 	code int
 }
 
-pub type Action = Exit | Silent | rpc.Notification | rpc.Request | rpc.Response
+pub type Action = DocumentJob | Exit | Silent | rpc.Notification | rpc.Request | rpc.Response
 
 @[params]
 pub struct RequestContext {
 	Control
-	output ?&Outbox
+	output     ?&Outbox
+	background ?Registration
 }
 
 struct Call {
@@ -142,16 +145,13 @@ struct Call {
 	RequestContext
 }
 
-fn (call Call) execute(mut s Session) Response {
-	cancelled := Fault{.request_cancelled, 'request cancelled'}
-	call.check() or { return Response.failure(call.id, cancelled) }
-	response := if payload := s.request(call) {
-		Response{call.id, payload}
-	} else {
-		Response.failure(call.id, err)
-	}
-	call.check() or { return Response.failure(call.id, cancelled) }
-	return response
+const request_cancelled = Fault{.request_cancelled, 'request cancelled'}
+
+fn (call Call) execute(mut s Session) Action {
+	call.check() or { return Response.failure(call.id, request_cancelled) }
+	action := s.request(call) or { Action(Response.failure(call.id, err)) }
+	call.check() or { return Response.failure(call.id, request_cancelled) }
+	return action
 }
 
 pub fn (mut s Session) handle(message Message, context RequestContext) Action {
@@ -209,9 +209,9 @@ const request_handlers = map[string]RequestHandler{
 	'textDocument/documentHighlight':    Session.document_highlights
 }
 
-fn (mut s Session) request(request Call) !Payload {
+fn (mut s Session) request(request Call) !Action {
 	if request.method == 'initialize' {
-		return s.initialize(request.Request)
+		return Response{request.id, s.initialize(request.Request)!}
 	}
 	if s.state == .uninitialized || s.state == .initializing {
 		return Fault{.not_initialized, 'server is not initialized'}
@@ -225,12 +225,15 @@ fn (mut s Session) request(request Call) !Payload {
 	}
 	if shutdown {
 		s.state = .shutdown
-		return Payload{}
+		return Response{request.id, Payload{}}
+	}
+	if request.method == 'textDocument/formatting' {
+		return s.format_document(request)
 	}
 	handler := request_handlers[request.method] or {
 		return Fault{.method_not_found, 'unknown method: ${request.method}'}
 	}
-	return handler(mut s, request)
+	return Response{request.id, handler(mut s, request)!}
 }
 
 fn (mut s Session) initialize(request Request) !Payload {
@@ -292,6 +295,7 @@ fn (mut s Session) configure(params lsp.InitializeParams) !ServerCapabilities {
 	}
 	return ServerCapabilities{
 		...client.negotiate()
+		formatting:      s.formatter != none
 		inlay_hints:     lsp.ResolveProvider{s.inlay_fields.deferred()}
 		code_lens:       lenses
 		execute_command: if run { lsp.ExecuteCommandOptions{} } else { none }

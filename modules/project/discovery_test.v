@@ -21,7 +21,6 @@ fn (s CachedSource) cached_imports(uri string, content string) ?&ImportSummary {
 fn test_import_inputs_are_snapshots_and_missing_directories_are_rechecked() {
 	mut fs := discovery_files()
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	search := ['/stdlib']
 	uri := 'file:///app/main.v'
 	text := 'import missing'
 	fs.contents['/app/main.v'] = text
@@ -31,23 +30,21 @@ fn test_import_inputs_are_snapshots_and_missing_directories_are_rechecked() {
 	mut store := &Store{}
 	store.set_disk(uri, text)!
 	inputs := SourceInputs{ cache: cache, store: store }
-	env := BuildEnvironment{&fs, config, search}
-	discovery := Discovery{env, inputs, []}
-	missing := discovery.discover(directories: ['/app'])!
+	env := Discovery.new(&fs, config, ['/stdlib'])!
+	missing := env.discover(sources: inputs, directories: ['/app'])!
 	assert missing.files[uri]!.syntax == none
 	assert module_imports(missing, '/app') == {}
 	fs.directories['/app'] << 'missing'
 	fs.directories['/app/missing'] = ['item.v']
 	fs.contents['/app/missing/item.v'] = 'pub struct Found {}'
-	created := discovery.discover(directories: ['/app'])!
+	created := env.discover(sources: inputs, directories: ['/app'])!
 	assert module_imports(created, '/app') == {
 		'missing': '/app/missing'
 	}
 	fs.contents['/app/main.v'] = 'import local'
-	retained := discovery.discover(directories: ['/app'])!
+	retained := env.discover(sources: inputs, directories: ['/app'])!
 	assert retained.files[uri]!.disk? == text
-	changed_input := Discovery{ BuildEnvironment: env }
-	changed := changed_input.discover(directories: ['/app'])!
+	changed := env.discover(directories: ['/app'])!
 	assert module_imports(changed, '/app') == {
 		'local': '/app/local'
 	}
@@ -84,10 +81,9 @@ fn discovery_files() Memory {
 fn test_discovery_follows_imports_cycles_precedence_and_missing_edges() {
 	fs := discovery_files()
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	search := ['/stdlib']
 	entry := '/app'
-	workspace_input := Discovery{ fs: fs, config: config, roots: search }
-	workspace := workspace_input.discover(directories: [entry])!
+	discovery := Discovery.new(fs, config, ['/stdlib'])!
+	workspace := discovery.discover(directories: [entry])!
 	expected := discovered_module_paths
 	assert workspace.groups[0].map(it.path.identity()) == expected
 	assert module_imports(workspace, '/app') == {
@@ -113,10 +109,9 @@ fn test_discovery_only_reads_selected_files_and_retains_conditional_edges() {
 	fs.contents['/app/main.v'] = '$if linux { import dep } ' +
 		'$else { import local }\nimport net.\nfn f() { broken }'
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	search := ['/stdlib']
 	entry := '/app'
-	workspace_input := Discovery{ fs: fs, config: config, roots: search }
-	workspace := workspace_input.discover(directories: [entry])!
+	discovery := Discovery.new(&fs, config, ['/stdlib'])!
+	workspace := discovery.discover(directories: [entry])!
 	assert workspace.groups[0].len == 4
 	assert module_imports(workspace, '/app') == {
 		'dep':   '/app/dep'
@@ -131,25 +126,22 @@ fn test_discovery_only_reads_selected_files_and_retains_conditional_edges() {
 fn test_discovery_keeps_contextual_imports_and_canonical_aliases() {
 	mut fs := discovery_files()
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	search := ['/stdlib']
 	entry := '/app'
 	fs.directories['/app/local'] << 'dep'
 	fs.directories['/app/local/dep'] = ['other.v']
 	fs.contents['/app/local/dep/other.v'] = 'import local'
-	local_input := Discovery{ fs: fs, config: config, roots: search }
-	local := local_input.discover(directories: [entry])!
+	discovery := Discovery.new(&fs, config, ['/stdlib'])!
+	local := discovery.discover(directories: [entry])!
 	assert module_imports(local, '/app/local')['dep'] == '/app/local/dep'
 	assert module_imports(local, '/stdlib/net/http')['dep'] == '/app/dep'
 	fs.directories['/app/local'] = ['a.v']
 	fs.aliases['/app/dep'] = '/app/local'
-	alias_input := Discovery{ fs: fs, config: config, roots: search }
-	alias := alias_input.discover(directories: [entry])!
+	alias := discovery.discover(directories: [entry])!
 	assert alias.groups[0].len == 3
 	assert module_imports(alias, '/app/local')['dep'] == '/app/local'
 	fs.aliases.clear()
 	fs.failures['/app/dep/local.v'] = true
-	failed_input := Discovery{ fs: fs, config: config, roots: search }
-	if _ := failed_input.discover(directories: [entry]) {
+	if _ := discovery.discover(directories: [entry]) {
 		assert false
 	}
 }
@@ -158,17 +150,15 @@ fn test_discovery_refresh_rechecks_missing_imports_and_replaces_membership() {
 	mut fs := discovery_files()
 	config := BuildConfig.from_platform('linux', 'amd64')!
 	entry := '/app'
-	search := ['/stdlib']
-	first_input := Discovery{ fs: fs, config: config, roots: search }
-	first := first_input.discover(directories: [entry])!
+	discovery := Discovery.new(&fs, config, ['/stdlib'])!
+	first := discovery.discover(directories: [entry])!
 	mut store := &Store{}
 	membership := Membership.load(mut store, first)!
 	fs.contents['/app/main.v'] = 'import missing'
 	fs.directories['/app'] << 'missing'
 	fs.directories['/app/missing'] = ['new.v']
 	fs.contents['/app/missing/new.v'] = 'pub struct New {}'
-	second_input := Discovery{ fs: fs, config: config, roots: search }
-	second := second_input.discover(directories: [entry])!
+	second := discovery.discover(directories: [entry])!
 	installed := Membership.load(mut store, second)!
 	assert installed.modules.map(it.path.identity()) == ['/app', '/app/missing']
 	assert module_imports(second, '/app') == {
@@ -193,11 +183,10 @@ fn test_discovery_long_import_chain_uses_a_work_queue() {
 		fs.contents['/app/${name}/item.v'] = 'import m${index + 1}'
 	}
 	fs.directories['/app'] = names
-	search := []string{}
 	entry := '/app/m0'
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	workspace_input := Discovery{ fs: fs, config: config, roots: search }
-	workspace := workspace_input.discover(directories: [entry])!
+	discovery := Discovery{ fs: &fs, config: config }
+	workspace := discovery.discover(directories: [entry])!
 	assert workspace.groups[0].len == 1000
 	assert module_imports(workspace, '/app/m999') == {}
 }
@@ -214,10 +203,9 @@ fn test_discovery_skips_file_shadows_and_directories_named_like_sources() {
 	fs.directories['/app/nested.v'] = ['hidden.v']
 	fs.contents['/app/nested.v/hidden.v'] = 'import nonexistent'
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	search := ['/stdlib']
 	entry := '/app'
-	workspace_input := Discovery{ fs: fs, config: config, roots: search }
-	workspace := workspace_input.discover(directories: [entry])!
+	discovery := Discovery.new(&fs, config, ['/stdlib'])!
+	workspace := discovery.discover(directories: [entry])!
 	paths := workspace.groups[0].map(it.path.identity())
 	assert paths.len == 4
 	assert !paths.any(it.ends_with('/nonexistent'))
@@ -233,10 +221,9 @@ fn test_discovery_preserves_missing_and_resolved_import_contexts() {
 	fs.directories['/app/local/unknown'] = ['item.v']
 	fs.contents['/app/local/unknown/item.v'] = 'pub struct Item {}'
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	search := []string{}
 	entry := '/app'
-	workspace_input := Discovery{ fs: fs, config: config, roots: search }
-	workspace := workspace_input.discover(directories: [entry])!
+	discovery := Discovery{ fs: &fs, config: config }
+	workspace := discovery.discover(directories: [entry])!
 	assert module_imports(workspace, '/app') == {
 		'local': '/app/local'
 	}
@@ -255,17 +242,15 @@ fn test_discovery_preserves_explicit_root_order_and_rejects_failed_lookup() {
 	fs.directories['/second/remote'] = ['item.v']
 	fs.contents['/second/remote/item.v'] = 'pub struct Second {}'
 	mut roots := ['/first', '/second']
-	search := roots.clone()
-	roots[0] = '/second'
 	config := BuildConfig.from_platform('linux', 'amd64')!
 	entry := '/app'
-	workspace_input := Discovery{ fs: fs, config: config, roots: search }
-	workspace := workspace_input.discover(directories: [entry])!
+	discovery := Discovery.new(&fs, config, roots)!
+	roots[0] = '/second'
+	workspace := discovery.discover(directories: [entry])!
 	assert 'file:///first/remote/item.v' in workspace.files
 	assert 'file:///second/remote/item.v' !in workspace.files
 	fs.failures['/first'] = true
-	failed_input := Discovery{ fs: fs, config: config, roots: search }
-	if _ := failed_input.discover(directories: [entry]) {
+	if _ := discovery.discover(directories: [entry]) {
 		assert false
 	}
 }
@@ -273,12 +258,11 @@ fn test_discovery_preserves_explicit_root_order_and_rejects_failed_lookup() {
 fn test_workspace_group_install_is_atomic_and_keeps_shared_dependencies() {
 	mut fs := discovery_files()
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	search := ['/stdlib']
 	fs.contents['/stdlib/dep/unused.v'] = 'pub struct Dependency {}'
 	fs.directories['/other'] = ['v.mod', 'item.v']
 	fs.contents['/other/v.mod'] = 'Module {}'
 	fs.contents['/other/item.v'] = 'import net.http\npub struct Other {}'
-	discovery := Discovery{ fs: fs, config: config, roots: search }
+	discovery := Discovery.new(&fs, config, ['/stdlib'])!
 	roots := ['/app', '/other']
 	both := discovery.discover(directories: roots)!
 	second := discovery.discover(directories: ['/other'])!
@@ -328,24 +312,21 @@ fn test_discovery_resolves_siblings_and_the_package_directory_name() {
 		'/app/lib/item.v':        'pub struct Shared {}'
 	}
 	mut fs := Memory{ directories: listing, contents: contents }
-	search := []string{}
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	workspace_input := Discovery{ fs: fs, config: config, roots: search }
-	workspace := workspace_input.discover(directories: ['/app/nested/one'])!
+	discovery := Discovery{ fs: &fs, config: config }
+	workspace := discovery.discover(directories: ['/app/nested/one'])!
 	assert module_imports(workspace, '/app/nested/one') == {
 		'app.lib': '/app/lib'
 		'two':     '/app/nested/two'
 	}
 	fs.directories['/app/nested/one'] << '.v.mod.stop'
-	blocked_input := Discovery{ fs: fs, config: config, roots: search }
-	blocked := blocked_input.discover(directories: ['/app/nested/one'])!
+	blocked := discovery.discover(directories: ['/app/nested/one'])!
 	assert module_imports(blocked, '/app/nested/one') == {}
 }
 
 fn test_discovery_uses_captured_text_and_preserves_overlay_precedence() {
 	mut fs := discovery_files()
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	search := ['/stdlib']
 	uri := 'file:///app/main.v'
 	captured := 'module main
 import local'
@@ -356,9 +337,8 @@ import missing'
 	store.set_disk(uri, captured)!
 	store.open(uri, 1, overlay)!
 	inputs := SourceInputs{ store: store, overlays: store.overlays() }
-	env := BuildEnvironment{fs, config, search}
-	workspace_input := Discovery{env, inputs, []}
-	workspace := workspace_input.discover(directories: ['/app'])!
+	env := Discovery.new(&fs, config, ['/stdlib'])!
+	workspace := env.discover(sources: inputs, directories: ['/app'])!
 	assert workspace.files[uri]!.disk? == captured
 	assert module_imports(workspace, '/app') == {}
 }
@@ -367,6 +347,7 @@ import missing'
 struct DirectoryReads {
 mut:
 	counts    map[string]int
+	kinds     map[string]int
 	canonical map[string]int
 	files     map[string]int
 }
@@ -386,6 +367,12 @@ fn (f CountedDirectories) entries(path string) ![]string {
 	mut reads := f.reads
 	reads.counts[path]++
 	return f.FileSystem.entries(path)
+}
+
+fn (f CountedDirectories) kind(path string) !EntryKind {
+	mut reads := f.reads
+	reads.kinds[path]++
+	return f.FileSystem.kind(path)
 }
 
 fn (f CountedDirectories) read(path string) !string {
@@ -415,7 +402,7 @@ fn test_discovery_shares_sources_without_sharing_import_contexts() {
 	memory := Memory{ directories: listing, contents: contents }
 	fs := CountedDirectories{memory, &DirectoryReads{}}
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	input := Discovery{ fs: fs, config: config, roots: ['/stdlib'] }
+	input := Discovery.new(fs, config, ['/stdlib'])!
 	uris := ['file:///one/main.v', 'file:///two/main.v']
 	workspace := input.discover(files: uris)!
 	assert workspace.groups.len == 2
@@ -437,18 +424,22 @@ fn test_discovery_shares_sources_without_sharing_import_contexts() {
 	}
 }
 
-fn test_discovery_shares_directory_snapshots_between_search_and_imports() {
-	fs := discovery_files()
+fn test_shared_import_paths_are_probed_once_per_capture() {
+	mut memory := discovery_files()
+	memory.contents['/app/local/a.v'] = 'import net.http'
+	memory.contents['/app/main.v'] = 'import local\nimport net.http'
+	observed := CountedDirectories{memory, &DirectoryReads{}}
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	search := ['/stdlib']
-	observed := CountedDirectories{fs, &DirectoryReads{}}
-	workspace_input := Discovery{ fs: observed, config: config, roots: search }
-	workspace := workspace_input.discover(directories: ['/app'])!
-	paths := workspace.groups[0].map(it.path.identity())
-	assert paths == discovered_module_paths
-	assert observed.reads.counts.len > 0
-	for path, count in observed.reads.counts {
-		assert count == 1, path
+	env := Discovery.new(observed, config, ['/stdlib'])!
+	for pass in 1 .. 3 {
+		workspace := env.discover(directories: ['/app'])!
+		targets := module_imports(workspace, '/app/local')
+		assert targets['net.http'] == '/stdlib/net/http'
+		assert observed.reads.canonical['/stdlib'] == 1
+		assert observed.reads.kinds['/stdlib/net'] == pass
+		for path, count in observed.reads.counts {
+			assert count == pass, path
+		}
 	}
 }
 
@@ -456,7 +447,7 @@ fn test_each_discovery_owns_a_fresh_directory_snapshot() {
 	mut memory := discovery_files()
 	observed := CountedDirectories{memory, &DirectoryReads{}}
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	first := Discovery{ fs: observed, config: config, roots: ['/stdlib'] }
+	first := Discovery.new(observed, config, ['/stdlib'])!
 	workspace := first.discover(directories: ['/app'])!
 	paths := workspace.groups[0].map(it.path.identity())
 	assert paths == discovered_module_paths
@@ -465,7 +456,7 @@ fn test_each_discovery_owns_a_fresh_directory_snapshot() {
 	}
 	memory.directories['/app'] << 'new.v'
 	memory.contents['/app/new.v'] = 'fn added() {}'
-	second := Discovery{ fs: memory, config: config, roots: ['/stdlib'] }
+	second := Discovery.new(&memory, config, ['/stdlib'])!
 	updated := second.discover(directories: ['/app'])!
 	assert 'file:///app/new.v' !in workspace.files
 	assert updated.files['file:///app/new.v']!.disk? == 'fn added() {}'
@@ -520,13 +511,11 @@ fn test_discovery_routes_overlays_to_their_own_directory_once() {
 	}
 	fs := Memory{ directories: directories, contents: contents }
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	search := []string{}
 	mut store := &Store{}
 	for uri, content in overlays { store.open(uri, 1, content)! }
 	inputs := SourceInputs{ store: store, overlays: store.overlays() }
-	env := BuildEnvironment{fs, config, search}
-	loaded_input := Discovery{env, inputs, []}
-	loaded := loaded_input.discover(directories: ['/app'])!
+	env := Discovery{ fs: fs, config: config }
+	loaded := env.discover(sources: inputs, directories: ['/app'])!
 	expected := ['file:///app/main.v', 'file:///app/scratch.v']
 	assert loaded.groups[0].len == 2
 	assert loaded.groups[0][0].files.sorted() == expected
@@ -555,7 +544,7 @@ fn test_alias_and_canonical_roots_share_one_module() {
 	mut fs := discovery_files()
 	fs.aliases['/alias'] = '/app'
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	input := Discovery{ fs: fs, config: config, roots: ['/app'] }
+	input := Discovery.new(&fs, config, ['/app'])!
 	files := ['file:///alias/main.v', 'file:///app/main.v']
 	loaded := input.discover(files: files)!.groups
 	assert loaded.len == 1
@@ -600,15 +589,10 @@ fn test_manifest_subdirs_share_sources_across_entry_points() {
 	store.open(scratch, 1, 'module lib')!
 	store.open(root + 'parts/nested/other.v', 1, 'module nested')!
 	inputs := SourceInputs{ store: store, overlays: store.overlays() }
-	discovery := Discovery{
-		fs:     fs
-		config: config
-		roots:  ['/app']
-		inputs: inputs
-	}
+	discovery := Discovery.new(fs, config, ['/app'])!
 	expected := [root + 'base.v', method, scratch]
 	for entries in [[main], [method], [main, method], [method, main]] {
-		both := discovery.discover(files: entries)!
+		both := discovery.discover(sources: inputs, files: entries)!
 		loaded := both.groups[0].filter(it.path.identity() == '/app/lib/src')
 		assert loaded.len == 1
 		assert loaded[0].files == expected
@@ -630,7 +614,7 @@ fn test_nested_manifest_resolves_imports_from_ancestor_directories() {
 	}
 	fs := Memory{ directories: listing, contents: files }
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	capture := Discovery{ fs: fs, config: config, roots: [] }
+	capture := Discovery{ fs: fs, config: config }
 	uris := ['file:///app/lib/item.v', 'file:///app/main.v']
 	group := capture.discover(files: uris)!
 	assert module_imports(group, '/app/lib') == {
@@ -650,7 +634,7 @@ fn test_workspace_symbols_include_sources_of_redirected_entry_module() {
 	}
 	fs := Memory{ directories: listing, contents: contents }
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	input := Discovery{ fs: fs, config: config, roots: [] }
+	input := Discovery{ fs: fs, config: config }
 	graph := input.discover(directories: ['/project'])!.graph()!
 	assert graph.local == ['file:///source/api.v']
 }
@@ -680,7 +664,7 @@ fn test_manifest_entries_expand_relative_to_the_package_with_cycles() {
 	}
 	fs := Memory{ directories: directories, contents: contents, aliases: aliases }
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	discovery := Discovery{ fs: fs, config: config, roots: [] }
+	discovery := Discovery{ fs: fs, config: config }
 	work := discovery.discover(directories: ['/app', '/app/packages/b'])!
 	expected := [
 		'file:///app/packages/a/item.v',
@@ -716,6 +700,42 @@ fn test_import_capture_matches_declaration_parse_across_section_boundaries() {
 		assert file.imports.paths == expected.paths, source
 		if syntax := file.syntax {
 			assert syntax.tree.source == source
+		}
+	}
+}
+
+fn test_virtual_modules_resolve_only_configured_import_roots() {
+	dirs := {
+		'/installed':     ['dep']
+		'/installed/dep': ['api.v']
+	}
+	files := {
+		'/installed/dep/api.v': 'module dep'
+	}
+	memory := Memory{ directories: dirs, contents: files }
+	fs := CountedDirectories{memory, &DirectoryReads{}}
+	config := BuildConfig.from_platform('linux', 'amd64')!
+	mut store := &Store{}
+	uri := 'untitled:scratch'
+	local_uri := 'untitled:local'
+	store.open(local_uri, 1, 'fn local() {}')!
+	store.open(uri, 1, 'import dep')!
+	inputs := SourceInputs{ store: store, overlays: store.overlays() }
+	installed := Discovery.new(fs, config, ['/installed'])!
+	local := installed.discover(sources: inputs, files: [local_uri])!
+	assert local.local == [local_uri]
+	assert fs.reads.counts.len == 0
+	for roots in [[]string{}, ['/installed']] {
+		env := Discovery.new(fs, config, roots)!
+		graph := env.discover(sources: inputs, files: [uri])!
+		imports := module_imports(graph, uri)
+		assert graph.local == [uri]
+		if roots.len == 0 {
+			assert imports.len == 0
+			continue
+		}
+		assert imports == {
+			'dep': '/installed/dep'
 		}
 	}
 }

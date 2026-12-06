@@ -1,7 +1,7 @@
 module server
 
 import modules.testkit.protocol
-import modules.task { Cancellation }
+import modules.task { Cancellation, Control }
 import modules.rpc {
 	Codec,
 	Id,
@@ -11,7 +11,7 @@ import modules.rpc {
 	Request,
 	Response,
 }
-import modules.vfs { Store }
+import modules.vfs { Store, View }
 
 fn test_mailbox_consumes_one_signal_per_batch_without_stale_wakeups() {
 	mut mailbox := &Mailbox{ limit: 4 }
@@ -76,14 +76,14 @@ fn test_cancellation_distinguishes_id_types_and_reused_requests() {
 	assert first.token?.cancelled()
 	assert !second.token?.cancelled()
 	assert inbox.enqueue(Codec{}, number.encode())
-	inbox.finish(first)
-	inbox.finish(second)
+	inbox.finish(first.Registration, 0)
+	inbox.finish(second.Registration, 0)
 	inbox.complete(mut batch)
 	assert inbox.enqueue(Codec{}, cancel.encode())
 	mut again := inbox.take()
 	newer := again.items[0] as Scheduled
 	assert newer.token?.cancelled()
-	inbox.finish(newer)
+	inbox.finish(newer.Registration, 0)
 	inbox.complete(mut again)
 	assert inbox.requests.len == 0
 }
@@ -156,6 +156,7 @@ fn test_pending_budget_includes_the_dispatched_batch() {
 struct BlockingWire {
 	request  string
 	cancel   ?&Cancellation
+	failure  string
 	released chan bool = chan bool{cap: 1}
 mut:
 	writes  []string
@@ -178,7 +179,7 @@ fn (mut w BlockingWire) send(parts ...string) ! {
 		token.cancel()
 		return
 	}
-	return error('write failed')
+	if w.failure != '' { return error(w.failure) }
 }
 
 fn (mut w BlockingWire) stop() {
@@ -191,7 +192,7 @@ fn test_dispatch_failure_stops_and_joins_the_blocked_receiver() {
 	params := '{"previousResultIds":[${existing}],"partialResultToken":7}'
 	args := Payload.fragments(params)
 	request := Request{Id(i32(1)), 'workspace/diagnostic', args}
-	wire := &BlockingWire{ request: request.encode() }
+	wire := &BlockingWire{ request: request.encode(), failure: 'write failed' }
 	client := protocol.Client.start('utf-8')!
 	mut app := Server.new(wire, Codec{}, client.session)
 	if _ := app.run() {
@@ -228,4 +229,51 @@ fn test_workspace_diagnostic_cancel_after_first_report_allows_retry() {
 	files := (repeated.outcome as Payload).to_json()
 	assert files.contains('untitled:first') && files.contains('untitled:second')
 	assert wire.writes.len == 1
+}
+
+struct PausedFormatter {
+	release chan bool
+}
+
+fn (f PausedFormatter) format(view View, control Control) !string {
+	_ := <-f.release
+	control.check()!
+	return view.text.content + '\n'
+}
+
+fn test_formatting_allows_edits_and_rejects_the_outdated_response() {
+	store := &Store{}
+	uri := 'untitled:format'
+	store.open(uri, 1, 'fn main() {}')!
+	source := &protocol.Workspace{ store: store }
+	formatter := PausedFormatter{chan bool{cap: 1}}
+	mut session := Session.new(store, source, DocumentFormatter(formatter))
+	session.state = .running
+	wire := &BlockingWire{}
+	mut app := Server.new(wire, Codec{}, session)
+	mut inbox := &Mailbox{ limit: 4096 }
+	defer { inbox.ready.destroy() }
+	opts := '"options":{"tabSize":4,"insertSpaces":false}'
+	params := '{"textDocument":{"uri":"${uri}"},${opts}}'
+	args := Payload.fragments(params)
+	call := Request{Id(i32(1)), 'textDocument/formatting', args}
+	packet := call.encode()
+	assert inbox.enqueue(Codec{}, packet)
+	app.dispatch(mut inbox)!
+	app.start_jobs(mut inbox)!
+	assert inbox.bytes == packet.len
+	change := '{"textDocument":{"uri":"${uri}","version":2},' +
+		'"contentChanges":[{"text":"fn edited() {}"}]}'
+	edit := Notification{'textDocument/didChange', Payload.fragments(change)}
+	assert inbox.enqueue(Codec{}, edit.encode())
+	app.dispatch(mut inbox)!
+	assert store.version(store.id(uri)?)! == 2
+	assert wire.writes.len == 0
+	app.start_jobs(mut inbox)!
+	assert app.active?.token?.cancelled()
+	formatter.release <- true
+	app.dispatch(mut inbox)!
+	reply := Codec{}.decode(wire.writes[0])! as Response
+	assert (reply.outcome as RemoteError).code == -32801
+	assert inbox.bytes == 0
 }

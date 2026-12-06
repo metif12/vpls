@@ -1,12 +1,12 @@
 module protocol
 
 import modules.server { Action, RequestContext, Session }
-import modules.host { Workspaces }
+import modules.host { Toolchain }
 import json2
 import modules.rpc { Codec, Id, Payload, Response }
 import modules.text { Position }
 import modules.vfs { Store }
-import modules.project
+import modules.project { WorkspaceInputs }
 
 pub struct DocumentMethod {
 pub:
@@ -36,7 +36,7 @@ pub mut:
 
 pub fn Client.workspace(root ?string) !&Client {
 	store := &Store{}
-	provider := Workspaces.system()!
+	provider := Toolchain.system()!.workspace
 	mut client := &Client{ store: store, session: Session.new(store, provider) }
 	uri := json2.encode(root)
 	params := '{"rootUri":${uri},"capabilities":{}}'
@@ -119,12 +119,8 @@ pub fn (w &Workspace) run_file(uri string) !project.RunFile {
 	return loader.run_file(uri)
 }
 
-pub fn (w &Workspace) resolve(entries project.EntryPoints,
-	inputs project.SourceInputs) !project.Workspace {
-	if configured := w.loader {
-		loader := project.Discovery{ ...configured, inputs: inputs }
-		return loader.discover(entries)
-	}
+pub fn (w &Workspace) discover(entries WorkspaceInputs) !project.Workspace {
+	if loader := w.loader { return loader.discover(entries) }
 	mut groups := []project.ModuleSet{}
 	mut files := project.CapturedSources{}
 	for group in w.groups {

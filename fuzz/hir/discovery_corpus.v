@@ -17,7 +17,7 @@ fn Campaign.discovery_corpus(args []string) ! {
 	}
 	path := args[0]
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	discovery := Discovery{ fs: Disk{}, config: config, roots: args[1..] }
+	discovery := Discovery.new(Disk{}, config, args[1..])!
 	workspace := discovery.discover(directories: [path])!
 	mut store := &Store{}
 	membership := Membership.load(mut store, workspace)!

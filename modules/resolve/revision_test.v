@@ -227,9 +227,8 @@ fn test_resolved_import_retargeting_invalidates_module_inputs() {
 	mut fs := Memory{ directories: listing, contents: contents }
 	fs.aliases['/app/dep'] = '/app/left'
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	search := []string{}
-	first_input := Discovery{ fs: fs, config: config, roots: search }
-	first := first_input.discover(directories: ['/app'])!
+	discovery := Discovery{ fs: &fs, config: config }
+	first := discovery.discover(directories: ['/app'])!
 	mut store := &Store{}
 	membership := Membership.load(mut store, first)!
 	mut registries := map[FileId]Registry{}
@@ -244,8 +243,7 @@ fn test_resolved_import_retargeting_invalidates_module_inputs() {
 	owner := types[0].owner
 	assert world.alias_type(owner)?.nominal()?.owner.file == left
 	fs.aliases['/app/dep'] = '/app/right'
-	second_input := Discovery{ fs: fs, config: config, roots: search }
-	second := second_input.discover(directories: ['/app'])!
+	second := discovery.discover(directories: ['/app'])!
 	installed := Membership.load(mut store, second)!
 	right := store.id('file:///app/right/item.v')?
 	changed := read_module_inputs(store, installed, mut registries)!

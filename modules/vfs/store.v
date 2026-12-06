@@ -171,9 +171,9 @@ pub fn (s &Store) changes(since u64) Changes {
 	return Changes{s.revision, since >= s.cleared_at, s, since, s.latest}
 }
 
-pub fn (s &Store) changed_since(id FileId, revision u64) bool {
-	entry := s.entry(id) or { return true }
-	return entry.changed > revision
+pub fn (s &Store) current_at(id FileId, revision u64) bool {
+	entry := s.entry(id) or { return false }
+	return entry.changed <= revision && revision <= s.revision
 }
 
 pub fn (s &Store) open_state_changed_since(id FileId, revision u64) bool {

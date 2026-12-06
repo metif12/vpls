@@ -2,40 +2,44 @@ module host
 
 import modules.project {
 	BuildConfig,
-	BuildEnvironment,
 	Disk,
 	Discovery,
 	Directory,
 	LocalPath,
-	SourceInputs,
-	EntryPoints,
-	Workspace,
 }
 import os
 
 @[noinit]
 pub struct Workspaces {
-	BuildEnvironment
+	Discovery
 }
 
-pub fn Workspaces.system() !Workspaces {
+fn Workspaces.load(selected ?Library) !Workspaces {
 	config := BuildConfig.from_platform(os.user_os(), os.uname().machine)!
-	mut compiler := os.getenv('VEXE')
-	if compiler == '' {
-		compiler = os.find_abs_path_of_executable('v') or { @VEXE }
+	mut roots := []string{}
+	mut implicit := []Directory{}
+	if library := selected {
+		roots << string(library)
+		builtin := os.join_path_single(library, 'builtin')
+		if os.is_dir(builtin) {
+			implicit << Directory{'builtin', os.real_path(builtin)}
+		}
 	}
-	vlib := os.join_path_single(os.dir(os.real_path(compiler)), 'vlib')
-	mut roots := [vlib]
 	modules := os.getenv_opt('VMODULES') or {
 		os.join_path_single(os.home_dir(), '.vmodules')
 	}
 	for path in modules.split(os.path_delimiter) {
-		if os.is_dir(path) {
-			roots << path
-		}
+		root := os.expand_tilde_to_home(path)
+		if root == '' || !os.is_dir(root) { continue }
+		roots << root
 	}
-	source := BuildEnvironment{Disk{}, config, roots}
-	return Workspaces{source}
+	env := Discovery.new(Disk{}, config, roots)!
+	workspace := Discovery{ ...env, implicit: implicit }
+	return Workspaces{workspace}
+}
+
+pub fn (w &Workspaces) read(uri string) !string {
+	return w.fs.read(LocalPath.from_uri(uri)!)
 }
 
 pub fn (w &Workspaces) canonical(uri string) !string {
@@ -43,16 +47,4 @@ pub fn (w &Workspaces) canonical(uri string) !string {
 		return uri
 	}
 	return LocalPath.from_uri(uri)!.canonical_uri()
-}
-
-pub fn (w &Workspaces) read(uri string) !string {
-	return w.fs.read(LocalPath.from_uri(uri)!)
-}
-
-pub fn (w &Workspaces) resolve(entries EntryPoints, inputs SourceInputs) !Workspace {
-	path := os.join_path_single(w.roots[0], 'builtin')
-	builtin := w.fs.canonical(path)!
-	implicit := [Directory{'builtin', builtin}]
-	discovery := Discovery{w.BuildEnvironment, inputs, implicit}
-	return discovery.discover(entries)
 }

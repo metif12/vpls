@@ -2,7 +2,7 @@ module server
 
 import modules.testkit.protocol { DocumentMethod }
 import os
-import modules.host { Workspaces }
+import modules.host { Toolchain }
 import modules.lsp
 import modules.project { LocalPath, Module }
 import modules.rpc { Payload, RemoteError }
@@ -151,7 +151,7 @@ fn test_detached_peer_does_not_become_a_workspace_caller() {
 	os.write_file(root + '/dep/item.v', definition)!
 	os.write_file(root + '/a/item.v', caller)!
 	os.write_file(root + '/c/item.v', other)!
-	mut session := Session.new(&Store{}, Workspaces.system()!)
+	mut session := Session.new(&Store{}, Toolchain.system()!.workspace)
 	session.state = .running
 	session.documents.folders = [LocalPath(root).workspace_root()!]
 	uri := 'file://' + root + '/a/item.v'
@@ -196,7 +196,7 @@ fn test_multi_root_references_preserve_contextual_imports_in_a_shared_module() {
 		os.write_file(path + '/main.v', caller)!
 		folders << path
 	}
-	mut session := Session.new(&Store{}, Workspaces.system()!)
+	mut session := Session.new(&Store{}, Toolchain.system()!.workspace)
 	session.state = .running
 	session.documents.folders = folders.map(LocalPath(it).workspace_root()!)
 	assert protocol.symbols(mut session, 'Item')!.len == 2

@@ -28,11 +28,10 @@ fn Campaign.discovery() ! {
 	fs.contents['/app/v.mod'] = manifest
 	rand.shuffle(mut names)!
 	fs.directories['/app'] = names
-	search := []string{}
 	config := BuildConfig.from_platform('linux', 'amd64')!
 	entry := '/app/m0'
-	workspace_input := Discovery{ fs: fs, config: config, roots: search }
-	workspace := workspace_input.discover(directories: [entry])!
+	discovery := Discovery{ fs: &fs, config: config }
+	workspace := discovery.discover(directories: [entry])!
 	mut reachable := map[int]bool{}
 	mut target := 0
 	for target < size {
@@ -50,13 +49,11 @@ fn Campaign.discovery() ! {
 	}
 	id := membership.modules[0].files[0]
 	before := store.view(id)!
-	fresh_input := Discovery{ fs: fs, config: config, roots: search }
-	fresh := fresh_input.discover(directories: [entry])!
+	fresh := discovery.discover(directories: [entry])!
 	Membership.load(mut store, fresh)!
 	assert store.view(id)! == before
 	fs.contents['/app/m0/item.v'] = 'import m0'
-	updated_input := Discovery{ fs: fs, config: config, roots: search }
-	updated := updated_input.discover(directories: [entry])!
+	updated := discovery.discover(directories: [entry])!
 	installed := Membership.load(mut store, updated)!
 	assert installed.modules.len == 1
 	assert installed.modules[0].path.identity() == '/app/m0'
@@ -84,9 +81,8 @@ fn Campaign.workspace_capture() ! {
 	fs.directories[expected.last()] << 'cycle'
 	fs.aliases[expected.last() + '/cycle'] = '/app'
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	search := []string{}
-	workspace_input := Discovery{ fs: fs, config: config, roots: search }
-	workspace := workspace_input.discover(directories: expected)!
+	discovery := Discovery{ fs: &fs, config: config }
+	workspace := discovery.discover(directories: expected)!
 	mut store := &Store{}
 	membership := Membership.load(mut store, workspace)!
 	mut actual := membership.modules.map(it.path.identity())

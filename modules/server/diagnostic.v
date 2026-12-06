@@ -24,7 +24,6 @@ fn (context DiagnosticContext) project(view View, mut d Documents) ?&Project {
 
 fn (mut s Session) diagnostic(request Call) !Payload {
 	params := request.arguments[lsp.DiagnosticParams]()!
-	params.validate()!
 	mut d := &s.documents
 	view := d.view(params.text_document.uri)!
 	read := d.workspace() or { WorkspaceRead{} }
@@ -121,7 +120,6 @@ fn (mut p DiagnosticPublisher) publish(mut d Documents, mut wire Outbox) ! {
 
 fn (mut s Session) workspace_diagnostics(request Call) !Payload {
 	params := request.arguments[lsp.WorkspaceDiagnosticParams]()!
-	params.validate()!
 	mut d := &s.documents
 	read := d.workspace()!
 	stream := ReportStream.open(request.RequestContext, params.progress())

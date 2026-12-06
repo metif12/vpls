@@ -36,9 +36,8 @@ fn Campaign.workspace_corpus(directory string) ! {
 
 fn Campaign.check_module(path string, config BuildConfig) !(int, int) {
 	fs := Disk{}
-	search := []string{}
-	loaded_input := Discovery{ fs: fs, config: config, roots: search }
-	loaded := loaded_input.discover(directories: [path])!
+	discovery := Discovery{ fs: fs, config: config }
+	loaded := discovery.discover(directories: [path])!
 	mut store := &Store{}
 	membership := Membership.load(mut store, loaded)!
 	files := membership.modules[0].files

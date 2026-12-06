@@ -212,6 +212,23 @@ fn test_change_boundaries_cover_empty_unicode_and_shared_regions() {
 		Change{padding.len, padding.len + 3, padding.len + 4}
 }
 
+fn test_text_changes_cover_whole_scalars_and_line_endings() {
+	changes := {
+		'αβ':     'αγ'
+		'🌍🌏':   '🌍🌎'
+		'a\r\nb': 'a\nb'
+		'x\r\ny': 'x\ry'
+	}
+	for before, after in changes {
+		snapshot := Snapshot.new(before)!
+		change := snapshot.replacement(after, 0)!
+		range := snapshot.range(change.start, change.end, .utf16)!
+		edit := Edit{range, change.text}
+		mut edited := EditBuffer(snapshot).apply([edit], .utf16)!
+		assert edited.snapshot().content == after
+	}
+}
+
 fn test_full_replacements_reuse_index_regions_without_splitting_scalars() {
 	contents := [
 		'',
@@ -299,4 +316,32 @@ fn compare_line_ranges(snapshot &Snapshot, lines &LineIndex, encoding Encoding) 
 		actual := lines.range(0, end, encoding) or { invalid }
 		assert expected == actual
 	}
+}
+
+fn test_formatting_preserves_only_uniform_crlf() {
+	output := 'a\r\nb\nc\rd'
+	cases := {
+		'one':            output
+		'one\ntwo\n':     output
+		'one\r\ntwo\n':   output
+		'one\r\ntwo\r':   output
+		'one\r\ntwo\r\n': 'a\r\nb\r\nc\rd'
+	}
+	for source, expected in cases {
+		file := Snapshot.new(source)!
+		edit := file.formatted_edit(output)!
+		actual := source[..edit.start] + edit.text + source[edit.end..]
+		assert actual == expected
+	}
+}
+
+fn test_formatting_trims_equal_rows_before_encoding_the_edit() {
+	source := '前\r\n\r\n🌍🌏\r\n尾\r\n'
+	file := Snapshot.new(source)!
+	changed := file.formatted_edit('前\n\r\n🌍🌎\n尾\r\n')!
+	range := file.range(changed.start, changed.end, .utf16)!
+	assert range == Range{Position{2, 2}, Position{2, 4}}
+	assert changed.text == '🌎'
+	equal := file.formatted_edit('前\n\n🌍🌏\n尾\n')!
+	assert equal.start == equal.end && equal.text == ''
 }

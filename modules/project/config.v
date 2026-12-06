@@ -92,14 +92,7 @@ fn (c &BuildConfig) select_defaults(mut files []EntryPath) {
 	files.trim(count)
 }
 
-pub struct BuildEnvironment {
-pub:
-	fs     FileSystem  @[required]
-	config BuildConfig @[required]
-	roots  []string    @[required]
-}
-
-pub fn (source &BuildEnvironment) run_file(uri string) !RunFile {
+pub fn (source &Discovery) run_file(uri string) !RunFile {
 	c := source.config
 	path := LocalPath.from_uri(uri)!
 	file := os.file_name(path)

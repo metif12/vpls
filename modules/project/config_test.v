@@ -150,7 +150,7 @@ fn test_runnables_follow_the_workspace_filesystem_and_target() {
 	mut disk := &Memory{}
 	disk.directories['/src'] = names
 	config := BuildConfig.from_platform('windows', 'amd64')!
-	source := BuildEnvironment{disk, config, []}
+	source := Discovery{ fs: disk, config: config }
 	test := 'file:///src/worker_windows_test.v'
 	fallback := 'file:///src/entry_default.v'
 	assert source.run_file(test)!.mode == .test

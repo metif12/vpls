@@ -59,10 +59,17 @@ fn (d &Documents) uri(requested string) !string {
 	}
 }
 
-fn (mut d Documents) view(requested string) !View {
+fn (mut d Documents) file(requested string) !FileId {
 	uri := d.uri(requested)!
-	if id := d.store.loaded(uri) { return d.project_view(id) }
-	id := d.load_disk(uri) or { return Fault{.invalid_params, err.msg()} }
+	if id := d.store.loaded(uri) {
+		d.synchronized(id)!
+		return id
+	}
+	return d.load_disk(uri) or { return Fault{.invalid_params, err.msg()} }
+}
+
+fn (mut d Documents) view(requested string) !View {
+	id := d.file(requested)!
 	return d.store.view(id)
 }
 
@@ -72,13 +79,18 @@ fn (mut d Documents) load_disk(uri string) !FileId {
 	return d.store.set_disk(uri, content)
 }
 
-fn (d &Documents) snapshot(anchor FileAnchor) !View {
-	view := d.project_view(anchor.file)!
-	stale := d.store.changed_since(anchor.file, anchor.revision)
-	if stale || anchor.revision > view.revision {
+fn (d &Documents) validate(anchor FileAnchor) ! {
+	if !d.store.current_at(anchor.file, anchor.revision) {
 		return Fault{.content_modified, 'document has changed'}
 	}
-	return view
+	d.synchronized(anchor.file)!
+}
+
+fn (d &Documents) snapshot(anchor FileAnchor) !View {
+	d.validate(anchor)!
+	return d.store.view(anchor.file) or {
+		return Fault{.content_modified, err.msg()}
+	}
 }
 
 enum DocumentTarget {

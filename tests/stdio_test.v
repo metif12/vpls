@@ -612,6 +612,35 @@ fn test_stdio_interactive_lifecycle() {
 	assert client.pending == ''
 }
 
+fn test_stdio_formats_the_open_snapshot_and_returns_applicable_edits() {
+	mut client := Client.start()
+	defer { client.close() }
+	caps := client.initialize('{"capabilities":{}}')!
+	assert caps['documentFormattingProvider']!.bool()
+
+	name := 'vpls-formatting-${os.getpid()}.v'
+	path := os.join_path(os.temp_dir(), name)
+	disk := 'module disk\n'
+	os.write_file(path, disk)!
+	defer { os.rm(path) or {} }
+	uri := urllib.URL{ scheme: 'file', path: path }.str()
+	content := "module main\r\n\r\nconst greeting = '🌍'  + 'V'\r\n"
+	mut doc := RepositoryDocument{ uri: uri, content: content }
+	doc.open(mut client)
+	document := json2.encode(lsp.DocumentIdentifier{uri})
+	params := '{"textDocument":${document},' +
+		'"options":{"tabSize":4,"insertSpaces":false}}'
+	edits := client.document[[]lsp.TextEdit]('formatting', params)!
+	range := Range{Position{2, 22}, Position{2, 23}}
+	assert edits == [lsp.TextEdit{range, ''}]
+	doc.change([Edit{edits[0].range, edits[0].new_text}], mut client)!
+	assert client.document[[]lsp.TextEdit]('formatting', params)!.len == 0
+	doc.change([Edit{ text: 'fn broken( }' }], mut client)!
+	client.expect_fault('textDocument/formatting', params, -32803)!
+	assert os.read_file(path)! == disk
+	client.shutdown()!
+}
+
 fn test_stdio_signature_help_edits_close_and_reopen() {
 	mut client := Client.start()
 	defer { client.close() }

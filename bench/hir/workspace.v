@@ -31,15 +31,13 @@ fn (b Benchmark) workspace(size int) ! {
 	}
 	selection.report('workspace/${size}/sources')
 	fs.directories['/'] = ['lib']
-	search := []string{}
 	mut capture := Sampling{ batch: b }
 	mut store := &Store{}
-	loaded_input := Discovery{ fs: fs, config: config, roots: search }
-	loaded := loaded_input.discover(directories: ['/lib'])!
+	discovery := Discovery{ fs: &fs, config: config }
+	loaded := discovery.discover(directories: ['/lib'])!
 	Membership.load(mut store, loaded)!
 	for capture.next() {
-		current_input := Discovery{ fs: fs, config: config, roots: search }
-		current := current_input.discover(directories: ['/lib'])!
+		current := discovery.discover(directories: ['/lib'])!
 		membership := Membership.load(mut store, current)!
 		checksum += u64(membership.modules[0].files.len)
 	}

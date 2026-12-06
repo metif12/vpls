@@ -92,14 +92,18 @@ pub fn (s Source) indexed() &Snapshot {
 	return &Snapshot{s, rows, []}
 }
 
-fn (s Source) advance(origin Position, start int, offset int, encoding Encoding) !Position {
+fn (s Source) inside_crlf(at int) bool {
+	if at <= 0 || at >= s.content.len { return false }
+	return s.content[at] == `\n` && s.content[at - 1] == `\r`
+}
+
+fn (s Source) advance(origin Position, start int, offset int,
+	encoding Encoding) !Position {
 	Source.boundary(s.content, offset)!
-	content := s.content
-	inside := offset > 0 && offset < content.len && content[offset] == `\n`
-	if inside && content[offset - 1] == `\r` {
+	if s.inside_crlf(offset) {
 		return error('offset splits a line ending')
 	}
-	span := content.substr_unsafe(start, offset)
+	span := s.content.substr_unsafe(start, offset)
 	return Position{origin.line, origin.character + encoding.count(span)}
 }
 
@@ -130,21 +134,15 @@ pub fn Snapshot.new(content string) !&Snapshot {
 }
 
 fn (s &Snapshot) replaced(content string) !&Snapshot {
-	change := Change.between(s.content, content)
-	mut at := change.start
-	for at > 0 && at < s.content.len {
-		if s.content[at] & 0xc0 != 0x80 { break }
-		at--
-	}
-	before := Source.scalar_end(s.content, change.before)
+	edit := s.replacement(content, 0)!
+	at, before := edit.start, edit.end
 	delta := content.len - s.content.len
-	inserted := content.substr_unsafe(at, before + delta)
-	if !Source.valid_utf8(inserted) { return error('text must be valid UTF-8') }
 	source := Source{content}
-	removed := s.content.substr_unsafe(at, before)
-	line_edit := removed.contains_any('\r\n') || inserted.contains_any('\r\n')
-	if delta == 0 && !line_edit {
-		return &Snapshot{source, s.suffix, s.prefix}
+	if delta == 0 && !edit.text.contains_any('\r\n') {
+		removed := s.content.substr_unsafe(at, before)
+		if !removed.contains_any('\r\n') {
+			return &Snapshot{source, s.suffix, s.prefix}
+		}
 	}
 	first := s.line_at(int_max(0, at - 1))
 	last := s.line_at(before) + 1

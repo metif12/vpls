@@ -1,8 +1,9 @@
 module server
 
+import datatypes { Queue }
 import io
 import sync
-import modules.task { Cancellation }
+import modules.task { Cancellation, Control }
 import modules.lsp { LogMessage }
 import modules.rpc {
 	Codec,
@@ -43,6 +44,8 @@ pub mut:
 mut:
 	session &Session
 	failed  ?WorkspaceVersion
+	pending Queue[DocumentJob]
+	active  ?&ActiveJob
 }
 
 pub fn Server.new(connection Connection, codec Codec, session &Session) &Server {
@@ -61,6 +64,7 @@ pub fn (mut s Server) run() !int {
 	receiver := spawn messages.read(s.codec, s.wire)
 	defer {
 		messages.stop()
+		if active := s.active { active.worker.wait() }
 		s.wire.stop()
 		receiver.wait()
 		messages.ready.destroy()
@@ -70,6 +74,7 @@ pub fn (mut s Server) run() !int {
 		if result is Exit {
 			return result.code
 		}
+		s.start_jobs(mut messages)!
 		s.maintain(mut messages)!
 	}
 	return 1
@@ -103,44 +108,52 @@ fn (mut s Server) dispatch(mut messages Mailbox) !DispatchResult {
 	mut batch := messages.take()
 	defer { messages.complete(mut batch) }
 	for input in batch.items {
-		result := s.process(input, mut messages)!
-		if result is Exit {
-			return result
+		action := s.process(input, mut messages)!
+		if action is DocumentJob {
+			s.pending.push(action)
+			batch.bytes -= action.bytes
+			continue
+		}
+		match action {
+			Request { s.send(action.encode())! }
+			Notification { s.send(action.encode())! }
+			Response { s.send(...action.fragments())! }
+			Exit { return action }
+			else {}
 		}
 	}
 	return Silent{}
 }
 
-fn (mut s Server) process(input Incoming,
-	mut messages Mailbox) !DispatchResult {
+fn (mut s Server) process(input Incoming, mut messages Mailbox) !Action {
 	if input is InputFailure {
 		if input.fatal && input.error is io.Eof { return Exit{1} }
 		if input.fatal { return input.error }
-		response := Response.failure(none, input.error)
-		s.send(...response.fragments())!
-		return Silent{}
+		return Response.failure(none, input.error)
 	}
+	if input is Response { return s.completed(input, mut messages)! }
 	scheduled := input as Scheduled
-	message := scheduled.message
-	context := RequestContext{ token: scheduled.token, output: &s.Outbox }
-	action := s.session.handle(message, context)
-	messages.finish(scheduled)
-	match action {
-		Request { s.send(action.encode())! }
-		Notification { s.send(action.encode())! }
-		Response { s.send(...action.fragments())! }
-		Exit { return action }
-		Silent {}
+	context := RequestContext{
+		Control:    scheduled.Control
+		output:     &s.Outbox
+		background: scheduled.Registration
 	}
-	return Silent{}
+	action := s.session.handle(scheduled.message, context)
+	if action !is DocumentJob { messages.finish(scheduled.Registration, 0) }
+	return action
 }
 
 type DispatchResult = Exit | Silent
 
+struct Registration {
+	Control
+	key   string
+	bytes int
+}
+
 struct Scheduled {
+	Registration
 	message Message
-	key     string
-	token   ?&Cancellation
 }
 
 struct InputFailure {
@@ -148,7 +161,7 @@ struct InputFailure {
 	fatal bool
 }
 
-type Incoming = InputFailure | Scheduled
+type Incoming = InputFailure | Scheduled | rpc.Response
 
 struct IncomingBatch {
 mut:
@@ -189,10 +202,11 @@ fn (mut r Mailbox) cancel(note Notification) {
 	token.cancel()
 }
 
-fn (mut r Mailbox) finish(item Scheduled) {
+fn (mut r Mailbox) finish(item Registration, released int) {
 	token := item.token or { return }
 	r.mutex.lock()
 	defer { r.mutex.unlock() }
+	r.bytes -= released
 	current := r.requests[item.key] or { return }
 	if voidptr(current) == voidptr(token) {
 		r.requests.delete(item.key)
@@ -230,7 +244,8 @@ fn (mut m Mailbox) enqueue(codec Codec, body string) bool {
 	}
 	scheduled := if message is Request {
 		key := Mailbox.key(message.id)
-		Scheduled{message, key, &Cancellation{}}
+		control := Control{ token: &Cancellation{} }
+		Scheduled{Registration{control, key, body.len}, message}
 	} else {
 		Scheduled{ message: message }
 	}
@@ -258,24 +273,25 @@ fn (mut m Mailbox) put(input Incoming, bytes int) bool {
 		m.background = none
 	}
 	wake := m.pending.items.len == 0
-	accepted := bytes <= m.limit - m.bytes
-	if input is Scheduled && accepted {
-		if token := input.token { m.requests[input.key] = token }
+	defer {
+		m.mutex.unlock()
+		if wake { m.ready.post() }
 	}
-	if accepted {
-		m.pending.items << input
-		m.pending.bytes += bytes
-		m.bytes += bytes
-	} else {
+	if bytes > m.limit - m.bytes {
 		failure := error('pending messages exceed byte budget')
 		m.pending.items << InputFailure{failure, true}
 		m.close_requests()
+		return false
 	}
-	m.mutex.unlock()
-	if wake {
-		m.ready.post()
+	m.pending.items << input
+	m.pending.bytes += bytes
+	m.bytes += bytes
+	if input is Scheduled {
+		token := input.token or { return true }
+		if mut previous := m.requests[input.key] { previous.cancel() }
+		m.requests[input.key] = token
 	}
-	return accepted
+	return true
 }
 
 fn (mut m Mailbox) take() IncomingBatch {

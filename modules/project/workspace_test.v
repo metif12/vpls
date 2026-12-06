@@ -17,10 +17,9 @@ fn test_workspace_capture_selection_install_and_refresh() {
 		'/lib/extra.v':        'pub struct Extra {}'
 	}
 	mut fs := Memory{ directories: listing, contents: contents }
-	search := ['/']
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	loaded_input := Discovery{ fs: fs, config: config, roots: search }
-	loaded := loaded_input.discover(directories: ['/app', '/lib'])!
+	discovery := Discovery.new(&fs, config, ['/'])!
+	loaded := discovery.discover(directories: ['/app', '/lib'])!
 	assert loaded.groups.len == 1
 	mut store := &Store{}
 	membership := Membership.load(mut store, loaded)!
@@ -37,8 +36,7 @@ fn test_workspace_capture_selection_install_and_refresh() {
 	assert store.view(app)! == before
 	fs.contents['/lib/item_linux.v'] = 'pub struct Updated {}'
 	fs.directories['/lib'] = ['item_linux.v']
-	updated_input := Discovery{ fs: fs, config: config, roots: search }
-	updated := updated_input.discover(directories: ['/app', '/lib'])!
+	updated := discovery.discover(directories: ['/app', '/lib'])!
 	Membership.load(mut store, updated)!
 	assert store.view(app)!.text == before.text
 	assert store.view(app)!.revision == 2
@@ -62,16 +60,14 @@ fn test_discovery_rejects_unreadable_and_invalid_directory_entries() {
 	}
 	fs.directories['/'] = ['lib']
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	search := []string{}
 	fs.failures['/lib/item.v'] = true
-	failed_input := Discovery{ fs: fs, config: config, roots: search }
-	if _ := failed_input.discover(directories: ['/lib']) {
+	discovery := Discovery{ fs: &fs, config: config }
+	if _ := discovery.discover(directories: ['/lib']) {
 		assert false
 	}
 	fs.failures.clear()
 	fs.directories['/lib'] = ['../item.v']
-	invalid_input := Discovery{ fs: fs, config: config, roots: search }
-	if _ := invalid_input.discover(directories: ['/lib']) {
+	if _ := discovery.discover(directories: ['/lib']) {
 		assert false
 	}
 }
@@ -87,9 +83,8 @@ fn test_workspace_uris_escape_paths_and_invalid_text_is_atomic() {
 	mut fs := Memory{ directories: listing, contents: contents }
 	fs.directories['/'] = fs.directories.keys().map(it.all_after_last('/'))
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	search := []string{}
-	loaded_input := Discovery{ fs: fs, config: config, roots: search }
-	loaded := loaded_input.discover(directories: ['/src #中'])!
+	discovery := Discovery{ fs: &fs, config: config }
+	loaded := discovery.discover(directories: ['/src #中'])!
 	mut store := &Store{}
 	membership := Membership.load(mut store, loaded)!
 	uri := 'file:///src%20%23%E4%B8%AD/a%20%25.v'
@@ -97,8 +92,7 @@ fn test_workspace_uris_escape_paths_and_invalid_text_is_atomic() {
 	before := store.view(id)!
 	fs.contents['/src #中/a %.v'] = 'struct Changed {}'
 	fs.contents['/src #中/b.v'] = [u8(0xff)].bytestr()
-	invalid_input := Discovery{ fs: fs, config: config, roots: search }
-	invalid := invalid_input.discover(directories: ['/src #中'])!
+	invalid := discovery.discover(directories: ['/src #中'])!
 	if _ := Membership.load(mut store, invalid) {
 		assert false
 	}

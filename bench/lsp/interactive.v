@@ -1,7 +1,7 @@
 module main
 
 import json2
-import modules.host { Workspaces }
+import modules.host { Toolchain }
 import modules.lsp { Location, SymbolInformation }
 import modules.rpc { Codec, Notification, Payload, Response }
 import modules.server { Session, Silent }
@@ -133,7 +133,7 @@ mut:
 }
 
 fn Interaction.start(input InteractionInput, workspace bool) !Interaction {
-	provider := Workspaces.system()!
+	provider := Toolchain.system()!.workspace
 	mut session := Session.new(&Store{}, provider)
 	file_url := urllib.URL{ scheme: 'file', path: input.path }
 	root_url := urllib.URL{ scheme: 'file', path: input.root }

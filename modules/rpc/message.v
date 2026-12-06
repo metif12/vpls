@@ -139,11 +139,21 @@ pub:
 	params ?Payload
 }
 
+interface ValidatedParams {
+	validate() !
+}
+
 pub fn (r Request) arguments[T]() !T {
-	if payload := r.params {
-		if value := payload.decode[T]() { return value }
+	payload := r.params or {
+		return Fault{.invalid_params, 'missing ${r.method} parameters'}
 	}
-	return Fault{.invalid_params, 'invalid ${r.method} parameters'}
+	value := payload.decode[T]() or {
+		return Fault{.invalid_params, 'invalid ${r.method} parameters'}
+	}
+	$if T is ValidatedParams {
+		value.validate() or { return Fault{.invalid_params, err.msg()} }
+	}
+	return value
 }
 
 struct CallPacket[T] {

@@ -19,6 +19,8 @@ check: test fuzz
 
 test: unit integration
 
+unit integration: export VPLS_VEXE := $(V)
+
 unit: | $(BUILD)/tmp
 	$(V) $(VFLAGS) test modules bench
 

@@ -1,8 +1,11 @@
 module project
 
 import os
+import strings
 import v.pref
 import modules.ast { ImportSummary }
+import modules.task { Control }
+import modules.task.process
 import modules.sequence { SortedStrings, sort_unique }
 
 pub interface ImportHeaders {
@@ -67,48 +70,59 @@ mut:
 	safe map[string]bool
 }
 
-pub fn (env BuildEnvironment) imports(uri string,
+pub fn (env Discovery) imports(uri string,
 	inputs ImportInputs) !ImportLookup {
 	if !uri.starts_with('file:') { return ImportModules{} }
 	dir := os.dir(LocalPath.from_uri(uri)!)
-	discovery := Discovery{
-		BuildEnvironment: env
-		inputs:           inputs.SourceInputs
-	}
-	mut capture := Capture.open(discovery)!
+	mut capture := Capture.open(env, inputs.SourceInputs)!
 	capture.headers = inputs.headers
 	loader := capture.loader(capture.listing(dir)!)!
 	caller := loader.layout.owner(dir).base
 	return &DirectoryImports{ caller: caller, loader: loader }
 }
 
-fn (mut search DirectoryImports) binding(path string) !string {
+fn (mut search DirectoryImports) binding(path string) !ModuleLayout {
 	dest := search.loader.resolve(search.caller, path)!
-	if dest == '' || dest == search.caller { return '' }
-	if !LocalPath(dest).importable_from(search.caller) { return '' }
+	if dest.base == '' || dest.base == search.caller { return ModuleLayout{} }
+	if !LocalPath(dest.base).importable_from(search.caller) {
+		return ModuleLayout{}
+	}
 	return dest
 }
 
 fn (mut search DirectoryImports) resolve(path string) !ImportModule {
-	mut loader := search.loader
-	loader.pending.clear()
-	loader.scheduled.clear()
 	dest := search.binding(path)!
-	mut source := loader.capture.modules[dest] or { return ImportModule{} }
-	header := source.header(mut loader.capture)!
-	name := path.all_after_last('.')
-	if header.module_name != name { return ImportModule{} }
-	for i := 0; i < loader.pending.len; i++ {
-		loader.capture.inputs.control.check()!
-		layout := loader.pending[i]
-		if layout.base == search.caller {
-			return ImportModule{ imports_caller: true, files: source.files }
-		}
-		if layout.base in search.safe { continue }
-		loader.module(layout)!
+	mut source := search.loader.capture.modules[dest.base] or {
+		return ImportModule{}
 	}
-	for layout in loader.pending { search.safe[layout.base] = true }
-	return ImportModule{ files: source.files }
+	header := source.header(mut search.loader.capture)!
+	if header.module_name != path.all_after_last('.') { return ImportModule{} }
+	return ImportModule{search.reaches_caller(dest)!, source.files}
+}
+
+fn (mut search DirectoryImports) reaches_caller(dest ModuleLayout) !bool {
+	if dest.base in search.safe { return false }
+	mut loader := search.loader
+	mut pending := [dest]
+	mut visited := {
+		dest.base: true
+	}
+	for i := 0; i < pending.len; i++ {
+		loader.capture.inputs.control.check()!
+		root := pending[i].base
+		mut source := loader.capture.inventory(pending[i])!
+		imports := source.header(mut loader.capture)!.paths
+		for path in imports {
+			target := loader.resolve(root, path)!
+			base := target.base
+			if base == search.caller { return true }
+			if base == '' || base in visited || base in search.safe { continue }
+			visited[base] = true
+			pending << target
+		}
+	}
+	for base, _ in visited { search.safe[base] = true }
+	return false
 }
 
 fn (search DirectoryImports) spellings() !SortedStrings {
@@ -150,8 +164,8 @@ fn (mut search DirectoryImports) exports(names SortedStrings) !ExportPaths {
 	for path in paths {
 		capture.inputs.control.check()!
 		dest := search.binding(path) or { continue }
-		sources := capture.modules[dest] or { continue }
-		key := os.join_path_single(dest, path.all_after_last('.'))
+		sources := capture.modules[dest.base] or { continue }
+		key := os.join_path_single(dest.base, path.all_after_last('.'))
 		if key in seen { continue }
 		seen[key] = true
 		for uri in sources.files { files[uri] << path }
@@ -173,14 +187,15 @@ fn (mut c Capture) import_paths(root SourceRoot, mut paths []string) ! {
 }
 
 fn (mut c Capture) import_directories(root string) ![]string {
+	control := c.inputs.control
 	if c.fs is Disk {
-		if paths := Disk.source_directories(root) { return paths }
+		if paths := GitDirectories.read(root, control) { return paths }
 	}
 	mut directories := []string{}
 	mut seen := map[string]bool{}
 	mut pending := ['']
 	for pending.len > 0 {
-		c.inputs.control.check()!
+		control.check()!
 		relative := pending.pop()
 		path := os.join_path(root, relative)
 		dir := c.listing(path) or { continue }
@@ -199,22 +214,42 @@ fn (mut c Capture) import_directories(root string) ![]string {
 	return directories
 }
 
-fn Disk.source_directories(root string) ?[]string {
+struct GitDirectories {
+mut:
+	dirs    map[string]bool
+	pending strings.Builder
+}
+
+fn GitDirectories.read(root string, control Control) ?[]string {
 	git := os.find_abs_path_of_executable('git') or { return none }
-	mut process := os.new_process(git)
-	defer { process.close() }
-	mut command := ['-C', root, '-c', 'core.fsmonitor=false']
-	command << ['ls-files', '-co', '--exclude-standard', '-z']
-	command << ['--', '*.v', 'v.mod']
-	process.set_args(command)
-	process.set_redirect_stdio()
-	process.run()
-	output := process.stdout_slurp()
-	process.wait()
-	if process.code != 0 || output == '' { return none }
-	mut dirs := map[string]bool{}
-	for file in output.split('\0') { dirs[os.dir(file)] = true }
-	return dirs.keys()
+	mut args := ['-C', root, '-c', 'core.fsmonitor=false']
+	args << ['ls-files', '-co', '--exclude-standard', '-z']
+	args << ['--', '*.v', 'v.mod']
+	command := process.Command{git, args, none}
+	mut found := GitDirectories{}
+	command.run(control, found.collect) or { return none }
+	if found.pending.len > 0 || found.dirs.len == 0 { return none }
+	return found.dirs.keys()
+}
+
+fn (mut found GitDirectories) collect(chunk string) {
+	mut rest := chunk
+	for rest.len > 0 {
+		end := rest.index_u8(0)
+		if end < 0 {
+			found.pending.write_string(rest)
+			return
+		}
+		mut file := rest.substr_unsafe(0, end)
+		if found.pending.len > 0 {
+			found.pending.write_string(file)
+			file = found.pending.str()
+		}
+		slash := file.last_index_u8(`/`)
+		dir := if slash < 0 { '.' } else { file.substr_unsafe(0, slash) }
+		found.dirs[dir] = true
+		rest = rest.substr_unsafe(end + 1, rest.len)
+	}
 }
 
 fn (path LocalPath) importable_from(caller string) bool {

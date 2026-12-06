@@ -2,7 +2,7 @@ module lsp
 
 import modules.text { Range, Encoding, Snapshot }
 import json2
-import modules.rpc { Fault, Frame, Id, Notification }
+import modules.rpc { Frame, Id, Notification }
 import modules.resolve
 import modules.analysis { File }
 
@@ -28,7 +28,7 @@ pub struct DiagnosticRegistration {
 pub fn (p DiagnosticRegistration) validate() ! {
 	identifier := p.identifier or { return }
 	if identifier != diagnostic_identifier {
-		return Fault{.invalid_params, 'unknown diagnostic identifier'}
+		return error('unknown diagnostic identifier')
 	}
 }
 

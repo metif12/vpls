@@ -83,9 +83,8 @@ fn test_close_restores_disk_diagnostics_and_reopen_has_a_new_result() {
 		}
 	}
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	search := []string{}
 	mut workspace := client.workspace?
-	workspace.loader = Discovery{ fs: memory, config: config, roots: search }
+	workspace.loader = Discovery{ fs: memory, config: config }
 	client.store.set_disk('file:///x.v', 'fn disk() {')!
 	open := '{"textDocument":{"uri":"file:///x.v","languageId":"v",' +
 		'"version":1,"text":"fn overlay() {}"}}'

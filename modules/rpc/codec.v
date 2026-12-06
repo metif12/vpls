@@ -102,3 +102,9 @@ pub fn Integer.parse(source string) !Integer {
 	}
 	return Integer(strconv.atoi32(source)!)
 }
+
+pub fn Integer.unsigned(source string, field string) !int {
+	value := Integer.parse(source)!
+	if value < 0 { return error('${field} must be nonnegative') }
+	return int(value)
+}

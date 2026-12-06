@@ -47,9 +47,8 @@ fn test_selection_lifecycle_recovers_after_full_sync_and_disk_fallback() {
 		}
 	}
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	search := []string{}
 	mut workspace := client.workspace?
-	workspace.loader = Discovery{ fs: memory, config: config, roots: search }
+	workspace.loader = Discovery{ fs: memory, config: config }
 	uri := 'file:///selection.v'
 	client.store.set_disk(uri, 'fn disk() {}')!
 	params := '{"textDocument":{"uri":"${uri}"},"positions":' +

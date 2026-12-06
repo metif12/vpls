@@ -32,3 +32,29 @@ fn Change.common(before string, after string, limit int, suffix bool) int {
 	}
 	return matched
 }
+
+@[noinit]
+pub struct Replacement {
+pub:
+	start int
+	end   int
+	text  string
+}
+
+fn (s Source) replacement(content string, base int) !Replacement {
+	change := Change.between(s.content, content)
+	mut start, mut end := change.start, change.before
+	for s.splits_position(start) { start-- }
+	for s.splits_position(end) { end++ }
+	after := change.after + (end - change.before)
+	inserted := content.substr_unsafe(start, after)
+	if !Source.valid_utf8(inserted) {
+		return error('text must be valid UTF-8')
+	}
+	return Replacement{base + start, base + end, inserted}
+}
+
+fn (s Source) splits_position(at int) bool {
+	if at == 0 || at >= s.content.len { return false }
+	return s.content[at] & 0xc0 == 0x80 || s.inside_crlf(at)
+}

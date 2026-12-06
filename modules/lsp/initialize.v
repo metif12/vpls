@@ -146,6 +146,7 @@ pub:
 	rename              RenameOptions          @[json: 'renameProvider']
 	completion          CompletionProvider     @[json: 'completionProvider']
 
+	formatting          bool            @[json: 'documentFormattingProvider']
 	hover               bool = true     @[json: 'hoverProvider']
 	definition          bool = true     @[json: 'definitionProvider']
 	type_definition     bool = true     @[json: 'typeDefinitionProvider']

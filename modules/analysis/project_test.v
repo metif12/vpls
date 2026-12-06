@@ -197,10 +197,9 @@ fn test_captured_project_reuses_declarations_and_validates_source_identity() {
 	mut fs := Memory{ directories: listing, contents: contents }
 	fs.directories['/'] = fs.directories.keys().map(it.all_after_last('/'))
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	search := []string{}
 	roots := ['/app']
-	workspace_input := Discovery{ fs: fs, config: config, roots: search }
-	workspace := workspace_input.discover(directories: roots)!
+	discovery := Discovery{ fs: &fs, config: config }
+	workspace := discovery.discover(directories: roots)!
 	captured := projects.snapshot(workspace, before)!
 	retained := captured.source(id)?
 	assert voidptr(retained.index()) == voidptr(source.index())
@@ -211,8 +210,7 @@ fn test_captured_project_reuses_declarations_and_validates_source_identity() {
 	other_id := other_store.set_disk('file:///different.v', content)!
 	assert other_id == id
 	fs.contents['/app/item.v'] = 'struct Other {}\nfn use(value Other) {}'
-	updated_input := Discovery{ fs: fs, config: config, roots: search }
-	updated := updated_input.discover(directories: roots)!
+	updated := discovery.discover(directories: roots)!
 	current := projects.snapshot(updated, before)!
 	assert current.source(id)?.index().surface.items[0].names == ['Other']
 	assert before.source(id)?.view.uri == uri
@@ -936,10 +934,9 @@ fn test_workspace_queries_refresh_only_changed_inputs_and_membership() {
 	mut fs := Memory{ directories: listing, contents: contents }
 	fs.directories['/'] = fs.directories.keys().map(it.all_after_last('/'))
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	search := ['/']
 	roots := ['/app', '/dep']
-	workspace_input := Discovery{ fs: fs, config: config, roots: search }
-	workspace := workspace_input.discover(directories: roots)!
+	discovery := Discovery.new(&fs, config, ['/'])!
+	workspace := discovery.discover(directories: roots)!
 	projects.install(Membership.load(mut store, workspace)!)
 	local := projects.project(store.view(app)!)!
 	before := projects.snapshot(workspace, local)!
@@ -964,15 +961,13 @@ fn test_workspace_queries_refresh_only_changed_inputs_and_membership() {
 	assert body.world.same_declarations(before.world)
 	assert body.definition(app, offset)?.target == link.target
 	fs.contents['/dep/lib.v'] = 'pub fn renamed() {}'
-	changed_input := Discovery{ fs: fs, config: config, roots: search }
-	changed := changed_input.discover(directories: roots)!
+	changed := discovery.discover(directories: roots)!
 	after := projects.snapshot(changed, local)!
 	assert after.definition(app, offset) == none
 	assert before.definition(app, offset)? == link
 	fs.directories['/dep'] = ['lib.v', 'extra.v']
 	fs.contents['/dep/extra.v'] = 'pub fn target() {}'
-	expanded_input := Discovery{ fs: fs, config: config, roots: search }
-	expanded := expanded_input.discover(directories: roots)!
+	expanded := discovery.discover(directories: roots)!
 	current := projects.snapshot(expanded, local)!
 	extra := store.id('file:///dep/extra.v')?
 	assert current.definition(app, offset)?.target.symbol.owner.file == extra
@@ -1201,10 +1196,9 @@ fn test_aggregate_queries_own_inputs_across_interactive_project_switches() {
 	mut fs := Memory{ directories: listing, contents: contents }
 	fs.directories['/'] = fs.directories.keys().map(it.all_after_last('/'))
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	search := ['/']
 	roots := ['/app', '/dep']
-	workspace_input := Discovery{ fs: fs, config: config, roots: search }
-	workspace := workspace_input.discover(directories: roots)!
+	discovery := Discovery.new(&fs, config, ['/'])!
+	workspace := discovery.discover(directories: roots)!
 	snapshot := projects.snapshot(workspace, local)!
 	offset := content.index('target')?
 	link := snapshot.definition(app, offset) or { panic('aggregate binding') }
@@ -1262,9 +1256,8 @@ fn test_cold_file_eviction_preserves_unrelated_workspace_queries() {
 	mut fs := Memory{ directories: directories, contents: contents }
 	fs.directories['/'] = fs.directories.keys().map(it.all_after_last('/'))
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	search := []string{}
-	workspace_input := Discovery{ fs: fs, config: config, roots: search }
-	workspace := workspace_input.discover(directories: ['/app'])!
+	discovery := Discovery{ fs: &fs, config: config }
+	workspace := discovery.discover(directories: ['/app'])!
 	loaded := projects.snapshot(workspace, previous)!
 	point := content.last_index('target')?
 	expected := loaded.definition(id, point)?

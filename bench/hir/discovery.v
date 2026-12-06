@@ -32,15 +32,13 @@ fn (b Benchmark) discovery(size int) ! {
 	config := BuildConfig.from_platform('linux', 'amd64')!
 	entry := '/app/m0'
 	mut checksum := u64(0)
-	search := []string{}
-	initial_input := Discovery{ fs: fs, config: config, roots: search }
+	initial_input := Discovery{ fs: &fs, config: config }
 	initial := initial_input.discover(directories: [entry])!
 	mut store := &Store{}
 	Membership.load(mut store, initial)!
 	mut capture := Sampling{ batch: b }
 	for capture.next() {
-		discovery := Discovery{ fs: fs, config: config, roots: search }
-		workspace := discovery.discover(directories: [entry])!
+		workspace := initial_input.discover(directories: [entry])!
 		installed := Membership.load(mut store, workspace)!
 		checksum += u64(installed.modules.len)
 	}
@@ -62,12 +60,11 @@ fn (b Benchmark) capture_tree(size int) ! {
 	}
 	fs.directories['/app'] = names
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	search := []string{}
 	mut store := &Store{}
 	mut capture := Sampling{ batch: b }
 	mut checksum := u64(0)
+	discovery := Discovery{ fs: &fs, config: config }
 	for capture.next() {
-		discovery := Discovery{ fs: fs, config: config, roots: search }
 		workspace := discovery.discover(directories: ['/app'])!
 		membership := Membership.load(mut store, workspace)!
 		if membership.modules.len != 1 {

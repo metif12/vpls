@@ -85,9 +85,8 @@ fn test_folding_lifecycle_clears_stale_ranges_and_recovers_disk_content() {
 		}
 	}
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	search := []string{}
 	mut workspace := client.workspace?
-	workspace.loader = Discovery{ fs: memory, config: config, roots: search }
+	workspace.loader = Discovery{ fs: memory, config: config }
 	uri := 'file:///fold.v'
 	client.store.set_disk(uri, '// disk\n// note')!
 	open := '{"textDocument":{"uri":"${uri}","languageId":"v",' +

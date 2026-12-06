@@ -32,13 +32,27 @@ struct LexicalScope {
 	parent   ScopeId
 	boundary ScopeId
 	function int
+mut:
+	interval Span
 }
 
 type LexicalScopes = []LexicalScope
 
-fn (scopes LexicalScopes) environment(scope ScopeId) LexicalScope {
-	if scope == root_scope { return LexicalScope{root_scope, root_scope, 0} }
-	return scopes[scope.index - 1]
+fn (mut scopes LexicalScopes) index_subtrees() {
+	scopes[0].interval = Span{0, 1}
+	if scopes.len == 1 { return }
+	mut sizes := []int{len: scopes.len, init: 1}
+	for i := scopes.len - 1; i > 0; i-- {
+		parent := scopes[i].parent.index
+		sizes[parent] += sizes[i]
+	}
+	for i in 1 .. scopes.len {
+		parent := scopes[i].parent.index
+		outer := scopes[parent].interval
+		start := outer.end
+		scopes[parent].interval = Span{outer.start, start + sizes[i]}
+		scopes[i].interval = Span{start, start + 1}
+	}
 }
 
 @[params]
@@ -48,15 +62,15 @@ struct ScopeOrigin {
 }
 
 fn (mut l BodyLowering) scope(parent ScopeId, origin ScopeOrigin) ScopeId {
-	id := ScopeId{l.scopes.len + 1}
-	outer := l.scopes.environment(parent)
+	id := ScopeId{l.scopes.len}
+	outer := l.scopes[parent.index]
 	boundary := if origin.isolated { id } else { outer.boundary }
 	mut function := outer.function
 	if node := origin.function {
 		l.functions << NestedFunction.read(node, id)
 		function = l.functions.len
 	}
-	l.scopes << LexicalScope{parent, boundary, function}
+	l.scopes << LexicalScope{parent, boundary, function, Span{}}
 	return id
 }
 
@@ -129,7 +143,7 @@ fn (mut l BodyLowering) return_value(node Element, scope ScopeId) {
 }
 
 fn (slot ResultSlot) expected(scope ScopeId, mut l BodyLowering) ?TypeSource {
-	index := l.scopes.environment(scope).function
+	index := l.scopes[scope.index].function
 	if index == 0 { return slot }
 	function := l.functions[index - 1]
 	if slot.arity != function.parts.len { return none }

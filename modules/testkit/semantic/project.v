@@ -1,13 +1,14 @@
 module semantic
 
-import modules.hir { DefinitionLink }
+import modules.hir { DefinitionLink, Occurrence }
 import modules.analysis { File, Files, Project, Source }
 import modules.parser { EntryPoint }
 import modules.task { Control }
-import modules.text { Snapshot }
+import modules.text { Edit, Snapshot }
 import modules.lexer { Lexed }
+import modules.sequence { partition_point }
 import modules.vfs { FileId, Store }
-import modules.project { Module }
+import modules.project { Module, ModuleInputs }
 
 pub struct ProjectModel {
 pub:
@@ -56,26 +57,59 @@ fn (m ProjectModel) reference(file FileId, link DefinitionLink) {
 		content := source.view.text.content
 		panic('missing references at ${link.source}: ${content}')
 	}
-	mut start := 0
-	mut end := local.items.len
-	for start < end {
-		middle := start + (end - start) / 2
-		past := local.items[middle].range.start < link.source.start
-		start = if past { middle + 1 } else { start }
-		end = if past { end } else { middle }
-	}
+	at := link.source.start
+	before := fn (hit Occurrence, at int) bool { return hit.range.start < at }
+	start := partition_point(local.items, at, before)
 	assert start < local.items.len
 	assert local.items[start].range == link.source
 }
 
-pub fn single_file(content string) !(&Project, FileId) {
+pub struct ProjectEditor {
+	inputs ModuleInputs
+	store  &Store
+pub:
+	app FileId
+mut:
+	files &Files
+}
+
+pub fn ProjectEditor.open(content string,
+	library ?string) !(ProjectEditor, &Project) {
 	mut store := &Store{}
-	id := store.open('untitled:fixture', 1, content)!
-	view := store.view(id)!
+	mut inputs := ModuleInputs{}
+	if text := library {
+		lib := store.set_disk('file:///lib.v', text)!
+		inputs << Module[FileId]{'lib', [lib]}
+	}
+	app := store.open('untitled:fixture', 1, content)!
+	inputs.prepend(Module[FileId]{'app', [app]})
 	mut files := Files.new(store)
-	source := files.source(view)!
-	inputs := [Module[Source]{'app', [source]}]
-	return Project.new(view.revision, inputs, none)!, id
+	initial := files.snapshot(inputs, none)!
+	return ProjectEditor{inputs, store, app, files}, initial
+}
+
+pub fn (e &ProjectEditor) library() !FileId {
+	return e.store.id('file:///lib.v') or { error('missing library') }
+}
+
+pub fn (mut e ProjectEditor) close() ! {
+	e.store.close(e.store.uri(e.app)!)!
+}
+
+pub fn (mut e ProjectEditor) replace(id FileId, content string) !&Project {
+	uri := e.store.uri(id)!
+	if id == e.app {
+		version := e.store.version(id)! + 1
+		e.store.change(uri, version, [Edit{ text: content }], .utf16)!
+	} else {
+		e.store.set_disk(uri, content)!
+	}
+	return e.files.snapshot(e.inputs, none)
+}
+
+pub fn single_file(content string) !(&Project, FileId) {
+	editor, snapshot := ProjectEditor.open(content, none)!
+	return snapshot, editor.app
 }
 
 pub fn file(entry EntryPoint, snapshot &Snapshot, control Control) !File {

@@ -33,9 +33,7 @@ fn (b Benchmark) selection_sample(file &File, offsets []int) ! {
 	sampling.report('${name}/cached-tree')
 	println('selection checksum=${checksum}; iterations=${b.iterations}')
 	mut client := Client.start('utf-16')!
-	open := '{"textDocument":{"uri":"untitled:selection","languageId":"v",' +
-		'"version":1,"text":${json2.encode(file.text.content)}}}'
-	client.notify('textDocument/didOpen', open)!
+	client.open('untitled:selection', 1, file.text.content)!
 	positions := offsets.map(file.text.position(it, .utf16)!)
 	params := '{"textDocument":{"uri":"untitled:selection"},' +
 		'"positions":${json2.encode(positions)}}'

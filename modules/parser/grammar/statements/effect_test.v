@@ -1,7 +1,7 @@
 module parser
 
 import modules.syntax { Kind }
-import modules.testkit.syntax as syntaxkit { SyntaxModel, Shape }
+import modules.testkit.syntax as syntaxkit { SyntaxResult, SyntaxModel, Shape }
 
 fn test_defer_modes_preserve_blocks_and_statement_order() {
 	source := 'fn work() {\n' +
@@ -9,19 +9,16 @@ fn test_defer_modes_preserve_blocks_and_statement_order() {
 		' defer(fn) { finish() }\n' +
 		' consume()\n' +
 		'}'
-	parsed := EntryPoint.file.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .file)!
 	shape := Shape.new(parsed.tree, [.defer_statement, .defer_mode])
 	expected := ['defer { release() }', 'defer(fn) { finish() }']
 	assert shape.texts[.defer_statement] == expected
 	assert shape.texts[.defer_mode] == ['(fn)']
-	assert parsed.tree.root().text() == source
 }
 
 fn test_assert_condition_and_message_are_distinct_children() {
 	source := 'fn work() { assert ready, explain(value) }'
-	parsed := EntryPoint.file.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .file)!
 	expected := [
 		Kind.function_declaration,
 		.declaration_name,
@@ -34,7 +31,6 @@ fn test_assert_condition_and_message_are_distinct_children() {
 		.name,
 	]
 	assert Shape.new(parsed.tree, []).kinds == expected
-	assert parsed.tree.root().text() == source
 }
 
 fn test_assert_forms_and_line_boundaries() {
@@ -62,16 +58,13 @@ fn test_assert_forms_and_line_boundaries() {
 	]
 	for statement in invalid {
 		source := 'fn work() { ${statement} }'
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len > 0, statement
-		assert parsed.tree.root().text() == source
+		parsed := SyntaxResult.rejected.parse(source, .file)!
 	}
 }
 
 fn test_unsafe_block_is_an_expression_with_a_distinct_node() {
 	source := 'unsafe { value }'
-	parsed := EntryPoint.expression.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .expression)!
 	expected := [
 		Kind.unsafe_expression,
 		.block,
@@ -138,8 +131,7 @@ fn test_unfinished_effects_preserve_else_branch() {
 	]
 	for prefix in prefixes {
 		source := 'if ready { ' + prefix + '\nelse { fallback() }'
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len > 0, prefix
+		parsed := SyntaxResult.rejected.parse(source, .expression)!
 		shape := Shape.new(parsed.tree, [.block])
 		blocks := shape.texts[.block]
 		assert blocks.last() == '{ fallback() }', prefix

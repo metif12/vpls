@@ -12,9 +12,7 @@ import modules.vfs { FileId }
 
 fn test_diagnostic_edit_cycle_and_unchanged_wire_shape() {
 	mut client := Client.start('utf-16')!
-	open := '{"textDocument":{"uri":"untitled:x","languageId":"v",' +
-		'"version":1,"text":"fn f() {"}}'
-	assert client.notify('textDocument/didOpen', open)! is Silent
+	assert client.open('untitled:x', 1, 'fn f() {')! is Silent
 	params := '{"textDocument":{"uri":"untitled:x"}}'
 	report := client.result[DiagnosticReport](protocol.pull_method, params)!
 	assert report.kind == .full
@@ -45,9 +43,7 @@ fn test_diagnostic_edit_cycle_and_unchanged_wire_shape() {
 
 fn test_diagnostics_reject_lost_synchronization_and_recover() {
 	mut client := Client.start('utf-16')!
-	open := '{"textDocument":{"uri":"untitled:x","languageId":"v",' +
-		'"version":1,"text":"fn f() {"}}'
-	client.notify('textDocument/didOpen', open)!
+	client.open('untitled:x', 1, 'fn f() {')!
 	params := '{"textDocument":{"uri":"untitled:x"}}'
 	report := client.result[DiagnosticReport](protocol.pull_method, params)!
 	previous := '{"textDocument":{"uri":"untitled:x"},' +
@@ -80,9 +76,7 @@ fn test_close_restores_disk_diagnostics_and_reopen_has_a_new_result() {
 	mut workspace := client.workspace?
 	workspace.loader = Discovery{ fs: memory, config: config }
 	client.store.set_disk('file:///x.v', 'fn disk() {')!
-	open := '{"textDocument":{"uri":"file:///x.v","languageId":"v",' +
-		'"version":1,"text":"fn overlay() {}"}}'
-	client.notify('textDocument/didOpen', open)!
+	client.open('file:///x.v', 1, 'fn overlay() {}')!
 	params := '{"textDocument":{"uri":"file:///x.v"}}'
 	before := client.result[DiagnosticReport](protocol.pull_method, params)!
 	assert before.items?.len == 0
@@ -92,7 +86,7 @@ fn test_close_restores_disk_diagnostics_and_reopen_has_a_new_result() {
 	disk := client.result[DiagnosticReport](protocol.pull_method, previous)!
 	assert disk.items?.len == 1
 	assert disk.result_id != before.result_id
-	client.notify('textDocument/didOpen', open)!
+	client.open('file:///x.v', 1, 'fn overlay() {}')!
 	after := client.result[DiagnosticReport](protocol.pull_method, previous)!
 	assert after.items?.len == 0
 	assert after.result_id != before.result_id
@@ -133,9 +127,7 @@ fn test_diagnostic_parameters_are_validated_before_analysis() {
 
 fn test_noop_edits_and_other_files_do_not_invalidate_results() {
 	mut client := Client.start('utf-32')!
-	open := '{"textDocument":{"uri":"untitled:x","languageId":"v",' +
-		'"version":1,"text":"fn f() {}"}}'
-	client.notify('textDocument/didOpen', open)!
+	client.open('untitled:x', 1, 'fn f() {}')!
 	params := '{"textDocument":{"uri":"untitled:x"}}'
 	report := client.result[DiagnosticReport](protocol.pull_method, params)!
 	client.store.set_disk('file:///other.v', 'fn other() {')!

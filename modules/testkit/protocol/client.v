@@ -72,6 +72,14 @@ fn (mut c Client) handshake(params string) !&Client {
 	return &c
 }
 
+pub fn (mut c Client) open(uri string, version i32, content string) !Action {
+	file := json2.encode(uri)
+	body := json2.encode(content)
+	params := '{"textDocument":{"uri":${file},"version":${version},' +
+		'"languageId":"v","text":${body}}}'
+	return c.notify('textDocument/didOpen', params)
+}
+
 pub fn (mut c Client) notify(method string, params string) !Action {
 	name := json2.encode(method)
 	body := '{"jsonrpc":"2.0","method":${name},"params":${params}}'

@@ -6,7 +6,6 @@ import modules.testkit.protocol { Client }
 import modules.text { Snapshot }
 import modules.lsp { DocumentIdentifier, DocumentSymbolParams }
 import modules.rpc { Id, Payload, Request }
-import json2
 
 fn (b Benchmark) run_symbols() ! {
 	member := 'struct Item { x int\n y int }\n'
@@ -25,12 +24,10 @@ fn (b Benchmark) run_symbols() ! {
 	request := Request{Id(i32(1)), 'textDocument/documentSymbol', params}
 	capabilities := '{"textDocument":{"documentSymbol":{' +
 		'"hierarchicalDocumentSymbolSupport":\${hierarchical}}}}'
-	open := '{"textDocument":{"uri":"untitled:bench","languageId":"v",' +
-		'"version":1,"text":${json2.encode(source)}}}'
 	for hierarchical in [false, true] {
 		options := capabilities.replace('\${hierarchical}', hierarchical.str())
 		mut client := Client.initialize(options)!
-		client.notify('textDocument/didOpen', open)!
+		client.open('untitled:bench', 1, source)!
 		format := if hierarchical { 'hierarchical' } else { 'flat' }
 		batch.request_sample(mut client.session, request, 'symbols/${format}')
 	}

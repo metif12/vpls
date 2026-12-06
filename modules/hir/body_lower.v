@@ -135,6 +135,10 @@ fn (mut l BodyLowering) binding(binding Binding,
 
 fn (mut l BodyLowering) visit(node Element, scope ScopeId,
 	role ReferenceKind) {
+	if Operand.handles(node.kind) {
+		l.value(node, scope, role: role)
+		return
+	}
 	match node.kind {
 		.if_expression { l.conditional(node, scope, none) }
 		.named_type, .qualified_type { l.reference(node, scope, .type_name) }
@@ -160,10 +164,24 @@ fn (mut l BodyLowering) visit(node Element, scope ScopeId,
 		.type_declaration, .sum_declaration, .interface_declaration {
 			l.type_declaration(node, scope)
 		}
+		.sql_expression, .sql_body, .comptime_member,
+		.select_expression, .select_body, .lock_expression,
+		.lock_clause, .asm_expression, .asm_inputs, .asm_outputs,
+		.member_list, .member_section, .field_declaration,
+		.enum_variant, .embedded_type, .implements_clause, .parameter,
+		.parameter_list, .declaration_parameters, .type_argument,
+		.type_expression, .channel_expression, .defer_statement,
+		.assert_statement, .unsafe_expression, .labeled_statement,
+		.condition_clause, .for_clause, .range_expression,
+		.cast_expression, .type_test_expression, .match_body,
+		.match_pattern, .match_patterns, .expression_list,
+		.slice_expression, .update_expression, .string_expression,
+		.interpolation, .construction_body, .field_initializer,
+		.map_entry, .launch_expression, .send_expression {
+			l.children(node, scope, role)
+		}
 		else {
-			how := BodyTraversal.from(node)
-			if how == .expression { l.value(node, scope, role: role) }
-			if how == .children { l.children(node, scope, role) }
+			if ast.TypeRef.cast(node) != none { l.children(node, scope, role) }
 		}
 	}
 }
@@ -299,7 +317,7 @@ fn (mut l BodyLowering) initializer(node Element, scope ScopeId) {
 	mut origin := scope
 	kind := match node.kind {
 		.guard_expression {
-			origin = l.scopes.environment(scope).parent
+			origin = l.scopes[scope.index].parent
 			LocalKind.guard
 		}
 		.iterator_clause { .iterator }
@@ -341,40 +359,5 @@ fn (mut l BodyLowering) read_values(inputs Walk, scope ScopeId,
 		slot := BindingSlot(l.binding_values.len)
 		l.binding_values << InputKind.unknown
 		l.value(value, scope, ValueRequest{ ...mode, sink: slot })
-	}
-}
-
-enum BodyTraversal {
-	ignore
-	expression
-	children
-}
-
-fn BodyTraversal.from(node Element) BodyTraversal {
-	if ast.TypeRef.cast(node) != none { return .children }
-	return match node.kind {
-		.name, .group_expression, .member_expression { .expression }
-		.prefix_expression, .postfix_expression, .or_expression { .expression }
-		.call_expression, .bracket_application { .expression }
-		.index_expression { .expression }
-		.array_initializer, .array_literal, .fixed_array_literal { .expression }
-		.map_expression, .struct_expression { .expression }
-		.sql_expression, .sql_body, .comptime_member { .children }
-		.select_expression, .select_body { .children }
-		.lock_expression, .lock_clause { .children }
-		.asm_expression, .asm_inputs, .asm_outputs { .children }
-		.member_list, .member_section, .field_declaration { .children }
-		.enum_variant, .embedded_type, .implements_clause { .children }
-		.parameter, .parameter_list, .declaration_parameters { .children }
-		.type_argument, .type_expression, .channel_expression { .children }
-		.defer_statement, .assert_statement, .unsafe_expression { .children }
-		.labeled_statement, .condition_clause, .for_clause { .children }
-		.range_expression, .cast_expression, .type_test_expression { .children }
-		.match_body, .match_pattern, .match_patterns { .children }
-		.expression_list, .slice_expression, .update_expression { .children }
-		.string_expression, .interpolation { .children }
-		.construction_body, .field_initializer, .map_entry { .children }
-		.launch_expression, .send_expression { .children }
-		else { .ignore }
 	}
 }

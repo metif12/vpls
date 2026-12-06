@@ -35,9 +35,7 @@ fn Campaign.document_symbols() ! {
 	source += 'fn tail() {}'
 	expected << ExpectedSymbol{'leaf', parent}
 	expected << ExpectedSymbol{'tail', -1}
-	open := '{"textDocument":{"uri":"untitled:symbols","languageId":"v",' +
-		'"version":1,"text":${json2.encode(source)}}}'
-	assert client.notify('textDocument/didOpen', open)! is Silent
+	assert client.open('untitled:symbols', 1, source)! is Silent
 	params := '{"textDocument":{"uri":"untitled:symbols"}}'
 	response := client.request('textDocument/documentSymbol', params)!
 	payload := response.outcome as Payload

@@ -3,7 +3,7 @@ module main
 import modules.testkit.tokens { TokenDelta }
 import modules.testkit.semantic
 import json2
-import modules.analysis { Project, Source }
+import modules.analysis
 import modules.hir { Span }
 import modules.lsp { SemanticCapabilities }
 import modules.project { Module }
@@ -35,12 +35,9 @@ fn test_semantic_tokens_retain_old_snapshots_and_match_cold_after_edits() {
 	store.change(view.uri, 2, [Edit{ text: changed }], .utf16)!
 	current := store.view(id)!
 	file := semantic.file(.file, current.text)!
-	updated := files.source(current)!
-	updated_module := Module[Source]{'app', [updated]}
-	after := Project.new(current.revision, [updated_module], none)!
-	fresh := files.source(current)!
-	fresh_module := Module[Source]{'app', [fresh]}
-	cold := Project.new(current.revision, [fresh_module], none)!
+	after := files.snapshot(inputs, none)!
+	mut fresh := analysis.Files.new(store)
+	cold := fresh.snapshot(inputs, none)!
 	span := Span{0, changed.len}
 	warm := tokens.highlights(after, id, span)!
 	assert warm == tokens.highlights(cold, id, span)!

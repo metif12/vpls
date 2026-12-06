@@ -19,9 +19,7 @@ fn (b Benchmark) run_diagnostics() ! {
 	}
 	sampling.report('diagnostic/cold-analysis')
 	mut client := Client.start('utf-16')!
-	open := '{"textDocument":{"uri":"untitled:bench","languageId":"v",' +
-		'"version":1,"text":${json2.encode(source)}}}'
-	client.notify('textDocument/didOpen', open)!
+	client.open('untitled:bench', 1, source)!
 	params := '{"textDocument":{"uri":"untitled:bench"}}'
 	report := client.result[DiagnosticReport](protocol.pull_method, params)!
 	previous := '{"textDocument":{"uri":"untitled:bench"},' +

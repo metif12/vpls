@@ -1,12 +1,11 @@
 module parser
 
 import modules.syntax { Kind }
-import modules.testkit.syntax as syntaxkit { SyntaxModel, Shape }
+import modules.testkit.syntax as syntaxkit { SyntaxResult, SyntaxModel, Shape }
 
 fn test_lambda_parameters_and_expression_body() {
 	source := '|mut value, index| value + index'
-	parsed := EntryPoint.expression.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .expression)!
 	expected := [
 		Kind.lambda_expression,
 		.lambda_parameters,
@@ -33,10 +32,7 @@ fn test_lambdas_compose_with_blocks_calls_and_other_expressions() {
 		'false || ready()',
 		'value | other',
 	]
-	for source in sources {
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len == 0, source
-	}
+	SyntaxResult.accepted.check(sources, .expression)!
 }
 
 fn test_lambda_recovery_and_deep_nesting() {

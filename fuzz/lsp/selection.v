@@ -16,9 +16,7 @@ fn Campaign.selection_ranges() ! {
 		'left+right' + ')'.repeat(depth) + '}' + newline + 'fn tail() {}'
 	encoding := rand.element(position_encodings)!
 	mut client := Client.start(encoding.wire)!
-	open := '{"textDocument":{"uri":"untitled:selection","languageId":"v",' +
-		'"version":1,"text":${json2.encode(source)}}}'
-	client.notify('textDocument/didOpen', open)!
+	client.open('untitled:selection', 1, source)!
 	Campaign.verify_selections(mut client, source, encoding.units)!
 	scalars := TextModel{source}
 	boundaries := scalars.boundaries(.utf8)

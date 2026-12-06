@@ -135,6 +135,7 @@ pub:
 }
 
 fn (mut l BodyLowering) build(owner ItemId, range Span) &Body {
+	l.scopes.index_subtrees()
 	locals := BodyLowering.snapshot(l.locals)
 	mut body := &Body{
 		locals:          locals
@@ -184,12 +185,8 @@ pub fn (b &Body) reference(id ReferenceId) Reference {
 }
 
 pub fn (b &Body) contains(outer ScopeId, inner ScopeId) bool {
-	if outer == root_scope { return true }
-	mut scope := inner
-	for scope.index > outer.index {
-		scope = b.scopes[scope.index - 1].parent
-	}
-	return scope == outer
+	parent := b.scopes[outer.index].interval
+	return parent.contains(b.scopes[inner.index].interval)
 }
 
 pub fn (b &Body) uses() Ids[ReferenceId] {
@@ -268,7 +265,7 @@ pub fn (s NameScope) binding(first LocalEntry) ?LocalId {
 	local := s.body.local(first.id)
 	if local.kind in [.type_name, .type_parameter] { return first.id }
 	if s.use == .type_name { return none }
-	boundary := s.body.scopes.environment(s.scope).boundary
+	boundary := s.body.scopes[s.scope.index].boundary
 	return if local.scope.index < boundary.index { none } else { first.id }
 }
 

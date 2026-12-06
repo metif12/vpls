@@ -26,7 +26,8 @@ fn test_type_navigation_matches_fresh_build_and_retains_old_world() {
 	offset := changed.last_index('copy')?
 	warm := after.type_definition(id, offset)?
 	assert warm.target.selection.start == changed.index('New {}')?
-	cold := files.snapshot(inputs, none)!
+	mut fresh := analysis.Files.new(store)
+	cold := fresh.snapshot(inputs, none)!
 	result := cold.type_definition(id, offset)?
 	assert result.target.selection == warm.target.selection
 	assert result.source == warm.source

@@ -2,7 +2,7 @@ module parser
 
 import modules.lexer { Lexed }
 import modules.syntax { Kind }
-import modules.testkit.syntax as syntaxkit { Shape }
+import modules.testkit.syntax as syntaxkit { SyntaxResult, Shape }
 
 fn test_type_forms_have_distinct_nodes() {
 	cases := {
@@ -73,16 +73,14 @@ fn test_nested_type_structure_and_array_length_expression() {
 		'[2 + n]int':                 fixed
 	}
 	for source, expected in cases {
-		parsed := EntryPoint.type_expression.source(source)!
-		assert parsed.diagnostics.len == 0
+		parsed := SyntaxResult.accepted.parse(source, .type_expression)!
 		assert Shape.new(parsed.tree, []).kinds == expected, source
 	}
 }
 
 fn test_function_parameter_names_are_separate_from_types() {
 	source := 'fn(mut state State, cb fn([]u8) !int, chan int) ?(int, string)'
-	parsed := EntryPoint.type_expression.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .type_expression)!
 	shape := Shape.new(parsed.tree, [.parameter_name])
 	assert shape.texts[.parameter_name] == ['state', 'cb']
 	assert shape.kinds.count(it == .channel_type) == 1
@@ -92,8 +90,7 @@ fn test_function_parameter_names_are_separate_from_types() {
 fn test_array_parameters_keep_names_separate_from_generic_types() {
 	source := 'fn(buffer []u8, fixed [count + 1]u8, _rest []T, ' +
 		'Box[T], map[string][]T, chan []T, thread []T)'
-	parsed := EntryPoint.type_expression.source(source)!
-	assert parsed.diagnostics.len == 0, '${parsed.diagnostics}'
+	parsed := SyntaxResult.accepted.parse(source, .type_expression)!
 	shape := Shape.new(parsed.tree, [.parameter_name])
 	assert shape.texts[.parameter_name] == ['buffer', 'fixed', '_rest']
 	assert shape.kinds.count(it == .generic_type) == 1
@@ -133,8 +130,7 @@ fn test_type_operators_preserve_expression_precedence() {
 		'value !in items':          membership
 	}
 	for source, expected in cases {
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len == 0
+		parsed := SyntaxResult.accepted.parse(source, .expression)!
 		assert Shape.new(parsed.tree, []).kinds == expected, source
 	}
 }
@@ -158,9 +154,7 @@ fn test_incomplete_types_are_lossless_and_diagnostic() {
 		'typeof(',
 	]
 	for source in sources {
-		parsed := EntryPoint.type_expression.source(source)!
-		assert parsed.diagnostics.len > 0, source
-		assert parsed.tree.root().text() == source
+		parsed := SyntaxResult.rejected.parse(source, .type_expression)!
 		mut walk := parsed.tree.walk()
 		for {
 			missing := walk.seek(.missing) or { break }
@@ -194,11 +188,7 @@ fn test_deep_types_use_the_existing_task_stack() {
 		'fn('.repeat(depth) + 'T' + ')'.repeat(depth),
 		'map[string]'.repeat(depth) + 'T',
 	]
-	for source in sources {
-		parsed := EntryPoint.type_expression.source(source)!
-		assert parsed.diagnostics.len == 0
-		assert parsed.tree.root().end == source.len
-	}
+	SyntaxResult.accepted.check(sources, .type_expression)!
 	source := 'Box['.repeat(depth) + 'T'
 	parsed := EntryPoint.type_expression.source(source)!
 	assert parsed.diagnostics.len == depth
@@ -217,13 +207,9 @@ fn test_lifetimes_and_parenthesized_types_are_structured() {
 		'map',
 		'chan',
 	]
-	for source in types {
-		parsed := EntryPoint.type_expression.source(source)!
-		assert parsed.diagnostics.len == 0, source
-	}
+	SyntaxResult.accepted.check(types, .type_expression)!
 	source := 'fn borrow[^a, T](value &^a T) &^a T { return value }'
-	parsed := EntryPoint.file.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .file)!
 	shape := Shape.new(parsed.tree, [.lifetime])
 	assert shape.texts[.lifetime] == ['^a', '^a', '^a']
 	assert shape.kinds.filter(it == .lifetime_type).len == 2

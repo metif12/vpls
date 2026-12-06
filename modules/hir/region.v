@@ -210,7 +210,8 @@ pub fn (mut l BodyLowering) body(node Element, owner ItemId) ?&Body {
 		}
 		else { return none }
 	}
-	l.BodyDetails = BodyDetails{}
+	root := LexicalScope{ parent: root_scope, boundary: root_scope }
+	l.BodyDetails = BodyDetails{ scopes: [root] }
 	l.required.clear()
 	l.functions.clear()
 	l.frames.clear()

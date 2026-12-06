@@ -40,8 +40,10 @@ fn test_signature_keeps_old_snapshots_and_matches_fresh_analysis_after_edits() {
 	updated_name := changed.last_index('read')?
 	new_identity := after.definition(id, updated_name)?.target.symbol
 	assert identity == new_identity
-	cold := files.snapshot(inputs, none)!
-	result := cold.signature(current_call)?
+	mut fresh := analysis.Files.new(store)
+	cold := fresh.snapshot(inputs, none)!
+	cold_call := cold.source(id)?.call(offset)?
+	result := cold.signature(cold_call)?
 	assert result.signature == warm.signature
 	assert result.parameters == warm.parameters
 	assert result.doc_lines() == warm.doc_lines()

@@ -3,23 +3,16 @@ module resolve
 import modules.testkit.semantic { BindingModel }
 
 fn test_declaration_values_share_module_resolution_and_closure_rules() {
-	library := 'pub fn make() int { return 1 }\npub struct Item {}'
-	content := 'import lib as api\n' +
-		'const callback = fn (p api.Item) api.Item { return p }\n' +
-		'const answer = api.make()\n' +
-		'__global ( value int = answer\n cb = fn () { use(value) } )\n' +
-		'struct Box { field int = api.make() }'
-	bindings := BindingModel.read(content, library)!
-	expected := {
-		'Item)':    library.index('Item')?
-		'Item {':   library.index('Item')?
-		'p }':      content.index('p api')?
-		'make()\n': library.index('make()')?
-		'answer\n': content.index('answer =')?
-		'value)':   content.index('value int')?
-		'make() }': library.index('make()')?
-	}
-	bindings.expect(expected)
+	library := 'pub fn «=»make() int { return 1 }\n' +
+		'pub struct «=»Item {}'
+	source := 'import lib as api\n' +
+		'const callback = fn («=»p api.«»Item) api.«»Item { return «»p }\n' +
+		'const «=»answer = api.«»make()\n' +
+		'__global ( «=»value int = «»answer\n' +
+		' cb = fn () { use(«»value) } )\n' +
+		'struct Box { field int = api.«»make() }'
+	bindings := BindingModel.read(source, library)!
+	content := bindings.content
 	assert bindings.semantics.bodies.len == 5
 	local := bindings.definition_at(content.index('p }')?)?
 	owner := local.target.symbol.owner
@@ -27,20 +20,12 @@ fn test_declaration_values_share_module_resolution_and_closure_rules() {
 }
 
 fn test_field_initializer_generics_keep_their_actual_declaration_owner() {
-	content := 'struct Box[T] {\n' +
-		'field T = make[T]()\n' +
-		'callback fn(T) T = fn (p T) T { return p }\n' +
-		'nested struct { value T = make[T]() } }'
-	bindings := BindingModel.read(content, '')!
-	generic := content.index('[T]')? + 1
-	expected := {
-		'T]()\n': generic
-		'T) T {': generic
-		'T {':    generic
-		'p }':    content.index('p T')?
-		'T]() }': generic
-	}
-	bindings.expect(expected)
+	source := 'struct Box[«=»T] {\n' +
+		'field T = make[«»T]()\n' +
+		'callback fn(T) T = fn («=»p «»T) «»T { return «»p }\n' +
+		'nested struct { value T = make[«»T]() } }'
+	bindings := BindingModel.read(source, '')!
+	content := bindings.content
 	link := bindings.definition_at(content.index('T]()\n')?)?
 	owner := link.target.symbol.owner
 	assert bindings.semantics.index.item(owner)?.names == ['Box']
@@ -48,45 +33,24 @@ fn test_field_initializer_generics_keep_their_actual_declaration_owner() {
 }
 
 fn test_initializer_roots_do_not_share_local_or_capture_bindings() {
-	content := 'const first = fn (value int) { use(value) }\n' +
-		'const second = fn () { use(value) }\n' +
-		'const third = fn [first] () { use(first) }\n' +
+	source := 'const first = fn («=»value int) { use(«»value) }\n' +
+		'const second = fn () { use(«?»value) }\n' +
+		'const third = fn [first] () { use(«?»first) }\n' +
 		'fn f() { use(value) }'
-	bindings := BindingModel.read(content, '')!
-	expected := {
-		'value) }\nconst second': content.index('value int')?
-		'value) }\nconst third':  -1
-		'first) }':               -1
-		'value) }':               content.index('value int')?
-	}
-	bindings.expect(expected)
+	bindings := BindingModel.read(source, '')!
+	content := bindings.content
 	assert bindings.definition_at(content.last_index('value)')?) == none
 }
 
 fn test_local_aggregate_types_inherit_static_but_not_value_environments() {
-	content := 'struct Item {}\nfn f[T](value int) {\n' +
-		'struct Local[U] { field map[T]U\n' +
-		'nested struct { inner T }\n' +
-		'callback fn(Item) U\n default int = value }\n' +
-		'use(Local{})\nuse(U)\nuse(field)\n' +
-		'x := struct { item T }{item: value} }'
-	bindings := BindingModel.read(content, '')!
-	outer := content.index('[T]')? + 1
-	inner := content.index('[U]')? + 1
-	expected := {
-		'T]U':     outer
-		'U\n':     inner
-		'T }':     outer
-		'Item)':   content.index('Item {}')?
-		'U\n def': inner
-		'value }': -1
-		'Local{}': content.index('Local[U]')?
-		'U)':      -1
-		'field)':  -1
-		'T }{':    outer
-		'value}':  content.index('value int')?
-	}
-	bindings.expect(expected)
+	source := 'struct «=»Item {}\n' +
+		'fn f[«=»T](«=»value int) {\n' +
+		'struct «=»Local[«=»U] { field map[«»T]«»U\n' +
+		'nested struct { inner «»T }\n' +
+		'callback fn(«»Item) «»U\n default int = «?»value }\n' +
+		'use(«»Local{})\nuse(«?»U)\nuse(«?»field)\n' +
+		'x := struct { item «»T }{item: «»value} }'
+	BindingModel.read(source, '')!
 }
 
 fn test_anonymous_aggregate_initializer_is_lowered_once() {
@@ -109,34 +73,21 @@ fn test_anonymous_aggregate_initializer_is_lowered_once() {
 }
 
 fn test_local_union_annotations_inherit_only_their_generic_environment() {
-	content := 'struct Item {}\nfn f[T]() {\n' +
-		'union Local[U] { inner U\n outer T\n item Item }\nuse(U) }'
-	bindings := BindingModel.read(content, '')!
-	expected := {
-		'U\n':    content.index('[U]')? + 1
-		'T\n':    content.index('[T]')? + 1
-		'Item }': content.index('Item {}')?
-		'U)':     -1
-	}
-	bindings.expect(expected)
+	source := 'struct «=»Item {}\n' +
+		'fn f[«=»T]() {\n' +
+		'union Local[«=»U] { inner «»U\n outer «»T\n' +
+		' item «»Item }\n' +
+		'use(«?»U) }'
+	BindingModel.read(source, '')!
 }
 
 fn test_array_dimensions_and_elements_have_separate_implicit_scopes() {
-	content := 'const index = 42\nfn f(index int, size int) {\n' +
-		'a := []int{init: index, len: index, cap: size}\n' +
-		'b := [index]int{init: index}\n' +
-		'after(index) }'
-	bindings := BindingModel.read(content, '')!
-	outer := content.index('index int')?
-	expected := {
-		'index, len': -1
-		'index, cap': outer
-		'size}':      content.index('size int')?
-		'index]int':  outer
-		'index}\n':   -1
-		'index) }':   outer
-	}
-	bindings.expect(expected)
+	source := 'const index = 42\n' +
+		'fn f(«=»index int, «=»size int) {\n' +
+		'a := []int{init: «?»index, len: «»index, cap: «»size}\n' +
+		'b := [«»index]int{init: «?»index}\n' +
+		'after(«»index) }'
+	BindingModel.read(source, '')!
 }
 
 fn test_nested_arrays_and_closure_captures_preserve_implicit_index() {

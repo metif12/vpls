@@ -6,9 +6,7 @@ import modules.testkit.protocol { Client }
 
 fn test_workspace_symbols_follow_sync_recovery_close_and_reopen() {
 	mut client := Client.start('utf-16')!
-	open := '{"textDocument":{"uri":"untitled:workspace","languageId":"v",' +
-		'"version":1,"text":"struct Before {}"}}'
-	client.notify('textDocument/didOpen', open)!
+	client.open('untitled:workspace', 1, 'struct Before {}')!
 	query := '{"query":""}'
 	before := client.request('workspace/symbol', query)!
 	original := (before.outcome as Payload).decode[[]SymbolInformation]()!
@@ -32,7 +30,7 @@ fn test_workspace_symbols_follow_sync_recovery_close_and_reopen() {
 	client.notify('textDocument/didClose', closed)!
 	empty := client.request('workspace/symbol', query)!
 	assert (empty.outcome as Payload).to_json() == '[]'
-	client.notify('textDocument/didOpen', open)!
+	client.open('untitled:workspace', 1, 'struct Before {}')!
 	reopened := client.request('workspace/symbol', query)!
 	assert reopened.encode() == before.encode()
 }

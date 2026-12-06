@@ -2,7 +2,7 @@ module parser
 
 import modules.lexer { Lexed }
 import modules.syntax { Kind }
-import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
+import modules.testkit.syntax as syntaxkit { SyntaxResult, Shape, SyntaxModel }
 
 fn test_file_declarations_and_function_body() {
 	source := 'module sample\n' +
@@ -15,9 +15,7 @@ fn test_file_declarations_and_function_body() {
 		' sum += 1\n' +
 		' return sum\n' +
 		'}\n'
-	parsed := EntryPoint.file.source(source)!
-	assert parsed.diagnostics.len == 0, '${parsed.diagnostics}'
-	assert parsed.tree.root().text() == source
+	parsed := SyntaxResult.accepted.parse(source, .file)!
 	mut kinds := []Kind{}
 	mut items := parsed.tree.root().children()
 	for item in items {
@@ -46,11 +44,7 @@ fn test_methods_generics_and_foreign_signatures() {
 		'fn JS.log(string)',
 		'type Callback[T] = fn(T) !T',
 	]
-	for source in sources {
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len == 0, source
-		assert parsed.tree.root().text() == source
-	}
+	SyntaxResult.accepted.check(sources, .file)!
 }
 
 fn test_import_forms() {
@@ -61,10 +55,7 @@ fn test_import_forms() {
 		'import os { A\n B }',
 		'import os {}',
 	]
-	for source in sources {
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len == 0, source
-	}
+	SyntaxResult.accepted.check(sources, .file)!
 }
 
 fn test_file_statement_shapes() {
@@ -76,8 +67,7 @@ fn test_file_statement_shapes() {
 		' { b++ }\n' +
 		' return a, b\n' +
 		'}'
-	parsed := EntryPoint.file.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .file)!
 	expected := [
 		Kind.local_declaration,
 		.assignment_statement,
@@ -106,10 +96,7 @@ fn test_statement_line_boundaries_and_nested_continuations() {
 		'fn f() { g()\r h()\r\n return }',
 		'fn f() { a\n + b }',
 	]
-	for source in sources {
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len == 0, source
-	}
+	SyntaxResult.accepted.check(sources, .file)!
 	invalid := [
 		'fn f() { a\n = 1 }',
 		'fn f() { return a\n , b }',
@@ -147,11 +134,9 @@ fn test_unfinished_declarations_preserve_next_function() {
 	]
 	for prefix in prefixes {
 		source := prefix + '\nfn next() {}'
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len > 0, prefix
+		parsed := SyntaxResult.rejected.parse(source, .file)!
 		shape := Shape.new(parsed.tree, [.function_declaration])
 		assert 'fn next() {}' in shape.texts[.function_declaration], prefix
-		assert parsed.tree.root().text() == source
 	}
 }
 
@@ -178,8 +163,7 @@ fn test_truncated_files_and_unexpected_closers_make_progress() {
 
 fn test_sum_type_variants_can_continue_on_next_line() {
 	source := 'type Value = int\n | string\n | []u8\nfn next() {}'
-	parsed := EntryPoint.file.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .file)!
 	mut walk := parsed.tree.walk()
 	sum := walk.seek(.sum_type)?
 	assert sum.text().trim_space() == 'int\n | string\n | []u8'
@@ -199,11 +183,8 @@ fn test_deep_blocks_and_missing_closers_use_task_storage() {
 }
 
 fn test_receiver_has_one_binding() {
-	for source in ['fn () f() {}', 'fn (a A, b B) f() {}'] {
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len > 0
-		assert parsed.tree.root().text() == source
-	}
+	invalid := ['fn () f() {}', 'fn (a A, b B) f() {}']
+	SyntaxResult.rejected.check(invalid, .file)!
 }
 
 fn test_public_declarations_keep_supported_kinds() {
@@ -219,9 +200,7 @@ fn test_public_declarations_keep_supported_kinds() {
 	]
 	for declaration in declarations {
 		source := 'pub ' + declaration
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len == 0, declaration
-		assert parsed.tree.root().text() == source
+		parsed := SyntaxResult.accepted.parse(source, .file)!
 	}
 }
 
@@ -251,8 +230,7 @@ fn test_invalid_public_declarations_report_once_and_preserve_next_item() {
 
 fn test_bare_directives_are_independent_file_items() {
 	source := '#include <first.h>\n#define LIMIT 1\nfn next() {}'
-	parsed := EntryPoint.file.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .file)!
 	mut items := parsed.tree.root().children()
 	first := items.next()?
 	second := items.next()?
@@ -305,8 +283,7 @@ fn test_declaration_extension_recovery_preserves_later_function() {
 	]
 	for prefix in prefixes {
 		source := prefix + '\nfn next() {}'
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len > 0, prefix
+		parsed := SyntaxResult.rejected.parse(source, .file)!
 		mut children := parsed.tree.root().children()
 		children.next()?
 		assert children.next()?.text() == 'fn next() {}', prefix
@@ -322,8 +299,7 @@ fn test_scripts_forward_signatures_and_local_types() {
 		'type := 33\nassert type == 33 }'
 	assert EntryPoint.file.source(source)!.diagnostics.len == 0
 	broken := '__global (value = fn () {\nstruct Local {}'
-	parsed := EntryPoint.file.source(broken)!
-	assert parsed.diagnostics.len > 0
+	parsed := SyntaxResult.rejected.parse(broken, .file)!
 	shape := Shape.new(parsed.tree, [.struct_declaration])
 	assert shape.texts[.struct_declaration] == ['struct Local {}']
 }

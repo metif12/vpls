@@ -1,7 +1,7 @@
 module parser
 
 import modules.lexer { Lexed }
-import modules.testkit.syntax { Shape, SyntaxModel }
+import modules.testkit.syntax { SyntaxResult, Shape, SyntaxModel }
 
 fn test_sql_queries_keep_clauses_and_host_expressions() {
 	queries := [
@@ -70,10 +70,7 @@ fn test_asm_architectures_and_raw_templates() {
 		'asm riscv64 { add value, zero, zero ; =r (value) }',
 		'asm wasm { local.get value\ni32.const 0 }',
 	]
-	for source in sources {
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len == 0, source
-	}
+	SyntaxResult.accepted.check(sources, .expression)!
 }
 
 fn test_embedded_recovery_rejects_missing_required_parts() {
@@ -89,11 +86,7 @@ fn test_embedded_recovery_rejects_missing_required_parts() {
 		'asm amd64 { ; =r () }',
 		'asm amd64 { ; =r (value }',
 	]
-	for source in sources {
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len > 0, source
-		assert parsed.tree.root().text() == source
-	}
+	SyntaxResult.rejected.check(sources, .expression)!
 	prefixes := [
 		'sql db { select from',
 		'sql db { dynamic',

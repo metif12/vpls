@@ -1,7 +1,7 @@
 module parser
 
 import modules.syntax { Kind }
-import modules.testkit.syntax as syntaxkit { SyntaxModel, Shape }
+import modules.testkit.syntax as syntaxkit { SyntaxResult, SyntaxModel, Shape }
 
 fn test_launch_send_and_receive_binding() {
 	sources := [
@@ -11,10 +11,7 @@ fn test_launch_send_and_receive_binding() {
 		'<-channel or { fallback }',
 		'spawn work() == other',
 	]
-	for source in sources {
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len == 0, source
-	}
+	SyntaxResult.accepted.check(sources, .expression)!
 	source := 'channel <- left + right'
 	parsed := EntryPoint.expression.source(source)!
 	expected := [
@@ -37,8 +34,7 @@ fn test_launch_send_and_receive_binding() {
 
 fn test_lock_clauses_preserve_access_modes_and_objects() {
 	source := 'lock first, second; rlock state.value { return state.value }'
-	parsed := EntryPoint.expression.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .expression)!
 	shape := Shape.new(parsed.tree, [.lock_clause])
 	expected := ['lock first, second', 'rlock state.value']
 	assert shape.texts[.lock_clause] == expected
@@ -58,8 +54,7 @@ fn test_select_branches_keep_receive_assignment_send_timeout_and_else() {
 		' <-signal { ready() }\n' +
 		' timeout * 2 { expired() }\n' +
 		' else { idle() }\n}'
-	parsed := EntryPoint.expression.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .expression)!
 	shape := Shape.new(parsed.tree, [.local_declaration, .assignment_statement])
 	assert shape.kinds[0] == .select_expression
 	assert shape.kinds.filter(it == .select_branch).len == 6

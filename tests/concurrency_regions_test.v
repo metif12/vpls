@@ -1,27 +1,19 @@
 module main
 
-import modules.analysis
-import modules.project { Module }
-import modules.text { Edit, Encoding }
-import modules.vfs { FileId, Store }
+import modules.testkit.semantic { ProjectEditor }
+import modules.text { Encoding }
 
 fn test_select_declaration_assignment_edits_preserve_old_project_targets() {
-	mut store := &Store{}
 	content := 'fn f(value int, ch chan int) { select {\n' +
 		'value := <-ch { asm amd64 { ; =r (value)\n} } } }'
-	id := store.open('untitled:select', 1, content)!
-	mut registry := analysis.Files.new(store)
-	mut view := store.view(id)!
-	inputs := [Module[FileId]{'app', [id]}]
-	old := registry.snapshot(inputs, none)!
+	mut editor, old := ProjectEditor.open(content, none)!
+	id := editor.app
 	point := content.index('value)')?
 	link := old.definition(id, point)?
 	assert link.target.selection.start == content.index('value :=')?
 	changed := '// 中😀\n' + content.replace(':=', '=')
-	store.change(view.uri, 2, [Edit{ text: changed }], .utf16)!
-	view = store.view(id)!
-	after := registry.source(view)!
-	current := registry.snapshot(inputs, none)!
+	current := editor.replace(id, changed)!
+	after := current.source(id)?
 	query := changed.index('value)')?
 	updated := current.definition(id, query)?
 	assert updated.target.selection.start == changed.index('value int')?
@@ -30,51 +22,38 @@ fn test_select_declaration_assignment_edits_preserve_old_project_targets() {
 		assert after.view.text.offset(range.start, encoding)! == query
 	}
 	assert old.definition(id, point)? == link
-	store.close(view.uri)!
+	editor.close()!
 	assert old.definition(id, point)? == link
 }
 
 fn test_lock_and_asm_operands_rebind_when_dependency_visibility_changes() {
-	mut store := &Store{}
 	library := 'pub fn make() int { return 1 }'
-	lib := store.set_disk('file:///concurrency-lib.v', library)!
 	content := 'import lib as api\nfn f(state int) {\n' +
 		'lock state { asm amd64 { ; =r (state)\n' +
 		'; r (api.make())\n} } }'
-	app := store.open('untitled:concurrency', 1, content)!
-	mut files := analysis.Files.new(store)
-	lib_view := store.view(lib)!
-	inputs := [
-		Module[FileId]{'app', [app]},
-		Module[FileId]{'lib', [lib]},
-	]
-	before := files.snapshot(inputs, none)!
+	mut editor, before := ProjectEditor.open(content, library)!
+	app := editor.app
+	lib := editor.library()!
 	point := content.index('make')?
 	link := before.definition(app, point)?
 	assert link.target.symbol.owner.file == lib
-	store.set_disk(lib_view.uri, library.replace('pub ', ''))!
-	after := files.snapshot(inputs, none)!
+	after := editor.replace(lib, library.replace('pub ', ''))!
 	assert after.definition(app, point) == none
 	assert before.definition(app, point)? == link
 	assert after.definition(app, content.index('state)')?) != none
 }
 
 fn test_assembly_selector_edits_do_not_turn_aliases_into_v_bindings() {
-	mut store := &Store{}
 	content := 'fn f(value int) { asm amd64 { nop\n' +
 		'; =r (value) as alias\n; ; value\n}\nafter(alias) }'
-	id := store.open('untitled:asm', 1, content)!
-	mut registry := analysis.Files.new(store)
-	view := store.view(id)!
-	inputs := [Module[FileId]{'app', [id]}]
-	old := registry.snapshot(inputs, none)!
+	mut editor, old := ProjectEditor.open(content, none)!
+	id := editor.app
 	point := content.index('value)')?
 	link := old.definition(id, point)?
 	assert old.definition(id, content.index('alias\n')?) == none
 	assert old.definition(id, content.index('alias)')?) == none
 	changed := content.replace('=r (value)', '=r value')
-	store.change(view.uri, 2, [Edit{ text: changed }], .utf16)!
-	current := registry.snapshot(inputs, none)!
+	current := editor.replace(id, changed)!
 	assert current.definition(id, changed.index('value as')?) == none
 	assert old.definition(id, point)? == link
 }

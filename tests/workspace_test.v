@@ -44,9 +44,7 @@ fn test_filesystem_workspace_navigation_refresh_and_symlinks() {
 	client.notify('workspace/didChangeWatchedFiles', changed)!
 	hidden := client.request('textDocument/definition', params)!
 	assert (hidden.outcome as Payload).to_json() == 'null'
-	open := '{"textDocument":{"uri":${json2.encode(lib_url.str())},' +
-		'"languageId":"v","version":1,"text":"pub struct Item {}"}}'
-	assert client.notify('textDocument/didOpen', open)! is Silent
+	assert client.open(lib_url.str(), 1, 'pub struct Item {}')! is Silent
 	overlay := client.request('textDocument/definition', params)!
 	assert overlay.encode() == response.encode()
 	close := '{"textDocument":{"uri":${json2.encode(lib_url.str())}}}'

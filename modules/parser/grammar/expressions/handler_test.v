@@ -1,12 +1,11 @@
 module parser
 
 import modules.syntax { Kind }
-import modules.testkit.syntax as syntaxkit { SyntaxModel, Shape }
+import modules.testkit.syntax as syntaxkit { SyntaxResult, SyntaxModel, Shape }
 
 fn test_handler_retains_receiver_and_block() {
 	source := 'fetch() or { fallback() }'
-	parsed := EntryPoint.expression.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .expression)!
 	expected := [
 		Kind.or_expression,
 		.call_expression,
@@ -18,7 +17,6 @@ fn test_handler_retains_receiver_and_block() {
 		.name,
 	]
 	assert Shape.new(parsed.tree, []).kinds == expected
-	assert parsed.tree.root().text() == source
 }
 
 fn test_handler_without_receiver_keeps_a_missing_expression() {
@@ -51,8 +49,7 @@ fn test_handler_binds_to_binary_operand_and_inside_unary_operand() {
 		'a ** fetch() or { 1 } ** b',
 	]
 	for source in sources {
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len == 0, source
+		parsed := SyntaxResult.accepted.parse(source, .expression)!
 		shape := Shape.new(parsed.tree, [.or_expression])
 		handlers := shape.texts[.or_expression]
 		assert handlers.len == 1
@@ -70,8 +67,7 @@ fn test_handler_binds_to_binary_operand_and_inside_unary_operand() {
 
 fn test_address_receiver_completes_before_handler() {
 	source := '&items[key] or { fallback }'
-	parsed := EntryPoint.expression.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .expression)!
 	expected := [
 		Kind.or_expression,
 		.prefix_expression,
@@ -85,13 +81,11 @@ fn test_address_receiver_completes_before_handler() {
 	]
 	assert Shape.new(parsed.tree, []).kinds == expected
 	grouped := '&(items[key] or { fallback })'
-	group := EntryPoint.expression.source(grouped)!
-	assert group.diagnostics.len == 0
+	group := SyntaxResult.accepted.parse(grouped, .expression)!
 	mut children := group.tree.root().children()
 	assert children.next()?.kind == .prefix_expression
 	cast := '&value as &Item or { fallback }'
-	cast_parse := EntryPoint.expression.source(cast)!
-	assert cast_parse.diagnostics.len == 0
+	cast_parse := SyntaxResult.accepted.parse(cast, .expression)!
 	shape := Shape.new(cast_parse.tree, [.prefix_expression])
 	assert shape.texts[.prefix_expression] == ['&value as &Item']
 }
@@ -112,11 +106,7 @@ fn test_handlers_compose_with_postfix_and_control_expressions() {
 		'match value { 0 { fetch() } else { other() } } or { fallback }',
 		"'value: \${fetch() or { 0 }}'",
 	]
-	for source in sources {
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len == 0, source
-		assert parsed.tree.root().text() == source
-	}
+	SyntaxResult.accepted.check(sources, .expression)!
 }
 
 fn test_handler_newlines_preserve_attachment_and_statement_boundaries() {

@@ -1,7 +1,7 @@
 module parser
 
 import modules.lexer { Lexed }
-import modules.testkit.syntax { Shape, SyntaxModel }
+import modules.testkit.syntax { SyntaxResult, Shape, SyntaxModel }
 
 fn test_container_literals_and_conversions() {
 	sources := [
@@ -45,10 +45,7 @@ fn test_struct_values_and_short_arguments_preserve_fields() {
 		'struct { value: 1, nested: struct { name: "x" } }',
 		'configure(width: 1\nheight: 2\ntype: .normal)',
 	]
-	for source in sources {
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len == 0, source
-	}
+	SyntaxResult.accepted.check(sources, .expression)!
 	source := 'Item{...base, value: [1, 2], nested: Other{flag: true}}'
 	parsed := EntryPoint.expression.source(source)!
 	shape := Shape.new(parsed.tree, [.field_initializer, .update_expression])
@@ -74,8 +71,7 @@ fn test_constructor_and_control_head_boundaries() {
 	]
 	for header in headers {
 		source := 'fn main() { ${header} {} }'
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len == 0, '${header}: ${parsed.diagnostics}'
+		parsed := SyntaxResult.accepted.parse(source, .file)!
 	}
 }
 
@@ -94,8 +90,7 @@ fn test_control_heads_distinguish_positional_values_from_blocks() {
 		'if rlock state { state.ready } {}': []string{}
 	}
 	for source, expected in cases {
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len == 0, source
+		parsed := SyntaxResult.accepted.parse(source, .expression)!
 		shape := Shape.new(parsed.tree, [.struct_expression])
 		assert shape.texts[.struct_expression] == expected, source
 	}
@@ -103,23 +98,18 @@ fn test_control_heads_distinguish_positional_values_from_blocks() {
 
 fn test_bracket_application_keeps_syntactic_ambiguity() {
 	for source in ['f[T](x)', 'callbacks[index](x)', 'Box[T]{value: x}'] {
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len == 0
+		parsed := SyntaxResult.accepted.parse(source, .expression)!
 		shape := Shape.new(parsed.tree, [])
 		assert shape.kinds.contains(.bracket_application)
 	}
 	types := ['f[[]int](x)', 'f[fn (int) !int](x)', 'f[map[int]string](x)']
-	for source in types {
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len == 0, source
-	}
+	SyntaxResult.accepted.check(types, .expression)!
 }
 
 fn test_container_recovery_and_deep_nesting() {
 	for prefix in ['[1,', 'Item{value:', 'map[string]int{', '[..]int['] {
 		source := 'fn broken() { ${prefix}\nfn next() {}'
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len > 0
+		parsed := SyntaxResult.rejected.parse(source, .file)!
 		shape := Shape.new(parsed.tree, [.function_declaration])
 		functions := shape.texts[.function_declaration]
 		assert functions.last() == 'fn next() {}'

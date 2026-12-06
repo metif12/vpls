@@ -1,6 +1,6 @@
 module parser
 
-import modules.testkit.syntax { Shape }
+import modules.testkit.syntax { SyntaxResult, Shape }
 
 fn test_local_modifiers_and_goto_preserve_source_form() {
 	statements := [
@@ -17,14 +17,12 @@ fn test_local_modifiers_and_goto_preserve_source_form() {
 	]
 	for statement in statements {
 		source := 'fn work() { ${statement} }'
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len == 0, statement
+		parsed := SyntaxResult.accepted.parse(source, .file)!
 		shape := Shape.new(parsed.tree, [.local_declaration])
 		assert shape.texts[.local_declaration] == [statement]
 	}
 	source := 'fn work() { goto done\n done: return }'
-	parsed := EntryPoint.file.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .file)!
 	shape := Shape.new(parsed.tree, [.label_reference])
 	assert shape.texts[.label_reference] == ['done']
 	assert shape.kinds.contains(.goto_statement)

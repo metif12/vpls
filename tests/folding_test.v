@@ -8,14 +8,11 @@ import modules.lsp { FoldingRange }
 import modules.rpc { Payload, RemoteError }
 import modules.testkit.protocol { Client, FoldingModel }
 import modules.text { Encoding, Snapshot }
-import json2
 
 fn test_folding_converts_columns_and_negotiates_line_only_output() {
 	source := 'fn f(){/*中😀*/ call(\n  value\n)\n}\n'
 	file := semantic.file(.file, Snapshot.new(source)!)!
 	folds := file.folds()!
-	open := '{"textDocument":{"uri":"untitled:x","languageId":"v",' +
-		'"version":1,"text":${json2.encode(source)}}}'
 	params := '{"textDocument":{"uri":"untitled:x"}}'
 	for name, encoding in {
 		'utf-8':  Encoding.utf8
@@ -23,14 +20,14 @@ fn test_folding_converts_columns_and_negotiates_line_only_output() {
 		'utf-32': .utf32
 	} {
 		mut client := Client.start(name)!
-		client.notify('textDocument/didOpen', open)!
+		client.open('untitled:x', 1, source)!
 		response := client.request('textDocument/foldingRange', params)!
 		model := FoldingModel{ source: source, encoding: encoding }
 		model.report(folds, response.outcome as Payload)!
 	}
 	options := '{"textDocument":{"foldingRange":{"lineFoldingOnly":true}}}'
 	mut client := Client.initialize(options)!
-	client.notify('textDocument/didOpen', open)!
+	client.open('untitled:x', 1, source)!
 	response := client.request('textDocument/foldingRange', params)!
 	payload := response.outcome as Payload
 	items := payload.decode[[]FoldingRange]()!
@@ -42,15 +39,13 @@ fn test_folding_limits_keep_outer_regions_and_omit_unsupported_kinds() {
 	source := '// one\n// two\nfn f(){\n call(\n value\n)\n}\n'
 	file := semantic.file(.file, Snapshot.new(source)!)!
 	folds := file.folds()!
-	open := '{"textDocument":{"uri":"untitled:x","languageId":"v",' +
-		'"version":1,"text":${json2.encode(source)}}}'
 	params := '{"textDocument":{"uri":"untitled:x"}}'
 	capabilities := '{"textDocument":{"foldingRange":{"rangeLimit":\${limit},' +
 		'"foldingRangeKind":{"valueSet":["comment"]}}}}'
 	for limit in [0, 1, 2, 10] {
 		options := capabilities.replace('\${limit}', limit.str())
 		mut client := Client.initialize(options)!
-		client.notify('textDocument/didOpen', open)!
+		client.open('untitled:x', 1, source)!
 		response := client.request('textDocument/foldingRange', params)!
 		model := FoldingModel{
 			source: source
@@ -65,9 +60,7 @@ fn test_line_folds_keep_code_after_comments_visible() {
 	source := 'fn f(){ /*first\nsecond*/ work()\n}\n'
 	options := '{"textDocument":{"foldingRange":{"lineFoldingOnly":true}}}'
 	mut client := Client.initialize(options)!
-	open := '{"textDocument":{"uri":"untitled:x","languageId":"v",' +
-		'"version":1,"text":${json2.encode(source)}}}'
-	client.notify('textDocument/didOpen', open)!
+	client.open('untitled:x', 1, source)!
 	response := client.request('textDocument/foldingRange',
 		'{"textDocument":{"uri":"untitled:x"}}')!
 	items := (response.outcome as Payload).decode[[]FoldingRange]()!
@@ -89,9 +82,7 @@ fn test_folding_lifecycle_clears_stale_ranges_and_recovers_disk_content() {
 	workspace.loader = Discovery{ fs: memory, config: config }
 	uri := 'file:///fold.v'
 	client.store.set_disk(uri, '// disk\n// note')!
-	open := '{"textDocument":{"uri":"${uri}","languageId":"v",' +
-		'"version":1,"text":"fn f(){\\n work()\\n}"}}'
-	assert client.notify('textDocument/didOpen', open)! is Silent
+	assert client.open(uri, 1, 'fn f(){\n work()\n}')! is Silent
 	params := '{"textDocument":{"uri":"${uri}"}}'
 	first := client.request('textDocument/foldingRange', params)!
 	assert (first.outcome as Payload).decode[[]FoldingRange]()!.len == 1

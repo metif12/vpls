@@ -1,11 +1,10 @@
 module parser
 
-import modules.testkit.syntax { Shape }
+import modules.testkit.syntax { SyntaxResult, Shape }
 
 fn test_modified_and_spread_call_arguments() {
 	source := 'call(mut buffer, shared state, ...items, value)'
-	parsed := EntryPoint.expression.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .expression)!
 	shape := Shape.new(parsed.tree, [.argument])
 	assert shape.texts[.argument] == ['mut buffer', 'shared state', '...items']
 	assert EntryPoint.expression.source('call(shared)')!.diagnostics.len == 0

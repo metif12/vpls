@@ -21,9 +21,7 @@ fn test_selection_requests_preserve_order_in_all_position_encodings() {
 		'utf-32': .utf32
 	} {
 		mut client := Client.start(name)!
-		open := '{"textDocument":{"uri":"untitled:x","languageId":"v",' +
-			'"version":1,"text":${json2.encode(source)}}}'
-		assert client.notify('textDocument/didOpen', open)! is Silent
+		assert client.open('untitled:x', 1, source)! is Silent
 		positions := offsets.map(snapshot.position(it, encoding)!)
 		params := '{"textDocument":{"uri":"untitled:x"},' +
 			'"positions":${json2.encode(positions)}}'
@@ -53,9 +51,7 @@ fn test_selection_lifecycle_recovers_after_full_sync_and_disk_fallback() {
 	client.store.set_disk(uri, 'fn disk() {}')!
 	params := '{"textDocument":{"uri":"${uri}"},"positions":' +
 		'[{"line":0,"character":3}]}'
-	open := '{"textDocument":{"uri":"${uri}","languageId":"v",' +
-		'"version":1,"text":"fn old("}}'
-	client.notify('textDocument/didOpen', open)!
+	client.open(uri, 1, 'fn old(')!
 	first := client.request('textDocument/selectionRange', params)!
 	assert first.outcome is Payload
 	invalid := '{"textDocument":{"uri":"${uri}","version":2},' +
@@ -79,9 +75,7 @@ fn test_selection_lifecycle_recovers_after_full_sync_and_disk_fallback() {
 
 fn test_selection_rejects_invalid_input_and_unknown_documents() {
 	mut client := Client.start('utf-16')!
-	open := '{"textDocument":{"uri":"untitled:x","languageId":"v",' +
-		'"version":1,"text":"/*😀*/"}}'
-	client.notify('textDocument/didOpen', open)!
+	client.open('untitled:x', 1, '/*😀*/')!
 	invalid := [
 		'{}',
 		'{"textDocument":{"uri":"untitled:x"}}',

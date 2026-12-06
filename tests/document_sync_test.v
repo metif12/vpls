@@ -10,8 +10,6 @@ fn test_document_sync_converts_negotiated_coordinates() {
 		'utf-16': 3
 		'utf-32': 2
 	}
-	open := '{"textDocument":{"uri":"file:///main.v",' +
-		'"languageId":"v","version":1,"text":"a😀b\\r\\n中"}}'
 	change := '{"textDocument":{"uri":"file:///main.v","version":3},' +
 		'"contentChanges":[{"range":{"start":{"line":0,"character":1},' +
 		'"end":{"line":0,"character":\${end}}},"text":"é\\nx"},' +
@@ -19,7 +17,7 @@ fn test_document_sync_converts_negotiated_coordinates() {
 		'"end":{"line":1,"character":2}},"text":"Z"}]}'
 	for encoding, end in ends {
 		mut client := Client.start(encoding)!
-		assert client.notify('textDocument/didOpen', open)! is Silent
+		assert client.open('file:///main.v', 1, 'a😀b\r\n中')! is Silent
 		id := client.store.id('file:///main.v')?
 		before := client.store.view(id)!
 		params := change.replace('\${end}', end.str())
@@ -35,9 +33,7 @@ fn test_document_sync_converts_negotiated_coordinates() {
 
 fn test_invalid_batches_and_stale_versions_preserve_document() {
 	mut client := Client.start('utf-16')!
-	open := '{"textDocument":{"uri":"untitled:x","languageId":"v",' +
-		'"version":10,"text":"abc"}}'
-	client.notify('textDocument/didOpen', open)!
+	client.open('untitled:x', 10, 'abc')!
 	id := client.store.id('untitled:x')?
 	before := client.store.view(id)!
 	stale := '{"textDocument":{"uri":"untitled:x","version":9},' +
@@ -69,9 +65,7 @@ fn test_invalid_batches_and_stale_versions_preserve_document() {
 
 fn test_missing_change_text_requires_newer_full_synchronization() {
 	mut client := Client.start('utf-16')!
-	open := '{"textDocument":{"uri":"untitled:x","languageId":"v",' +
-		'"version":1,"text":"abc"}}'
-	client.notify('textDocument/didOpen', open)!
+	client.open('untitled:x', 1, 'abc')!
 	id := client.store.id('untitled:x')?
 	broken := '{"textDocument":{"uri":"untitled:x","version":2},' +
 		'"contentChanges":[{}]}'
@@ -95,16 +89,14 @@ fn test_missing_change_text_requires_newer_full_synchronization() {
 
 fn test_close_reopen_and_shutdown_obey_lifecycle() {
 	mut client := Client.start('utf-16')!
-	open := '{"textDocument":{"uri":"untitled:x","languageId":"v",' +
-		'"version":1,"text":"unsaved"}}'
-	client.notify('textDocument/didOpen', open)!
+	client.open('untitled:x', 1, 'unsaved')!
 	id := client.store.id('untitled:x')?
 	close := '{"textDocument":{"uri":"untitled:x"}}'
 	client.notify('textDocument/didClose', close)!
 	if _ := client.store.view(id) {
 		assert false
 	}
-	client.notify('textDocument/didOpen', open)!
+	client.open('untitled:x', 1, 'unsaved')!
 	reopened := client.store.id('untitled:x')?
 	assert reopened != id
 	shutdown := Request{Id(i32(2)), 'shutdown', none}

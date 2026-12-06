@@ -1,7 +1,7 @@
 module parser
 
 import modules.lexer { Lexed }
-import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
+import modules.testkit.syntax as syntaxkit { SyntaxResult, Shape, SyntaxModel }
 import modules.syntax
 
 fn test_binary_precedence_and_associativity() {
@@ -27,8 +27,7 @@ fn test_binary_precedence_and_associativity() {
 		'a << b * c':  left_nested
 	}
 	for source, expected in cases {
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len == 0
+		parsed := SyntaxResult.accepted.parse(source, .expression)!
 		assert Shape.new(parsed.tree, []).kinds == expected, source
 	}
 }
@@ -48,18 +47,12 @@ fn test_postfix_and_delimited_expressions() {
 		'a!in b',
 		'a!is T',
 	]
-	for source in sources {
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len == 0, source
-		assert parsed.tree.root().text() == source
-	}
+	SyntaxResult.accepted.check(sources, .expression)!
 }
 
 fn test_nested_string_interpolation() {
 	source := "'hello \${f('inner \${x}'):08.2f}'"
-	parsed := EntryPoint.expression.source(source)!
-	assert parsed.diagnostics.len == 0
-	assert parsed.tree.root().text() == source
+	parsed := SyntaxResult.accepted.parse(source, .expression)!
 	mut formats := 0
 	mut walk := parsed.tree.walk()
 	for element in walk {
@@ -100,11 +93,7 @@ fn test_deep_expressions_do_not_use_the_call_stack() {
 		'f('.repeat(depth) + 'x' + ')'.repeat(depth),
 		"'\${".repeat(depth) + 'x' + "}'".repeat(depth),
 	]
-	for source in sources {
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len == 0
-		assert parsed.tree.root().end == source.len
-	}
+	SyntaxResult.accepted.check(sources, .expression)!
 }
 
 fn test_missing_delimiters_preserve_outer_context() {
@@ -144,8 +133,7 @@ fn test_trivia_ownership_and_unknown_syntax_are_explicit() {
 
 fn test_precedence_across_all_binary_levels() {
 	source := 'a || b && c == d + e * f ** g'
-	parsed := EntryPoint.expression.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .expression)!
 	mut expressions := []string{}
 	mut walk := parsed.tree.walk()
 	for element in walk {

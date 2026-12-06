@@ -306,14 +306,16 @@ fn (p &Projects) owned_inputs() map[FileId]bool {
 			inputs[id] = true
 		}
 	}
-	mut scopes := map[int]bool{}
+	mut groups := map[int]int{}
 	for id in p.files.store.open_files() {
 		inputs[id] = true
 		scope := p.scope.owners[id] or { continue }
-		for slot in scope.start .. scope.end { scopes[slot] = true }
+		groups[scope.start] = scope.end
 	}
-	for slot, _ in scopes {
-		for id in p.scope.modules[slot].files { inputs[id] = true }
+	for start, end in groups {
+		for group in p.scope.modules[start..end] {
+			for id in group.files { inputs[id] = true }
+		}
 	}
 	return inputs
 }

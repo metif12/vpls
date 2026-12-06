@@ -1,12 +1,11 @@
 module parser
 
 import modules.syntax { Kind }
-import modules.testkit.syntax as syntaxkit { SyntaxModel, Shape }
+import modules.testkit.syntax as syntaxkit { SyntaxResult, SyntaxModel, Shape }
 
 fn test_function_expression_retains_signature_bindings_and_body() {
 	source := 'fn [base, mut total] (value int) int { return value + base }'
-	parsed := EntryPoint.expression.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .expression)!
 	expected := [
 		Kind.function_expression,
 		.closure_bindings,
@@ -28,7 +27,6 @@ fn test_function_expression_retains_signature_bindings_and_body() {
 	assert shape.kinds == expected
 	assert shape.texts[.closure_binding] == ['base', 'mut total']
 	assert shape.texts[.parameter_name] == ['value']
-	assert parsed.tree.root().text() == source
 }
 
 fn test_function_expression_reuses_parameters_and_return_types() {
@@ -45,26 +43,20 @@ fn test_function_expression_reuses_parameters_and_return_types() {
 		'fn [T] (value T) T { return value }',
 		'fn [base] [T] (value T) T { return value }',
 	]
-	for source in sources {
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len == 0, source
-		assert parsed.tree.root().text() == source
-	}
+	SyntaxResult.accepted.check(sources, .expression)!
 }
 
 fn test_closure_binding_modifiers_and_generic_list_keep_source_structure() {
 	source := 'fn [mut a, shared b, atomic c, mut shared d, shared]' +
 		' [T, U] (value T) U { return convert(value) }'
-	parsed := EntryPoint.expression.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .expression)!
 	shape := Shape.new(parsed.tree, [.closure_binding, .generic_parameters])
 	expected := ['mut a', 'shared b', 'atomic c', 'mut shared d', 'shared']
 	assert shape.texts[.closure_binding] == expected
 	assert shape.texts[.generic_parameters] == ['[T, U]']
 	for name in ['value', 'T'] {
 		text := 'fn [${name}] () {}'
-		result := EntryPoint.expression.source(text)!
-		assert result.diagnostics.len == 0
+		result := SyntaxResult.accepted.parse(text, .expression)!
 		assert Shape.new(result.tree, []).kinds.contains(.closure_binding)
 	}
 }
@@ -80,11 +72,7 @@ fn test_function_expressions_compose_with_operators_and_control_flow() {
 		'!fn () bool { return true }()',
 		"'value: \${fn () int { return 1 }()}'",
 	]
-	for source in sources {
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len == 0, source
-		assert parsed.tree.root().text() == source
-	}
+	SyntaxResult.accepted.check(sources, .expression)!
 	source := 'fn () int { return 1 }() + 2'
 	parsed := EntryPoint.expression.source(source)!
 	shape := Shape.new(parsed.tree, [.call_expression, .function_expression])
@@ -98,8 +86,7 @@ fn test_closure_lists_and_bodies_accept_all_line_endings() {
 		source := 'fn work() {\n callback := fn [\n value,\n mut total,\n' +
 			'] (item int) int\n { return item }\n callback(value)\n}'
 		text := source.replace('\n', ending)
-		parsed := EntryPoint.file.source(text)!
-		assert parsed.diagnostics.len == 0
+		parsed := SyntaxResult.accepted.parse(text, .file)!
 		shape := Shape.new(parsed.tree, [.closure_binding])
 		assert shape.texts[.closure_binding] == ['value', 'mut total']
 		assert shape.kinds.filter(it == .local_declaration).len == 1
@@ -116,8 +103,7 @@ fn test_closure_recovery_preserves_signature_and_outer_delimiters() {
 		'fn [value] (item int {}',
 	]
 	for source in sources {
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len > 0, source
+		parsed := SyntaxResult.rejected.parse(source, .expression)!
 		shape := Shape.new(parsed.tree, [])
 		assert shape.kinds.contains(.declaration_parameters), source
 		assert shape.kinds.contains(.block), source
@@ -151,8 +137,7 @@ fn test_deep_function_expressions_use_task_storage() {
 	depth := 10000
 	prefix := 'fn [value] () { return '.repeat(depth) + 'value'
 	closed := prefix + '}'.repeat(depth)
-	parsed := EntryPoint.expression.source(closed)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(closed, .expression)!
 	shape := Shape.new(parsed.tree, [])
 	assert shape.kinds.filter(it == .function_expression).len == depth
 	assert EntryPoint.expression.source(prefix)!.diagnostics.len == depth
@@ -161,8 +146,7 @@ fn test_deep_function_expressions_use_task_storage() {
 fn test_long_capture_list_keeps_individual_bindings() {
 	count := 10000
 	source := 'fn [' + 'value,'.repeat(count) + '] () {}'
-	parsed := EntryPoint.expression.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .expression)!
 	shape := Shape.new(parsed.tree, [])
 	assert shape.kinds.filter(it == .closure_binding).len == count
 }
@@ -189,8 +173,7 @@ fn test_operator_method_names_preserve_tokens() {
 	for operator in operators {
 		signature := 'fn (value Item) ${operator} (other Item) Item'
 		source := signature + ' { return value }'
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len == 0, operator
+		parsed := SyntaxResult.accepted.parse(source, .file)!
 		shape := Shape.new(parsed.tree, [.operator_name])
 		assert shape.texts[.operator_name] == [operator]
 		assert shape.kinds.contains(.receiver)
@@ -205,8 +188,5 @@ fn test_anonymous_parameters_accept_nested_types() {
 		'fn (int, []string, fn (int) int) {}',
 		'fn (shared values []int, value T) {}',
 	]
-	for source in sources {
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len == 0, '${source}: ${parsed.diagnostics}'
-	}
+	SyntaxResult.accepted.check(sources, .expression)!
 }

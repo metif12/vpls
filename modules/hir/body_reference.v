@@ -108,7 +108,7 @@ pub fn (kind ReferenceKind) enum_shorthand() bool {
 pub fn (r Reference) occurrence(body &Body) OccurrenceKind {
 	if r.kind == .write { return .modification }
 	if r.kind != .callee { return .reference }
-	function := body.scopes.environment(r.scope).function
+	function := body.scopes[r.scope.index].function
 	return if function == 0 { OccurrenceKind.call } else { .reference }
 }
 

@@ -1,13 +1,12 @@
 module parser
 
 import modules.syntax { Kind }
-import modules.testkit.syntax as syntaxkit { Shape }
+import modules.testkit.syntax as syntaxkit { SyntaxResult, Shape }
 
 fn test_global_group_retains_types_initializers_and_qualifiers() {
 	source := 'pub __global (\n count int\n total = 1 + 2\n' +
 		' volatile C.flag u32 = 0\n)'
-	parsed := EntryPoint.file.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .file)!
 	expected := [
 		Kind.global_declaration,
 		.global_list,
@@ -29,7 +28,6 @@ fn test_global_group_retains_types_initializers_and_qualifiers() {
 	assert shape.texts[.declaration_name] == ['count', 'total', 'C.flag']
 	bindings := ['count int', 'total = 1 + 2', 'volatile C.flag u32 = 0']
 	assert shape.texts[.global_binding] == bindings
-	assert parsed.tree.root().text() == source
 }
 
 fn test_global_single_and_grouped_forms_share_binding_grammar() {
@@ -57,8 +55,7 @@ fn test_global_single_and_grouped_forms_share_binding_grammar() {
 	]
 	for binding in bindings {
 		for source in ['__global ${binding}', '__global (${binding})'] {
-			parsed := EntryPoint.file.source(source)!
-			assert parsed.diagnostics.len == 0, source
+			parsed := SyntaxResult.accepted.parse(source, .file)!
 			shape := Shape.new(parsed.tree, [.global_binding])
 			assert shape.texts[.global_binding] == [binding], source
 		}
@@ -77,8 +74,7 @@ fn test_global_initializers_use_existing_expression_grammar() {
 	]
 	for value in values {
 		source := '__global (\n current = ${value}\n next int\n)\nfn run() {}'
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len == 0, value
+		parsed := SyntaxResult.accepted.parse(source, .file)!
 		shape := Shape.new(parsed.tree, [.declaration_name])
 		assert shape.texts[.declaration_name] == ['current', 'next', 'run']
 	}
@@ -130,8 +126,7 @@ fn test_unfinished_globals_preserve_following_declarations() {
 	for prefix in prefixes {
 		for next in ['fn next() {}', 'pub fn next() {}', 'struct Next {}'] {
 			source := prefix + '\n' + next
-			parsed := EntryPoint.file.source(source)!
-			assert parsed.diagnostics.len > 0, source
+			parsed := SyntaxResult.rejected.parse(source, .file)!
 			mut items := parsed.tree.root().children()
 			assert items.next()?.kind == .global_declaration
 			assert items.next()?.text() == next, source
@@ -139,8 +134,7 @@ fn test_unfinished_globals_preserve_following_declarations() {
 	}
 	for next in ['fn next() {}', 'pub fn next() {}'] {
 		source := '__global (value = fn () {\n' + next
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len > 0
+		parsed := SyntaxResult.rejected.parse(source, .file)!
 		mut items := parsed.tree.root().children()
 		assert items.next()?.kind == .global_declaration
 		assert items.next()?.text() == next
@@ -157,20 +151,17 @@ fn test_invalid_global_items_make_progress_and_keep_later_bindings() {
 	fragments := ['42;', ',;', ':;', '=;', 'broken =;', 'mut;', 'C. = 1;']
 	for fragment in fragments {
 		source := '__global (${fragment}\n next int)\nfn run() {}'
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len > 0, fragment
+		parsed := SyntaxResult.rejected.parse(source, .file)!
 		shape := Shape.new(parsed.tree, [.declaration_name])
 		names := shape.texts[.declaration_name]
 		assert names[names.len - 2..] == ['next', 'run'], fragment
-		assert parsed.tree.root().text() == source
 	}
 }
 
 fn test_global_group_and_nested_initializer_use_task_storage() {
 	count := 10000
 	source := '__global (\n' + 'value int\n'.repeat(count) + ')'
-	parsed := EntryPoint.file.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .file)!
 	shape := Shape.new(parsed.tree, [])
 	assert shape.kinds.filter(it == .global_binding).len == count
 	prefix := '__global callback = ' + 'fn () { return '.repeat(count) + '0'

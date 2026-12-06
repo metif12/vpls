@@ -1,12 +1,11 @@
 module parser
 
 import modules.syntax { Kind }
-import modules.testkit.syntax as syntaxkit { SyntaxModel, Shape }
+import modules.testkit.syntax as syntaxkit { SyntaxResult, SyntaxModel, Shape }
 
 fn test_if_expression_has_ordered_conditions_and_blocks() {
 	source := 'if ready { 1 } else if waiting { 2 } else { 3 }'
-	parsed := EntryPoint.expression.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .expression)!
 	expected := [
 		Kind.if_expression,
 		.name,
@@ -26,7 +25,6 @@ fn test_if_expression_has_ordered_conditions_and_blocks() {
 		.literal,
 	]
 	assert Shape.new(parsed.tree, []).kinds == expected
-	assert parsed.tree.root().text() == source
 }
 
 fn test_conditionals_compose_with_existing_expressions() {
@@ -39,11 +37,7 @@ fn test_conditionals_compose_with_existing_expressions() {
 		"'value: \${if ready { 1 } else { 2 }}'",
 		'if value := fetch() { consume(value) } else { fail() }',
 	]
-	for source in sources {
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len == 0, source
-		assert parsed.tree.root().text() == source
-	}
+	SyntaxResult.accepted.check(sources, .expression)!
 	guard := 'if value := fetch() { value }'
 	parsed := EntryPoint.expression.source(guard)!
 	shape := Shape.new(parsed.tree, [.guard_expression])
@@ -74,11 +68,9 @@ fn test_for_headers_have_distinct_structures() {
 	header_kinds := [Kind.condition_clause, .iterator_clause, .for_clause]
 	for header, expected in cases {
 		source := 'fn run() { ${header} }'
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len == 0, '${header}: ${parsed.diagnostics}'
+		parsed := SyntaxResult.accepted.parse(source, .file)!
 		shape := Shape.new(parsed.tree, [])
 		assert shape.kinds.filter(it in header_kinds) == [expected]
-		assert parsed.tree.root().text() == source
 	}
 	forever := EntryPoint.file.source('fn run() { for {} }')!
 	shape := Shape.new(forever.tree, [.for_statement])
@@ -89,8 +81,7 @@ fn test_for_headers_have_distinct_structures() {
 
 fn test_for_initializer_and_update_reuse_assignment_nodes() {
 	source := 'fn run() { for a, b := pair(); a < b; a, b = b, a {} }'
-	parsed := EntryPoint.file.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .file)!
 	shape := Shape.new(parsed.tree, [.local_declaration, .assignment_statement])
 	assert shape.texts[.local_declaration] == ['a, b := pair()']
 	assert shape.texts[.assignment_statement] == ['a, b = b, a']
@@ -98,8 +89,7 @@ fn test_for_initializer_and_update_reuse_assignment_nodes() {
 
 fn test_iterator_ranges_keep_both_bounds() {
 	source := 'fn run() { for i in start + 1 .. finish - 1 { consume(i) } }'
-	parsed := EntryPoint.file.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .file)!
 	shape := Shape.new(parsed.tree, [.range_expression])
 	assert shape.texts[.range_expression] == ['start + 1 .. finish - 1']
 	assert shape.kinds.filter(it == .binary_expression).len == 2
@@ -115,8 +105,7 @@ fn test_loop_labels_and_jump_statements() {
 		' for item in items { continue }\n' +
 		' continue outer\n' +
 		'} }'
-	parsed := EntryPoint.file.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .file)!
 	shape := Shape.new(parsed.tree, [.break_statement, .continue_statement])
 	assert shape.texts[.break_statement] == ['break outer']
 	assert shape.texts[.continue_statement] == ['continue', 'continue outer']
@@ -125,8 +114,7 @@ fn test_loop_labels_and_jump_statements() {
 
 fn test_jump_labels_do_not_consume_next_line_expression() {
 	source := 'fn run() { for { break\n consume()\n continue\n consume() } }'
-	parsed := EntryPoint.file.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .file)!
 	shape := Shape.new(parsed.tree, [.expression_statement])
 	assert Kind.label_reference !in shape.kinds
 	assert shape.texts[.expression_statement] == ['consume()', 'consume()']
@@ -151,9 +139,7 @@ fn test_control_headers_respect_line_boundaries() {
 	]
 	for header in invalid {
 		source := 'fn run() { ${header} }'
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len > 0, header
-		assert parsed.tree.root().text() == source
+		parsed := SyntaxResult.rejected.parse(source, .file)!
 	}
 }
 
@@ -168,12 +154,10 @@ fn test_missing_delimiters_preserve_else_branch() {
 	]
 	for prefix in prefixes {
 		source := prefix + '\nelse { fallback() }'
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len > 0, prefix
+		parsed := SyntaxResult.rejected.parse(source, .expression)!
 		shape := Shape.new(parsed.tree, [.block])
 		blocks := shape.texts[.block]
 		assert blocks.last() == '{ fallback() }', prefix
-		assert parsed.tree.root().text() == source
 	}
 }
 
@@ -219,8 +203,7 @@ fn test_multi_binding_and_mutable_guards_preserve_binding_order() {
 		'if a,\n b :=\n fetch() {}',
 	]
 	for source in sources {
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len == 0, source
+		parsed := SyntaxResult.accepted.parse(source, .expression)!
 		shape := Shape.new(parsed.tree, [.guard_expression])
 		assert shape.kinds.filter(it == .guard_expression).len == 1
 	}

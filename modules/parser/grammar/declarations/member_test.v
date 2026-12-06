@@ -1,12 +1,11 @@
 module parser
 
 import modules.syntax { Kind }
-import modules.testkit.syntax as syntaxkit { Shape }
+import modules.testkit.syntax as syntaxkit { SyntaxResult, Shape }
 
 fn test_trailing_attributes_are_children_of_the_field() {
 	source := "struct Item {\n value int = 1 @[json: 'v'; required]\n}"
-	parsed := EntryPoint.file.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .file)!
 	expected := [
 		Kind.struct_declaration,
 		.declaration_name,
@@ -41,11 +40,7 @@ fn test_member_kinds_reuse_attribute_group_parsing() {
 		'struct Item { data [count + 1]u8 @[custom] }',
 		'type Item = struct { value int @[custom] }',
 	]
-	for source in sources {
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len == 0, source
-		assert parsed.tree.root().text() == source
-	}
+	SyntaxResult.accepted.check(sources, .file)!
 }
 
 fn test_member_attributes_follow_complete_default_expressions() {
@@ -59,8 +54,7 @@ fn test_member_attributes_follow_complete_default_expressions() {
 	for value in values {
 		field := 'value int = ${value} @[custom]'
 		source := 'struct Item { ${field}\n next int }'
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len == 0, value
+		parsed := SyntaxResult.accepted.parse(source, .file)!
 		shape := Shape.new(parsed.tree, [.field_declaration])
 		assert shape.texts[.field_declaration] == [field, 'next int']
 	}
@@ -69,8 +63,7 @@ fn test_member_attributes_follow_complete_default_expressions() {
 fn test_member_attributes_keep_nested_aggregate_ownership() {
 	source := 'struct Outer {\n nested struct {\n' +
 		'  value int @[inner]\n } @[outer]\n}'
-	parsed := EntryPoint.file.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .file)!
 	mut walk := parsed.tree.walk()
 	mut attributes := []string{}
 	for element in walk {
@@ -106,8 +99,7 @@ fn test_broken_member_attributes_keep_member_and_outer_closer() {
 	attributes := ['@[', '@[custom(', '@[custom(value:', '@[value:', '@[]']
 	for attribute in attributes {
 		source := 'struct Item { value int ${attribute}\n}\nfn next() {}'
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len > 0, attribute
+		parsed := SyntaxResult.rejected.parse(source, .file)!
 		shape := Shape.new(parsed.tree, [.declaration_name])
 		assert shape.texts[.declaration_name] == ['Item', 'value', 'next']
 		assert shape.kinds.filter(it == .field_declaration).len == 1
@@ -120,8 +112,7 @@ fn test_deep_member_attributes_use_existing_task_storage() {
 	depth := 10000
 	prefix := 'struct Item { ' + 'nested struct { '.repeat(depth)
 	closed := prefix + 'value int @[leaf]' + ' } @[custom]'.repeat(depth) + ' }'
-	parsed := EntryPoint.file.source(closed)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(closed, .file)!
 	shape := Shape.new(parsed.tree, [])
 	assert shape.kinds.filter(it == .attribute_list).len == depth + 1
 	broken := prefix + 'value int @[leaf'
@@ -134,8 +125,7 @@ fn test_prefix_metadata_and_contextual_member_names() {
 		'__global (\n@[weak]\nvalue int = 1 @[mark]\n)\n' +
 		'interface Reader { content []Item\nread[T](value T) T }\n' +
 		'fn (item Item) select() int { return item.type }'
-	parsed := EntryPoint.file.source(source)!
-	assert parsed.diagnostics.len == 0, parsed.diagnostics.str()
+	parsed := SyntaxResult.accepted.parse(source, .file)!
 	shape := Shape.new(parsed.tree, [.attribute, .field_declaration])
 	assert shape.texts[.attribute] == ['required', 'custom', 'weak', 'mark']
 	expected := [

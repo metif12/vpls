@@ -1,6 +1,6 @@
 module parser
 
-import modules.testkit.syntax { Shape }
+import modules.testkit.syntax { SyntaxResult, Shape }
 
 fn test_interpolation_format_components_and_dynamic_expressions() {
 	formats := [
@@ -17,8 +17,7 @@ fn test_interpolation_format_components_and_dynamic_expressions() {
 	]
 	for format in formats {
 		source := "'\${value:" + format + "}'"
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len == 0, source
+		parsed := SyntaxResult.accepted.parse(source, .expression)!
 	}
 	source := "'\${value:(width + 1).(precision)f}'"
 	parsed := EntryPoint.expression.source(source)!
@@ -29,8 +28,6 @@ fn test_interpolation_format_components_and_dynamic_expressions() {
 fn test_malformed_interpolation_formats_produce_diagnostics() {
 	for format in ['', '--8d', '4.2.1f', 'word', '()', '(width +)', '8.'] {
 		source := "'\${value:" + format + "}'"
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len > 0, source
-		assert parsed.tree.root().text() == source
+		parsed := SyntaxResult.rejected.parse(source, .expression)!
 	}
 }

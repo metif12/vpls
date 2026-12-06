@@ -16,6 +16,13 @@ struct ScopedLocal {
 	id    LocalId
 }
 
+fn (a &ScopedLocal) by_scope(b &ScopedLocal) int {
+	if a.local.scope != b.local.scope {
+		return a.local.scope.index - b.local.scope.index
+	}
+	return a.id.index - b.id.index
+}
+
 fn (k ScopedLocal) visible_before(point [2]int) bool {
 	if k.local.scope.index != point[0] { return k.local.scope.index < point[0] }
 	return k.local.visible <= point[1]
@@ -39,10 +46,7 @@ fn LocalNames.from(locals []Local) LocalNames {
 		left, right := a.local, b.local
 		order := left.name.compare(right.name)
 		if order != 0 { return order }
-		if left.scope != right.scope {
-			return left.scope.index - right.scope.index
-		}
-		return a.id.index - b.id.index
+		return a.by_scope(b)
 	})
 	return names
 }
@@ -68,24 +72,22 @@ fn (names LocalNames) group_at(start int) LocalGroup {
 }
 
 fn (group LocalGroup) visible(s NameScope) ?LocalEntry {
-	if group.len == 0 { return none }
 	mut scope := s.scope
-	if group.len == 1 {
-		key := group[0]
-		if key.local.visible > s.at { return none }
-		if !s.body.contains(key.local.scope, scope) { return none }
-		return LocalEntry{key.id, false}
-	}
-	for scope.index >= group[0].local.scope.index {
+	for {
 		point := [scope.index, s.at]!
 		end := partition_point(group, point, ScopedLocal.visible_before)
-		key := group[end - 1] or { return none }
-		if key.local.scope == scope {
-			duplicate := end > 1 && group[end - 2].local.scope == scope
-			return LocalEntry{key.id, duplicate}
+		last := group[end - 1] or { return none }
+		owner := last.local.scope
+		if !s.body.contains(owner, scope) {
+			if end == 1 { return none }
+			scope = s.body.scopes[scope.index].parent
+			continue
 		}
-		if scope == root_scope { break }
-		scope = s.body.scopes[scope.index - 1].parent
+		if last.local.visible <= s.at {
+			duplicate := end > 1 && group[end - 2].local.scope == owner
+			return LocalEntry{last.id, duplicate}
+		}
+		scope = owner
 	}
 	return none
 }
@@ -174,7 +176,7 @@ pub fn LocalRename.new(site LocalSource, control Control) !LocalRename {
 	occurrences := target.occurrences(control)!
 	ranges := occurrences.rename_ranges()!
 	rename := LocalRename{original, body, local.name, ranges}
-	rename.unique(body)!
+	rename.unique(body.names.group(local.name))!
 	return rename
 }
 
@@ -189,27 +191,29 @@ pub fn (r &LocalRename) check(name Identifier) ! {
 	if !name.name.is_lower() {
 		return error('local names must use snake_case')
 	}
+	if name.name == r.name { return }
 	body := r.body
-	mut locals := body.locals.clone()
-	for id in body.declarations() {
-		if !r.selected(id) { continue }
-		locals[id.index] = Local{ ...locals[id.index], name: name.name }
+	old := body.names.group(r.name)
+	current := body.names.group(name.name)
+	mut renamed := LocalGroup{ cap: current.len + old.len }
+	renamed << current
+	mut kept := LocalGroup{}
+	for entry in old {
+		if r.selected(entry.id) { renamed << entry } else { kept << entry }
 	}
-	changed := &Body{ ...body, locals: locals, names: LocalNames.from(locals) }
-	r.unique(changed)!
+	renamed.sort_with_compare(ScopedLocal.by_scope)
+	r.unique(renamed)!
 	for id in body.uses() {
-		reference := body.reference(id)
-		if !reference.unqualified() {
-			continue
+		ref := body.reference(id)
+		if !ref.unqualified() || ref.name !in [r.name, name.name] { continue }
+		scope := body.names_at(id)
+		group := if ref.name == r.name { old } else { current }
+		before := group.visible(scope)
+		moves := if entry := before { r.selected(entry.id) } else { false }
+		after := if moves || ref.name == name.name { renamed } else { kept }
+		if before != after.visible(scope) {
+			return error('rename would change name resolution')
 		}
-		before := r.body.names_at(id).visible(reference.name)
-		selected := if entry := before { r.selected(entry.id) } else { false }
-		key := if selected { name.name } else { reference.name }
-		after := changed.names_at(id).visible(key)
-		if before == after {
-			continue
-		}
-		return error('rename would change name resolution')
 	}
 }
 
@@ -218,9 +222,7 @@ fn (r &LocalRename) selected(id LocalId) bool {
 	return original == r.target
 }
 
-fn (r &LocalRename) unique(body &Body) ! {
-	name := body.local(r.target).name
-	group := body.names.group(name)
+fn (r &LocalRename) unique(group LocalGroup) ! {
 	for slot in 1 .. group.len {
 		a, b := group[slot - 1], group[slot]
 		if a.local.scope != b.local.scope { continue }

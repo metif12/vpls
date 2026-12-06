@@ -1,7 +1,7 @@
 module parser
 
 import modules.syntax { Kind }
-import modules.testkit.syntax as syntaxkit { SyntaxModel, Shape }
+import modules.testkit.syntax as syntaxkit { SyntaxResult, SyntaxModel, Shape }
 
 fn test_match_patterns_accept_types_and_values() {
 	sources := [
@@ -9,10 +9,7 @@ fn test_match_patterns_accept_types_and_values() {
 		'match value { Value {} &Item {} else {} }',
 		'match [1, 2]! { [1, 2]! {} else {} }',
 	]
-	for source in sources {
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len == 0, '${source}: ${parsed.diagnostics}'
-	}
+	SyntaxResult.accepted.check(sources, .expression)!
 }
 
 fn test_match_preserves_subject_patterns_and_branch_blocks() {
@@ -38,12 +35,10 @@ fn test_match_preserves_subject_patterns_and_branch_blocks() {
 	]
 	for subject in ['value', 'mut value'] {
 		source := 'match ${subject} { .red, .blue { 1 } else { 2 } }'
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len == 0
+		parsed := SyntaxResult.accepted.parse(source, .expression)!
 		shape := Shape.new(parsed.tree, [.match_pattern])
 		assert shape.kinds == expected
 		assert shape.texts[.match_pattern] == ['.red', '.blue']
-		assert parsed.tree.root().text() == source
 	}
 }
 
@@ -62,17 +57,12 @@ fn test_match_expressions_compose_with_existing_grammar() {
 		"'value: \${match x { 0 { 1 } else { 2 } }}'",
 		'match x { 0 { if ready { 1 } else { 2 } } else { 3 } }',
 	]
-	for source in sources {
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len == 0, source
-		assert parsed.tree.root().text() == source
-	}
+	SyntaxResult.accepted.check(sources, .expression)!
 }
 
 fn test_match_ranges_are_inclusive_and_keep_bound_expressions() {
 	source := 'match value { low + 1 ... high - 1, 100 { true } else {} }'
-	parsed := EntryPoint.expression.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .expression)!
 	shape := Shape.new(parsed.tree, [.match_pattern, .range_expression])
 	expected := ['low + 1 ... high - 1', '100']
 	assert shape.texts[.match_pattern] == expected
@@ -91,10 +81,7 @@ fn test_match_patterns_and_bodies_have_separate_line_boundaries() {
 		'match value { 0 { return\n 1 }\r else {} }',
 		'match value { 0 {}\r\n 1 {}; else {} }',
 	]
-	for source in sources {
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len == 0, source
-	}
+	SyntaxResult.accepted.check(sources, .expression)!
 	invalid := [
 		'match value { 0\n , 1 {} }',
 		'match value { 0\n ... 10 {} }',
@@ -116,12 +103,10 @@ fn test_match_recovery_preserves_default_branch_and_call_closer() {
 	]
 	for prefix in prefixes {
 		source := prefix + '\nelse { fallback() } }'
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len > 0, prefix
+		parsed := SyntaxResult.rejected.parse(source, .expression)!
 		shape := Shape.new(parsed.tree, [.match_branch])
 		branches := shape.texts[.match_branch]
 		assert branches.last() == 'else { fallback() }', prefix
-		assert parsed.tree.root().text() == source
 	}
 	source := 'consume(match value { 0 { 1 })'
 	parsed := EntryPoint.expression.source(source)!
@@ -157,11 +142,7 @@ fn test_unexpected_pattern_tokens_make_progress() {
 		'match value { 1 { ) ] , : .. } else {} }',
 		'match value { ) ] }',
 	]
-	for source in sources {
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len > 0, source
-		assert parsed.tree.root().text() == source
-	}
+	SyntaxResult.rejected.check(sources, .expression)!
 }
 
 fn test_deep_matches_and_missing_closers_use_task_storage() {

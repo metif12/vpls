@@ -140,7 +140,7 @@ fn test_body_scopes_and_qualified_references_keep_distinct_origins() {
 	content := 'fn f(x int) { if x > 0 { y := x\nuse(y) }\n' +
 		'use(x.field, Foo{field: x}) }'
 	body := body_source(content).bodies[0]
-	assert body.scopes.len == 1
+	assert body.scopes.len == 2
 	root := body.locals[0].scope
 	inner := body.locals[1].scope
 	assert body.contains(root, inner)
@@ -195,12 +195,29 @@ fn test_body_ids_and_initializers_keep_function_ownership() {
 	assert source.bodies[1].locals.map(it.name) == ['a', 'z']
 }
 
+fn test_lexical_intervals_match_scope_parents_across_guard_branches() {
+	content := 'fn f() { if x := read() { { use(x) } } ' +
+		'else { call(fn () { { use(err) } }) } }'
+	body := body_source(content).bodies[0]
+	for i in 0 .. body.scopes.len {
+		inner := ScopeId{i}
+		mut ancestors := [inner]
+		for ancestors.last() != root_scope {
+			ancestors << body.scopes[ancestors.last().index].parent
+		}
+		for j in 0 .. body.scopes.len {
+			outer := ScopeId{j}
+			assert body.contains(outer, inner) == (outer in ancestors)
+		}
+	}
+}
+
 fn test_body_lowering_uses_an_explicit_stack() {
 	depth := 20000
 	content := 'fn f(x int) {' + '{'.repeat(depth) + 'use(x)' +
 		'}'.repeat(depth) + '}'
 	source := body_source(content).bodies[0]
-	assert source.scopes.len == depth
+	assert source.scopes.len == depth + 1
 	assert source.locals.len == 1
 	assert source.references.map(it.name) == ['int', 'x', 'use']
 	outer := source.locals[0].scope

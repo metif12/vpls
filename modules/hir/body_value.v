@@ -535,6 +535,19 @@ fn (mut l BodyLowering) expression(input Operand, scope ScopeId) bool {
 	return true
 }
 
+fn Operand.handles(kind syntax.Kind) bool {
+	return match kind {
+		.name, .group_expression, .member_expression,
+		.prefix_expression, .postfix_expression, .or_expression,
+		.call_expression, .bracket_application, .index_expression,
+		.array_initializer, .array_literal, .fixed_array_literal,
+		.map_expression, .struct_expression {
+			true
+		}
+		else { false }
+	}
+}
+
 fn (input Operand) lower(run &ValueRun, mut l BodyLowering) ValueInput {
 	scope := run.scope
 	mut current := input
@@ -569,12 +582,11 @@ fn (input Operand) lower(run &ValueRun, mut l BodyLowering) ValueInput {
 		l.children(node, scope, .write)
 		return InputKind.unknown
 	}
-	frame := if BodyTraversal.from(node) == .expression {
-		BodyFrame{ scope: scope, action: role, walk: node.children() }
+	if Operand.handles(node.kind) {
+		l.children(node, scope, role)
 	} else {
-		BodyFrame.region(node, scope)
+		l.frames << BodyFrame.region(node, scope)
 	}
-	l.frames << frame
 	return InputKind.unknown
 }
 

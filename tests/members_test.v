@@ -1,32 +1,22 @@
 module main
 
+import modules.testkit.semantic { ProjectEditor }
 import modules.analysis { Project }
-import modules.project { Module }
-import modules.text { Edit, Encoding }
+import modules.text { Encoding }
 import modules.vfs { FileId, Store }
 
 fn test_member_indices_rebind_when_declaration_generations_change() {
-	mut store := &Store{}
 	enum_text := 'pub enum Color { red }\n'
 	struct_text := 'pub struct Record { hidden int\npub:\nvalue int }\n'
 	library := enum_text + struct_text
-	lib := store.set_disk('file:///member-library.v', library)!
 	content := 'import lib as api\nfn f() { api.Color.red\n' +
 		'api.Record{value: 1}\n__offsetof(api.Record, hidden) }'
-	app := store.open('untitled:members', 1, content)!
-	mut files := analysis.Files.new(store)
-	view := store.view(app)!
-	dependency := store.view(lib)!
-	inputs := [
-		Module[FileId]{'app', [app]},
-		Module[FileId]{'lib', [lib]},
-	]
-	before := files.snapshot(inputs, none)!
+	mut editor, before := ProjectEditor.open(content, library)!
+	app := editor.app
+	lib := editor.library()!
 	changed := '// 中😀\n' + struct_text + enum_text
-	store.set_disk(dependency.uri, changed)!
-	next := store.view(lib)!
-	after_lib := files.source(next)!
-	after := files.snapshot(inputs, none)!
+	after := editor.replace(lib, changed)!
+	after_lib := after.source(lib)?
 	queries := {
 		'red\n':   'red }'
 		'value:':  'value int'
@@ -50,69 +40,46 @@ fn test_member_indices_rebind_when_declaration_generations_change() {
 }
 
 fn test_member_visibility_edits_preserve_layout_access_and_old_snapshots() {
-	mut store := &Store{}
 	library := 'pub struct Record { pub:\nvalue int }'
-	lib := store.set_disk('file:///visible-member.v', library)!
 	content := 'import lib as api\nfn f() { api.Record{value: 1}\n' +
 		'__offsetof(api.Record, value) }'
-	app := store.open('untitled:member-visibility', 1, content)!
-	mut files := analysis.Files.new(store)
-	view := store.view(app)!
-	dependency := store.view(lib)!
-	inputs := [
-		Module[FileId]{'app', [app]},
-		Module[FileId]{'lib', [lib]},
-	]
-	old := files.snapshot(inputs, none)!
+	mut editor, old := ProjectEditor.open(content, library)!
+	app := editor.app
+	lib := editor.library()!
 	point := content.index('value:')?
 	link := old.definition(app, point)?
 	changed := library.replace('pub:', 'mut:')
-	store.set_disk(dependency.uri, changed)!
-	current := files.snapshot(inputs, none)!
+	current := editor.replace(lib, changed)!
 	assert current.definition(app, point) == none
 	layout := current.definition(app, content.index('value)')?)?
 	assert layout.target.selection.start == changed.index('value int')?
 	assert old.definition(app, point)? == link
-	store.close(view.uri)!
+	editor.close()!
 	assert old.definition(app, point)? == link
 }
 
 fn test_constructor_edits_do_not_resolve_labels_without_a_known_type() {
-	mut store := &Store{}
 	content := 'struct Record { value int }\nfn f() { Record{value: 1} }'
-	id := store.open('untitled:member-edit', 1, content)!
-	mut registry := analysis.Files.new(store)
-	view := store.view(id)!
-	inputs := [Module[FileId]{'app', [id]}]
-	old := registry.snapshot(inputs, none)!
+	mut editor, old := ProjectEditor.open(content, none)!
+	id := editor.app
 	point := content.index('value:')?
 	link := old.definition(id, point)?
 	changed := content.replace('Record{value:', 'Record := 1\nRecord{value:')
-	store.change(view.uri, 2, [Edit{ text: changed }], .utf16)!
-	current := registry.snapshot(inputs, none)!
+	current := editor.replace(id, changed)!
 	assert current.definition(id, changed.index('value:')?) == none
 	assert old.definition(id, point)? == link
 }
 
 fn test_object_field_links_follow_dependency_types_and_visibility_edits() {
-	mut store := &Store{}
 	library := 'pub struct Record { pub:\nfield int }'
-	lib := store.set_disk('file:///object-library.v', library)!
 	content := 'import lib as api\nfn f(input api.Record) {\n' +
 		'input.field\nitem := api.Record{}\nitem.field\n' +
 		'cb := fn [item] () { item.field } }'
-	app := store.open('untitled:objects', 1, content)!
-	mut files := analysis.Files.new(store)
-	view := store.view(app)!
-	dependency := store.view(lib)!
-	inputs := [
-		Module[FileId]{'app', [app]},
-		Module[FileId]{'lib', [lib]},
-	]
-	before := files.snapshot(inputs, none)!
+	mut editor, before := ProjectEditor.open(content, library)!
+	app := editor.app
+	lib := editor.library()!
 	changed := '// 中😀\n' + library.replace('pub:', 'mut:')
-	store.set_disk(dependency.uri, changed)!
-	after := files.snapshot(inputs, none)!
+	after := editor.replace(lib, changed)!
 	queries := ['field\nitem', 'field\ncb', 'field }']
 	for query in queries {
 		point := content.index(query)?
@@ -122,63 +89,47 @@ fn test_object_field_links_follow_dependency_types_and_visibility_edits() {
 		assert after.definition(app, point) == none
 		assert before.definition(app, point)? == old
 	}
-	store.close(view.uri)!
+	editor.close()!
 	assert before.definition(app, content.index('field }')?) != none
 }
 
 fn test_capture_edits_and_parameter_types_invalidate_only_new_snapshots() {
-	mut store := &Store{}
 	content := 'struct First { value int }\nstruct Second { value int }\n' +
 		'fn f(input First) { cb := fn [input] () { input.value } }'
-	id := store.open('untitled:capture-types', 1, content)!
-	mut registry := analysis.Files.new(store)
-	view := store.view(id)!
-	source := registry.source(view)!
-	inputs := [Module[FileId]{'app', [id]}]
-	before := registry.snapshot(inputs, none)!
+	mut editor, before := ProjectEditor.open(content, none)!
+	id := editor.app
 	point := content.index('value }')?
 	original := before.definition(id, point)?
 	changed := content.replace('input First', 'input Second')
-	store.change(view.uri, 2, [Edit{ text: changed }], .utf16)!
-	after := registry.snapshot(inputs, none)!
+	after := editor.replace(id, changed)!
 	current := after.definition(id, changed.index('value }')?)?
 	assert current.target.symbol.owner != original.target.symbol.owner
 	assert current.target.selection.start == content.last_index('value int')?
 	assert before.definition(id, point)? == original
 	uncaptured := changed.replace('[input]', '[]')
-	store.change(view.uri, 3, [Edit{ text: uncaptured }], .utf16)!
-	final_snapshot := registry.snapshot(inputs, none)!
+	final_snapshot := editor.replace(id, uncaptured)!
 	assert final_snapshot.definition(id, uncaptured.index('value }')?) == none
 	assert after.definition(id, changed.index('value }')?)? == current
 }
 
 fn test_field_and_return_type_edits_rebind_value_flows_in_new_snapshots() {
-	mut store := &Store{}
 	library := 'struct Leaf { pub: value int }\n' +
 		'struct Other { pub: value int }\n' +
 		'pub struct Branch { pub: leaf Leaf }\n' +
 		'pub struct Alternate { pub: leaf Other }\n' +
 		'pub fn make() Branch { return Branch{} }'
-	lib := store.set_disk('file:///value-flow-library.v', library)!
 	content := 'import lib as api\nfn f(seed api.Branch) {\n' +
 		'copy := (seed)\ncopy.leaf.value\n' +
 		'local := &(api.Branch{})\nlocal.leaf.value\n' +
 		'produced := api.make()\nproduced.leaf.value\n' +
 		'(api.make()).leaf.value\n' +
 		'cb := fn [produced] () { produced.leaf.value } }'
-	app := store.open('untitled:value-flows', 1, content)!
-	mut files := analysis.Files.new(store)
-	view := store.view(app)!
-	dependency := store.view(lib)!
-	inputs := [
-		Module[FileId]{'app', [app]},
-		Module[FileId]{'lib', [lib]},
-	]
-	before := files.snapshot(inputs, none)!
+	mut editor, before := ProjectEditor.open(content, library)!
+	app := editor.app
+	lib := editor.library()!
 	fields := library.replace('leaf Leaf', 'leaf Other')
 	changed := '// 中😀\n' + fields.replace('make() Branch', 'make() Alternate')
-	store.set_disk(dependency.uri, changed)!
-	after := files.snapshot(inputs, none)!
+	after := editor.replace(lib, changed)!
 	queries := [
 		'value\nlocal',
 		'value\nproduced',
@@ -198,27 +149,21 @@ fn test_field_and_return_type_edits_rebind_value_flows_in_new_snapshots() {
 		assert current.target.selection.start == target
 		assert before.definition(app, point)? == old
 	}
-	store.close(view.uri)!
+	editor.close()!
 	assert after.definition(app, content.index('value }')?) != none
 }
 
 fn test_initializer_edits_remove_dependent_copy_and_capture_types() {
-	mut store := &Store{}
 	content := 'struct Row { value int }\n' +
 		'fn make() Row { return Row{} }\nfn f() {\n' +
 		'source := make()\ncopy := (source)\n' +
 		'cb := fn [copy] () { copy.value } }'
-	id := store.open('untitled:copy-edit', 1, content)!
-	mut registry := analysis.Files.new(store)
-	view := store.view(id)!
-	source := registry.source(view)!
-	inputs := [Module[FileId]{'app', [id]}]
-	before := registry.snapshot(inputs, none)!
+	mut editor, before := ProjectEditor.open(content, none)!
+	id := editor.app
 	point := content.index('value }')?
 	original := before.definition(id, point)?
 	changed := content.replace('source := make()', 'source := 0')
-	store.change(view.uri, 2, [Edit{ text: changed }], .utf16)!
-	after := registry.snapshot(inputs, none)!
+	after := editor.replace(id, changed)!
 	assert after.definition(id, changed.index('value }')?) == none
 	assert before.definition(id, point)? == original
 	local := after.definition(id, changed.index('copy.value')?)?
@@ -232,20 +177,12 @@ struct LibraryHistory {
 }
 
 fn LibraryHistory.read(content string, versions []string) !LibraryHistory {
-	mut store := &Store{}
-	lib_uri := 'file:///lib.v'
-	app_uri := 'untitled:members'
-	lib := store.set_disk(lib_uri, versions[0])!
-	app := store.open(app_uri, 1, content)!
-	inputs := [Module[FileId]{'app', [app]}, Module[FileId]{'lib', [lib]}]
-	mut files := analysis.Files.new(store)
-	mut snapshots := []&Project{cap: versions.len}
-	for library in versions {
-		store.set_disk(lib_uri, library)!
-		snapshots << files.snapshot(inputs, none)!
-	}
-	store.close(app_uri)!
-	return LibraryHistory{app, lib, snapshots}
+	mut editor, first := ProjectEditor.open(content, versions[0])!
+	lib := editor.library()!
+	mut snapshots := [first]
+	for version in versions[1..] { snapshots << editor.replace(lib, version)! }
+	editor.close()!
+	return LibraryHistory{editor.app, lib, snapshots}
 }
 
 fn test_container_and_error_shapes_belong_to_their_snapshots() {

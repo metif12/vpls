@@ -1,5 +1,6 @@
 module vfs
 
+import modules.sequence { partition_point }
 import modules.text { Edit, EditBuffer, Encoding, Snapshot }
 
 pub type FileId = int
@@ -61,7 +62,7 @@ mut:
 	ids        map[string]FileId
 	files      []Entry
 	base       int
-	opened     []FileId
+	opened     OpenFiles
 	revision   u64
 	latest     int = -1
 	cleared_at u64
@@ -149,6 +150,15 @@ pub fn (mut s Store) alias(uri string, id FileId) ! {
 	s.ids[uri] = id
 }
 
+type OpenFiles = []FileId
+
+fn (files OpenFiles) slot(id FileId) int {
+	if files.len == 0 || files.last() < id { return files.len }
+	return partition_point(files, id, fn (a FileId, b FileId) bool {
+		return a < b
+	})
+}
+
 pub fn (s &Store) open_count() int {
 	return s.opened.len
 }
@@ -217,8 +227,7 @@ pub fn (mut s Store) open(uri string, version i32, content string) !FileId {
 	id := s.intern(uri)
 	buffer := EditBuffer(snapshot)
 	s.files[int(id) - s.base].overlay = &Document{version, buffer, ''}
-	s.opened << id
-	s.opened.sort()
+	s.opened.insert(s.opened.slot(id), id)
 	s.publish(id)
 	s.files[int(id) - s.base].openness = s.revision
 	return id
@@ -248,7 +257,7 @@ pub fn (mut s Store) close(uri string) !FileId {
 		s.ids.delete(document.alias)
 	}
 	s.files[int(id) - s.base].overlay = none
-	s.opened.delete(s.opened.index(id))
+	s.opened.delete(s.opened.slot(id))
 	s.publish(id)
 	s.files[int(id) - s.base].openness = s.revision
 	return id

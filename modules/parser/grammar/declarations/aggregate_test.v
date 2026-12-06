@@ -1,7 +1,7 @@
 module parser
 
 import modules.syntax { Kind }
-import modules.testkit.syntax as syntaxkit { Shape }
+import modules.testkit.syntax as syntaxkit { SyntaxResult, Shape }
 
 fn test_aggregate_declarations_have_distinct_nodes() {
 	cases := {
@@ -14,11 +14,9 @@ fn test_aggregate_declarations_have_distinct_nodes() {
 		'struct JS.Object {}':                .foreign_struct
 	}
 	for source, expected in cases {
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len == 0, source
+		parsed := SyntaxResult.accepted.parse(source, .file)!
 		mut items := parsed.tree.root().children()
 		assert items.next()?.kind == expected
-		assert parsed.tree.root().text() == source
 	}
 }
 
@@ -31,8 +29,7 @@ fn test_fields_sections_and_embedded_types_preserve_structure() {
 		'module:\n callback fn(int) !T\n' +
 		'__global:\n shared_value shared T\n' +
 		'}'
-	parsed := EntryPoint.file.source(source)!
-	assert parsed.diagnostics.len == 0, '${parsed.diagnostics}'
+	parsed := SyntaxResult.accepted.parse(source, .file)!
 	shape := Shape.new(parsed.tree, [.declaration_name])
 	member_kinds := [Kind.member_section, .field_declaration, .embedded_type]
 	members := shape.kinds.filter(it in member_kinds)
@@ -67,8 +64,7 @@ fn test_fields_sections_and_embedded_types_preserve_structure() {
 fn test_enum_backing_type_and_values() {
 	source := 'enum Flags as u64 {\n first = 1 << 3\n' +
 		' second\n third = first | 16\n}'
-	parsed := EntryPoint.file.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .file)!
 	shape := Shape.new(parsed.tree, [.enum_variant, .named_type])
 	expected := ['first = 1 << 3', 'second', 'third = first | 16']
 	assert shape.texts[.enum_variant] == expected
@@ -82,8 +78,7 @@ fn test_interface_fields_methods_and_embedded_interfaces() {
 		' ready() bool\n reset()\n' +
 		'mut:\n update(value T)\n' +
 		'}'
-	parsed := EntryPoint.file.source(source)!
-	assert parsed.diagnostics.len == 0, '${parsed.diagnostics}'
+	parsed := SyntaxResult.accepted.parse(source, .file)!
 	shape := Shape.new(parsed.tree, [.interface_method, .parameter_name])
 	expected := [
 		'read(mut buffer []u8, int) !int',
@@ -103,11 +98,7 @@ fn test_anonymous_aggregates_compose_with_type_grammar() {
 		'fn(struct { x int }) !union { x int; y f64 }',
 		'Box[struct { value map[string][]T }]',
 	]
-	for source in sources {
-		parsed := EntryPoint.type_expression.source(source)!
-		assert parsed.diagnostics.len == 0, source
-		assert parsed.tree.root().text() == source
-	}
+	SyntaxResult.accepted.check(sources, .type_expression)!
 	file := 'type Item = struct { value int }\n' +
 		'fn get() struct { value int } {}'
 	assert EntryPoint.file.source(file)!.diagnostics.len == 0
@@ -130,9 +121,7 @@ fn test_aggregate_recovery_preserves_following_declarations() {
 	]
 	for prefix in prefixes {
 		source := prefix + '\nfn next() {}'
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len > 0, prefix
-		assert parsed.tree.root().text() == source
+		parsed := SyntaxResult.rejected.parse(source, .file)!
 		mut items := parsed.tree.root().children()
 		assert items.next()?.kind != .function_declaration
 		function := items.next()?
@@ -169,19 +158,14 @@ fn test_member_newlines_defaults_and_unexpected_tokens() {
 		'enum Value { first = }',
 		'interface Job { run() {} }',
 	]
-	for source in invalid {
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len > 0, source
-		assert parsed.tree.root().text() == source
-	}
+	SyntaxResult.rejected.check(invalid, .file)!
 }
 
 fn test_aggregate_extensions_share_type_and_signature_parsing() {
 	source := 'struct Item[T] implements Reader[T], pkg.Writer {\n' +
 		'pub module_mut:\n volatile state int @[custom]\n}\n' +
 		'interface Reader { read[T](value T) !T @[custom] }'
-	parsed := EntryPoint.file.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .file)!
 	text_kinds := [Kind.implements_clause, .member_section, .interface_method]
 	shape := Shape.new(parsed.tree, text_kinds)
 	clause := 'implements Reader[T], pkg.Writer'
@@ -196,8 +180,7 @@ fn test_aggregate_extensions_share_type_and_signature_parsing() {
 fn test_volatile_name_and_modifier_have_distinct_field_names() {
 	source := 'struct Item { volatile int\n volatile state int\n' +
 		' volatile int = 1\n volatile int @[custom]\n}'
-	parsed := EntryPoint.file.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .file)!
 	shape := Shape.new(parsed.tree, [.declaration_name])
 	expected := ['Item', 'volatile', 'state', 'volatile', 'volatile']
 	assert shape.texts[.declaration_name] == expected
@@ -205,17 +188,13 @@ fn test_volatile_name_and_modifier_have_distinct_field_names() {
 
 fn test_reference_embeddings_use_type_grammar_and_recover_at_members() {
 	content := 'struct Outer { &api.Inner\n&&Base\npub: value int }'
-	parsed := EntryPoint.file.source(content)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(content, .file)!
 	shape := Shape.new(parsed.tree, [.embedded_type, .field_declaration])
 	expected := ['&api.Inner', '&&Base']
 	assert shape.texts[.embedded_type] == expected
 	assert shape.texts[.field_declaration] == ['value int']
-	assert parsed.tree.root().text() == content
 	broken := 'struct Outer { &\n}\nfn next() {}'
-	recovered := EntryPoint.file.source(broken)!
-	assert recovered.diagnostics.len > 0
-	assert recovered.tree.root().text() == broken
+	recovered := SyntaxResult.rejected.parse(broken, .file)!
 	mut children := recovered.tree.root().children()
 	assert children.next()?.kind == .struct_declaration
 	assert children.next()?.kind == .function_declaration
@@ -227,8 +206,7 @@ fn test_field_access_defaults_and_named_variant_syntax() {
 		'@[meta.Route(method: .get)]\n' +
 		'type Opt[T] = Empty | Some(T)\n' +
 		'fn f(module string) { if ok && (mut value is Opt[int].Some) {} }'
-	parsed := EntryPoint.file.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .file)!
 	shape := Shape.new(parsed.tree, [.field_declaration, .sum_variant])
 	fields := ['pub []int', 'pub mut values []int']
 	assert shape.texts[.field_declaration] == fields

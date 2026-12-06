@@ -1,7 +1,7 @@
 module main
 
 import modules.testkit.semantic
-import modules.analysis { Project, Source }
+import modules.analysis
 import modules.hir { Surface }
 import modules.project { Module }
 import modules.text { Edit }
@@ -25,10 +25,8 @@ fn test_hover_documentation_edits_keep_semantic_facts_and_old_views() {
 	store.change(view.uri, 2, [Edit{ text: changed }], .utf16)!
 	current := store.view(id)!
 	parsed := semantic.file(.file, current.text)!
-	updated := files.source(current)!
 	assert Surface.lower(parsed.syntax.tree).items == surface.items
-	updated_module := Module[Source]{'app', [updated]}
-	after := Project.new(current.revision, [updated_module], none)!
+	after := files.snapshot(inputs, none)!
 	offset := changed.last_index('read')?
 	assert after.definition(id, offset)?.target.symbol == identity
 	documentation := ['Updated 中😀.', 'Second line.']
@@ -36,9 +34,8 @@ fn test_hover_documentation_edits_keep_semantic_facts_and_old_views() {
 	assert after.hover(id, offset)?.signature == old.signature
 	assert old.doc_lines() == ['First.']
 	assert before.hover(id, point)?.range == old.range
-	fresh := files.source(current)!
-	fresh_module := Module[Source]{'app', [fresh]}
-	cold := Project.new(current.revision, [fresh_module], none)!
+	mut fresh := analysis.Files.new(store)
+	cold := fresh.snapshot(inputs, none)!
 	cold_hover := cold.hover(id, offset)?
 	warm_hover := after.hover(id, offset)?
 	assert cold_hover.signature == warm_hover.signature

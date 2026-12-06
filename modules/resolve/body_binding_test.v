@@ -37,37 +37,27 @@ fn test_binding_reads_value_types_only_for_value_flow_consumers() {
 }
 
 fn test_qualified_enum_values_resolve_members_and_unbound_methods() {
-	library := 'pub enum Color { red }\n' +
-		'pub fn (c Color) paint() {}\npub fn Color.mix() {}\n' +
-		'pub fn (c Color) mix() {}\nfn (c Color) hide() {}'
-	content := 'import lib { Color }\nfn f() {\na := Color.paint\n' +
-		'b := Color.mix\nc := Color.red\nd := Color.hide\nColor.paint() }'
-	expected := {
-		'paint\n': library.index('paint()')?
-		'mix\n':   library.index('mix()')?
-		'red\n':   library.index('red }')?
-		'hide\n':  -1
-		'paint()': -1
-	}
-	bindings := verified_bindings(content, library)!
-	bindings.expect(expected)
+	library := 'pub enum Color { «=»red }\n' +
+		'pub fn (c Color) «=»paint() {}\n' +
+		'pub fn Color.«=»mix() {}\n' +
+		'pub fn (c Color) mix() {}\n' +
+		'fn (c Color) hide() {}'
+	source := 'import lib { Color }\n' +
+		'fn f() {\n' +
+		'a := Color.«»paint\nb := Color.«»mix\nc := Color.«»red\n' +
+		'd := Color.«?»hide\nColor.«?»paint() }'
+	verified_bindings(source, library)!
 }
 
 fn test_body_module_values_respect_import_visibility_and_ambiguity() {
-	library := 'pub fn run() {}\nfn hidden() {}\npub fn answer() {}'
-	content := 'import lib as api { answer }\n' +
-		'const own = 1\nfn f() { api.run()\napi.hidden()\n' +
-		'use(answer, own)\nf()\nC.run()\nJS.run() }'
-	expected := {
-		'run()\napi': library.index('run()')?
-		'hidden()\n': -1
-		'answer,':    library.index('answer')?
-		'own)':       content.index('own =')?
-		'f()\nC':     content.index('f() {')?
-		'run()\nJS':  -1
-		'run() }':    -1
-	}
-	verified_bindings(content, library)!.expect(expected)
+	library := 'pub fn «=»run() {}\n' +
+		'fn hidden() {}\n' +
+		'pub fn «=»answer() {}'
+	source := 'import lib as api { answer }\n' +
+		'const «=»own = 1\n' +
+		'fn «=»f() { api.«»run()\napi.«?»hidden()\n' +
+		'use(«»answer, «»own)\n«»f()\nC.«?»run()\nJS.«?»run() }'
+	verified_bindings(source, library)!
 	duplicate := 'import lib { answer }\nconst answer = 0\n' +
 		'fn f() { use(answer) }'
 	ambiguous := verified_bindings(duplicate, library)!
@@ -75,22 +65,14 @@ fn test_body_module_values_respect_import_visibility_and_ambiguity() {
 }
 
 fn test_body_module_fallback_stops_at_local_and_capture_barriers() {
-	content := 'const value = 1\nconst err = 2\n' +
-		'fn f(value int) { value := 3\nuse(value)\n' +
-		'cb := fn () { missing(value) }\n' +
-		'bad := fn [absent] () { missing(absent) }\n' +
-		'fetch() or { failure(err) } }\n' +
-		'fn g() { before(value)\nvalue := 4\nafter(value) }'
-	expected := {
-		'value)\ncb':    -1
-		'value) }\nbad': -1
-		'absent) }':     -1
-		'err) }':        -1
-		'value)\nvalue': content.index('value =')?
-		'value) }':      -1
-	}
-	bindings := verified_bindings(content, '')!
-	bindings.expect(expected)
+	source := 'const «=»value = 1\nconst err = 2\n' +
+		'fn f(value int) { value := 3\nuse(«?»value)\n' +
+		'cb := fn () { missing(«?»value) }\n' +
+		'bad := fn [absent] () { missing(«?»absent) }\n' +
+		'fetch() or { failure(«?»err) } }\n' +
+		'fn g() { before(«»value)\nvalue := 4\nafter(value) }'
+	bindings := verified_bindings(source, '')!
+	content := bindings.content
 	implicit := content.index('err) }')?
 	assert bindings.names.values.all(it.selection.start != implicit)
 	last := bindings.definition_at(content.last_index('value)')?)?
@@ -112,74 +94,47 @@ fn test_body_module_qualifiers_are_blocked_by_any_lexical_candidate() {
 }
 
 fn test_body_types_and_closure_signatures_use_lexical_generic_parameters() {
-	library := 'pub struct Item {}\npub fn value() {}'
-	content := 'import lib as api\nfn f[T](x T) {\n' +
-		'a := api.Item{}\nb := []api.Item{}\nx is api.Item\n' +
-		'cb := fn [x] [U](p map[T][]U) ?api.Item {\n' +
-		'inner := fn (q U) T { return x as T }\n' +
-		'return p as api.Item }\nx as api.value }'
-	outer := content.index('[T]')? + 1
-	inner := content.index('[U]')? + 1
-	expected := {
-		'Item{}':  library.index('Item')?
-		'Item\n':  library.index('Item')?
-		'T][]':    outer
-		'U)':      inner
-		'Item {':  library.index('Item')?
-		'U) T':    inner
-		'T {':     outer
-		'T }':     outer
-		'Item }':  library.index('Item')?
-		'value }': -1
-	}
-	verified_bindings(content, library)!.expect(expected)
+	library := 'pub struct «=»Item {}\n' +
+		'pub fn value() {}'
+	source := 'import lib as api\n' +
+		'fn f[«=»T](x T) {\n' +
+		'a := api.«»Item{}\n' +
+		'b := []api.Item{}\n' +
+		'x is api.«»Item\n' +
+		'cb := fn [x] [«=»U](p map[«»T][]«»U) ?api.«»Item {\n' +
+		'inner := fn (q «»U) «»T { return x as «»T }\n' +
+		'return p as api.«»Item }\n' +
+		'x as api.«?»value }'
+	verified_bindings(source, library)!
 }
 
 fn test_body_types_do_not_resolve_wrong_kinds_or_leak_closure_parameters() {
-	content := 'struct Item {}\nstruct Hidden {}\n' +
-		'fn f(x int) {\ncb := fn [Hidden](Item Item) Item {\n' +
-		'x as Hidden\nItem as Item }\nx as Hidden }'
-	item := content.index('Item {}')?
-	expected := {
-		'Item) Item': item
-		'Item {\n':   item
-		'Hidden\n':   -1
-		'Item }':     -1
-		'Hidden }':   content.index('Hidden {}')?
-	}
-	bindings := verified_bindings(content, '')!
-	bindings.expect(expected)
+	source := 'struct «=»Item {}\n' +
+		'struct «=»Hidden {}\n' +
+		'fn f(x int) {\n' +
+		'cb := fn [Hidden](Item «»Item) «»Item {\n' +
+		'x as «?»Hidden\nItem as «?»Item }\n' +
+		'x as «»Hidden }'
+	verified_bindings(source, '')!
 }
 
 fn test_body_generic_shadowing_is_local_to_each_closure() {
-	content := 'fn f[T](x T) { cb := fn [] [T](p T) T { return p }\n' +
-		'other := fn [] [U](p T) U { return p }\nx as T }'
-	outer := content.index('[T]')? + 1
-	expected := {
-		'T) T': content.index('[] [T]')? + 4
-		'T {':  content.index('[] [T]')? + 4
-		'T) U': outer
-		'U {':  content.index('[U]')? + 1
-		'T }':  outer
-	}
-	verified_bindings(content, '')!.expect(expected)
+	header := 'fn f[«=»T](x T) { cb := '
+	source := header + 'fn [] [«=inner»T](p «inner»T) «inner»T { return ' +
+		'p }\n' +
+		'other := fn [] [«=»U](p «»T) «»U { return p }\n' +
+		'x as «»T }'
+	verified_bindings(source, '')!
 }
 
 fn test_body_navigation_skips_fields_and_implicit_initializer_names() {
-	content := 'struct Item { field int }\nconst field = 1\n' +
-		'const it = 2\nfn f(x int) {\n' +
-		'__offsetof(Item, field)\n' +
-		'xs := []Item{len: 2, init: it}\nx.field\nx.field.next }'
-	expected := {
-		'Item,':      content.index('Item {')?
-		'field)':     content.index('field int')?
-		'Item{len':   content.index('Item {')?
-		'it}':        content.index('it =')?
-		'field\n':    -1
-		'field.next': -1
-		'next }':     -1
-	}
-	verified_bindings(content, '')!.expect(expected)
+	source := 'struct «=»Item { «=»field int }\n' +
+		'const field = 1\nconst «=»it = 2\n' +
+		'fn f(x int) {\n' +
+		'__offsetof(«»Item, «»field)\n' +
+		'xs := []«»Item{len: 2, init: «»it}\n' +
+		'x.«?»field\nx.«?»field.«?»next }'
+	verified_bindings(source, '')!
 }
 
 fn test_body_bindings_keep_deep_capture_and_type_traversals_iterative() {
@@ -209,14 +164,12 @@ fn test_body_module_values_respect_conditional_and_missing_imports() {
 }
 
 fn test_body_module_calls_keep_names_matching_implicit_array_methods() {
-	library := 'pub fn map(x int) {}\npub fn filter(x int) {}'
-	content := 'import lib as api\nfn f(x int) {\n' +
-		'api.map(x)\napi.filter(x) }'
-	expected := {
-		'map(x)':    library.index('map(')?
-		'filter(x)': library.index('filter(')?
-	}
-	verified_bindings(content, library)!.expect(expected)
+	library := 'pub fn «=»map(x int) {}\n' +
+		'pub fn «=»filter(x int) {}'
+	source := 'import lib as api\n' +
+		'fn f(x int) {\n' +
+		'api.«»map(x)\napi.«»filter(x) }'
+	verified_bindings(source, library)!
 }
 
 fn test_body_values_use_builtin_fallback_only_after_module_lookup() {
@@ -244,18 +197,13 @@ fn test_body_values_use_builtin_fallback_only_after_module_lookup() {
 }
 
 fn test_local_alias_type_references_use_the_declarations_own_generics() {
-	library := 'pub struct Item {}'
-	content := 'import lib as api\nfn f[T](x T) {\n' +
-		'type Alias = api.Item\n' +
-		'type Generic[U] = map[T]U\nx as Alias\nx as U }'
-	expected := {
-		'Item\n':  library.index('Item')?
-		'T]U':     content.index('f[T]')? + 2
-		'U\nx':    content.index('Generic[U]')? + 8
-		'Alias\n': content.index('Alias =')?
-		'U }':     -1
-	}
-	verified_bindings(content, library)!.expect(expected)
+	library := 'pub struct «=»Item {}'
+	source := 'import lib as api\n' +
+		'fn f[«=»T](x T) {\n' +
+		'type «=»Alias = api.«»Item\n' +
+		'type Generic[«=»U] = map[«»T]«»U\nx as «»Alias\n' +
+		'x as «?»U }'
+	verified_bindings(source, library)!
 }
 
 fn test_body_binding_uses_explicit_bodies_and_compatible_declaration_positions() {

@@ -226,20 +226,12 @@ fn (mut c Client) folders(added []WorkspaceFolder, removed []WorkspaceFolder) {
 }
 
 fn (mut client Client) navigation_transcript(method string) ! {
-	init := '{"jsonrpc":"2.0","id":1,"method":"initialize",' +
-		'"params":{"capabilities":{"textDocument":' +
-		'{"${method}":{"linkSupport":true}}}}}'
-	client.send(init)
-	initialized := client.response()!
-	result := initialized['result']! as map[string]json2.Any
-	capabilities := result['capabilities']! as map[string]json2.Any
-	assert capabilities['${method}Provider']!.bool()
-	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	support := '{"${method}":{"linkSupport":true}}'
+	caps := client.initialize('{"capabilities":{"textDocument":${support}}}')!
+	assert caps['${method}Provider']!.bool()
 	content := 'struct Item {}\nfn f(x Item) { use(x) }'
-	opened := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
-		'"params":{"textDocument":{"uri":"untitled:x","languageId":"v",' +
-		'"version":1,"text":${json2.encode(content)}}}}'
-	client.send(opened)
+	mut doc := RepositoryDocument{ uri: 'untitled:x', content: content }
+	doc.open(mut client)
 	character := if method == 'definition' { 7 } else { 19 }
 	query := '{"jsonrpc":"2.0","id":"中😀","method":' +
 		'"textDocument/${method}","params":{"textDocument":' +
@@ -253,10 +245,7 @@ fn (mut client Client) navigation_transcript(method string) ! {
 	selected := json2.decode[Range](link['targetSelectionRange']!.json_str())!
 	assert selected == Range{Position{0, 7}, Position{0, 11}}
 	changed := '// 中😀\n' + content
-	edit := '{"jsonrpc":"2.0","method":"textDocument/didChange",' +
-		'"params":{"textDocument":{"uri":"untitled:x","version":2},' +
-		'"contentChanges":[{"text":${json2.encode(changed)}}]}}'
-	client.send(edit)
+	doc.change([Edit{ text: changed }], mut client)!
 	client.send(query.replace('"line":1', '"line":2'))
 	after := client.response()!
 	updated := (after['result']! as []json2.Any)[0] as map[string]json2.Any
@@ -279,12 +268,12 @@ mut:
 }
 
 fn (d RepositoryDocument) open(mut client Client) {
-	content := json2.encode(d.content)
 	uri := json2.encode(d.uri)
+	encoded := json2.encode(d.content)
 	params := '{"textDocument":{"uri":${uri},"languageId":"v",' +
-		'"version":1,"text":${content}}}'
-	client.send('{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
-		'"params":${params}}')
+		'"version":${d.version},"text":${encoded}}}'
+	note := Notification{'textDocument/didOpen', Payload.fragments(params)}
+	client.send(note.encode())
 }
 
 fn (d RepositoryDocument) references(mut client Client) ! {
@@ -635,7 +624,8 @@ fn test_stdio_formats_the_open_snapshot_and_returns_applicable_edits() {
 	range := Range{Position{2, 22}, Position{2, 23}}
 	assert edits == [lsp.TextEdit{range, ''}]
 	doc.change([Edit{edits[0].range, edits[0].new_text}], mut client)!
-	assert client.document[[]lsp.TextEdit]('formatting', params)!.len == 0
+	empty := client.call('textDocument/formatting', params)!
+	assert empty.json_str() == '[]'
 	doc.change([Edit{ text: 'fn broken( }' }], mut client)!
 	client.expect_fault('textDocument/formatting', params, -32803)!
 	assert os.read_file(path)! == disk
@@ -668,8 +658,9 @@ fn test_stdio_range_formatting_is_local_to_the_open_snapshot() {
 	}
 	doc.change(changes, mut client)!
 	assert doc.content == prefix + "\ts := '🌍' + 'V'\r\n" + suffix
-	assert client.document[[]lsp.TextEdit]('rangeFormatting', area)!.len == 0
 	method := 'textDocument/rangeFormatting'
+	empty := client.call(method, area)!
+	assert empty.json_str() == '[]'
 	client.expect_fault(method, params + '}', -32602)!
 	reversed := Range{range.end, range.start}
 	invalid := params + ',"range":${json2.encode(reversed)}}'
@@ -680,50 +671,29 @@ fn test_stdio_range_formatting_is_local_to_the_open_snapshot() {
 fn test_stdio_signature_help_edits_close_and_reopen() {
 	mut client := Client.start()
 	defer { client.close() }
-	initialize := '{"jsonrpc":"2.0","id":0,"method":"initialize",' +
-		'"params":{"capabilities":{"textDocument":{"signatureHelp":{' +
-		'"signatureInformation":{"parameterInformation":{' +
-		'"labelOffsetSupport":true}}}}}}}'
-	client.send(initialize)
-	client.response()!
-	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	signature := '{"signatureInformation":{"parameterInformation":' +
+		'{"labelOffsetSupport":true}}}'
+	caps := '{"textDocument":{"signatureHelp":${signature}}}'
+	client.initialize('{"capabilities":${caps}}')!
+	uri := 'untitled:signature'
 	content := 'fn target(a int, b int) {}\nfn f() { target(1, 2) }'
-	opened := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
-		'"params":{"textDocument":{"uri":"untitled:signature",' +
-		'"languageId":"v","version":1,"text":${json2.encode(content)}}}}'
-	client.send(opened)
-	query := '{"jsonrpc":"2.0","id":1,"method":' +
-		'"textDocument/signatureHelp","params":{"textDocument":' +
-		'{"uri":"untitled:signature"},"position":{"line":1,"character":19}}}'
-	client.send(query)
-	first := client.response()!
-	initial_json := first['result']!.json_str()
-	initial := json2.decode[SignatureHelp](initial_json)!
+	mut doc := RepositoryDocument{ uri: uri, content: content }
+	doc.open(mut client)
+	query := '{"textDocument":{"uri":"${uri}"},' +
+		'"position":{"line":1,"character":19}}'
+	initial := client.document[SignatureHelp]('signatureHelp', query)!
 	assert initial.signatures[0].label == 'fn target(a int, b int)'
 	assert initial.active_parameter? == 1
 	changed := content.replace('a int, b int', 'rest ...int')
-	change := '{"jsonrpc":"2.0","method":"textDocument/didChange",' +
-		'"params":{"textDocument":{"uri":"untitled:signature","version":2},' +
-		'"contentChanges":[{"text":${json2.encode(changed)}}]}}'
-	client.send(change)
-	client.send(query)
-	second := client.response()!
-	updated_json := second['result']!.json_str()
-	updated := json2.decode[SignatureHelp](updated_json)!
+	doc.change([Edit{ text: changed }], mut client)!
+	updated := client.document[SignatureHelp]('signatureHelp', query)!
 	assert updated.signatures[0].label == 'fn target(rest ...int)'
 	assert updated.active_parameter? == 0
-	client.close_document('untitled:signature')
-	client.send(query)
-	missing := client.response()!
-	assert 'error' in missing, missing.str()
-	fault := missing['error']! as map[string]json2.Any
-	assert fault['code']!.int() == -32602
-	client.send(opened)
-	client.send(query)
-	reopened := client.response()!
-	restored_json := reopened['result']!.json_str()
-	restored := json2.decode[SignatureHelp](restored_json)!
-	assert restored == initial
+	client.close_document(uri)
+	client.expect_fault('textDocument/signatureHelp', query, -32602)!
+	doc = RepositoryDocument{ uri: uri, content: content }
+	doc.open(mut client)
+	assert client.document[SignatureHelp]('signatureHelp', query)! == initial
 	client.shutdown()!
 	assert client.process.stderr_slurp() == ''
 }
@@ -767,37 +737,24 @@ fn test_exit_without_shutdown_is_unsuccessful() {
 fn test_stdio_hierarchical_symbols_and_edits() {
 	mut client := Client.start()
 	defer { client.close() }
-	init := '{"jsonrpc":"2.0","id":1,"method":"initialize",' +
-		'"params":{"capabilities":{"textDocument":{"documentSymbol":' +
-		'{"hierarchicalDocumentSymbolSupport":true}}}}}'
-	client.send(init)
-	initialized := client.response()!
-	result := initialized['result']! as map[string]json2.Any
-	capabilities := result['capabilities']! as map[string]json2.Any
-	assert capabilities['documentSymbolProvider']!.bool()
-	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
-	open := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
-		'"params":{"textDocument":{"uri":"untitled:x","languageId":"v",' +
-		'"version":1,"text":"struct Item { field int }"}}}'
-	client.send(open)
-	pull := '{"jsonrpc":"2.0","id":2,"method":"textDocument/documentSymbol",' +
-		'"params":{"textDocument":{"uri":"untitled:x"}}}'
-	client.send(pull)
-	first := client.response()!
-	roots := first['result']! as []json2.Any
+	options := '{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}'
+	caps := client.initialize('{"capabilities":{"textDocument":${options}}}')!
+	assert caps['documentSymbolProvider']!.bool()
+	mut doc := RepositoryDocument{
+		uri:     'untitled:x'
+		content: 'struct Item { field int }'
+	}
+	doc.open(mut client)
+	query := '{"textDocument":{"uri":"untitled:x"}}'
+	roots := client.document[[]json2.Any]('documentSymbol', query)!
 	root := roots[0] as map[string]json2.Any
 	assert root['name']! as string == 'Item'
 	children := root['children']! as []json2.Any
 	child := children[0] as map[string]json2.Any
 	assert child['name']! as string == 'field'
 	assert 'selectionRange' in child
-	change := '{"jsonrpc":"2.0","method":"textDocument/didChange",' +
-		'"params":{"textDocument":{"uri":"untitled:x","version":2},' +
-		'"contentChanges":[{"text":"fn fresh() {}"}]}}'
-	client.send(change)
-	client.send(pull)
-	second := client.response()!
-	items := second['result']! as []json2.Any
+	doc.change([Edit{ text: 'fn fresh() {}' }], mut client)!
+	items := client.document[[]json2.Any]('documentSymbol', query)!
 	updated := items[0] as map[string]json2.Any
 	assert updated['name']! as string == 'fresh'
 	client.shutdown()!
@@ -1059,35 +1016,24 @@ fn test_stdio_shared_dependency_diagnostics_respect_build_contexts() {
 	client.shutdown()!
 }
 
+struct SelectedRange {
+	range Range @[required]
+}
+
 fn test_stdio_selection_ranges_follow_incremental_edits() {
 	mut client := Client.start()
 	defer { client.close() }
 	client.initialize('{"capabilities":{}}')!
-	open := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
-		'"params":{"textDocument":{"uri":"untitled:x","languageId":"v",' +
-		'"version":1,"text":"fn f(){foo}"}}}'
-	client.send(open)
-	request := '{"jsonrpc":"2.0","id":2,' +
-		'"method":"textDocument/selectionRange",' +
-		'"params":{"textDocument":{"uri":"untitled:x"},' +
-		'"positions":[{"line":0,"character":8}]}}'
-	client.send(request)
-	first := client.response()!
-	items := first['result']! as []json2.Any
-	item := items[0] as map[string]json2.Any
-	range := json2.decode[Range](json2.encode(item['range']!))!
-	assert range == Range{Position{0, 7}, Position{0, 10}}
-	change := '{"jsonrpc":"2.0","method":"textDocument/didChange",' +
-		'"params":{"textDocument":{"uri":"untitled:x","version":2},' +
-		'"contentChanges":[{"range":{"start":{"line":0,"character":7},' +
-		'"end":{"line":0,"character":10}},"text":"bar_baz"}]}}'
-	client.send(change)
-	client.send(request)
-	second := client.response()!
-	updated := second['result']! as []json2.Any
-	fresh := updated[0] as map[string]json2.Any
-	selected := json2.decode[Range](json2.encode(fresh['range']!))!
-	assert selected == Range{Position{0, 7}, Position{0, 14}}
+	mut doc := RepositoryDocument{ uri: 'untitled:x', content: 'fn f(){foo}' }
+	doc.open(mut client)
+	query := '{"textDocument":{"uri":"untitled:x"},' +
+		'"positions":[{"line":0,"character":8}]}'
+	first := client.document[[]SelectedRange]('selectionRange', query)!
+	range := Range{Position{0, 7}, Position{0, 10}}
+	assert first[0].range == range
+	doc.change([Edit{range, 'bar_baz'}], mut client)!
+	next := client.document[[]SelectedRange]('selectionRange', query)!
+	assert next[0].range == Range{range.start, Position{0, 14}}
 	client.shutdown()!
 	assert client.process.stderr_slurp() == ''
 }
@@ -1095,33 +1041,20 @@ fn test_stdio_selection_ranges_follow_incremental_edits() {
 fn test_stdio_folding_ranges_follow_incremental_edits() {
 	mut client := Client.start()
 	defer { client.close() }
-	init := '{"jsonrpc":"2.0","id":1,"method":"initialize",' +
-		'"params":{"capabilities":{"textDocument":{"foldingRange":' +
-		'{"lineFoldingOnly":true}}}}}'
-	client.send(init)
-	client.response()!
-	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
-	open := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
-		'"params":{"textDocument":{"uri":"untitled:x","languageId":"v",' +
-		'"version":1,"text":"fn f(){\\nwork()\\n}\\n"}}}'
-	client.send(open)
-	request := '{"jsonrpc":"2.0","id":2,"method":"textDocument/foldingRange",' +
-		'"params":{"textDocument":{"uri":"untitled:x"}}}'
-	client.send(request)
-	first := client.response()!
-	items := first['result']! as []json2.Any
-	item := items[0] as map[string]json2.Any
-	assert item['startLine']!.int() == 0
-	assert item['endLine']!.int() == 1
-	assert 'startCharacter' !in item
-	change := '{"jsonrpc":"2.0","method":"textDocument/didChange",' +
-		'"params":{"textDocument":{"uri":"untitled:x","version":2},' +
-		'"contentChanges":[{"range":{"start":{"line":1,"character":0},' +
-		'"end":{"line":2,"character":0}},"text":""}]}}'
-	client.send(change)
-	client.send(request)
-	second := client.response()!
-	assert (second['result']! as []json2.Any).len == 0
+	fold := '{"foldingRange":{"lineFoldingOnly":true}}'
+	client.initialize('{"capabilities":{"textDocument":${fold}}}')!
+	source := 'fn f(){\nwork()\n}\n'
+	mut doc := RepositoryDocument{ uri: 'untitled:x', content: source }
+	doc.open(mut client)
+	query := '{"textDocument":{"uri":"untitled:x"}}'
+	items := client.document[[]map[string]json2.Any]('foldingRange', query)!
+	assert items[0]['startLine']!.int() == 0
+	assert items[0]['endLine']!.int() == 1
+	assert 'startCharacter' !in items[0]
+	lines := Range{Position{1, 0}, Position{2, 0}}
+	doc.change([Edit{lines, ''}], mut client)!
+	empty := client.call('textDocument/foldingRange', query)!
+	assert empty.json_str() == '[]'
 	client.shutdown()!
 }
 
@@ -1139,27 +1072,14 @@ fn test_stdio_workspace_symbol_search_spans_open_documents() {
 	caps := client.initialize('{"capabilities":{}}')!
 	assert caps['workspaceSymbolProvider']!.bool()
 	for name in ['Second', 'First'] {
-		document := '{"uri":"untitled:${name}","languageId":"v",' +
-			'"version":1,"text":"struct ${name} {}"}'
-		open := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
-			'"params":{"textDocument":${document}}}'
-		client.send(open)
+		uri := 'untitled:${name}'
+		doc := RepositoryDocument{ uri: uri, content: 'struct ${name} {}' }
+		doc.open(mut client)
 	}
-	query := '{"jsonrpc":"2.0","id":2,"method":"workspace/symbol",' +
-		'"params":{"query":""}}'
-	client.send(query)
-	found := client.response()!
-	items := found['result']! as []json2.Any
-	assert items.len == 2
-	first := items[0] as map[string]json2.Any
-	assert first['name']!.str() == 'First'
+	first := client.symbols('')!
+	assert first.len == 2 && first[0].name == 'First'
 	client.close_document('untitled:First')
-	client.send(query)
-	after := client.response()!
-	remaining := after['result']! as []json2.Any
-	assert remaining.len == 1
-	last := remaining[0] as map[string]json2.Any
-	assert last['name']!.str() == 'Second'
+	assert client.symbols('')!.map(it.name) == ['Second']
 	client.shutdown()!
 }
 
@@ -1171,31 +1091,19 @@ fn test_stdio_local_rename_returns_versioned_edits() {
 	caps := client.initialize('{"capabilities":${capabilities}}')!
 	rename := caps['renameProvider']! as map[string]json2.Any
 	assert rename['prepareProvider']!.bool()
-	content := json2.encode('fn f(x int) { use(x) }')
-	open := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
-		'"params":{"textDocument":{"uri":"untitled:rename",' +
-		'"languageId":"v","version":4,"text":${content}}}}'
-	client.send(open)
+	content := 'fn f(x int) { use(x) }'
+	mut doc := RepositoryDocument{'untitled:rename', content, 4}
+	doc.open(mut client)
 	params := '{"textDocument":{"uri":"untitled:rename"},' +
 		'"position":{"line":0,"character":5},"newName":"value"}'
-	request := '{"jsonrpc":"2.0","id":2,"method":"textDocument/rename",' +
-		'"params":${params}}'
-	client.send(request)
-	response := client.response()!
-	body := json2.encode(response['result']!)
-	report := json2.decode[WorkspaceEdit](body)!
+	report := client.document[WorkspaceEdit]('rename', params)!
 	assert report.documents.len == 1
 	change := report.documents[0]
 	assert change.text_document.version == ?i32(4)
 	assert change.edits.len == 2
 	assert change.edits[0].new_text == 'value'
-	unchanged := '{"textDocument":{"uri":"untitled:rename","version":5},' +
-		'"contentChanges":[{"text":${content}}]}'
-	client.send('{"jsonrpc":"2.0","method":"textDocument/didChange",' +
-		'"params":${unchanged}}')
-	client.send(request)
-	updated := client.response()!
-	latest := json2.decode[WorkspaceEdit](updated['result']!.json_str())!
+	doc.change([Edit{ text: doc.content }], mut client)!
+	latest := client.document[WorkspaceEdit]('rename', params)!
 	assert latest.documents[0].text_document.version == ?i32(5)
 	assert latest.documents[0].edits == change.edits
 	client.shutdown()!
@@ -1207,19 +1115,12 @@ fn test_stdio_completion_projects_local_edits() {
 	caps := client.initialize('{"capabilities":{}}')!
 	completion := caps['completionProvider']! as map[string]json2.Any
 	assert completion['resolveProvider']!.bool()
-	open := '{"jsonrpc":"2.0","method":"textDocument/didOpen",' +
-		'"params":{"textDocument":{"uri":"untitled:completion",' +
-		'"languageId":"v","version":1,' +
-		'"text":"fn f(value int) { use(va) }"}}}'
-	client.send(open)
-	params := '{"textDocument":{"uri":"untitled:completion"},' +
-		'"position":{"line":0,"character":24}}'
-	request := '{"jsonrpc":"2.0","id":2,' +
-		'"method":"textDocument/completion","params":${params}}'
-	client.send(request)
-	response := client.response()!
-	body := json2.encode(response['result']!)
-	report := json2.decode[CompletionList](body)!
+	doc := RepositoryDocument{
+		uri:     'untitled:completion'
+		content: 'fn f(value int) { use(va) }'
+	}
+	doc.open(mut client)
+	report := client.complete(doc.uri, Position{0, 24})!
 	assert report.items.len == 1
 	assert report.items[0].label == 'value'
 	assert report.items[0].text_edit.range.start.character == 22
@@ -2006,6 +1907,11 @@ fn test_stdio_expected_enum_completion_and_instantiated_type_hints() {
 }
 
 fn test_stdio_interface_navigation_across_workspace_modules() {
+	check_interface_navigation('string', 'e.label')!
+	check_interface_navigation('(string, int)', 'e.label, n')!
+}
+
+fn check_interface_navigation(result string, expression string) ! {
 	root := os.join_path(os.temp_dir(), 'vpls-interfaces-${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
 	os.mkdir_all(root + '/api')!
@@ -2013,13 +1919,14 @@ fn test_stdio_interface_navigation_across_workspace_modules() {
 	os.write_file(root + '/v.mod', "Module { name: 'relations' }")!
 	spec := [
 		'module api',
-		'pub interface Reader { read(int) (string, int) }',
+		'pub interface Reader { read(int) ${result} }',
 		'pub interface Named { Reader\nlabel string }',
 	].join('\n')
+	read := 'fn (e Entry) read(n int) ${result}'
 	concrete := [
 		'module impl',
 		'pub struct Entry { label string }',
-		'fn (e Entry) read(n int) (string, int) { return e.label, n }',
+		'${read} { return ${expression} }',
 		'pub struct Swapped {}',
 		"fn (s Swapped) read(n int) (int, string) { return n, '' }",
 		'pub struct Optional {}',

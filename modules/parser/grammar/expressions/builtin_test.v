@@ -1,7 +1,7 @@
 module parser
 
 import modules.syntax { Kind }
-import modules.testkit.syntax as syntaxkit { SyntaxModel, Shape }
+import modules.testkit.syntax as syntaxkit { SyntaxResult, SyntaxModel, Shape }
 
 fn test_builtin_type_and_value_forms() {
 	sources := [
@@ -20,11 +20,7 @@ fn test_builtin_type_and_value_forms() {
 		'_likely_(value > 0)',
 		'_unlikely_(ready())',
 	]
-	for source in sources {
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len == 0, source
-		assert parsed.tree.root().text() == source
-	}
+	SyntaxResult.accepted.check(sources, .expression)!
 	source := 'sizeof[[]int]()'
 	parsed := EntryPoint.expression.source(source)!
 	expected := [
@@ -51,8 +47,7 @@ fn test_contextual_shared_in_type_or_value_positions() {
 		'sizeof(shared Item)':      .modified_type
 	}
 	for source, kind in cases {
-		parsed := EntryPoint.expression.source(source)!
-		assert parsed.diagnostics.len == 0, source
+		parsed := SyntaxResult.accepted.parse(source, .expression)!
 		kinds := Shape.new(parsed.tree, []).kinds
 		assert kind in kinds, source
 		modified := kinds.contains(.modified_type)

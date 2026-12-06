@@ -11,9 +11,8 @@ const document_symbols = 'textDocument/documentSymbol'
 
 fn test_flat_symbols_use_default_kinds_and_container_names() {
 	mut client := Client.start('utf-16')!
-	open := '{"textDocument":{"uri":"untitled:x","languageId":"v",' +
-		'"version":1,"text":"struct Item { field int }\\nenum E { a; b }"}}'
-	assert client.notify('textDocument/didOpen', open)! is Silent
+	source := 'struct Item { field int }\nenum E { a; b }'
+	assert client.open('untitled:x', 1, source)! is Silent
 	params := '{"textDocument":{"uri":"untitled:x"}}'
 	symbols := client.result[[]SymbolInformation](document_symbols, params)!
 	assert symbols.map(it.name) == ['Item', 'field', 'E', 'a', 'b']
@@ -36,12 +35,10 @@ fn test_hierarchical_symbols_negotiate_and_convert_selection_ranges() {
 		'"textDocument":{"documentSymbol":{' +
 		'"hierarchicalDocumentSymbolSupport":true,' +
 		'"symbolKind":{"valueSet":[8,23]}}}}'
-	open := '{"textDocument":{"uri":"untitled:x","languageId":"v",' +
-		'"version":1,"text":"struct Item { /*中😀*/ field int }"}}'
 	for encoding, character in cases {
 		options := capabilities.replace('\${encoding}', encoding)
 		mut client := Client.initialize(options)!
-		client.notify('textDocument/didOpen', open)!
+		client.open('untitled:x', 1, 'struct Item { /*中😀*/ field int }')!
 		params := '{"textDocument":{"uri":"untitled:x"}}'
 		roots := client.result[[]json2.Any](document_symbols, params)!
 		root := roots[0] as map[string]json2.Any
@@ -58,9 +55,7 @@ fn test_hierarchical_symbols_negotiate_and_convert_selection_ranges() {
 
 fn test_symbols_follow_edits_and_reject_lost_or_closed_documents() {
 	mut client := Client.start('utf-16')!
-	open := '{"textDocument":{"uri":"untitled:x","languageId":"v",' +
-		'"version":1,"text":"fn old() {"}}'
-	client.notify('textDocument/didOpen', open)!
+	client.open('untitled:x', 1, 'fn old() {')!
 	params := '{"textDocument":{"uri":"untitled:x"}}'
 	first := client.request(document_symbols, params)!
 	before := first.outcome as Payload

@@ -11,6 +11,24 @@ pub:
 	entry EntryPoint = .expression
 }
 
+pub enum SyntaxResult {
+	accepted
+	rejected
+}
+
+pub fn (result SyntaxResult) parse(source string, entry EntryPoint) !&Parse {
+	parsed := entry.source(source)!
+	assert (parsed.diagnostics.len == 0) == (result == .accepted), source
+	root := parsed.tree.root()
+	assert root.end == source.len, source
+	assert root.text() == source, source
+	return parsed
+}
+
+pub fn (result SyntaxResult) check(sources []string, entry EntryPoint) ! {
+	for source in sources { result.parse(source, entry)! }
+}
+
 pub fn SyntaxModel.valid(source string, entry EntryPoint) !&Parse {
 	model := SyntaxModel{Lexed.new(source), entry}
 	parsed := model.check()!

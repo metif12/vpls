@@ -15,9 +15,7 @@ fn Campaign.diagnostic_edits() ! {
 	encoding := rand.element(position_encodings)!
 	mut client := Client.start(encoding.wire)!
 	mut source := "fn f() {\r\n println('中😀')\r\n}"
-	open := '{"textDocument":{"uri":"untitled:fuzz","languageId":"v",' +
-		'"version":1,"text":${json2.encode(source)}}}'
-	assert client.notify('textDocument/didOpen', open)! is Silent
+	assert client.open('untitled:fuzz', 1, source)! is Silent
 	fragments := ['', '§', '😀', '\r', '\n', '\r\n', '}', ')', '/*', "'", 'fn ']
 	params := '{"textDocument":{"uri":"untitled:fuzz"}}'
 	for version in 2 .. diagnostic_edit_steps + 2 {

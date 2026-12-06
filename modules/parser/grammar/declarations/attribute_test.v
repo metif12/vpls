@@ -1,12 +1,11 @@
 module parser
 
 import modules.syntax { Kind }
-import modules.testkit.syntax as syntaxkit { Shape }
+import modules.testkit.syntax as syntaxkit { SyntaxResult, Shape }
 
 fn test_attributes_belong_to_their_declaration() {
 	source := '@[inline; aligned: 8]\npub fn work() {}\nfn next() {}'
-	parsed := EntryPoint.file.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .file)!
 	expected := [
 		Kind.function_declaration,
 		.attribute_list,
@@ -33,8 +32,7 @@ fn test_attributes_belong_to_their_declaration() {
 fn test_attribute_arguments_keep_labels_and_expression_structure() {
 	source := "@[deprecated('old', after: '2026'); custom(code: 2 + 3)]\n" +
 		'fn work() {}'
-	parsed := EntryPoint.file.source(source)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(source, .file)!
 	expected := [
 		Kind.function_declaration,
 		.attribute_list,
@@ -77,8 +75,7 @@ fn test_file_declaration_kinds_share_attribute_parsing() {
 	]
 	for declaration in declarations {
 		source := '@[custom]\n' + declaration
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len == 0, declaration
+		parsed := SyntaxResult.accepted.parse(source, .file)!
 		mut items := parsed.tree.root().children()
 		item := items.next()?
 		assert item.text() == source
@@ -92,8 +89,7 @@ fn test_conditional_attributes_preserve_conditions_without_selecting_code() {
 	text_kinds := [Kind.attribute_condition, .declaration_name]
 	for condition in conditions {
 		source := '@[if ${condition}]\nfn work() {}\nfn next() {}'
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len == 0, condition
+		parsed := SyntaxResult.accepted.parse(source, .file)!
 		shape := Shape.new(parsed.tree, text_kinds)
 		assert shape.texts[.attribute_condition] == ['if ' + condition]
 		assert shape.texts[.declaration_name] == ['work', 'next']
@@ -116,9 +112,7 @@ fn test_attribute_forms_and_line_endings() {
 		text := attributes_source + '\nfn work() {}'
 		for ending in ['\n', '\r\n', '\r'] {
 			source := text.replace('\n', ending)
-			parsed := EntryPoint.file.source(source)!
-			assert parsed.diagnostics.len == 0, source
-			assert parsed.tree.root().text() == source
+			parsed := SyntaxResult.accepted.parse(source, .file)!
 		}
 	}
 }
@@ -135,8 +129,7 @@ fn test_attribute_recovery_keeps_annotated_declaration() {
 	]
 	for prefix in prefixes {
 		source := prefix + '\npub fn work() {}\nfn next() {}'
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len > 0, prefix
+		parsed := SyntaxResult.rejected.parse(source, .file)!
 		shape := Shape.new(parsed.tree, [.declaration_name])
 		assert shape.texts[.declaration_name] == ['work', 'next'], prefix
 		mut items := parsed.tree.root().children()
@@ -157,8 +150,7 @@ fn test_attribute_start_recovers_from_unclosed_previous_constructs() {
 		for attribute in attributes {
 			function := attribute + '\nfn next() {}'
 			source := prefix + '\n' + function
-			parsed := EntryPoint.file.source(source)!
-			assert parsed.diagnostics.len > 0, prefix
+			parsed := SyntaxResult.rejected.parse(source, .file)!
 			shape := Shape.new(parsed.tree, text_kinds)
 			assert shape.texts[.attribute_list] == [attribute]
 			functions := shape.texts[.function_declaration]
@@ -183,24 +175,17 @@ fn test_invalid_attribute_elements_and_missing_values_make_progress() {
 	]
 	for attribute in attributes {
 		source := attribute + '\nfn next() {}'
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len > 0, attribute
+		parsed := SyntaxResult.rejected.parse(source, .file)!
 		shape := Shape.new(parsed.tree, [.declaration_name])
 		assert shape.texts[.declaration_name] == ['next'], attribute
-		assert parsed.tree.root().text() == source
 	}
-	for source in ['@[inline]', '@[', '@[custom('] {
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len > 0
-		assert parsed.tree.root().text() == source
-	}
+	SyntaxResult.rejected.check(['@[inline]', '@[', '@[custom('], .file)!
 }
 
 fn test_long_attribute_lists_and_nested_arguments_use_task_storage() {
 	count := 10000
 	list := '@[' + 'custom;'.repeat(count - 1) + 'custom]\nfn work() {}'
-	parsed := EntryPoint.file.source(list)!
-	assert parsed.diagnostics.len == 0
+	parsed := SyntaxResult.accepted.parse(list, .file)!
 	shape := Shape.new(parsed.tree, [])
 	assert shape.kinds.filter(it == .attribute).len == count
 	groups := '@[custom]\n'.repeat(count) + 'fn work() {}'

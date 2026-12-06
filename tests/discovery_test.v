@@ -32,9 +32,7 @@ fn test_discovered_project_navigation_refresh_and_failed_capture() {
 	assert locations[0].uri == item_url.str()
 	id := client.store.id(app_url.str())?
 	before := client.store.view(id)!
-	open := '{"textDocument":{"uri":${json2.encode(item_url.str())},' +
-		'"languageId":"v","version":1,"text":"pub struct Item {}"}}'
-	assert client.notify('textDocument/didOpen', open)! is Silent
+	assert client.open(item_url.str(), 1, 'pub struct Item {}')! is Silent
 	os.write_file(item, 'struct Item {}')!
 	changed := '{"changes":[{"uri":${json2.encode(item_url.str())},"type":2}]}'
 	client.notify('workspace/didChangeWatchedFiles', changed)!
@@ -85,9 +83,7 @@ fn test_new_overlay_changes_membership_without_disk_events() {
 		'"position":{"line":0,"character":12}}'
 	before := client.request('textDocument/definition', params)!
 	assert (before.outcome as Payload).to_json() == 'null'
-	opened := '{"textDocument":{"uri":"${uri}/new.v",' +
-		'"languageId":"v","version":1,"text":"fn added() {}"}}'
-	assert client.notify('textDocument/didOpen', opened)! is Silent
+	assert client.open('${uri}/new.v', 1, 'fn added() {}')! is Silent
 	locations := client.result[[]Location]('textDocument/definition', params)!
 	assert locations.len == 1
 	assert locations[0].uri == '${uri}/new.v'

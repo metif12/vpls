@@ -3,7 +3,7 @@ module hir
 import modules.task { Control }
 import modules.lexer { Identifier }
 import modules.ast { Binding, Assignment }
-import modules.syntax { Element, Kind, Walk }
+import modules.syntax { Element, Walk }
 
 type BodyStep = BodyFrame | LocalBindings | &BranchResult | AssignedValues
 
@@ -135,19 +135,36 @@ fn (mut l BodyLowering) binding(binding Binding,
 
 fn (mut l BodyLowering) visit(node Element, scope ScopeId,
 	role ReferenceKind) {
-	rule := body_rules[int(node.kind)]
-	if rule is ScopedRule {
-		action := rule as ScopedRule
-		action(mut l, node, scope)
-		return
-	}
-	action := rule as BodyTraversal
-	match action {
-		.conditional { l.conditional(node, scope, none) }
-		.ignore {}
-		.children { l.children(node, scope, role) }
-		.value { l.value(node, scope, role: role) }
-		.type_name { l.reference(node, scope, .type_name) }
+	match node.kind {
+		.if_expression { l.conditional(node, scope, none) }
+		.named_type, .qualified_type { l.reference(node, scope, .type_name) }
+		.expression_statement { l.statement(node, scope) }
+		.comptime_for { l.reflection_loop(node, scope) }
+		.comptime_if { l.conditional_regions(node, scope) }
+		.comptime_block, .block, .for_statement { l.scoped(node, scope) }
+		.match_expression, .binary_expression { l.match_subject(node, scope) }
+		.return_statement { l.return_value(node, scope) }
+		.sql_statement, .sql_clause { l.sql_region(node, scope) }
+		.select_branch { l.select_arm(node, scope) }
+		.asm_constraint { l.assembly_operand(node, scope) }
+		.struct_type, .union_type { l.aggregate(node, scope) }
+		.builtin_expression { l.builtin(node, scope) }
+		.assignment_statement { l.assignment(node, scope) }
+		.argument { l.argument(node, scope) }
+		.local_declaration, .guard_expression, .iterator_clause {
+			l.initializer(node, scope)
+		}
+		.function_expression { l.closure(node, scope) }
+		.lambda_expression { l.lambda(node, scope) }
+		.struct_declaration, .union_declaration, .enum_declaration,
+		.type_declaration, .sum_declaration, .interface_declaration {
+			l.type_declaration(node, scope)
+		}
+		else {
+			how := BodyTraversal.from(node)
+			if how == .expression { l.value(node, scope, role: role) }
+			if how == .children { l.children(node, scope, role) }
+		}
 	}
 }
 
@@ -228,12 +245,13 @@ struct AssignedValues {
 	scope  ScopeId
 	first  int
 	check  bool
+	width  int
 }
 
 fn (mut l BodyLowering) assignment(node Element, scope ScopeId) {
 	stmt := Assignment.cast(node) or { return }
 	check := stmt.mode == .parallel
-	if stmt.value_offset(l.control) == none {
+	layout := stmt.layout(l.control) or {
 		reads := BodyFrame{ scope: scope, walk: stmt.values }
 		targets := stmt.targets.Walk
 		writes := BodyFrame{ReferenceKind.write, scope, targets}
@@ -241,7 +259,8 @@ fn (mut l BodyLowering) assignment(node Element, scope ScopeId) {
 		l.frames << writes
 		return
 	}
-	group := AssignedValues{stmt.values, scope, l.binding_values.len, check}
+	first := l.binding_values.len
+	group := AssignedValues{stmt.values, scope, first, check, layout.width}
 	l.frames << group
 	l.read_values(stmt.targets.Walk, scope, role: .write)
 }
@@ -249,6 +268,13 @@ fn (mut l BodyLowering) assignment(node Element, scope ScopeId) {
 fn (mut l BodyLowering) assign_values(group AssignedValues) {
 	scope := group.scope
 	mut values := group.values
+	if group.width > 1 {
+		value := values.node() or { return }
+		slots := Span{group.first, l.binding_values.len}
+		range := Span{value.start, value.trimmed_end()}
+		l.value(value, scope, sink: ResultBindings{slots, range})
+		return
+	}
 	for slot in group.first .. l.binding_values.len {
 		value := values.node() or { break }
 		typ := l.binding_values[slot]
@@ -281,17 +307,24 @@ fn (mut l BodyLowering) initializer(node Element, scope ScopeId) {
 	}
 	group := LocalBindings{scope, kind, stmt.targets, l.binding_values.len}
 	l.frames << group
-	offset := stmt.value_offset(l.control) or {
+	layout := stmt.layout(l.control) or {
 		l.frames << BodyFrame{ scope: origin, walk: stmt.values }
 		return
 	}
-	for _ in 0 .. offset {
+	for _ in 0 .. layout.offset {
 		l.binding_values << InputKind.unknown
 	}
 	use := match kind {
 		.iterator { ValueUse.iteration }
 		.guard { ValueUse.unwrap }
 		else { ValueUse.identity }
+	}
+	if layout.width > 1 {
+		value := stmt.values.only_node() or { return }
+		slots := Span{group.first, group.first + layout.width}
+		results := ResultBindings{ slots: slots }
+		l.value(value, origin, sink: results, use: use)
+		return
 	}
 	l.read_values(stmt.values, origin, use: use)
 }
@@ -305,149 +338,43 @@ fn (mut l BodyLowering) read_values(inputs Walk, scope ScopeId,
 			l.binding_values << l.project(atom, mode.use)
 			continue
 		}
-		slot := BindingSlot{l.binding_values.len}
+		slot := BindingSlot(l.binding_values.len)
 		l.binding_values << InputKind.unknown
 		l.value(value, scope, ValueRequest{ ...mode, sink: slot })
 	}
 }
 
-const value_expressions = [
-	Kind.name,
-	.array_initializer,
-	.array_literal,
-	.fixed_array_literal,
-	.map_expression,
-	.bracket_application,
-	.or_expression,
-	.call_expression,
-	.struct_expression,
-	.prefix_expression,
-	.postfix_expression,
-	.group_expression,
-	.member_expression,
-	.index_expression,
-]!
-
-const nested_body_kinds = [
-	Kind.enum_variant,
-	.comptime_member,
-	.sql_expression,
-	.sql_body,
-	.select_expression,
-	.select_body,
-	.lock_expression,
-	.lock_clause,
-	.asm_expression,
-	.asm_outputs,
-	.asm_inputs,
-	.member_list,
-	.member_section,
-	.field_declaration,
-	.embedded_type,
-	.generic_type,
-	.reference_type,
-	.option_type,
-	.result_type,
-	.modified_type,
-	.variadic_type,
-	.lifetime_type,
-	.array_type,
-	.fixed_array_type,
-	.map_type,
-	.channel_type,
-	.thread_type,
-	.parenthesized_type,
-	.function_type,
-	.sum_type,
-	.parameter,
-	.parameter_list,
-	.declaration_parameters,
-	.type_argument,
-	.implements_clause,
-	.type_expression,
-	.channel_expression,
-	.typeof_type,
-	.defer_statement,
-	.assert_statement,
-	.unsafe_expression,
-	.labeled_statement,
-	.condition_clause,
-	.for_clause,
-	.range_expression,
-	.cast_expression,
-	.type_test_expression,
-	.match_body,
-	.match_pattern,
-	.match_patterns,
-	.expression_list,
-	.slice_expression,
-	.string_expression,
-	.interpolation,
-	.construction_body,
-	.field_initializer,
-	.map_entry,
-	.update_expression,
-	.launch_expression,
-	.send_expression,
-]!
-
-enum BodyTraversal as u8 {
+enum BodyTraversal {
 	ignore
-	conditional
+	expression
 	children
-	value
-	type_name
 }
 
-type ScopedRule = fn (mut BodyLowering, Element, ScopeId)
-
-type BodyRule = BodyTraversal | ScopedRule
-
-const body_rules = BodyTraversal.rules()
-
-fn BodyTraversal.rules() [256]BodyRule {
-	ignore := BodyRule(BodyTraversal.ignore)
-	mut rules := [256]BodyRule{init: ignore}
-	for kind in value_expressions {
-		rules[int(kind)] = BodyTraversal.value
+fn BodyTraversal.from(node Element) BodyTraversal {
+	if ast.TypeRef.cast(node) != none { return .children }
+	return match node.kind {
+		.name, .group_expression, .member_expression { .expression }
+		.prefix_expression, .postfix_expression, .or_expression { .expression }
+		.call_expression, .bracket_application { .expression }
+		.index_expression { .expression }
+		.array_initializer, .array_literal, .fixed_array_literal { .expression }
+		.map_expression, .struct_expression { .expression }
+		.sql_expression, .sql_body, .comptime_member { .children }
+		.select_expression, .select_body { .children }
+		.lock_expression, .lock_clause { .children }
+		.asm_expression, .asm_inputs, .asm_outputs { .children }
+		.member_list, .member_section, .field_declaration { .children }
+		.enum_variant, .embedded_type, .implements_clause { .children }
+		.parameter, .parameter_list, .declaration_parameters { .children }
+		.type_argument, .type_expression, .channel_expression { .children }
+		.defer_statement, .assert_statement, .unsafe_expression { .children }
+		.labeled_statement, .condition_clause, .for_clause { .children }
+		.range_expression, .cast_expression, .type_test_expression { .children }
+		.match_body, .match_pattern, .match_patterns { .children }
+		.expression_list, .slice_expression, .update_expression { .children }
+		.string_expression, .interpolation { .children }
+		.construction_body, .field_initializer, .map_entry { .children }
+		.launch_expression, .send_expression { .children }
+		else { .ignore }
 	}
-	for kind in nested_body_kinds {
-		rules[int(kind)] = BodyTraversal.children
-	}
-	rules[int(Kind.if_expression)] = BodyTraversal.conditional
-	rules[int(Kind.expression_statement)] = ScopedRule(BodyLowering.statement)
-	rules[int(Kind.named_type)] = BodyTraversal.type_name
-	rules[int(Kind.qualified_type)] = BodyTraversal.type_name
-	rules[int(Kind.comptime_for)] = ScopedRule(BodyLowering.reflection_loop)
-	rules[int(Kind.comptime_if)] = ScopedRule(BodyLowering.conditional_regions)
-	rules[int(Kind.comptime_block)] = ScopedRule(BodyLowering.scoped)
-	rules[int(Kind.block)] = ScopedRule(BodyLowering.scoped)
-	rules[int(Kind.for_statement)] = ScopedRule(BodyLowering.scoped)
-	matching := ScopedRule(BodyLowering.match_subject)
-	rules[int(Kind.match_expression)] = matching
-	rules[int(Kind.return_statement)] = ScopedRule(BodyLowering.return_value)
-	rules[int(Kind.binary_expression)] = matching
-	rules[int(Kind.sql_statement)] = ScopedRule(BodyLowering.sql_region)
-	rules[int(Kind.sql_clause)] = ScopedRule(BodyLowering.sql_region)
-	rules[int(Kind.select_branch)] = ScopedRule(BodyLowering.select_arm)
-	rules[int(Kind.asm_constraint)] = ScopedRule(BodyLowering.assembly_operand)
-	rules[int(Kind.struct_type)] = ScopedRule(BodyLowering.aggregate)
-	rules[int(Kind.union_type)] = ScopedRule(BodyLowering.aggregate)
-	rules[int(Kind.builtin_expression)] = ScopedRule(BodyLowering.builtin)
-	rules[int(Kind.assignment_statement)] = ScopedRule(BodyLowering.assignment)
-	rules[int(Kind.argument)] = ScopedRule(BodyLowering.argument)
-	binding := ScopedRule(BodyLowering.initializer)
-	rules[int(Kind.local_declaration)] = binding
-	rules[int(Kind.guard_expression)] = binding
-	rules[int(Kind.iterator_clause)] = binding
-	rules[int(Kind.function_expression)] = ScopedRule(BodyLowering.closure)
-	rules[int(Kind.lambda_expression)] = ScopedRule(BodyLowering.lambda)
-	declaration := ScopedRule(BodyLowering.type_declaration)
-	rules[int(Kind.struct_declaration)] = declaration
-	rules[int(Kind.union_declaration)] = declaration
-	rules[int(Kind.enum_declaration)] = declaration
-	rules[int(Kind.type_declaration)] = declaration
-	rules[int(Kind.sum_declaration)] = declaration
-	rules[int(Kind.interface_declaration)] = declaration
-	return rules
 }

@@ -193,8 +193,18 @@ fn (b &BodyBinder) infer_actuals(args CallEvidence, call Callable,
 fn (b &BodyBinder) compute(formula hir.Formula) ?MemberReceiver {
 	inputs := b.body.arguments(formula.range)
 	op := formula.op
+	if op is hir.ResultSlot {
+		source := inputs[0]
+		if source !is hir.ValueOrigin { return none }
+		results := b.projected(source)?
+		if results !is CallResults { return none }
+		tuple := results as CallResults
+		if tuple.layer != .nominal { return none }
+		hint := tuple.types.at(op)?
+		return MemberReceiver(tuple.env.instantiate(hint)?)
+	}
 	choice := op is hir.Operator && op == .choice
-	mut head := ?ValueType(none)
+	mut head := ?MemberReceiver(none)
 	mut complete := true
 	for slot, input in inputs {
 		if b.world.control.checkpoint(slot) { return none }
@@ -204,19 +214,26 @@ fn (b &BodyBinder) compute(formula hir.Formula) ?MemberReceiver {
 			continue
 		}
 		if value is hir.Never && choice { continue }
-		if value !is ValueType { return none }
-		if head == none {
+		if value !is ValueType && value !is CallResults { return none }
+		first := head or {
 			head = value
-		} else if !head.same(value) {
-			return none
+			continue
 		}
+		if !first.agrees(value) { return none }
 	}
 	if !complete { return none }
-	if head != none {
-		return MemberReceiver(head.operation(formula.op, inputs.len)?)
+	if choice { return head or { MemberReceiver(hir.Never{}) } }
+	value := head?
+	if value !is ValueType { return none }
+	return MemberReceiver(value.operation(op, inputs.len)?)
+}
+
+fn (r MemberReceiver) agrees(other MemberReceiver) bool {
+	return match r {
+		ValueType { other is ValueType && r.same(other) }
+		CallResults { other is CallResults && r.same(other) }
+		else { false }
 	}
-	if choice { return MemberReceiver(hir.Never{}) }
-	return none
 }
 
 fn (first ValueType) operation(op hir.Operation, arity int) ?ValueType {
@@ -224,7 +241,6 @@ fn (first ValueType) operation(op hir.Operation, arity int) ?ValueType {
 		return ValueType{ ...first, shape: first.shape.prepend(op, 1) }
 	}
 	operator := op as hir.Operator
-	if operator == .choice { return first }
 	if arity != 2 || first.shape.head() != .nominal { return none }
 	name := first.head
 	if name !is string { return none }

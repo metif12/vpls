@@ -1,6 +1,6 @@
 module host
 
-import modules.server { DocumentFormatter }
+import modules.formatting { DocumentFormatter }
 import os
 
 type Compiler = string

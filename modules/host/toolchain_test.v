@@ -3,7 +3,7 @@ module host
 import os
 import rand
 import modules.task { Control }
-import modules.vfs { Store }
+import modules.formatting { Document }
 
 fn test_library_and_compiler_are_independent_capabilities() {
 	folder := os.join_path(os.temp_dir(), 'vpls-layers-' + rand.uuid_v4())
@@ -57,9 +57,8 @@ fn test_compiler_links_keep_the_selected_library_and_entry_point() {
 	assert driver.library()? == selected
 	os.rmdir(selected)!
 	assert driver.library()? == library
-	mut store := &Store{}
-	id := store.open('untitled:driver', 1, 'module main\n')!
-	assert driver.format(store.view(id)!, Control{})! == alias
+	input := Document{'untitled:driver', 'module main\n'}
+	assert driver.format(input, Control{})! == alias
 }
 
 fn test_library_search_stays_within_the_compiler_installation() {

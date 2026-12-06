@@ -134,15 +134,12 @@ pub fn Snapshot.new(content string) !&Snapshot {
 }
 
 fn (s &Snapshot) replaced(content string) !&Snapshot {
-	edit := s.replacement(content, 0)!
+	edit := Replacement.between(s.content, content, 0)!
 	at, before := edit.start, edit.end
 	delta := content.len - s.content.len
 	source := Source{content}
-	if delta == 0 && !edit.text.contains_any('\r\n') {
-		removed := s.content.substr_unsafe(at, before)
-		if !removed.contains_any('\r\n') {
-			return &Snapshot{source, s.suffix, s.prefix}
-		}
+	if delta == 0 && !edit.changes_lines(s.content) {
+		return &Snapshot{source, s.suffix, s.prefix}
 	}
 	first := s.line_at(int_max(0, at - 1))
 	last := s.line_at(before) + 1

@@ -1,11 +1,5 @@
 module main
 
-fn (b Benchmark) run_type_shapes() ! {
-	for count in [10, 1000] {
-		b.type_shape_size(count)!
-	}
-}
-
 fn (b Benchmark) type_shape_size(count int) ! {
 	library := 'pub struct Row { pub: value int }\n' +
 		'pub fn maybe() ?Row {}\npub fn fetch() ![]Row {}'

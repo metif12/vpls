@@ -6,12 +6,6 @@ import modules.vfs { FileId, Store }
 import modules.lsp { MarkupKind }
 import strings
 
-fn (b Benchmark) run_hovers() ! {
-	for size in [10, 1000] {
-		b.hover_size(size)!
-	}
-}
-
 fn (b Benchmark) hover_size(size int) ! {
 	mut content := strings.new_builder(size * 90)
 	for index in 0 .. size {

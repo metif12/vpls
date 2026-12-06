@@ -67,12 +67,7 @@ fn Campaign.type_expression() ! {
 		builder.write_string(type_suffixes[suffixes[index]])
 	}
 	source := builder.str()
-	input := Lexed.new(source)
-	parsed := EntryPoint.type_expression.parse(input)!
-	assert parsed.diagnostics.len == 0, source
-	model := SyntaxModel{ input: input, entry: .type_expression }
-	model.verify(parsed)
-	model.deterministic(parsed)!
+	parsed := SyntaxModel.valid(source, .type_expression)!
 	assert Shape.new(parsed.tree, []).kinds == expected, source
 	predicate := Lexed.new('value is ${source}')
 	assert EntryPoint.expression.parse(predicate)!.diagnostics.len == 0, source

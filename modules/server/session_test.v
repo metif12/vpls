@@ -24,11 +24,19 @@ fn test_lifecycle_and_id_preservation() {
 	assert response.id? == Id('')
 	assert response.outcome is Payload
 	result := response.outcome as Payload
-	assert result.decode[InitializeResult]()!.server_info.name == 'vpls'
+	initialized := result.decode[InitializeResult]()!
+	assert initialized.server_info.name == 'vpls'
+	assert !initialized.capabilities.formatting
+	assert !initialized.capabilities.range_formatting
 	assert session.state == .initializing
 	note := '{"jsonrpc":"2.0","method":"initialized","params":{}}'
 	assert session.handle(codec.decode(note)!) is Silent
 	assert session.state == .running
+	for method in formatting_methods {
+		request := Request{Id(i32(4)), method, none}
+		disabled := session.handle(request) as Response
+		assert (disabled.outcome as RemoteError).code == -32601
+	}
 	shutdown := '{"jsonrpc":"2.0","id":0,"method":"shutdown"}'
 	closed := session.handle(codec.decode(shutdown)!) as Response
 	assert closed.id? == Id(i32(0))

@@ -1,7 +1,7 @@
 module parser
 
 import modules.syntax { Kind }
-import modules.testkit.syntax as syntaxkit { Shape }
+import modules.testkit.syntax as syntaxkit { SyntaxModel, Shape }
 
 fn test_match_patterns_accept_types_and_values() {
 	sources := [
@@ -143,12 +143,7 @@ fn test_match_recovery_preserves_following_function() {
 		'match value { else',
 	]
 	for prefix in prefixes {
-		source := 'fn broken() { return ' + prefix + '\nfn next() {}'
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len > 0, prefix
-		mut items := parsed.tree.root().children()
-		assert items.next()?.kind == .function_declaration
-		assert items.next()?.text() == 'fn next() {}', prefix
+		SyntaxModel.recover_statement('return ' + prefix)!
 	}
 }
 

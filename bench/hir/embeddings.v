@@ -2,12 +2,10 @@ module main
 
 import strings
 
-fn (b Benchmark) run_embeddings() ! {
-	for count in [10, 1000] {
-		b.embedding_size(count)!
-		b.embedding_depth(count)!
-		b.embedding_aliases(count)!
-	}
+fn (b Benchmark) run_embeddings(count int) ! {
+	b.embedding_size(count)!
+	b.embedding_depth(count)!
+	b.embedding_aliases(count)!
 }
 
 fn (b Benchmark) embedding_size(count int) ! {

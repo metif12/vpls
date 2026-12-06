@@ -4,7 +4,7 @@ import modules.analysis { Project, Source }
 import modules.project { Module }
 import modules.testkit.tokens
 import modules.hir { Span }
-import modules.vfs { Store }
+import modules.vfs { FileId, Store }
 
 fn test_reference_snapshots_rebind_dependencies_without_changing_old_results() {
 	mut store := &Store{}
@@ -12,17 +12,14 @@ fn test_reference_snapshots_rebind_dependencies_without_changing_old_results() {
 	content := 'import lib as api\nfn f(x api.Item) { x.value }'
 	lib := store.set_disk('file:///reference-lib.v', library)!
 	app := store.open('untitled:reference-app', 1, content)!
-	mut lr := analysis.Files.new(store)
-	mut ar := analysis.Files.new(store)
+	mut files := analysis.Files.new(store)
 	dependency := store.view(lib)!
 	view := store.view(app)!
-	first := lr.source(dependency)!
-	client := ar.source(view)!
 	inputs := [
-		Module[Source]{'lib', [first]},
-		Module[Source]{'app', [client]},
+		Module[FileId]{'lib', [lib]},
+		Module[FileId]{'app', [app]},
 	]
-	before := Project.new(view.revision, inputs, none)!
+	before := files.snapshot(inputs, none)!
 	point := content.index('value')?
 	link := before.definition(app, point)?
 	references := before.references(app, point)
@@ -32,14 +29,11 @@ fn test_reference_snapshots_rebind_dependencies_without_changing_old_results() {
 	assert references.in_file(app).items.len == 1
 	changed := '// 中😀\n' + library.replace('pub:', 'mut:')
 	store.set_disk(dependency.uri, changed)!
-	current_view := store.view(lib)!
-	updated := lr.source(current_view)!
-	reused := ar.source(store.view(app)!)!
 	modules := [
-		Module[Source]{'app', [reused]},
-		Module[Source]{'lib', [updated]},
+		Module[FileId]{'app', [app]},
+		Module[FileId]{'lib', [lib]},
 	]
-	after := Project.new(reused.view.revision, modules, none)!
+	after := files.snapshot(modules, none)!
 	assert after.references(app, point).items.len == 0
 	declaration := changed.index('value')?
 	assert after.references(lib, declaration).items.len == 1

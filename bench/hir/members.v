@@ -1,14 +1,8 @@
 module main
 
-import modules.analysis { Project, Source }
-import modules.project { Module }
-import modules.vfs { Store }
-
-fn (b Benchmark) run_members() ! {
-	for count in [10, 1000] {
-		b.member_size(count)!
-		b.object_size(count)!
-	}
+fn (b Benchmark) run_members(count int) ! {
+	b.member_size(count)!
+	b.object_size(count)!
 }
 
 fn (b Benchmark) object_size(count int) ! {
@@ -38,25 +32,11 @@ fn (b Benchmark) member_size(count int) ! {
 }
 
 fn (b Benchmark) member_case(content string, name string, label string) ! {
-	mut store := &Store{}
 	library := 'pub enum Color { red }\n' +
 		'pub struct Record { hidden int\npub:\nvalue int }'
-	lib := store.set_disk('file:///member-lib.v', library)!
-	app := store.open('untitled:members', 1, content)!
-	mut lr := analysis.Files.new(store)
-	mut ar := analysis.Files.new(store)
-	view := store.view(app)!
-	dependency := store.view(lib)!
-
-	imported := lr.source(dependency)!
-	client := ar.source(view)!
-	inputs := [
-		Module[Source]{'app', [client]},
-		Module[Source]{'lib', [imported]},
-	]
-	snapshot := Project.new(view.revision, inputs, none)!
+	workspace := BodyWorkspace.new(content, library)!
 	point := content.last_index(name) or { panic(name) }
-	b.measure_body_name(snapshot, app, point, 'member/${label}')
+	workspace.measure(b, point, 'member/${label}')
 	construction := b.scaled(1000)
-	construction.build_body_names(store, view, imported, 'member/${label}')!
+	workspace.build(construction, 'member/${label}')!
 }

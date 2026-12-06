@@ -170,7 +170,13 @@ pub fn Assignment.cast(node Element) ?Assignment {
 	return Assignment{names, values, mode}
 }
 
-pub fn (a Assignment) value_offset(control Control) ?int {
+pub struct BindingLayout {
+pub:
+	offset int
+	width  int = 1
+}
+
+pub fn (a Assignment) layout(control Control) ?BindingLayout {
 	mut left := a.targets.Walk
 	mut count := 0
 	names := a.mode in [.declaration, .iteration]
@@ -181,12 +187,20 @@ pub fn (a Assignment) value_offset(control Control) ?int {
 		count++
 	}
 	width := a.values.count_nodes(control)
-	valid := match a.mode {
-		.declaration, .parallel { width > 0 && width == count }
-		.compound { width == 1 && count == 1 }
-		.iteration { width == 1 && count in [1, 2] }
+	if width == 0 || count == 0 { return none }
+	match a.mode {
+		.iteration {
+			if width != 1 || count > 2 { return none }
+			return BindingLayout{ offset: count - 1 }
+		}
+		.compound {
+			if count != 1 { return none }
+		}
+		else {
+			if width == 1 { return BindingLayout{ width: count } }
+		}
 	}
-	return if valid { count - width } else { none }
+	return if width == count { BindingLayout{} } else { none }
 }
 
 pub fn (a Assignment) value() ?Element {

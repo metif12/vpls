@@ -672,7 +672,7 @@ fn test_delimiter_fixes_verify_selection_and_document_on_each_snapshot() {
 	view := store.view(id)!
 	fixes := files.delimiter_fix(view, Span{0, source.len})!
 	assert fixes.map(it.text) == [')', '}']
-	assert fixes[1].at == source.len
+	assert fixes[1].start == source.len
 
 	updated := source + ' //'
 	store.change(uri, 2, [Edit{ text: updated }], .utf16)!
@@ -682,6 +682,6 @@ fn test_delimiter_fixes_verify_selection_and_document_on_each_snapshot() {
 	at := source.index('1 }')? + 2
 	local := files.delimiter_fix(current, Span{at, at})!
 	assert local.map(it.text) == [')']
-	assert local[0].at == at - 1
+	assert local[0].start == at - 1
 	assert files.delimiter_fix(current, file)!.len == 0
 }

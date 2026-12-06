@@ -106,8 +106,7 @@ fn test_folding_lifecycle_clears_stale_ranges_and_recovers_disk_content() {
 	fresh := client.request('textDocument/foldingRange', params)!
 	assert (fresh.outcome as Payload).to_json() == '[]'
 	client.notify('textDocument/didClose', params)!
-	disk := client.request('textDocument/foldingRange', params)!
-	items := (disk.outcome as Payload).decode[[]FoldingRange]()!
+	items := client.result[[]FoldingRange]('textDocument/foldingRange', params)!
 	assert items[0].kind? == 'comment'
 	memory.contents.delete('/fold.v')
 	client.store.remove_disk(uri)

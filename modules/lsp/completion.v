@@ -257,10 +257,9 @@ pub fn (mut i CompletionItem) describe(decl analysis.Declaration,
 }
 
 pub struct CompletionParams {
+	PositionParams
 pub:
-	text_document DocumentIdentifier @[json: 'textDocument'; required]
-	position      InputPosition      @[required]
-	context       ?CompletionContext
+	context ?CompletionContext
 }
 
 pub struct CompletionContext {

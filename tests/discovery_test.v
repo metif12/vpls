@@ -2,7 +2,7 @@ module main
 
 import modules.server { Silent }
 import json2
-import modules.lsp
+import modules.lsp { Location }
 import modules.rpc { Payload, RemoteError }
 import modules.testkit.protocol { Client }
 import net.urllib
@@ -27,7 +27,7 @@ fn test_discovered_project_navigation_refresh_and_failed_capture() {
 	params := '{"textDocument":{"uri":${json2.encode(app_url.str())}},' +
 		'"position":{"line":1,"character":11}}'
 	response := client.request('textDocument/definition', params)!
-	locations := (response.outcome as Payload).decode[[]lsp.Location]()!
+	locations := (response.outcome as Payload).decode[[]Location]()!
 	assert locations.len == 1
 	assert locations[0].uri == item_url.str()
 	id := client.store.id(app_url.str())?
@@ -69,7 +69,7 @@ fn test_discovered_project_navigation_refresh_and_failed_capture() {
 	created := '{"changes":[{"uri":${json2.encode(new_url.str())},"type":1}]}'
 	client.notify('workspace/didChangeWatchedFiles', created)!
 	found := client.request('textDocument/definition', params)!
-	assert (found.outcome as Payload).decode[[]lsp.Location]()!.len == 1
+	assert (found.outcome as Payload).decode[[]Location]()!.len == 1
 }
 
 fn test_new_overlay_changes_membership_without_disk_events() {
@@ -88,8 +88,7 @@ fn test_new_overlay_changes_membership_without_disk_events() {
 	opened := '{"textDocument":{"uri":"${uri}/new.v",' +
 		'"languageId":"v","version":1,"text":"fn added() {}"}}'
 	assert client.notify('textDocument/didOpen', opened)! is Silent
-	found := client.request('textDocument/definition', params)!
-	locations := (found.outcome as Payload).decode[[]lsp.Location]()!
+	locations := client.result[[]Location]('textDocument/definition', params)!
 	assert locations.len == 1
 	assert locations[0].uri == '${uri}/new.v'
 	assert locations[0].range.start.character == 3
@@ -123,19 +122,16 @@ fn test_manifest_member_changes_update_symbols_and_reverse_dependencies() {
 		'"position":{"line":1,"character":11},' +
 		'"context":{"includeDeclaration":true}}'
 	method := 'textDocument/references'
-	before := client.request(method, query)!
-	hits := (before.outcome as Payload).decode[[]lsp.Location]()!
+	hits := client.result[[]Location](method, query)!
 	expected := [document, uri + '/main.v', member].sorted()
 	assert hits.map(it.uri) == expected
 	needle := '{"query":"tool"}'
-	response := client.request('workspace/symbol', needle)!
-	rows := (response.outcome as Payload).decode[[]lsp.SymbolInformation]()!
+	rows := client.result[[]lsp.SymbolInformation]('workspace/symbol', needle)!
 	assert rows.map(it.location.uri) == [member]
 	os.write_file(manifest, 'Module {}')!
 	event := '{"changes":[{"uri":"${uri}/v.mod","type":2}]}'
 	client.notify('workspace/didChangeWatchedFiles', event)!
-	after := client.request(method, query)!
-	remaining := (after.outcome as Payload).decode[[]lsp.Location]()!
+	remaining := client.result[[]Location](method, query)!
 	assert remaining == hits.filter(it.uri != member)
 	removed := client.request('workspace/symbol', needle)!
 	assert (removed.outcome as Payload).to_json() == '[]'

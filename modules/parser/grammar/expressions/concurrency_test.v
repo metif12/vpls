@@ -1,7 +1,7 @@
 module parser
 
 import modules.syntax { Kind }
-import modules.testkit.syntax as syntaxkit { Shape }
+import modules.testkit.syntax as syntaxkit { SyntaxModel, Shape }
 
 fn test_launch_send_and_receive_binding() {
 	sources := [
@@ -79,12 +79,7 @@ fn test_concurrency_recovery_keeps_later_file_declarations() {
 		'select { value := <-input { consume(',
 	]
 	for prefix in prefixes {
-		source := 'fn broken() { ' + prefix + '\nfn next() {}'
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len > 0, prefix
-		mut children := parsed.tree.root().children()
-		assert children.next()?.kind == .function_declaration
-		assert children.next()?.text() == 'fn next() {}', prefix
+		SyntaxModel.recover_statement(prefix)!
 	}
 	for source in ['select { , }', 'select { x := }', 'lock x, {}'] {
 		assert EntryPoint.expression.source(source)!.diagnostics.len > 0

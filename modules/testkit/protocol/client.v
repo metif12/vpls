@@ -40,12 +40,7 @@ pub fn Client.workspace(root ?string) !&Client {
 	mut client := &Client{ store: store, session: Session.new(store, provider) }
 	uri := json2.encode(root)
 	params := '{"rootUri":${uri},"capabilities":{}}'
-	response := client.request('initialize', params)!
-	if response.outcome !is Payload {
-		return error('initialization failed')
-	}
-	client.notify('initialized', '{}')!
-	return client
+	return client.handshake(params)
 }
 
 pub fn Client.start(encoding string) !&Client {
@@ -67,12 +62,14 @@ pub fn Client.initialize(capabilities string, options ClientOptions) !&Client {
 	provider := options.source or { server.WorkspaceSource(workspace) }
 	mut client := &Client{store, workspace, Session.new(store, provider)}
 	params := '{"capabilities":${capabilities}}'
-	response := client.request('initialize', params)!
-	if response.outcome !is Payload {
-		return error('initialization failed')
-	}
-	client.notify('initialized', '{}')!
-	return client
+	return client.handshake(params)
+}
+
+fn (mut c Client) handshake(params string) !&Client {
+	response := c.request('initialize', params)!
+	if response.outcome !is Payload { return error(response.encode()) }
+	c.notify('initialized', '{}')!
+	return &c
 }
 
 pub fn (mut c Client) notify(method string, params string) !Action {
@@ -86,6 +83,14 @@ pub fn (mut c Client) request(method string, params string,
 	name := json2.encode(method)
 	body := '{"jsonrpc":"2.0","id":1,"method":${name},"params":${params}}'
 	return c.session.handle(Codec{}.decode(body)!, context) as Response
+}
+
+pub fn (mut c Client) result[T](method string, params string) !T {
+	reply := c.request(method, params)!
+	outcome := reply.outcome
+	if outcome !is Payload { return error(reply.encode()) }
+	payload := outcome as Payload
+	return payload.decode[T]()!
 }
 
 pub fn (mut c Client) modules(groups ...[]project.Module[vfs.FileId]) {

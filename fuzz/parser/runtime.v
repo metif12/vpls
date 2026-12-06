@@ -1,7 +1,5 @@
 module main
 
-import modules.lexer { Lexed }
-import modules.parser { EntryPoint }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
 import rand
@@ -69,12 +67,7 @@ fn Campaign.runtime_expression() ! {
 		builder.write_string(ending)
 	}
 	source := builder.str()
-	input := Lexed.new(source)
-	parsed := EntryPoint.expression.parse(input)!
-	assert parsed.diagnostics.len == 0, source
-	model := SyntaxModel{ input: input }
-	model.verify(parsed)
-	model.deterministic(parsed)!
+	parsed := SyntaxModel.valid(source, .expression)!
 	shape := Shape.new(parsed.tree, [])
 	for kind, count in expected {
 		assert shape.kinds.filter(it == kind).len == count, source
@@ -121,12 +114,7 @@ fn Campaign.extended_declarations() ! {
 	}
 	builder.write_string('interface Reader { read[T](value T) !T }')
 	source := builder.str()
-	input := Lexed.new(source)
-	parsed := EntryPoint.file.parse(input)!
-	assert parsed.diagnostics.len == 0, source
-	model := SyntaxModel{ input: input, entry: .file }
-	model.verify(parsed)
-	model.deterministic(parsed)!
+	parsed := SyntaxModel.valid(source, .file)!
 	shape := Shape.new(parsed.tree, [.operator_name, .implements_clause])
 	assert shape.texts[.operator_name] == operators
 	assert shape.texts[.implements_clause] == clauses

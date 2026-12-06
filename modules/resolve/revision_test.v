@@ -151,12 +151,10 @@ fn test_module_revision_preserves_unrelated_scopes_and_rechecks_imports() {
 	other_names := cold.bind_source(other)!.names
 	assert refreshed.bind_source(other)!.names == other_names
 	assert retained.BindingFacts.in_world(refreshed) == none
-	assert refreshed.symbols(2)?.entries.data ==
-		world.symbols(2)?.entries.data
+	assert voidptr(refreshed.symbols(2)?) == voidptr(world.symbols(2)?)
 	assert revised.type_snapshot(FileId(1)).len == 0
 	assert world.type_snapshot(FileId(1)).len > 0
-	stable := world.symbols(2)?.entries
-	assert revised.symbols(0)?.entries.data == stable.data
+	assert voidptr(revised.symbols(0)?) == voidptr(world.symbols(2)?)
 	original_types := world.type_snapshot(FileId(3))
 	assert revised.type_snapshot(FileId(3)) == original_types
 	removed := [Module[&hir.Index]{'app', []}, changed[1], inputs[2]]
@@ -573,8 +571,7 @@ fn test_module_dependencies_follow_modeled_declaration_changes() {
 	changed := registry.source(parsed.tree)!
 	revised := world.refresh([changed.index])!
 	assert voidptr(read) == voidptr(revised.facts.declarations)
-	assert revised.symbols(0)?.entries.data ==
-		world.symbols(0)?.entries.data
+	assert voidptr(revised.symbols(0)?) == voidptr(world.symbols(0)?)
 	assert revised.scope(FileId(1))?.index == changed.index
 	renamed := EntryPoint.file.source("fn second() string { return 'x' }")!
 	new_source := registry.source(renamed.tree)!

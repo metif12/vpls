@@ -2,12 +2,6 @@ module main
 
 import strings
 
-fn (b Benchmark) run_regions() ! {
-	for count in [10, 1000] {
-		b.region_size(count)!
-	}
-}
-
 fn (b Benchmark) region_size(count int) ! {
 	header := 'import lib as api\n'
 	mut initializers := strings.new_builder(count * 70)

@@ -1,57 +1,35 @@
 module resolve
 
+import modules.testkit.semantic { BindingModel }
 import modules.project { Module }
 import modules.hir { Registry, NameSite }
 import modules.parser { EntryPoint }
 import modules.vfs { FileId }
 
-fn bound_bodies(content string, library string) SourceBindings {
-	mut app := Registry{ file: FileId(1) }
-	mut lib := Registry{ file: FileId(2) }
-	parsed := EntryPoint.file.source(content) or { panic(err) }
-	assert parsed.diagnostics.len == 0, content
-	source := app.source(parsed.tree) or { panic(err) }
-	dependency := EntryPoint.file.source(library) or { panic(err) }
-	index := lib.source(dependency.tree) or { panic(err) }
-	inputs := [
-		Module[&hir.Index]{'app', [source.index]},
-		Module[&hir.Index]{'lib', [index.index]},
-	]
-	world := World.new(inputs, none) or { panic(err) }
-	bound := world.bind_source(source) or { panic(err) }
+fn verified_bindings(content string, library string) !BindingModel {
+	model := BindingModel.read(content, library)!
+	bound := model.SourceBindings
+	region := bound.semantics
 	for site in bound.names.values {
-		target := world.source_target(source, site.id.symbol) or {
+		target := bound.world.source_target(region, site.id.symbol) or {
 			panic('missing binding target')
 		}
-		local := site.id.symbol.owner.file == source.index.file
-		declared := local && target.selection == site.selection
+		local := site.id.symbol.owner.file == region.index.file
+		declared := local && site.selection == target.selection
 		assert (site.id.kind == .declaration) == declared
 	}
-	return bound
-}
-
-fn (b SourceBindings) check(content string, expected map[string]int) {
-	for query, offset in expected {
-		position := content.index(query) or { panic(query) }
-		link := b.definition_at(position) or {
-			assert offset < 0, query
-			continue
-		}
-		assert link.target.selection.start == offset, query
-		assert link.source.start == position, query
-		assert b.definition_at(link.source.end) == none, query
-	}
+	return model
 }
 
 fn test_binding_reads_value_types_only_for_value_flow_consumers() {
 	library := 'pub struct Item {\npub:\nfield int\n}\n' +
 		'pub fn make() Item { return Item{} }'
 	unused := 'import lib\nfn f() { lib.make() }'
-	direct := bound_bodies(unused, library)
+	direct := verified_bindings(unused, library)!
 	call := unused.index('make()')?
 	assert direct.definition_at(call)?.target.symbol.owner.file == FileId(2)
 	used := 'import lib\nfn f() { value := lib.make()\nvalue.field }'
-	flow := bound_bodies(used, library)
+	flow := verified_bindings(used, library)!
 	field := used.index('field')?
 	target := flow.definition_at(field)?.target
 	assert target.symbol.owner.file == FileId(2)
@@ -71,8 +49,8 @@ fn test_qualified_enum_values_resolve_members_and_unbound_methods() {
 		'hide\n':  -1
 		'paint()': -1
 	}
-	bindings := bound_bodies(content, library)
-	bindings.check(content, expected)
+	bindings := verified_bindings(content, library)!
+	bindings.expect(expected)
 }
 
 fn test_body_module_values_respect_import_visibility_and_ambiguity() {
@@ -89,10 +67,10 @@ fn test_body_module_values_respect_import_visibility_and_ambiguity() {
 		'run()\nJS':  -1
 		'run() }':    -1
 	}
-	bound_bodies(content, library).check(content, expected)
+	verified_bindings(content, library)!.expect(expected)
 	duplicate := 'import lib { answer }\nconst answer = 0\n' +
 		'fn f() { use(answer) }'
-	ambiguous := bound_bodies(duplicate, library)
+	ambiguous := verified_bindings(duplicate, library)!
 	assert ambiguous.definition_at(duplicate.index('answer)')?) == none
 }
 
@@ -111,8 +89,8 @@ fn test_body_module_fallback_stops_at_local_and_capture_barriers() {
 		'value)\nvalue': content.index('value =')?
 		'value) }':      -1
 	}
-	bindings := bound_bodies(content, '')
-	bindings.check(content, expected)
+	bindings := verified_bindings(content, '')!
+	bindings.expect(expected)
 	implicit := content.index('err) }')?
 	assert bindings.names.values.all(it.selection.start != implicit)
 	last := bindings.definition_at(content.last_index('value)')?)?
@@ -124,7 +102,7 @@ fn test_body_module_qualifiers_are_blocked_by_any_lexical_candidate() {
 	content := 'import lib as api\nfn f(api int) { api.run()\n' +
 		'cb := fn () { api.run() } }\n' +
 		'fn g() { api.run() }'
-	bindings := bound_bodies(content, library)
+	bindings := verified_bindings(content, library)!
 	first := content.index('run()')?
 	assert bindings.definition_at(first) == none
 	inner := content.index('run() } }')?
@@ -154,7 +132,7 @@ fn test_body_types_and_closure_signatures_use_lexical_generic_parameters() {
 		'Item }':  library.index('Item')?
 		'value }': -1
 	}
-	bound_bodies(content, library).check(content, expected)
+	verified_bindings(content, library)!.expect(expected)
 }
 
 fn test_body_types_do_not_resolve_wrong_kinds_or_leak_closure_parameters() {
@@ -169,8 +147,8 @@ fn test_body_types_do_not_resolve_wrong_kinds_or_leak_closure_parameters() {
 		'Item }':     -1
 		'Hidden }':   content.index('Hidden {}')?
 	}
-	bindings := bound_bodies(content, '')
-	bindings.check(content, expected)
+	bindings := verified_bindings(content, '')!
+	bindings.expect(expected)
 }
 
 fn test_body_generic_shadowing_is_local_to_each_closure() {
@@ -184,7 +162,7 @@ fn test_body_generic_shadowing_is_local_to_each_closure() {
 		'U {':  content.index('[U]')? + 1
 		'T }':  outer
 	}
-	bound_bodies(content, '').check(content, expected)
+	verified_bindings(content, '')!.expect(expected)
 }
 
 fn test_body_navigation_skips_fields_and_implicit_initializer_names() {
@@ -201,7 +179,7 @@ fn test_body_navigation_skips_fields_and_implicit_initializer_names() {
 		'field.next': -1
 		'next }':     -1
 	}
-	bound_bodies(content, '').check(content, expected)
+	verified_bindings(content, '')!.expect(expected)
 }
 
 fn test_body_bindings_keep_deep_capture_and_type_traversals_iterative() {
@@ -209,7 +187,7 @@ fn test_body_bindings_keep_deep_capture_and_type_traversals_iterative() {
 	content := 'struct Item {}\nfn f(seed int) {' +
 		'call(fn [seed] () {'.repeat(depth) + 'use(seed)\nseed as ' +
 		'[]'.repeat(depth) + 'Item' + '})'.repeat(depth) + '}'
-	bindings := bound_bodies(content, '')
+	bindings := verified_bindings(content, '')!
 	local := bindings.definition_at(content.index('use(seed)')? + 4)?
 	assert local.target.selection.start == content.index('seed int')?
 	typ := bindings.definition_at(content.last_index('Item')?)?
@@ -225,7 +203,7 @@ fn test_body_module_values_respect_conditional_and_missing_imports() {
 	}
 	for header, library in cases {
 		content := header + body
-		bindings := bound_bodies(content, library)
+		bindings := verified_bindings(content, library)!
 		assert bindings.definition_at(content.last_index('value')?) == none
 	}
 }
@@ -238,7 +216,7 @@ fn test_body_module_calls_keep_names_matching_implicit_array_methods() {
 		'map(x)':    library.index('map(')?
 		'filter(x)': library.index('filter(')?
 	}
-	bound_bodies(content, library).check(content, expected)
+	verified_bindings(content, library)!.expect(expected)
 }
 
 fn test_body_values_use_builtin_fallback_only_after_module_lookup() {
@@ -277,7 +255,7 @@ fn test_local_alias_type_references_use_the_declarations_own_generics() {
 		'Alias\n': content.index('Alias =')?
 		'U }':     -1
 	}
-	bound_bodies(content, library).check(content, expected)
+	verified_bindings(content, library)!.expect(expected)
 }
 
 fn test_body_binding_uses_explicit_bodies_and_compatible_declaration_positions() {
@@ -314,7 +292,7 @@ fn test_embedded_type_binding_precedes_its_field_declaration_at_equal_offsets() 
 	declaration := 'pub struct Row {}'
 	padding := point - declaration.index('Row')?
 	library := ' '.repeat(padding) + declaration
-	bindings := bound_bodies(content, library)
+	bindings := verified_bindings(content, library)!
 	typ := bindings.definition_at(point)?.target
 	assert typ.symbol.owner.file == FileId(2)
 	assert typ.selection.start == point

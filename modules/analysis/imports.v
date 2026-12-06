@@ -1,5 +1,6 @@
 module analysis
 
+import modules.text { Replacement }
 import strings
 import modules.ast { DeclarationKind, Selector }
 import modules.hir { Import, Span, SymbolId }
@@ -27,11 +28,11 @@ fn ImportRow.read(s Source, node Element) ?ImportRow {
 	mut header := 'import ' + edge.path
 	if named { header += ' as ' + Identifier.escape(edge.alias) }
 
-	text := s.view.text
-	source := text.content
+	snapshot := s.view.text
+	source := snapshot.content
 	last := node.trimmed_end()
-	first := text.line_containing(at)?
-	end := text.line_containing(last)?.end
+	first := snapshot.line_containing(at)?
+	end := snapshot.line_containing(last)?.end
 	line := Span{first.start, end}
 	prefix := source.substr_unsafe(first.start, at)
 	suffix := source.substr_unsafe(last, end)
@@ -39,7 +40,7 @@ fn ImportRow.read(s Source, node Element) ?ImportRow {
 	commented := content.contains('//') || content.contains('/*')
 	plain := !commented && node.lookup(.attribute_list) == none
 	mut movable := plain && prefix.is_blank() && suffix.is_blank()
-	if above := text.line_containing(first.start - 1) {
+	if above := snapshot.line_containing(first.start - 1) {
 		previous := source.substr_unsafe(above.start, above.end)
 		doc := previous.trim_space()
 		attached := doc.starts_with('//') || doc.ends_with('*/')
@@ -56,9 +57,9 @@ struct ImportSection {
 }
 
 fn ImportSection.read(s Source) ?ImportSection {
-	text := s.view.text
-	source := text.content
-	first := text.line_containing(0)?
+	snapshot := s.view.text
+	source := snapshot.content
+	first := snapshot.line_containing(0)?
 	eol := source.substr_unsafe(first.end, first.next)
 	newline := if eol == '' { '\n' } else { eol }
 	root := s.queries.syntax.tree.root()
@@ -103,7 +104,7 @@ fn (s ImportSection) write(mut out strings.Builder,
 }
 
 fn (s ImportSection) insert(entry Export,
-	binding ImportBinding) SourceEdit {
+	binding ImportBinding) Replacement {
 	mut header := 'import ' + entry.path
 	if binding.alias != entry.path.all_after_last('.') {
 		header += ' as ' + Identifier.escape(binding.alias)
@@ -117,7 +118,7 @@ fn (s ImportSection) insert(entry Export,
 	if start || (at < s.source.len && s.source[at] !in [`\r`, `\n`]) {
 		out.write_string(s.newline)
 	}
-	return SourceEdit{Span{at, at}, out.str()}
+	return Replacement{at, at, out.str()}
 }
 
 pub struct ImportQuery {
@@ -170,7 +171,7 @@ pub fn (q ImportQuery) candidate(entry Export) ?ImportCandidate {
 	return ImportCandidate{entry, spelling, ImportChange(binding)}
 }
 
-pub fn (q ImportQuery) edit(offer ImportCandidate) ?SourceEdit {
+pub fn (q ImportQuery) edit(offer ImportCandidate) ?Replacement {
 	change := offer.change?
 	if change is ImportRow {
 		mut names := change.edge.symbols.clone()
@@ -179,7 +180,7 @@ pub fn (q ImportQuery) edit(offer ImportCandidate) ?SourceEdit {
 		size := change.line.end - change.line.start
 		mut out := strings.new_builder(size)
 		q.section.write(mut out, change.header, names)
-		return SourceEdit{change.line, out.str()}
+		return Replacement{change.line.start, change.line.end, out.str()}
 	}
 	return q.section.insert(offer.Export, change as ImportBinding)
 }
@@ -267,7 +268,7 @@ fn (mut usage UnusedImports) retain_types(root Element,
 }
 
 fn (s ImportSection) organize(rows []ImportRow,
-	usage UnusedImports) ?SourceEdit {
+	usage UnusedImports) ?Replacement {
 	mut groups := map[string][]string{}
 	for row in rows {
 		binding := row.edge.alias
@@ -287,13 +288,13 @@ fn (s ImportSection) organize(rows []ImportRow,
 		if out.len > 0 { out.write_string(s.newline) }
 		s.write(mut out, header, names)
 	}
-	text := out.str()
+	replacement := out.str()
 	tail := s.source.substr_unsafe(end, s.source.len)
-	empty := text == '' && tail.starts_with(s.newline)
+	empty := replacement == '' && tail.starts_with(s.newline)
 	if empty { end += s.newline.len }
 	span := Span{first, end}
-	if span.text(s.source) == text { return none }
-	return SourceEdit{span, text}
+	if span.text(s.source) == replacement { return none }
+	return Replacement{first, end, replacement}
 }
 
 fn (u UnusedImports) order(mut headers []string) {
@@ -353,7 +354,7 @@ fn (p &Project) pins_import(target ?FileId,
 	return false
 }
 
-pub fn (p &Project) organize_imports(file FileId, f &File) ![]SourceEdit {
+pub fn (p &Project) organize_imports(file FileId, f &File) ![]Replacement {
 	source := p.source(file) or { return [] }
 	section := ImportSection.read(source) or { return [] }
 	if section.rows.len == 0 { return [] }
@@ -366,7 +367,7 @@ pub fn (p &Project) organize_imports(file FileId, f &File) ![]SourceEdit {
 			usage.pinned[row.header] = true
 		}
 	}
-	mut edits := []SourceEdit{}
+	mut edits := []Replacement{}
 	mut start := 0
 	for i, row in section.rows {
 		if !row.movable {

@@ -6,6 +6,8 @@ import modules.parser { EntryPoint }
 import modules.testkit.text as textkit { TextModel }
 import modules.text { Encoding, Position }
 
+pub const pull_method = 'textDocument/diagnostic'
+
 pub struct DiagnosticModel {
 pub:
 	source   string

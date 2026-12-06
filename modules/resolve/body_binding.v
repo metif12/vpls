@@ -118,7 +118,7 @@ fn (b &BodyBinder) expected(use hir.ReferenceUse) ?ValueType {
 fn (b &BodyBinder) expected_type(expected hir.ExpectedType) ?ValueType {
 	source := expected.source
 	mut typ := match source {
-		hir.FunctionResult { b.world.value_type(b.body.owner, none)? }
+		hir.ResultSlot { b.world.result_type(b.body.owner, source)? }
 		ValueOrigin { b.instance(source)? }
 		hir.ArgumentSlot { b.formal(source)? }
 	}
@@ -168,7 +168,7 @@ fn (b &BodyBinder) unqualified(id ReferenceId,
 	}
 	origin := body.types.get(original) or { return visible }
 	projected := b.projected(origin) or { return visible }
-	if projected is TypeReceiver { return visible }
+	if projected is TypeReceiver || projected is CallResults { return visible }
 	slot.value = projected
 	return visible
 }

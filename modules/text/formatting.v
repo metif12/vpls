@@ -37,15 +37,36 @@ fn (out CrlfOutput) render() string {
 	return text.str()
 }
 
-pub fn (s &Snapshot) formatted_edit(output string) !Replacement {
-	if output == s.content { return Replacement{} }
+pub enum LineEndings {
+	verbatim
+	crlf
+}
+
+pub struct FormattedEdit {
+	Replacement
+pub:
+	endings LineEndings
+}
+
+pub fn (e LineEndings) replacement(old string, raw string,
+	start int) !Replacement {
+	output := if e == .crlf { CrlfOutput(raw).render() } else { raw }
+	return Replacement.between(old, output, start)
+}
+
+pub fn (s &Snapshot) formatted_edit(output string) !FormattedEdit {
+	if output == s.content {
+		return FormattedEdit{ Replacement: Replacement{0, 0, ''} }
+	}
 	mut last := s.line_count() - 1
-	if last == 0 { return s.replacement(output, 0) }
 	mut rest := CrlfOutput(output)
 	mut first := 0
 	for row in 0 .. last {
 		lf := s.line(row + 1) - 1
-		if !s.inside_crlf(lf) { return s.replacement(output, 0) }
+		if !s.inside_crlf(lf) {
+			edit := Replacement.between(s.content, output, 0)!
+			return FormattedEdit{ Replacement: edit }
+		}
 		if row != first { continue }
 		body := s.content.substr_unsafe(s.line(row), lf - 1)
 		rest = rest.after_line(body) or { continue }
@@ -57,7 +78,8 @@ pub fn (s &Snapshot) formatted_edit(output string) !Replacement {
 		last--
 	}
 	base := s.line(first)
-	before := Source{s.content.substr_unsafe(base, s.line_end(last))}
-	if before.content == rest { return Replacement{} }
-	return before.replacement(rest.render(), base)
+	before := s.content.substr_unsafe(base, s.line_end(last))
+	endings := if s.line_count() > 1 { LineEndings.crlf } else { .verbatim }
+	edit := endings.replacement(before, rest, base)!
+	return FormattedEdit{edit, endings}
 }

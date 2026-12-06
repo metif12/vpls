@@ -1,9 +1,9 @@
 module main
 
-import modules.analysis { Project, Source }
+import modules.analysis { Project }
 import modules.project { Module }
 import modules.text { Edit, Encoding }
-import modules.vfs { Store }
+import modules.vfs { FileId, Store }
 
 fn test_member_indices_rebind_when_declaration_generations_change() {
 	mut store := &Store{}
@@ -14,27 +14,19 @@ fn test_member_indices_rebind_when_declaration_generations_change() {
 	content := 'import lib as api\nfn f() { api.Color.red\n' +
 		'api.Record{value: 1}\n__offsetof(api.Record, hidden) }'
 	app := store.open('untitled:members', 1, content)!
-	mut lr := analysis.Files.new(store)
-	mut ar := analysis.Files.new(store)
+	mut files := analysis.Files.new(store)
 	view := store.view(app)!
 	dependency := store.view(lib)!
-	client := ar.source(view)!
-	before_lib := lr.source(dependency)!
 	inputs := [
-		Module[Source]{'app', [client]},
-		Module[Source]{'lib', [before_lib]},
+		Module[FileId]{'app', [app]},
+		Module[FileId]{'lib', [lib]},
 	]
-	before := Project.new(view.revision, inputs, none)!
+	before := files.snapshot(inputs, none)!
 	changed := '// 中😀\n' + struct_text + enum_text
 	store.set_disk(dependency.uri, changed)!
 	next := store.view(lib)!
-	after_lib := lr.source(next)!
-	reused := ar.source(store.view(app)!)!
-	modules := [
-		Module[Source]{'app', [reused]},
-		Module[Source]{'lib', [after_lib]},
-	]
-	after := Project.new(reused.view.revision, modules, none)!
+	after_lib := files.source(next)!
+	after := files.snapshot(inputs, none)!
 	queries := {
 		'red\n':   'red }'
 		'value:':  'value int'
@@ -64,29 +56,19 @@ fn test_member_visibility_edits_preserve_layout_access_and_old_snapshots() {
 	content := 'import lib as api\nfn f() { api.Record{value: 1}\n' +
 		'__offsetof(api.Record, value) }'
 	app := store.open('untitled:member-visibility', 1, content)!
-	mut ar := analysis.Files.new(store)
-	mut lr := analysis.Files.new(store)
+	mut files := analysis.Files.new(store)
 	view := store.view(app)!
 	dependency := store.view(lib)!
-	client := ar.source(view)!
-	imported := lr.source(dependency)!
 	inputs := [
-		Module[Source]{'app', [client]},
-		Module[Source]{'lib', [imported]},
+		Module[FileId]{'app', [app]},
+		Module[FileId]{'lib', [lib]},
 	]
-	old := Project.new(view.revision, inputs, none)!
+	old := files.snapshot(inputs, none)!
 	point := content.index('value:')?
 	link := old.definition(app, point)?
 	changed := library.replace('pub:', 'mut:')
 	store.set_disk(dependency.uri, changed)!
-	updated := store.view(lib)!
-	hidden := lr.source(updated)!
-	reused := ar.source(store.view(app)!)!
-	modules := [
-		Module[Source]{'app', [reused]},
-		Module[Source]{'lib', [hidden]},
-	]
-	current := Project.new(reused.view.revision, modules, none)!
+	current := files.snapshot(inputs, none)!
 	assert current.definition(app, point) == none
 	layout := current.definition(app, content.index('value)')?)?
 	assert layout.target.selection.start == changed.index('value int')?
@@ -101,17 +83,13 @@ fn test_constructor_edits_do_not_resolve_labels_without_a_known_type() {
 	id := store.open('untitled:member-edit', 1, content)!
 	mut registry := analysis.Files.new(store)
 	view := store.view(id)!
-	before := registry.source(view)!
-	inputs := [Module[Source]{'app', [before]}]
-	old := Project.new(view.revision, inputs, none)!
+	inputs := [Module[FileId]{'app', [id]}]
+	old := registry.snapshot(inputs, none)!
 	point := content.index('value:')?
 	link := old.definition(id, point)?
 	changed := content.replace('Record{value:', 'Record := 1\nRecord{value:')
 	store.change(view.uri, 2, [Edit{ text: changed }], .utf16)!
-	next := store.view(id)!
-	after := registry.source(next)!
-	modules := [Module[Source]{'app', [after]}]
-	current := Project.new(next.revision, modules, none)!
+	current := registry.snapshot(inputs, none)!
 	assert current.definition(id, changed.index('value:')?) == none
 	assert old.definition(id, point)? == link
 }
@@ -124,27 +102,17 @@ fn test_object_field_links_follow_dependency_types_and_visibility_edits() {
 		'input.field\nitem := api.Record{}\nitem.field\n' +
 		'cb := fn [item] () { item.field } }'
 	app := store.open('untitled:objects', 1, content)!
-	mut lr := analysis.Files.new(store)
-	mut ar := analysis.Files.new(store)
+	mut files := analysis.Files.new(store)
 	view := store.view(app)!
 	dependency := store.view(lib)!
-	client := ar.source(view)!
-	imported := lr.source(dependency)!
 	inputs := [
-		Module[Source]{'app', [client]},
-		Module[Source]{'lib', [imported]},
+		Module[FileId]{'app', [app]},
+		Module[FileId]{'lib', [lib]},
 	]
-	before := Project.new(view.revision, inputs, none)!
+	before := files.snapshot(inputs, none)!
 	changed := '// 中😀\n' + library.replace('pub:', 'mut:')
 	store.set_disk(dependency.uri, changed)!
-	next := store.view(lib)!
-	hidden := lr.source(next)!
-	reused := ar.source(store.view(app)!)!
-	modules := [
-		Module[Source]{'app', [reused]},
-		Module[Source]{'lib', [hidden]},
-	]
-	after := Project.new(reused.view.revision, modules, none)!
+	after := files.snapshot(inputs, none)!
 	queries := ['field\nitem', 'field\ncb', 'field }']
 	for query in queries {
 		point := content.index(query)?
@@ -166,26 +134,20 @@ fn test_capture_edits_and_parameter_types_invalidate_only_new_snapshots() {
 	mut registry := analysis.Files.new(store)
 	view := store.view(id)!
 	source := registry.source(view)!
-	inputs := [Module[Source]{'app', [source]}]
-	before := Project.new(view.revision, inputs, none)!
+	inputs := [Module[FileId]{'app', [id]}]
+	before := registry.snapshot(inputs, none)!
 	point := content.index('value }')?
 	original := before.definition(id, point)?
 	changed := content.replace('input First', 'input Second')
 	store.change(view.uri, 2, [Edit{ text: changed }], .utf16)!
-	next := store.view(id)!
-	updated := registry.source(next)!
-	modules := [Module[Source]{'app', [updated]}]
-	after := Project.new(next.revision, modules, none)!
+	after := registry.snapshot(inputs, none)!
 	current := after.definition(id, changed.index('value }')?)?
 	assert current.target.symbol.owner != original.target.symbol.owner
 	assert current.target.selection.start == content.last_index('value int')?
 	assert before.definition(id, point)? == original
 	uncaptured := changed.replace('[input]', '[]')
 	store.change(view.uri, 3, [Edit{ text: uncaptured }], .utf16)!
-	latest := store.view(id)!
-	isolated := registry.source(latest)!
-	final_inputs := [Module[Source]{'app', [isolated]}]
-	final_snapshot := Project.new(latest.revision, final_inputs, none)!
+	final_snapshot := registry.snapshot(inputs, none)!
 	assert final_snapshot.definition(id, uncaptured.index('value }')?) == none
 	assert after.definition(id, changed.index('value }')?)? == current
 }
@@ -205,28 +167,18 @@ fn test_field_and_return_type_edits_rebind_value_flows_in_new_snapshots() {
 		'(api.make()).leaf.value\n' +
 		'cb := fn [produced] () { produced.leaf.value } }'
 	app := store.open('untitled:value-flows', 1, content)!
-	mut lr := analysis.Files.new(store)
-	mut ar := analysis.Files.new(store)
+	mut files := analysis.Files.new(store)
 	view := store.view(app)!
 	dependency := store.view(lib)!
-	client := ar.source(view)!
-	imported := lr.source(dependency)!
 	inputs := [
-		Module[Source]{'app', [client]},
-		Module[Source]{'lib', [imported]},
+		Module[FileId]{'app', [app]},
+		Module[FileId]{'lib', [lib]},
 	]
-	before := Project.new(view.revision, inputs, none)!
+	before := files.snapshot(inputs, none)!
 	fields := library.replace('leaf Leaf', 'leaf Other')
 	changed := '// 中😀\n' + fields.replace('make() Branch', 'make() Alternate')
 	store.set_disk(dependency.uri, changed)!
-	next := store.view(lib)!
-	updated := lr.source(next)!
-	reused := ar.source(store.view(app)!)!
-	modules := [
-		Module[Source]{'app', [reused]},
-		Module[Source]{'lib', [updated]},
-	]
-	after := Project.new(reused.view.revision, modules, none)!
+	after := files.snapshot(inputs, none)!
 	queries := [
 		'value\nlocal',
 		'value\nproduced',
@@ -260,24 +212,43 @@ fn test_initializer_edits_remove_dependent_copy_and_capture_types() {
 	mut registry := analysis.Files.new(store)
 	view := store.view(id)!
 	source := registry.source(view)!
-	inputs := [Module[Source]{'app', [source]}]
-	before := Project.new(view.revision, inputs, none)!
+	inputs := [Module[FileId]{'app', [id]}]
+	before := registry.snapshot(inputs, none)!
 	point := content.index('value }')?
 	original := before.definition(id, point)?
 	changed := content.replace('source := make()', 'source := 0')
 	store.change(view.uri, 2, [Edit{ text: changed }], .utf16)!
-	next := store.view(id)!
-	updated := registry.source(next)!
-	modules := [Module[Source]{'app', [updated]}]
-	after := Project.new(next.revision, modules, none)!
+	after := registry.snapshot(inputs, none)!
 	assert after.definition(id, changed.index('value }')?) == none
 	assert before.definition(id, point)? == original
 	local := after.definition(id, changed.index('copy.value')?)?
 	assert local.target.selection.start == changed.index('copy :=')?
 }
 
-fn test_container_and_error_shapes_belong_to_their_snapshots() {
+struct LibraryHistory {
+	app       FileId
+	lib       FileId
+	snapshots []&Project
+}
+
+fn LibraryHistory.read(content string, versions []string) !LibraryHistory {
 	mut store := &Store{}
+	lib_uri := 'file:///lib.v'
+	app_uri := 'untitled:members'
+	lib := store.set_disk(lib_uri, versions[0])!
+	app := store.open(app_uri, 1, content)!
+	inputs := [Module[FileId]{'app', [app]}, Module[FileId]{'lib', [lib]}]
+	mut files := analysis.Files.new(store)
+	mut snapshots := []&Project{cap: versions.len}
+	for library in versions {
+		store.set_disk(lib_uri, library)!
+		snapshots << files.snapshot(inputs, none)!
+	}
+	store.close(app_uri)!
+	return LibraryHistory{app, lib, snapshots}
+}
+
+fn test_container_and_error_shapes_belong_to_their_snapshots() {
 	declarations := 'struct Row { pub: value int }\n' +
 		'struct Other { pub: value int }\n'
 	typed := 'pub struct Batch { pub: pointer &Row\nrows []Row\n' +
@@ -300,43 +271,24 @@ fn test_container_and_error_shapes_belong_to_their_snapshots() {
 	]
 	content := 'import lib as api\nfn f(batch api.Batch) {\n' +
 		forms.join('\n') + '\n}'
-	lib := store.set_disk('file:///shapes.v', libraries[0])!
-	app := store.open('untitled:shape-snapshots', 1, content)!
-	mut lr := analysis.Files.new(store)
-	mut ar := analysis.Files.new(store)
-	view := store.view(app)!
-	client := ar.source(view)!
-	mut snapshots := []&Project{}
-	for library in libraries {
-		store.set_disk('file:///shapes.v', library)!
-		dependency := store.view(lib)!
-		imported := lr.source(dependency)!
-		reused := ar.source(store.view(app)!)!
-		inputs := [
-			Module[Source]{'app', [reused]},
-			Module[Source]{'lib', [imported]},
-		]
-		snapshots << Project.new(reused.view.revision, inputs, none)!
-	}
-	store.close(view.uri)!
+	history := LibraryHistory.read(content, libraries)!
 	first := libraries[0].index('value int')?
 	second := libraries[1].last_index('value int')?
 	for form in forms {
 		point := content.index(form)? + form.last_index('value')?
-		before := snapshots[0].definition(app, point)?
-		after := snapshots[1].definition(app, point)?
-		assert before.target.symbol.owner.file == lib
-		assert after.target.symbol.owner.file == lib
+		before := history.snapshots[0].definition(history.app, point)?
+		after := history.snapshots[1].definition(history.app, point)?
+		assert before.target.symbol.owner.file == history.lib
+		assert after.target.symbol.owner.file == history.lib
 		assert before.target.selection.start == first
 		assert after.target.selection.start == second
 		assert before.target.symbol.owner != after.target.symbol.owner
-		assert snapshots[2].definition(app, point) == none
-		assert snapshots[0].definition(app, point)? == before
+		assert history.snapshots[2].definition(history.app, point) == none
+		assert history.snapshots[0].definition(history.app, point)? == before
 	}
 }
 
 fn test_method_and_interface_edits_preserve_previous_snapshot_results() {
-	mut store := &Store{}
 	declarations := 'struct First { pub: number int }\n' +
 		'struct Second { pub: number int }\n'
 	api := 'pub struct Store {}\n' +
@@ -360,42 +312,23 @@ fn test_method_and_interface_edits_preserve_previous_snapshot_results() {
 	content := 'import lib as api\n' +
 		'fn f(store api.Store, reader api.Reader) {\n' +
 		forms.join('\n') + '\n}'
-	lib := store.set_disk('file:///method-library.v', versions[0])!
-	app := store.open('untitled:method-snapshots', 1, content)!
-	mut lr := analysis.Files.new(store)
-	mut ar := analysis.Files.new(store)
-	view := store.view(app)!
-	client := ar.source(view)!
-	mut snapshots := []&Project{}
-	for library in versions {
-		store.set_disk('file:///method-library.v', library)!
-		dependency := store.view(lib)!
-		imported := lr.source(dependency)!
-		reused := ar.source(store.view(app)!)!
-		inputs := [
-			Module[Source]{'app', [reused]},
-			Module[Source]{'lib', [imported]},
-		]
-		snapshots << Project.new(reused.view.revision, inputs, none)!
-	}
-	store.close(view.uri)!
+	history := LibraryHistory.read(content, versions)!
 	first := versions[0].index('number int')?
 	second := versions[1].last_index('number int')?
 	for form in forms {
 		point := content.index(form)? + form.last_index('number')?
-		old := snapshots[0].definition(app, point)?
-		changed := snapshots[1].definition(app, point)?
+		old := history.snapshots[0].definition(history.app, point)?
+		changed := history.snapshots[1].definition(history.app, point)?
 		assert old.target.selection.start == first
 		assert changed.target.selection.start == second
-		assert old.target.symbol.owner.file == lib
-		assert changed.target.symbol.owner.file == lib
-		assert snapshots[2].definition(app, point) == none
-		assert snapshots[0].definition(app, point)? == old
+		assert old.target.symbol.owner.file == history.lib
+		assert changed.target.symbol.owner.file == history.lib
+		assert history.snapshots[2].definition(history.app, point) == none
+		assert history.snapshots[0].definition(history.app, point)? == old
 	}
 }
 
 fn test_alias_edits_rebind_shapes_cycles_and_keep_old_snapshots() {
-	mut store := &Store{}
 	declarations := 'struct First { pub: number int }\n' +
 		'struct Second { pub: number int }\n'
 	aliases := 'pub type Alias = First\npub type Chain = Alias\n' +
@@ -414,49 +347,30 @@ fn test_alias_edits_rebind_shapes_cycles_and_keep_old_snapshots() {
 	]
 	content := 'import lib as api\nfn f(x api.Chain) {\n' +
 		forms.join('\n') + '\nx[0].number\n}'
-	lib := store.set_disk('file:///aliases.v', versions[0])!
-	app := store.open('untitled:alias-snapshots', 1, content)!
-	mut lr := analysis.Files.new(store)
-	mut ar := analysis.Files.new(store)
-	view := store.view(app)!
-	client := ar.source(view)!
-	mut snapshots := []&Project{}
-	for library in versions {
-		store.set_disk('file:///aliases.v', library)!
-		dependency := store.view(lib)!
-		imported := lr.source(dependency)!
-		reused := ar.source(store.view(app)!)!
-		inputs := [
-			Module[Source]{'app', [reused]},
-			Module[Source]{'lib', [imported]},
-		]
-		snapshots << Project.new(reused.view.revision, inputs, none)!
-	}
-	store.close(view.uri)!
+	history := LibraryHistory.read(content, versions)!
 	first := versions[0].index('number int')?
 	second := versions[1].last_index('number int')?
 	for form in forms {
 		point := content.index(form)? + form.last_index('number')?
-		old := snapshots[0].definition(app, point)?
-		changed := snapshots[1].definition(app, point)?
+		old := history.snapshots[0].definition(history.app, point)?
+		changed := history.snapshots[1].definition(history.app, point)?
 		assert old.target.selection.start == first
 		assert changed.target.selection.start == second
-		assert snapshots[2].definition(app, point) == none
-		assert snapshots[3].definition(app, point) == none
-		assert snapshots[4].definition(app, point) == none
-		assert snapshots[0].definition(app, point)? == old
+		assert history.snapshots[2].definition(history.app, point) == none
+		assert history.snapshots[3].definition(history.app, point) == none
+		assert history.snapshots[4].definition(history.app, point) == none
+		assert history.snapshots[0].definition(history.app, point)? == old
 	}
 	point := content.last_index('number')?
-	assert snapshots[0].definition(app, point) == none
-	assert snapshots[1].definition(app, point) == none
-	link := snapshots[2].definition(app, point)?
+	assert history.snapshots[0].definition(history.app, point) == none
+	assert history.snapshots[1].definition(history.app, point) == none
+	link := history.snapshots[2].definition(history.app, point)?
 	assert link.target.selection.start == versions[2].index('number int')?
-	assert snapshots[3].definition(app, point) == none
-	assert snapshots[4].definition(app, point) == none
+	assert history.snapshots[3].definition(history.app, point) == none
+	assert history.snapshots[4].definition(history.app, point) == none
 }
 
 fn test_embedding_edits_rebind_edges_visibility_and_preserve_snapshots() {
-	mut store := &Store{}
 	declarations := 'struct First { pub: number int }\n' +
 		'struct Second { pub: number int }\n'
 	versions := [
@@ -468,34 +382,16 @@ fn test_embedding_edits_rebind_edges_visibility_and_preserve_snapshots() {
 		declarations.replace('pub:', '') + 'pub struct Outer { First }',
 	]
 	content := 'import lib as api\nfn f(x api.Outer) { x.number }'
-	lib := store.set_disk('file:///embedding.v', versions[0])!
-	app := store.open('untitled:embedding-snapshots', 1, content)!
-	mut lr := analysis.Files.new(store)
-	mut ar := analysis.Files.new(store)
-	view := store.view(app)!
-	client := ar.source(view)!
-	mut snapshots := []&Project{}
-	for library in versions {
-		store.set_disk('file:///embedding.v', library)!
-		dependency := store.view(lib)!
-		imported := lr.source(dependency)!
-		reused := ar.source(store.view(app)!)!
-		inputs := [
-			Module[Source]{'app', [reused]},
-			Module[Source]{'lib', [imported]},
-		]
-		snapshots << Project.new(reused.view.revision, inputs, none)!
-	}
+	history := LibraryHistory.read(content, versions)!
 	point := content.index('number')?
-	original := snapshots[0].definition(app, point)?
+	original := history.snapshots[0].definition(history.app, point)?
 	assert original.target.selection.start == versions[0].index('number int')?
-	changed := snapshots[1].definition(app, point)?
+	changed := history.snapshots[1].definition(history.app, point)?
 	second := versions[1].last_index('number int')?
 	assert changed.target.selection.start == second
-	for snapshot in snapshots[2..] {
-		assert snapshot.definition(app, point) == none
+	for snapshot in history.snapshots[2..] {
+		assert snapshot.definition(history.app, point) == none
 	}
-	store.close(view.uri)!
-	assert snapshots[0].definition(app, point)? == original
-	assert snapshots[1].definition(app, point)? == changed
+	assert history.snapshots[0].definition(history.app, point)? == original
+	assert history.snapshots[1].definition(history.app, point)? == changed
 }

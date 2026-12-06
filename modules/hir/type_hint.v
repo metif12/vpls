@@ -110,6 +110,9 @@ fn (mut t TypeTemplates) declaration(node Element) ?DeclarationType {
 		else { return none }
 	}
 	inner := Children.new[ast.TypeRef](node).only()?
+	if node.kind in [.function_declaration, .interface_method] {
+		return t.returns(inner)
+	}
 	hint := t.template(inner)?
 	restricted := node.kind in [.type_declaration, .embedded_type]
 	if !restricted { return DeclarationType(hint) }

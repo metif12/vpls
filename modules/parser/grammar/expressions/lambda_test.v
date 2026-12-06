@@ -1,7 +1,7 @@
 module parser
 
 import modules.syntax { Kind }
-import modules.testkit.syntax as syntaxkit { Shape }
+import modules.testkit.syntax as syntaxkit { SyntaxModel, Shape }
 
 fn test_lambda_parameters_and_expression_body() {
 	source := '|mut value, index| value + index'
@@ -41,12 +41,7 @@ fn test_lambdas_compose_with_blocks_calls_and_other_expressions() {
 
 fn test_lambda_recovery_and_deep_nesting() {
 	for prefix in ['|', '|mut', '|value', '|value|', '|value| {'] {
-		source := 'fn broken() { f := ' + prefix + '\nfn next() {}'
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len > 0, prefix
-		mut children := parsed.tree.root().children()
-		assert children.next()?.kind == .function_declaration
-		assert children.next()?.text() == 'fn next() {}', prefix
+		SyntaxModel.recover_statement('f := ' + prefix)!
 	}
 	source := '|value| '.repeat(10000) + 'value'
 	assert EntryPoint.expression.source(source)!.diagnostics.len == 0

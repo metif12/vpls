@@ -1,11 +1,5 @@
 module main
 
-fn (b Benchmark) run_callables() ! {
-	for count in [10, 1000] {
-		b.callable_size(count)!
-	}
-}
-
 fn (b Benchmark) callable_size(count int) ! {
 	library := 'pub struct Row { pub: value int }\n' +
 		'pub struct Store {}\n' +

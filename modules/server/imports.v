@@ -1,5 +1,6 @@
 module server
 
+import modules.text { Replacement }
 import os
 import modules.ast { ImportSegment, ImportSummary }
 import modules.lexer { Identifier }
@@ -11,7 +12,6 @@ import modules.analysis {
 	Exports,
 	ImportCandidate,
 	ImportQuery,
-	SourceEdit,
 }
 import modules.hir { Span }
 import modules.lsp {
@@ -307,16 +307,15 @@ fn (mut s Session) resolve_import(at CompletionQuery, origin ImportAnchor,
 	offer := request.candidate(query, entry) or { return stale_import }
 	decl := d.exported(entry)!
 	span := query.range
-	text := query.view.text
-	range := text.range(span.start, span.end, d.encoding)!
+	document := query.view.text
+	range := document.range(span.start, span.end, d.encoding)!
 	options := s.completion_options
 	site := at.CompletionSite
 	insert := options.insertion(offer.spelling, site, decl)
 	expected := TextEdit{range, insert.text}
 	if item.text_edit != expected { return stale_import }
 	edit := query.edit(offer) or { return decl }
-	change := edit.range
-	extra := text.range(change.start, change.end, d.encoding)!
+	extra := document.range(edit.start, edit.end, d.encoding)!
 	item.extra_edits = [TextEdit{extra, edit.text}]
 	return decl
 }
@@ -343,11 +342,11 @@ fn (mut s Session) import_fixes(view View, selection Span) ![]CodeAction {
 
 fn (mut s Session) import_action(query ImportQuery,
 	offer ImportCandidate) !CodeAction {
-	mut edits := []SourceEdit{cap: 2}
+	mut edits := []Replacement{cap: 2}
 	if edit := query.edit(offer) { edits << edit }
 	name := query.range.text(query.view.text.content)
 	if offer.spelling != name {
-		edits << SourceEdit{query.range, offer.spelling}
+		edits << Replacement{query.range.start, query.range.end, offer.spelling}
 	}
 	workspace := s.action_edit(query.view, edits)!
 	title := 'Import `${name}` from `${offer.path}`'

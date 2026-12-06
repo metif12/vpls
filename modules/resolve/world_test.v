@@ -81,9 +81,12 @@ fn test_ambiguous_names_never_choose_a_declaration_or_depend_on_input_order() {
 	assert lib.files.map(it.file) == [FileId(2), 1]
 	assert world.lookup(FileId(1), 'same') == ambiguous_name
 	assert world.lookup(FileId(3), 'same') == ambiguous_name
+	exported := world.qualified(client.file, 'lib', 'same')
+	assert exported is Definition && exported.id.owner.file == right.file
 	reordered := Module[&hir.Index]{'lib', [left, right]}
 	other := World.new([app, reordered], world)!
 	assert other.lookup(FileId(1), 'same') == world.lookup(FileId(1), 'same')
+	assert other.qualified(client.file, 'lib', 'same') == Resolution(exported)
 }
 
 fn test_missing_modules_and_conditional_definitions_remain_unresolved() {

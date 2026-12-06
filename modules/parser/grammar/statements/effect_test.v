@@ -1,7 +1,7 @@
 module parser
 
 import modules.syntax { Kind }
-import modules.testkit.syntax as syntaxkit { Shape }
+import modules.testkit.syntax as syntaxkit { SyntaxModel, Shape }
 
 fn test_defer_modes_preserve_blocks_and_statement_order() {
 	source := 'fn work() {\n' +
@@ -125,13 +125,7 @@ fn test_effect_recovery_preserves_following_function() {
 		'unsafe { consume(',
 	]
 	for prefix in prefixes {
-		source := 'fn broken() { ' + prefix + '\nfn next() {}'
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len > 0, prefix
-		mut items := parsed.tree.root().children()
-		assert items.next()?.kind == .function_declaration
-		assert items.next()?.text() == 'fn next() {}', prefix
-		assert parsed.tree.root().text() == source
+		SyntaxModel.recover_statement(prefix)!
 	}
 }
 

@@ -172,12 +172,9 @@ enum ElementClass as u8 {
 	significant
 }
 
-type ElementFilter = ElementClass | Kind
-
 @[inline]
-fn (f ElementFilter) accepts(entry NativeEntry) bool {
-	if f is Kind { return f == entry.kind }
-	return match f as ElementClass {
+fn (f ElementClass) accepts(entry NativeEntry) bool {
+	return match f {
 		.any { true }
 		.part { entry.kind != .token || !entry.token.is_trivia() }
 		.node { entry.kind != .token }
@@ -212,7 +209,7 @@ pub fn (mut w Walk) next() ?Element {
 }
 
 @[inline]
-fn (mut w Walk) read(filter ElementFilter) ?Element {
+fn (mut w Walk) read[T](filter T) ?Element {
 	for w.index < w.end {
 		slot, start := w.index, w.offset
 		entry := w.tree.entry(slot)
@@ -221,7 +218,11 @@ fn (mut w Walk) read(filter ElementFilter) ?Element {
 		if !w.deep || leaf { w.offset = end }
 		limit := slot + entry.next
 		w.index = if w.deep { slot + 1 } else { limit }
-		if !filter.accepts(entry) { continue }
+		$if T is Kind {
+			if entry.kind != filter { continue }
+		} $else {
+			if !filter.accepts(entry) { continue }
+		}
 		return Element{slot, limit, w.tree, entry.kind, entry.token, start, end}
 	}
 	return none

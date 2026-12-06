@@ -367,133 +367,81 @@ fn (mut s Session) check_body_links(view View, target View) ! {
 	}
 }
 
-fn test_initializer_generic_and_implicit_array_links_use_lsp_coordinates() {
+type DefinitionCases = map[string]string
+
+fn (cases DefinitionCases) check(content string) ! {
 	mut store := &Store{}
-	content := '// 中😀\nstruct Box[T] { value T = make[T]() }\n' +
-		'const cb = fn (index int) { xs := []int{len: index, init: index} }'
-	id := store.open('untitled:initializer', 1, content)!
-	mut session_workspace := &protocol.Workspace{ store: store }
-	mut session := Session.new(store, session_workspace)
+	id := store.open('untitled:links', 1, content)!
+	mut session := Session.new(store, protocol.Workspace{ store: store })
 	session.state = .running
 	session.definition_links = true
 	view := store.view(id)!
 	for encoding in [Encoding.utf8, .utf16, .utf32] {
 		session.documents.encoding = encoding
-		session.check_initializer_links(view)!
+		session.verify_links(view, cases)!
 	}
 }
 
-fn (mut s Session) check_initializer_links(view View) ! {
+fn (mut s Session) verify_links(view View, cases DefinitionCases) ! {
 	content := view.text.content
-	expected := {
-		'T]()':        content.index('[T]') or { panic('T') } + 1
-		'index, init': content.index('index int') or { panic('index') }
-		'index}':      -1
-	}
-	for query, target in expected {
-		offset := content.index(query) or { panic(query) }
-		point := view.text.position(offset, s.documents.encoding)!
-		response := definition_request.at(mut s, view.uri, point)
-		payload := response.outcome as Payload
-		if target < 0 {
-			assert payload.to_json() == 'null'
+	encoding := s.documents.encoding
+	for query, declaration in cases {
+		at := content.index(query) or { return error(query) }
+		point := view.text.position(at, encoding)!
+		reply := definition_request.at(mut s, view.uri, point)
+		payload := reply.outcome as Payload
+		if declaration == '' {
+			assert payload.to_json() == 'null', query
 			continue
 		}
 		links := payload.decode[[]LocationLink]()!
-		assert links.len == 1
-		start := view.text.position(target, s.documents.encoding)!
+		assert links.len == 1, query
+		target := content.index(declaration) or { return error(declaration) }
+		expected := view.text.position(target, encoding)!
 		assert links[0].origin_selection_range.start == point
-		assert links[0].target_selection_range.start == start
+		assert links[0].target_selection_range.start == expected
 	}
+}
+
+fn test_initializer_generic_and_implicit_array_links_use_lsp_coordinates() {
+	content := '// 中😀\nstruct Box[T] { value T = make[T]() }\n' +
+		'const cb = fn (index int) { xs := []int{len: index, init: index} }'
+	cases := DefinitionCases({
+		'T]()':        'T] {'
+		'index, init': 'index int'
+		'index}':      ''
+	})
+	cases.check(content)!
 }
 
 fn test_concurrent_host_references_keep_lsp_ranges_and_metadata_boundaries() {
-	mut store := &Store{}
 	content := '// 中😀\nfn f(ch chan int, state int) { select {\n' +
 		'value := <-ch { lock state { asm amd64 {\n' +
 		'mov value, state\n; =r (value)\n; r (state)\n} } }\nelse {} } }'
-	id := store.open('untitled:concurrent-host', 1, content)!
-	mut session_workspace := &protocol.Workspace{ store: store }
-	mut session := Session.new(store, session_workspace)
-	session.state = .running
-	session.definition_links = true
-	view := store.view(id)!
-	for encoding in [Encoding.utf8, .utf16, .utf32] {
-		session.documents.encoding = encoding
-		session.check_concurrent_links(view)!
-	}
-}
-
-fn (mut s Session) check_concurrent_links(view View) ! {
-	content := view.text.content
-	expected := {
-		'value)':       content.index('value :=') or { panic('value') }
-		'state)':       content.index('state int') or { panic('state') }
-		'value, state': -1
-	}
-	for query, target in expected {
-		offset := content.index(query) or { panic(query) }
-		point := view.text.position(offset, s.documents.encoding)!
-		response := definition_request.at(mut s, view.uri, point)
-		payload := response.outcome as Payload
-		if target < 0 {
-			assert payload.to_json() == 'null'
-			continue
-		}
-		links := payload.decode[[]LocationLink]()!
-		assert links.len == 1
-		start := view.text.position(target, s.documents.encoding)!
-		assert links[0].origin_selection_range.start == point
-		assert links[0].target_selection_range.start == start
-	}
+	cases := DefinitionCases({
+		'value)':       'value :='
+		'state)':       'state int'
+		'value, state': ''
+	})
+	cases.check(content)!
 }
 
 fn test_language_regions_produce_lsp_links_only_for_supported_names() {
-	mut store := &Store{}
 	content := '// 中😀\nconst base = 1\n' +
 		'enum Row { first = base\nsecond = first }\n' +
 		'fn f[T](db int) { $for field in T.fields {\n' +
 		'sql db { insert field into Row\nselect field from Row } } }'
-	id := store.open('untitled:language-host', 1, content)!
-	mut session_workspace := &protocol.Workspace{ store: store }
-	mut session := Session.new(store, session_workspace)
-	session.state = .running
-	session.definition_links = true
-	view := store.view(id)!
-	for encoding in [Encoding.utf8, .utf16, .utf32] {
-		session.documents.encoding = encoding
-		session.check_language_links(view)!
-	}
-}
-
-fn (mut s Session) check_language_links(view View) ! {
-	content := view.text.content
-	expected := {
-		'base\n':     content.index('base =') or { panic('base') }
-		'first }':    -1
-		'field into': content.index('field in T') or { panic('field') }
-		'field from': -1
-		'Row\n':      content.index('Row {') or { panic('Row') }
-	}
-	for query, target in expected {
-		offset := content.index(query) or { panic(query) }
-		point := view.text.position(offset, s.documents.encoding)!
-		response := definition_request.at(mut s, view.uri, point)
-		payload := response.outcome as Payload
-		if target < 0 {
-			assert payload.to_json() == 'null'
-			continue
-		}
-		links := payload.decode[[]LocationLink]()!
-		assert links.len == 1
-		start := view.text.position(target, s.documents.encoding)!
-		assert links[0].origin_selection_range.start == point
-		assert links[0].target_selection_range.start == start
-	}
+	cases := DefinitionCases({
+		'base\n':     'base ='
+		'first }':    ''
+		'field into': 'field in T'
+		'field from': ''
+		'Row\n':      'Row {'
+	})
+	cases.check(content)!
 }
 
 fn test_member_links_keep_source_and_target_coordinates() {
-	mut store := &Store{}
 	content := '// 中😀\nenum Color { red }\nstruct Record { value int }\n' +
 		'struct Box { child Record }\nfn make() Box { return Box{} }\n' +
 		'fn f(input Record) { Color.red\nRecord{value: 1}\n' +
@@ -506,52 +454,27 @@ fn test_member_links_keep_source_and_target_coordinates() {
 		'/*中😀*/ (*pointer).value\nrows[0].value\nfixed[0].value\n' +
 		"mapped['key'].value\noptional?.value\nfinish() }\n" +
 		'fn fetch() !Record {}\nfn consume() { fetch()!.value\n}'
-	id := store.open('untitled:member-links', 1, content)!
-	mut session_workspace := &protocol.Workspace{ store: store }
-	mut session := Session.new(store, session_workspace)
-	session.state = .running
-	session.definition_links = true
-	view := store.view(id)!
-	for encoding in [Encoding.utf8, .utf16, .utf32] {
-		session.documents.encoding = encoding
-		session.check_member_links(view)!
-	}
-}
-
-fn (mut s Session) check_member_links(view View) ! {
-	content := view.text.content
-	expected := {
-		'red\n':           content.index('red }') or { panic('red') }
-		'value:':          content.index('value int') or { panic('value') }
-		'value)':          content.index('value int') or { panic('value') }
-		'value\nitem':     content.index('value int') or { panic('value') }
-		'value\ncb':       content.index('value int') or { panic('value') }
-		'value }':         content.index('value int') or { panic('value') }
-		'value\nref':      content.index('value int') or { panic('value') }
-		'value\n(make':    content.index('value int') or { panic('value') }
-		'value\nrows':     content.index('value int') or { panic('value') }
-		'value\nfixed':    content.index('value int') or { panic('value') }
-		'value\nmapped':   content.index('value int') or { panic('value') }
-		'value\noptional': content.index('value int') or { panic('value') }
-		'value\nfinish':   content.index('value int') or { panic('value') }
-		'value\n}':        content.index('value int') or { panic('value') }
-		'value\nlast':     content.index('value int') or { panic('value') }
-	}
-	for query, target in expected {
-		offset := content.index(query) or { panic(query) }
-		point := view.text.position(offset, s.documents.encoding)!
-		response := definition_request.at(mut s, view.uri, point)
-		payload := response.outcome as Payload
-		links := payload.decode[[]LocationLink]()!
-		assert links.len == 1
-		start := view.text.position(target, s.documents.encoding)!
-		assert links[0].origin_selection_range.start == point
-		assert links[0].target_selection_range.start == start
-	}
+	cases := DefinitionCases({
+		'red\n':           'red }'
+		'value:':          'value int'
+		'value)':          'value int'
+		'value\nitem':     'value int'
+		'value\ncb':       'value int'
+		'value }':         'value int'
+		'value\nref':      'value int'
+		'value\n(make':    'value int'
+		'value\nrows':     'value int'
+		'value\nfixed':    'value int'
+		'value\nmapped':   'value int'
+		'value\noptional': 'value int'
+		'value\nfinish':   'value int'
+		'value\n}':        'value int'
+		'value\nlast':     'value int'
+	})
+	cases.check(content)!
 }
 
 fn test_method_and_interface_links_use_precise_names_in_all_encodings() {
-	mut store := &Store{}
 	content := 'struct Row { number int }\nstruct Store {}\n' +
 		'interface Reader { item Row\nread() Row }\n' +
 		'fn (s Store) inspect() Row {}\nfn Store.make() Store {}\n' +
@@ -559,118 +482,41 @@ fn test_method_and_interface_links_use_precise_names_in_all_encodings() {
 		'/*中😀*/ Store.make().inspect().number\n' +
 		'reader.read().number\nreader.item.number\n' +
 		'cb := store.inspect\ncb().number\n}'
-	id := store.open('untitled:method-links', 1, content)!
-	mut session_workspace := &protocol.Workspace{ store: store }
-	mut session := Session.new(store, session_workspace)
-	session.state = .running
-	session.definition_links = true
-	view := store.view(id)!
-	for encoding in [Encoding.utf8, .utf16, .utf32] {
-		session.documents.encoding = encoding
-		session.check_method_links(view)!
-	}
-}
-
-fn (mut s Session) check_method_links(view View) ! {
-	content := view.text.content
-	queries := {
+	cases := DefinitionCases({
 		'Store.make() Store': 'Store {}'
 		'make().':            'make() Store'
 		'inspect().':         'inspect() Row'
 		'read().':            'read() Row'
 		'item.number':        'item Row'
 		'number\n}':          'number int'
-	}
-	for query, declaration in queries {
-		offset := content.index(query) or { panic(query) }
-		target := content.index(declaration) or { panic(declaration) }
-		point := view.text.position(offset, s.documents.encoding)!
-		response := definition_request.at(mut s, view.uri, point)
-		payload := response.outcome as Payload
-		links := payload.decode[[]LocationLink]()!
-		assert links.len == 1
-		start := view.text.position(target, s.documents.encoding)!
-		assert links[0].origin_selection_range.start == point
-		assert links[0].target_selection_range.start == start
-	}
+	})
+	cases.check(content)!
 }
 
 fn test_alias_links_preserve_names_across_all_encodings() {
-	mut store := &Store{}
 	content := 'struct Row { number int }\ntype Alias = Row\n' +
 		'fn (a Alias) read() Alias {}\nfn Alias.make() Alias {}\n' +
 		'fn f() { /*中😀*/ Alias.make().read().number }'
-	id := store.open('untitled:alias-links', 1, content)!
-	mut session_workspace := &protocol.Workspace{ store: store }
-	mut session := Session.new(store, session_workspace)
-	session.state = .running
-	session.definition_links = true
-	view := store.view(id)!
-	for encoding in [Encoding.utf8, .utf16, .utf32] {
-		session.documents.encoding = encoding
-		session.check_alias_links(view)!
-	}
-}
-
-fn (mut s Session) check_alias_links(view View) ! {
-	content := view.text.content
-	queries := {
+	cases := DefinitionCases({
 		'Alias.make() Alias': 'Alias ='
 		'Alias.make().':      'Alias ='
 		'make().':            'make() Alias'
 		'read().':            'read() Alias'
 		'number }':           'number int'
-	}
-	for query, declaration in queries {
-		offset := content.index(query) or { panic(query) }
-		target := content.index(declaration) or { panic(declaration) }
-		point := view.text.position(offset, s.documents.encoding)!
-		response := definition_request.at(mut s, view.uri, point)
-		payload := response.outcome as Payload
-		links := payload.decode[[]LocationLink]()!
-		assert links.len == 1
-		start := view.text.position(target, s.documents.encoding)!
-		assert links[0].origin_selection_range.start == point
-		assert links[0].target_selection_range.start == start
-	}
+	})
+	cases.check(content)!
 }
 
 fn test_embedding_links_preserve_names_across_all_encodings() {
-	mut store := &Store{}
 	content := 'struct Row { number int }\nstruct Outer { &Row }\n' +
 		'fn (x Row) read() Row {}\n' +
 		'fn f(x Outer) { /*中😀*/ x.Row.read().number\nx.number }'
-	id := store.open('untitled:embedding-links', 1, content)!
-	mut session_workspace := &protocol.Workspace{ store: store }
-	mut session := Session.new(store, session_workspace)
-	session.state = .running
-	session.definition_links = true
-	view := store.view(id)!
-	for encoding in [Encoding.utf8, .utf16, .utf32] {
-		session.documents.encoding = encoding
-		session.check_embedding_links(view)!
-	}
-}
-
-fn (mut s Session) check_embedding_links(view View) ! {
-	content := view.text.content
-	queries := {
+	cases := DefinitionCases({
 		'Row }':     'Row {'
 		'Row.read':  'Row }'
 		'read().':   'read() Row'
 		'number\nx': 'number int'
 		'number }':  'number int'
-	}
-	for query, declaration in queries {
-		offset := content.index(query) or { panic(query) }
-		target := content.index(declaration) or { panic(declaration) }
-		point := view.text.position(offset, s.documents.encoding)!
-		response := definition_request.at(mut s, view.uri, point)
-		payload := response.outcome as Payload
-		links := payload.decode[[]LocationLink]()!
-		assert links.len == 1
-		start := view.text.position(target, s.documents.encoding)!
-		assert links[0].origin_selection_range.start == point
-		assert links[0].target_selection_range.start == start
-	}
+	})
+	cases.check(content)!
 }

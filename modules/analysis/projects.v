@@ -195,7 +195,8 @@ pub fn (mut d Projects) project(view View) !&Project {
 			return value
 		}
 	}
-	query := d.assemble(d.project_inputs(view), previous)!
+	inputs := d.project_inputs(view)
+	query := ProjectQuery.capture(inputs, previous, mut d.files)!
 	d.remove(root)
 	memo := ProjectMemo{root, d.scope, query}
 	mut entry := d.cache.insert(memo, pinned: true)
@@ -244,22 +245,28 @@ fn (d &Projects) project_inputs(view View) ModuleInputs {
 	return d.scope.modules[scope.start..scope.end]
 }
 
-fn (mut d Projects) assemble(inputs ModuleInputs, previous ?&Project) !ProjectQuery {
-	modules := inputs.map(d.materialize(it)!)
-	revision := d.files.store.changes(0).revision
-	mut value := Project.new(revision, modules, previous)!
-	d.files.check()!
-	value.world = value.world.with_control(d.files.Control)
-	return ProjectQuery{inputs, value, revision}
+fn ProjectQuery.capture(inputs ModuleInputs, previous ?&Project,
+	mut files Files) !ProjectQuery {
+	value := files.snapshot(inputs, previous)!
+	return ProjectQuery{inputs, value, value.revision}
 }
 
-fn (mut d Projects) materialize(group Module[FileId]) !Module[Source] {
-	mut sources := []Source{cap: group.files.len}
-	for id in group.files {
-		view := d.files.store.view(id)!
-		sources << d.files.source(view)!
+pub fn (mut f Files) snapshot(inputs ModuleInputs,
+	previous ?&Project) !&Project {
+	mut modules := []Module[Source]{cap: inputs.len}
+	for group in inputs {
+		mut sources := []Source{cap: group.files.len}
+		for id in group.files {
+			view := f.store.view(id)!
+			sources << f.source(view)!
+		}
+		modules << Module[Source]{group.path, sources}
 	}
-	return Module[Source]{group.path, sources}
+	revision := f.store.changes(0).revision
+	mut snapshot := Project.new(revision, modules, previous)!
+	f.check()!
+	snapshot.world = snapshot.world.with_control(f.Control)
+	return snapshot
 }
 
 pub fn (mut d Projects) retain_open() {
@@ -320,7 +327,9 @@ pub fn (mut d Projects) workspace(inputs ModuleInputs,
 	if entry := d.projects[d.active] {
 		if entry.value.query.modules == inputs { reusable = entry.value.query }
 	}
-	mut query := reusable or { d.assemble(inputs, base)! }
+	mut query := reusable or {
+		ProjectQuery.capture(inputs, base, mut d.files)!
+	}
 	value := query.refresh(mut d.files)!
 	d.workspace_query = query
 	d.files.pin(d.owned_inputs())

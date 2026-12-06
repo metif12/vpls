@@ -1,7 +1,7 @@
 module parser
 
 import modules.syntax { Kind }
-import modules.testkit.syntax as syntaxkit { Shape }
+import modules.testkit.syntax as syntaxkit { SyntaxModel, Shape }
 
 fn test_builtin_type_and_value_forms() {
 	sources := [
@@ -63,12 +63,7 @@ fn test_contextual_shared_in_type_or_value_positions() {
 fn test_builtin_recovery_preserves_following_function() {
 	prefixes := ['dump(', 'sizeof[', 'sizeof([]', '__offsetof(Item,']
 	for prefix in prefixes {
-		source := 'fn broken() { ' + prefix + '\nfn next() {}'
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len > 0, prefix
-		mut children := parsed.tree.root().children()
-		assert children.next()?.kind == .function_declaration
-		assert children.next()?.text() == 'fn next() {}', prefix
+		SyntaxModel.recover_statement(prefix)!
 	}
 	for source in ['dump()', 'sizeof[]()', '__offsetof(Item)', 'dump(1, 2)'] {
 		assert EntryPoint.expression.source(source)!.diagnostics.len > 0

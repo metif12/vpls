@@ -1,6 +1,6 @@
 module lsp
 
-import modules.analysis { SourceEdit }
+import modules.text { Replacement }
 import modules.hir { Span }
 
 pub type ActionKind = string
@@ -84,7 +84,7 @@ pub:
 	data  ?ActionAnchor
 }
 
-pub fn (kind ActionKind) offer(fixes []SourceEdit,
+pub fn (kind ActionKind) offer(fixes []Replacement,
 	anchor ActionAnchor) ?CodeAction {
 	if fixes.len == 0 { return none }
 	title := match true {

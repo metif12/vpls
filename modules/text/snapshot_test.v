@@ -221,7 +221,7 @@ fn test_text_changes_cover_whole_scalars_and_line_endings() {
 	}
 	for before, after in changes {
 		snapshot := Snapshot.new(before)!
-		change := snapshot.replacement(after, 0)!
+		change := Replacement.between(before, after, 0)!
 		range := snapshot.range(change.start, change.end, .utf16)!
 		edit := Edit{range, change.text}
 		mut edited := EditBuffer(snapshot).apply([edit], .utf16)!
@@ -344,4 +344,25 @@ fn test_formatting_trims_equal_rows_before_encoding_the_edit() {
 	assert changed.text == '🌎'
 	equal := file.formatted_edit('前\n\n🌍🌏\n尾\n')!
 	assert equal.start == equal.end && equal.text == ''
+}
+
+fn test_replacements_require_ordered_character_boundaries() {
+	source := '😀\r\nx'
+	valid := Replacements([Replacement{0, 4, 'A'}, Replacement{4, 4, 'B'}])
+	assert valid.apply(source)! == 'AB\r\nx'
+	invalid := [
+		Replacement{1, 4, ''},
+		Replacement{4, 5, ''},
+		Replacement{6, 8, ''},
+	]
+	for edit in invalid {
+		batch := Replacements([edit])
+		if _ := batch.apply(source) {
+			assert false, edit.str()
+		}
+	}
+	overlap := Replacements([Replacement{0, 6, ''}, Replacement{4, 6, ''}])
+	if _ := overlap.apply(source) {
+		assert false
+	}
 }

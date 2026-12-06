@@ -5,11 +5,9 @@ import modules.lsp { SignatureOptions }
 import modules.project { Module }
 import modules.vfs { Store }
 
-fn (b Benchmark) run_signature_help() ! {
-	for size in [10, 1000] {
-		b.signature_help_size(size)!
-		b.signature_parameters(size)!
-	}
+fn (b Benchmark) run_signature_help(size int) ! {
+	b.signature_help_size(size)!
+	b.signature_parameters(size)!
 }
 
 fn (b Benchmark) signature_parameters(size int) ! {

@@ -323,6 +323,21 @@ fn test_signature_changes_retire_the_declaration_generation() {
 	assert before.surface.origins != after.surface.origins
 }
 
+fn test_result_slots_participate_in_declaration_identity() {
+	mut registry := Registry{ file: FileId(1) }
+	original := 'fn pair[T]() (T, []T) {}'
+	first := registry.revise(surface_tree(original))
+	moved := registry.revise(surface_tree('\n' + original))
+	assert first.same_declarations(moved)
+	changes := ['([]T, T)', '(T, T)', '?(T, []T)', '!(T, []T)', 'T']
+	for signature in changes {
+		source := original.replace('(T, []T)', signature)
+		next := registry.revise(surface_tree(source))
+		assert lower(original).items != next.surface.items
+		assert !first.same_declarations(next)
+	}
+}
+
 fn test_declaration_changes_retire_all_old_ids_without_mutating_snapshots() {
 	mut registry := Registry{ file: FileId(1) }
 	before := registry.revise(surface_tree('fn a() {}\nfn b(x int) {}'))

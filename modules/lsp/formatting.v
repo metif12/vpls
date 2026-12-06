@@ -1,11 +1,17 @@
 module lsp
 
 import modules.rpc { Integer }
-import modules.text { Encoding, Snapshot }
+import modules.text { Encoding, Replacement, Snapshot }
 
 pub struct FormattingParams {
 	DocumentParams
 	options FormattingOptions @[required]
+}
+
+pub struct RangeFormattingParams {
+	FormattingParams
+pub:
+	range InputRange @[required]
 }
 
 struct FormattingOptions {
@@ -20,10 +26,13 @@ pub fn (p FormattingParams) validate() ! {
 	Integer.unsigned(p.options.tab_size, 'tabSize')!
 }
 
-pub fn TextEdit.formatting(original &Snapshot, output string,
+pub fn TextEdit.replacements(original &Snapshot, changes []Replacement,
 	encoding Encoding) ![]TextEdit {
-	edit := original.formatted_edit(output)!
-	if edit.start == edit.end && edit.text == '' { return [] }
-	range := original.range(edit.start, edit.end, encoding)!
-	return [TextEdit{range, edit.text}]
+	mut cursor := original.cursor(encoding)
+	mut edits := []TextEdit{cap: changes.len}
+	for edit in changes {
+		range := cursor.range(edit.start, edit.end)!
+		edits << TextEdit{range, edit.text}
+	}
+	return edits
 }

@@ -617,6 +617,7 @@ fn test_stdio_formats_the_open_snapshot_and_returns_applicable_edits() {
 	defer { client.close() }
 	caps := client.initialize('{"capabilities":{}}')!
 	assert caps['documentFormattingProvider']!.bool()
+	assert caps['documentRangeFormattingProvider']!.bool()
 
 	name := 'vpls-formatting-${os.getpid()}.v'
 	path := os.join_path(os.temp_dir(), name)
@@ -638,6 +639,41 @@ fn test_stdio_formats_the_open_snapshot_and_returns_applicable_edits() {
 	doc.change([Edit{ text: 'fn broken( }' }], mut client)!
 	client.expect_fault('textDocument/formatting', params, -32803)!
 	assert os.read_file(path)! == disk
+	client.shutdown()!
+}
+
+fn test_stdio_range_formatting_is_local_to_the_open_snapshot() {
+	mut client := Client.start()
+	defer { client.close() }
+	client.initialize('{"capabilities":{}}')!
+	prefix := 'module   main\r\nfn f(){\r\n a:=1\r\n'
+	selected := ' s:="🌍"  +  "V"\r\n'
+	suffix := ' b:=2\r\n}\r\n'
+	mut doc := RepositoryDocument{
+		uri:     'untitled:selection.v'
+		content: prefix + selected + suffix
+	}
+	doc.open(mut client)
+	document := json2.encode(lsp.DocumentIdentifier{doc.uri})
+	options := '"options":{"tabSize":4,"insertSpaces":false}'
+	params := '{"textDocument":${document},${options}'
+	range := Range{Position{3, 0}, Position{4, 0}}
+	area := params + ',"range":${json2.encode(range)}}'
+	edits := client.document[[]lsp.TextEdit]('rangeFormatting', area)!
+	assert edits.len > 0
+	mut changes := []Edit{}
+	for edit in edits.reverse() {
+		assert edit.range.start >= range.start && edit.range.end <= range.end
+		changes << Edit{edit.range, edit.new_text}
+	}
+	doc.change(changes, mut client)!
+	assert doc.content == prefix + "\ts := '🌍' + 'V'\r\n" + suffix
+	assert client.document[[]lsp.TextEdit]('rangeFormatting', area)!.len == 0
+	method := 'textDocument/rangeFormatting'
+	client.expect_fault(method, params + '}', -32602)!
+	reversed := Range{range.end, range.start}
+	invalid := params + ',"range":${json2.encode(reversed)}}'
+	client.expect_fault(method, invalid, -32602)!
 	client.shutdown()!
 }
 
@@ -1975,10 +2011,20 @@ fn test_stdio_interface_navigation_across_workspace_modules() {
 	os.mkdir_all(root + '/api')!
 	os.mkdir_all(root + '/impl')!
 	os.write_file(root + '/v.mod', "Module { name: 'relations' }")!
-	spec := 'module api\npub interface Reader { read(int) string }\n' +
-		'pub interface Named { Reader\nlabel string }'
-	concrete := 'module impl\npub struct Entry { label string }\n' +
-		'fn (e Entry) read(n int) string { return e.label }'
+	spec := [
+		'module api',
+		'pub interface Reader { read(int) (string, int) }',
+		'pub interface Named { Reader\nlabel string }',
+	].join('\n')
+	concrete := [
+		'module impl',
+		'pub struct Entry { label string }',
+		'fn (e Entry) read(n int) (string, int) { return e.label, n }',
+		'pub struct Swapped {}',
+		"fn (s Swapped) read(n int) (int, string) { return n, '' }",
+		'pub struct Optional {}',
+		'fn (s Optional) read(n int) ?(string, int) { return none }',
+	].join('\n')
 	os.write_file(root + '/main.v', 'module main\nimport api\nimport impl')!
 	os.write_file(root + '/api/api.v', spec)!
 	os.write_file(root + '/impl/entry.v', concrete)!

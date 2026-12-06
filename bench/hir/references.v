@@ -1,35 +1,16 @@
 module main
 
-import modules.analysis { Project, Source }
-import modules.project { Module }
-import modules.vfs { FileId, Store }
-
-fn (b Benchmark) run_references() ! {
-	for size in [10, 1000] {
-		b.reference_size(size)!
-	}
-}
+import modules.analysis { Project }
+import modules.vfs { FileId }
 
 fn (b Benchmark) reference_size(size int) ! {
-	mut store := &Store{}
-	lib := store.set_disk('file:///reference-lib.v',
-		'pub struct Item { pub:\nvalue int }')!
 	content := 'import lib as api\nfn f(x api.Item) {\n' +
 		'x.value\n'.repeat(size) + '}'
-	app := store.open('untitled:references', 1, content)!
-	mut lr := analysis.Files.new(store)
-	mut ar := analysis.Files.new(store)
-	view := store.view(app)!
-	dependency := store.view(lib)!
-
-	library := lr.source(dependency)!
-	client := ar.source(view)!
-	inputs := [
-		Module[Source]{'app', [client]},
-		Module[Source]{'lib', [library]},
-	]
-	snapshot := Project.new(view.revision, inputs, none)!
+	library := 'pub struct Item { pub:\nvalue int }'
+	workspace := BodyWorkspace.new(content, library)!
 	offset := content.last_index('value') or { panic('missing reference') }
+	app := workspace.view.id
+	snapshot := workspace.project
 	references := snapshot.references(app, offset)
 	if references.items.len != size + 1 {
 		panic('references: benchmark expectation failed')
@@ -39,7 +20,7 @@ fn (b Benchmark) reference_size(size int) ! {
 	}
 	b.reference_query(snapshot, app, offset, 'references/${size}')
 	construction := b.scaled(1000)
-	construction.build_body_names(store, view, library, 'references/${size}')!
+	workspace.build(construction, 'references/${size}')!
 }
 
 fn (b Benchmark) reference_query(snapshot &Project, file FileId,

@@ -8,7 +8,7 @@ import modules.hir { Span }
 import modules.lsp { SemanticCapabilities }
 import modules.project { Module }
 import modules.text { Edit, Encoding }
-import modules.vfs { Store }
+import modules.vfs { FileId, Store }
 
 fn test_semantic_tokens_retain_old_snapshots_and_match_cold_after_edits() {
 	capability := '{"requests":{"full":{"delta":true}},' +
@@ -25,21 +25,20 @@ fn test_semantic_tokens_retain_old_snapshots_and_match_cold_after_edits() {
 	id := store.open('untitled:tokens', 1, content)!
 	view := store.view(id)!
 	parsed := semantic.file(.file, view.text)!
-	mut registry := analysis.Files.new(store)
-	source := registry.source(view)!
-	inputs := [Module[Source]{'app', [source]}]
-	before := Project.new(view.revision, inputs, none)!
+	mut files := analysis.Files.new(store)
+	source := files.source(view)!
+	inputs := [Module[FileId]{'app', [id]}]
+	before := files.snapshot(inputs, none)!
 	range := Span{0, content.len}
 	old := tokens.highlights(before, id, range)!
 	changed := '// 中😀\r\n' + content.replace('value int', 'other int')
 	store.change(view.uri, 2, [Edit{ text: changed }], .utf16)!
 	current := store.view(id)!
 	file := semantic.file(.file, current.text)!
-	updated := registry.source(current)!
+	updated := files.source(current)!
 	updated_module := Module[Source]{'app', [updated]}
 	after := Project.new(current.revision, [updated_module], none)!
-	mut fresh_registry := analysis.Files.new(store)
-	fresh := fresh_registry.source(current)!
+	fresh := files.source(current)!
 	fresh_module := Module[Source]{'app', [fresh]}
 	cold := Project.new(current.revision, [fresh_module], none)!
 	span := Span{0, changed.len}

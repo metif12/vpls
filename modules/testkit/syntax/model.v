@@ -11,6 +11,26 @@ pub:
 	entry EntryPoint = .expression
 }
 
+pub fn SyntaxModel.valid(source string, entry EntryPoint) !&Parse {
+	model := SyntaxModel{Lexed.new(source), entry}
+	parsed := model.check()!
+	assert parsed.diagnostics.len == 0, source
+	return parsed
+}
+
+pub fn SyntaxModel.recover_statement(statement string) ! {
+	next := 'fn next() {}'
+	source := 'fn broken() { ' + statement + '\n' + next
+	parsed := EntryPoint.file.source(source)!
+	assert parsed.diagnostics.len > 0, statement
+	mut items := parsed.tree.root().children()
+	first := items.next() or { return error(statement) }
+	second := items.next() or { return error(statement) }
+	assert first.kind == .function_declaration
+	assert second.text() == next, statement
+	assert parsed.tree.root().text() == source
+}
+
 pub fn (m SyntaxModel) check() !&Parse {
 	parsed := m.entry.parse(m.input) or {
 		return error('${m.entry}: ${err}; source=${m.input.source}')
@@ -66,16 +86,7 @@ fn verify_node_extent(element Element) {
 pub fn (m SyntaxModel) deterministic(parsed &Parse) ! {
 	repeated := m.entry.parse(m.input)!
 	assert parsed.diagnostics == repeated.diagnostics
-	mut left := parsed.tree.walk()
-	mut right := repeated.tree.walk()
-	for element in left {
-		other := right.next() or { panic('missing tree element') }
-		assert element.kind == other.kind
-		assert element.token == other.token
-		assert element.start == other.start
-		assert element.end == other.end
-	}
-	assert right.next() == none
+	assert Shape.same(parsed.tree, repeated.tree)
 }
 
 pub fn SyntaxModel.evaluate(element Element) !i64 {

@@ -264,8 +264,7 @@ fn test_cross_file_rename_refreshes_closed_targets_before_retry() {
 	os.write_file(path, '\n\n' + source)!
 	stale := client.request(method, params)!
 	assert (stale.outcome as RemoteError).code == -32801
-	retry := client.request(method, params)!
-	edit := (retry.outcome as Payload).decode[WorkspaceEdit]()!
+	edit := client.result[WorkspaceEdit](method, params)!
 	changes := edit.changes?[uri + '/lib.v']
 	assert changes.len == 1
 	assert changes[0].range.start.line == 2

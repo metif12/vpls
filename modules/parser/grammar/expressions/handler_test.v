@@ -1,7 +1,7 @@
 module parser
 
 import modules.syntax { Kind }
-import modules.testkit.syntax as syntaxkit { Shape }
+import modules.testkit.syntax as syntaxkit { SyntaxModel, Shape }
 
 fn test_handler_retains_receiver_and_block() {
 	source := 'fetch() or { fallback() }'
@@ -157,12 +157,7 @@ fn test_handler_recovery_preserves_call_closer_and_later_function() {
 		'fetch() or { return',
 	]
 	for prefix in prefixes {
-		source_file := 'fn broken() { ' + prefix + '\nfn next() {}'
-		result := EntryPoint.file.source(source_file)!
-		assert result.diagnostics.len > 0, prefix
-		mut items := result.tree.root().children()
-		assert items.next()?.kind == .function_declaration
-		assert items.next()?.text() == 'fn next() {}', prefix
+		SyntaxModel.recover_statement(prefix)!
 	}
 }
 

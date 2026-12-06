@@ -53,33 +53,6 @@ fn (expr Expression) resume(mut p Parser) Dispatch {
 	return p.wrap(Node{marker, kind}, operand)
 }
 
-fn Expression.primary_rules() [256]Rule[Marker] {
-	mut rules := [256]Rule[Marker]{}
-	for i in 0 .. rules.len { rules[i] = Parser.atom }
-	rules[int(lexer.Kind.kw_mut)] = Parser.mutable_guard
-	rules[int(lexer.Kind.kw_asm)] = Parser.assembly
-	rules[int(lexer.Kind.left_brace)] = Parser.braced_expression
-	rules[int(lexer.Kind.question)] = Parser.type_value
-	rules[int(lexer.Kind.kw_struct)] = Parser.anonymous_value
-	rules[int(lexer.Kind.kw_union)] = Parser.anonymous_value
-	rules[int(lexer.Kind.kw_if)] = Parser.if_expression
-	rules[int(lexer.Kind.kw_match)] = Parser.match_expression
-	rules[int(lexer.Kind.kw_lock)] = Parser.lock_expression
-	rules[int(lexer.Kind.kw_rlock)] = Parser.lock_expression
-	rules[int(lexer.Kind.kw_select)] = Parser.select_expression
-	rules[int(lexer.Kind.pipe)] = Parser.lambda_expression
-	rules[int(lexer.Kind.logical_or)] = Parser.lambda_expression
-	rules[int(lexer.Kind.kw_sizeof)] = Parser.builtin_expression
-	rules[int(lexer.Kind.kw_typeof)] = Parser.builtin_expression
-	rules[int(lexer.Kind.kw_isreftype)] = Parser.builtin_expression
-	rules[int(lexer.Kind.kw_offsetof)] = Parser.builtin_expression
-	rules[int(lexer.Kind.kw_dump)] = Parser.builtin_expression
-	rules[int(lexer.Kind.kw_likely)] = Parser.builtin_expression
-	rules[int(lexer.Kind.kw_unlikely)] = Parser.builtin_expression
-	rules[int(lexer.Kind.left_paren)] = Parser.group
-	return rules
-}
-
 fn (mut p Parser) primary(marker Marker, rules ExprRules) Dispatch {
 	if p.contextual_call() || p.current() == .kw_type {
 		p.bump()
@@ -102,10 +75,25 @@ fn (mut p Parser) primary(marker Marker, rules ExprRules) Dispatch {
 	if p.current() == .dollar {
 		return p.comptime_start(Scoped{marker, Scope{}})
 	}
-	return primary_rules[int(p.current())](mut p, marker)
+	return match p.current() {
+		.kw_mut { p.mutable_guard(marker) }
+		.kw_asm { p.assembly(marker) }
+		.left_brace { p.braced_expression(marker) }
+		.question { p.type_value(marker) }
+		.kw_struct, .kw_union { p.anonymous_value(marker) }
+		.kw_if { p.if_expression(marker) }
+		.kw_match { p.match_expression(marker) }
+		.kw_lock, .kw_rlock { p.lock_expression(marker) }
+		.kw_select { p.select_expression(marker) }
+		.pipe, .logical_or { p.lambda_expression(marker) }
+		.kw_sizeof, .kw_typeof, .kw_isreftype, .kw_offsetof {
+			p.builtin_expression(marker)
+		}
+		.kw_dump, .kw_likely, .kw_unlikely { p.builtin_expression(marker) }
+		.left_paren { p.group(marker) }
+		else { p.atom(marker) }
+	}
 }
-
-const primary_rules = Expression.primary_rules()
 
 fn (mut p Parser) mutable_guard(marker Marker) Dispatch {
 	if p.peek() != .identifier { return p.atom(marker) }

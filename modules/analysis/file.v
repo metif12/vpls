@@ -15,12 +15,6 @@ pub:
 	syntax &Parse
 }
 
-pub struct SourceEdit {
-pub:
-	range Span
-	text  string
-}
-
 pub fn (p &Project) diagnostics(id FileId, file &File) ![]SemanticDiagnostic {
 	source := p.source(id) or { return error('diagnostic source missing') }
 	if voidptr(file.text) != voidptr(source.view.text) {

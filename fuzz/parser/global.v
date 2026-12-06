@@ -1,7 +1,5 @@
 module main
 
-import modules.lexer { Lexed }
-import modules.parser { EntryPoint }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
 import rand
@@ -63,12 +61,7 @@ fn Campaign.global_declarations() ! {
 	sample.source.write_string('pub fn next() {}')
 	sample.names << 'next'
 	source := sample.source.str()
-	input := Lexed.new(source)
-	parsed := EntryPoint.file.parse(input)!
-	assert parsed.diagnostics.len == 0, source
-	model := SyntaxModel{ input: input, entry: .file }
-	model.verify(parsed)
-	model.deterministic(parsed)!
+	parsed := SyntaxModel.valid(source, .file)!
 	text_kinds := [Kind.declaration_name, .global_binding]
 	shape := Shape.new(parsed.tree, text_kinds)
 	assert shape.texts[.declaration_name] == sample.names

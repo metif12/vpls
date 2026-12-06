@@ -86,7 +86,37 @@ struct VariantConstructor {
 	Callable
 }
 
+struct CallResults {
+	env   TypeEnvironment
+	types &hir.ResultTypes
+	layer hir.LayerKind
+}
+
+fn (c Callable) result(w &World) ?MemberReceiver {
+	if c.diverges { return MemberReceiver(hir.Never{}) }
+	args := c.arguments
+	if args != none && args.types.any(it == none) { return none }
+	if typ := w.value_type(c.owner, args) { return MemberReceiver(typ) }
+	env := w.type_scope(c.owner, args, .instance)?
+	types := env.context.item().result_types()?
+	return MemberReceiver(CallResults{env, types, types.layer})
+}
+
+fn (r CallResults) same(other CallResults) bool {
+	arity := r.types.parts.len
+	if r.layer != other.layer || arity != other.types.parts.len { return false }
+	plain := r.env.substitution == none && other.env.substitution == none
+	if plain && voidptr(r.types) == voidptr(other.types) { return true }
+	for i, part in r.types.parts {
+		if r.env.world.control.checkpoint(i) { return false }
+		actual := other.types.parts[i]
+		if !r.env.same_hint(part, other.env, actual) { return false }
+	}
+	return true
+}
+
 type MemberReceiver = Callable
+	| CallResults
 	| ValueType
 	| TypeReceiver
 	| VariantConstructor
@@ -206,6 +236,13 @@ fn (w &World) value_type(owner ItemId, env ?&Substitution) ?ValueType {
 	index := w.scope(owner.file)?.index
 	hint := index.item(owner)?.annotation()?
 	return w.declared_type(index, owner, hint, env)
+}
+
+fn (w &World) result_type(owner ItemId, slot hir.ResultSlot) ?ValueType {
+	if slot.arity == 1 { return w.value_type(owner, none) }
+	index := w.scope(owner.file)?.index
+	types := index.item(owner)?.result_types()?
+	return w.declared_type(index, owner, types.at(slot)?, none)
 }
 
 fn (w &World) type_name(context TypeContext, hint TypeName) Resolution {

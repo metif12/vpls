@@ -8,13 +8,24 @@ import modules.ast {
 	NamePath,
 	NominalHead,
 	Parameter,
+	TypeRef,
 }
 import modules.lexer { Identifier }
 import modules.syntax { Element, Walk }
 
 struct NestedFunction {
-	scope  ScopeId
-	syntax Element
+	scope ScopeId
+	parts []TypeRef
+}
+
+fn NestedFunction.read(node Element, scope ScopeId) NestedFunction {
+	typ := Children.new[TypeRef](node).only() or {
+		return NestedFunction{ scope: scope }
+	}
+	tuple := ResultList.read(typ) or { return NestedFunction{scope, [typ]} }
+	mut parts := []TypeRef{}
+	for part in tuple.items { parts << part }
+	return NestedFunction{scope, parts}
 }
 
 struct LexicalScope {
@@ -42,7 +53,7 @@ fn (mut l BodyLowering) scope(parent ScopeId, origin ScopeOrigin) ScopeId {
 	boundary := if origin.isolated { id } else { outer.boundary }
 	mut function := outer.function
 	if node := origin.function {
-		l.functions << NestedFunction{id, node}
+		l.functions << NestedFunction.read(node, id)
 		function = l.functions.len
 	}
 	l.scopes << LexicalScope{parent, boundary, function}
@@ -109,18 +120,20 @@ fn (mut l BodyLowering) lambda(node Element, parent ScopeId) {
 
 fn (mut l BodyLowering) return_value(node Element, scope ScopeId) {
 	list := node.lookup(.expression_list) or { return }
-	value := list.children().only_node() or {
-		l.children(list, scope, .value)
-		return
+	mut values := list.children()
+	arity := values.count_nodes(l.control)
+	for i in 0 .. arity {
+		value := values.node() or { return }
+		l.expected_value(value, scope, source: ResultSlot{i, arity})
 	}
-	l.expected_value(value, scope, source: FunctionResult{})
 }
 
-fn (mut l BodyLowering) return_type(scope ScopeId) ?TypeSource {
+fn (slot ResultSlot) expected(scope ScopeId, mut l BodyLowering) ?TypeSource {
 	index := l.scopes.environment(scope).function
-	if index == 0 { return FunctionResult{} }
+	if index == 0 { return slot }
 	function := l.functions[index - 1]
-	result := Children.new[ast.TypeRef](function.syntax).only()?
+	if slot.arity != function.parts.len { return none }
+	result := function.parts[slot.index]
 	typ := ShapedType.lower(result, LayerKind.nominal)?
 	return TypeSource(l.type_value(typ, function.scope))
 }

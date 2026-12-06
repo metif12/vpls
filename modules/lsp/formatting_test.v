@@ -8,6 +8,13 @@ fn test_formatting_requires_lsp_options_and_accepts_extensions() {
 	raw := Payload.fragments(document, valid, '}')
 	request := Request{ method: 'textDocument/formatting', params: raw }
 	request.arguments[FormattingParams]()!
+	point := '{"line":0,"character":0}'
+	area := ',"range":{"start":${point},"end":${point}}}'
+	ranged := Request{
+		method: 'textDocument/rangeFormatting'
+		params: Payload.fragments(document, valid, area)
+	}
+	ranged.arguments[RangeFormattingParams]()!
 	invalid := [
 		'null',
 		'{}',
@@ -22,7 +29,12 @@ fn test_formatting_requires_lsp_options_and_accepts_extensions() {
 	for options in invalid {
 		input := Payload.fragments(document, options, '}')
 		probe := Request{ ...request, params: input }
-		probe.arguments[FormattingParams]() or { continue }
+		if _ := probe.arguments[FormattingParams]() {
+			assert false, options
+		}
+		selection := Payload.fragments(document, options, area)
+		with_range := Request{ ...ranged, params: selection }
+		with_range.arguments[RangeFormattingParams]() or { continue }
 		assert false, options
 	}
 }

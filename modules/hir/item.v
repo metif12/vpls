@@ -101,7 +101,7 @@ pub fn DeclarationRole.of(node Element, name string, direct bool) DeclarationRol
 
 type SharedItemFacts = &ItemFacts
 
-type DeclarationType = &ConstantType | &TypeHint
+type DeclarationType = &ConstantType | &TypeHint | &ResultTypes
 
 pub struct Item {
 	SharedItemFacts = empty_facts
@@ -116,6 +116,12 @@ pub:
 pub fn (i &Item) annotation() ?&TypeHint {
 	typ := i.typ?
 	if typ is &TypeHint { return typ }
+	return none
+}
+
+pub fn (i &Item) result_types() ?&ResultTypes {
+	typ := i.typ?
+	if typ is &ResultTypes { return typ }
 	return none
 }
 
@@ -138,6 +144,8 @@ pub fn (a Item) == (b Item) bool {
 	if a.kind == .const_declaration {
 		if a.initializer() != b.initializer() { return false }
 	} else if a.annotation() != b.annotation() {
+		return false
+	} else if a.result_types() != b.result_types() {
 		return false
 	}
 	left, right := a.SharedItemFacts, b.SharedItemFacts

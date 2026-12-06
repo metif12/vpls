@@ -1,12 +1,14 @@
 module main
 
 import json2
-import modules.lsp { CompletionList }
+import modules.lsp { CompletionItem, CompletionList }
 import modules.project { Module }
 import modules.rpc { Id, Payload, RemoteError, Request }
 import modules.testkit.protocol { Client }
 import modules.text { Edit, EditBuffer, Encoding, Position }
 import modules.vfs { FileId }
+
+const resolve_item = 'completionItem/resolve'
 
 fn completion_at(mut client Client, point Position) !CompletionList {
 	params := '{"textDocument":{"uri":"untitled:completion"},' +
@@ -192,7 +194,11 @@ fn test_parallel_values_keep_their_own_enum_context() {
 		'for x, y, z in [t] { z in [.|] }':     ''
 		'mut a, mut b := t, l\n a, b += .|, l': ''
 		'mut xs := [t]\n xs[0], _ = .|, 0':     'blue'
-		'a, b := pair()\n a in [.|]':           ''
+		'a, b := pair()\n a in [.|]':           'blue'
+		'a, b := pair()\n b in [.|]':           'green'
+		'_, b := pair()\n b in [.|]':           'green'
+		'a, b, c := pair()\n b in [.|]':        ''
+		'a, b := t\n a in [.|]':                ''
 		'a, x.y, b := t, t, l\n b in [.|]':     ''
 		'a, b := t, l, l\n b in [.|]':          ''
 		'mut a, mut b := t, l\n a, b = .|, l':  'blue'
@@ -200,6 +206,36 @@ fn test_parallel_values_keep_their_own_enum_context() {
 		'mut a, mut b := t, l\n a, b = .|':     ''
 	}
 	check_enum_completions(header, cases, '\n}')!
+}
+
+fn test_enum_context_projects_generic_and_wrapped_results() {
+	header := [
+		'enum Light { green }',
+		'struct Box {}',
+		'fn (b Box) pair[T](x T) (int, []T) { return 1, [x] }',
+		'fn maybe() ?(int, Light) { return 1, .green }',
+		'fn read() !(int, Light) { return 1, .green }',
+		'fn f(ok bool, b Box, l Light) ! {',
+	].join('\n') + '\n'
+	cases := {
+		'_, xs := b.pair(l)\n xs[0] == .|':                     'green'
+		'if _, v := maybe() { v == .| }':                       'green'
+		'_, v := read()!\n v == .|':                            'green'
+		'_, v := if ok { read()! } else { read()! }\n v == .|': 'green'
+		'_, v := maybe()\n v == .|':                            ''
+		'x := read()!\n _, v := x\n v == .|':                   ''
+	}
+	check_enum_completions(header, cases, '\n}')!
+}
+
+fn test_return_members_follow_their_signature_slot() {
+	header := 'enum Tone { blue }\nenum Light { green }\n'
+	cases := {
+		'fn f() (Tone, Light) { return .|, .green }':               'blue'
+		'fn f() !(Tone, Light) { return .blue, .| }':               'green'
+		'fn f() { _ := fn () (Tone, Light) { return .blue, .| } }': 'green'
+	}
+	check_enum_completions(header, cases, '')!
 }
 
 fn test_match_results_follow_each_value_producing_branch() {
@@ -552,8 +588,7 @@ fn test_completion_resolves_embedded_field_declarations() {
 	assert items.map(it.label) == ['Part']
 	item := items[0]
 	assert item.kind == ?int(5)
-	reply := client.request('completionItem/resolve', json2.encode(item))!
-	resolved := (reply.outcome as Payload).decode[lsp.CompletionItem]()!
+	resolved := client.result[CompletionItem](resolve_item, json2.encode(item))!
 	assert resolved.detail? == 'Part'
 	assert resolved.text_edit == item.text_edit
 }
@@ -717,8 +752,7 @@ fn test_callable_completion_inserts_tab_stops_and_resolves_current_docs() {
 	assert imported.data == item.data
 	params := json2.encode(imported)
 	client.store.set_disk('untitled:lib', 'pub fn disk_only() {}')!
-	reply := client.request('completionItem/resolve', params)!
-	resolved := (reply.outcome as Payload).decode[lsp.CompletionItem]()!
+	resolved := client.result[CompletionItem](resolve_item, params)!
 	assert resolved.detail? == header
 	assert resolved.documentation?.kind == .markdown
 	assert resolved.documentation?.value == 'Fill the range.'
@@ -728,6 +762,6 @@ fn test_callable_completion_inserts_tab_stops_and_resolves_current_docs() {
 	call := completion_at(mut client, existing)!
 	assert call.items[0].text_edit.new_text == 'fill'
 	client.store.close('untitled:lib')!
-	stale := client.request('completionItem/resolve', params)!
+	stale := client.request(resolve_item, params)!
 	assert (stale.outcome as RemoteError).code == -32801
 }

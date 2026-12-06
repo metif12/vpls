@@ -176,15 +176,18 @@ pub fn (s TypeShape) project(use ValueUse) ?TypeShape {
 		pointee := s.drop(1)
 		return pointee.collection_element() or { pointee }
 	}
-	head := s.head()
-	valid := match use {
-		.dereference { head == .reference }
-		.option { head == .optional }
-		.result { head == .fallible }
-		.unwrap { head in [.optional, .fallible] }
+	valid := s.head().unwraps(use)
+	return if valid { s.drop(1) } else { none }
+}
+
+pub fn (layer LayerKind) unwraps(use ValueUse) bool {
+	return match use {
+		.dereference { layer == .reference }
+		.option { layer == .optional }
+		.result { layer == .fallible }
+		.unwrap { layer in [.optional, .fallible] }
 		else { false }
 	}
-	return if valid { s.drop(1) } else { none }
 }
 
 pub fn (s TypeShape) label(name string) ?string {

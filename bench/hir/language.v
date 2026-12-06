@@ -2,12 +2,6 @@ module main
 
 import strings
 
-fn (b Benchmark) run_language_regions() ! {
-	for count in [10, 1000] {
-		b.language_size(count)!
-	}
-}
-
 fn (b Benchmark) language_size(count int) ! {
 	mut enumeration := strings.new_builder(count * 60)
 	enumeration.write_string('import lib as api\nconst make = 1\nenum Code {\n')

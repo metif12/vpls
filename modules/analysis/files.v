@@ -27,7 +27,7 @@ mut:
 fn (m &FileMemo) cache_cost() uint {
 	mut bytes := uint(m.view.text.content.len) + 1
 	for plan in m.repairs {
-		bytes += uint(plan.edits.cap) * sizeof(ClosingDelimiter)
+		bytes += uint(plan.edits.cap) * sizeof(text.Replacement)
 	}
 	outline := m.outline or { return bytes }
 	rows := uint(outline.items.cap) * sizeof(Symbol)
@@ -164,7 +164,7 @@ fn (mut d Files) parse_cached(mut memo CacheEntry[FileMemo],
 	return File{view.text, parsed}
 }
 
-pub fn (mut d Files) delimiter_fix(view View, range Span) !Delimiters {
+pub fn (mut d Files) delimiter_fix(view View, range Span) !text.Replacements {
 	mut memo := d.input(view)
 	parsed := d.parse_cached(mut memo, .file)!.syntax
 	slots := DiagnosticSlots.within(parsed.diagnostics, range)

@@ -2,11 +2,9 @@ module main
 
 import strings
 
-fn (b Benchmark) run_aliases() ! {
-	for count in [10, 1000] {
-		b.alias_size(count)!
-		b.alias_depth(count)!
-	}
+fn (b Benchmark) run_aliases(count int) ! {
+	b.alias_size(count)!
+	b.alias_depth(count)!
 }
 
 fn (b Benchmark) alias_size(count int) ! {

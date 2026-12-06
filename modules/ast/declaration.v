@@ -32,30 +32,22 @@ pub fn DeclarationKind.of(node Element) ?DeclarationKind {
 }
 
 pub fn DeclarationKind.from(kind Kind) ?DeclarationKind {
-	return declaration_kinds[u8(kind)]
-}
-
-const declaration_kinds = DeclarationKind.syntax_kinds()
-
-fn DeclarationKind.syntax_kinds() [256]?DeclarationKind {
-	mut kinds := [256]?DeclarationKind{}
-	kinds[u8(Kind.interface_method)] = DeclarationKind.method
-	kinds[u8(Kind.function_declaration)] = DeclarationKind.function
-	kinds[u8(Kind.foreign_function)] = DeclarationKind.function
-	kinds[u8(Kind.struct_declaration)] = DeclarationKind.structure
-	kinds[u8(Kind.foreign_struct)] = DeclarationKind.structure
-	kinds[u8(Kind.union_declaration)] = DeclarationKind.union_type
-	kinds[u8(Kind.foreign_union)] = DeclarationKind.union_type
-	kinds[u8(Kind.enum_declaration)] = DeclarationKind.enumeration
-	kinds[u8(Kind.interface_declaration)] = DeclarationKind.interface_type
-	kinds[u8(Kind.type_declaration)] = DeclarationKind.type_alias
-	kinds[u8(Kind.field_declaration)] = DeclarationKind.field
-	kinds[u8(Kind.sum_declaration)] = DeclarationKind.sum_type
-	kinds[u8(Kind.sum_variant)] = DeclarationKind.variant
-	kinds[u8(Kind.enum_variant)] = DeclarationKind.enum_member
-	kinds[u8(Kind.const_declaration)] = DeclarationKind.constant
-	kinds[u8(Kind.global_binding)] = DeclarationKind.global
-	return kinds
+	return match kind {
+		.interface_method { DeclarationKind.method }
+		.function_declaration, .foreign_function { DeclarationKind.function }
+		.struct_declaration, .foreign_struct { DeclarationKind.structure }
+		.union_declaration, .foreign_union { DeclarationKind.union_type }
+		.enum_declaration { DeclarationKind.enumeration }
+		.interface_declaration { DeclarationKind.interface_type }
+		.type_declaration { DeclarationKind.type_alias }
+		.field_declaration { DeclarationKind.field }
+		.sum_declaration { DeclarationKind.sum_type }
+		.sum_variant { DeclarationKind.variant }
+		.enum_variant { DeclarationKind.enum_member }
+		.const_declaration { DeclarationKind.constant }
+		.global_binding { DeclarationKind.global }
+		else { none }
+	}
 }
 
 pub fn (kind DeclarationKind) needs_initialization(node Element) bool {

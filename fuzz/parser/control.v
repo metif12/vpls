@@ -1,7 +1,5 @@
 module main
 
-import modules.lexer { Lexed }
-import modules.parser { EntryPoint }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { SyntaxModel }
 import rand
@@ -65,12 +63,7 @@ fn Campaign.control_flow() ! {
 	}
 	builder.write_u8(`}`)
 	source := builder.str()
-	input := Lexed.new(source)
-	parsed := EntryPoint.file.parse(input)!
-	assert parsed.diagnostics.len == 0, source
-	model := SyntaxModel{ input: input, entry: .file }
-	model.verify(parsed)
-	model.deterministic(parsed)!
+	parsed := SyntaxModel.valid(source, .file)!
 	mut counts := map[Kind]int{}
 	mut walk := parsed.tree.walk()
 	for element in walk {

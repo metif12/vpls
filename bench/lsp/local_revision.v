@@ -7,12 +7,6 @@ import modules.text { Edit }
 import modules.vfs { FileId }
 import strings
 
-fn (b Benchmark) run_local_revisions() ! {
-	for size in [10, 1000] {
-		b.local_revisions(size)!
-	}
-}
-
 fn (b Benchmark) local_revisions(size int) ! {
 	mut content := strings.new_builder(size * 64)
 	for slot in 0 .. size {

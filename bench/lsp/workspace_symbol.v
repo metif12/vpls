@@ -9,12 +9,6 @@ import modules.lexer { Pattern }
 import modules.text { Snapshot }
 import strings
 
-fn (b Benchmark) run_workspace_symbols() ! {
-	for size in [10, 1000] {
-		b.workspace_symbol_size(size)!
-	}
-}
-
 fn (b Benchmark) workspace_symbol_size(size int) ! {
 	mut builder := strings.new_builder(size * 32)
 	for slot in 0 .. size {

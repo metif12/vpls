@@ -4,12 +4,6 @@ import modules.lexer { Lexed }
 import modules.parser { EntryPoint }
 import strings
 
-fn (b Benchmark) run_reparses() ! {
-	for size in [10, 1000] {
-		b.reparse_tail(size)!
-	}
-}
-
 fn (b Benchmark) reparse_tail(size int) ! {
 	mut revisions := parser.ParseBuffer{}
 	mut declarations := strings.new_builder(size * 64)

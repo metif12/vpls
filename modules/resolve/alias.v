@@ -72,6 +72,10 @@ fn (s FileScope) project(receiver MemberReceiver,
 	use ValueUse) ?MemberReceiver {
 	w := s.world
 	if receiver is hir.Never { return receiver }
+	if receiver is CallResults {
+		if !receiver.layer.unwraps(use) { return none }
+		return MemberReceiver(CallResults{ ...receiver, layer: .nominal })
+	}
 	if receiver is ValueType {
 		return MemberReceiver(s.project_type(receiver, use)?)
 	}
@@ -81,11 +85,7 @@ fn (s FileScope) project(receiver MemberReceiver,
 	if use in [.application, .specialize] { return receiver }
 	if receiver is Callable {
 		if use != .call { return none }
-		if receiver.diverges { return MemberReceiver(hir.Never{}) }
-		args := receiver.arguments
-		if args != none && args.types.any(it == none) { return none }
-		typ := w.value_type(receiver.owner, args)?
-		return MemberReceiver(typ)
+		return receiver.result(w)
 	}
 	typ := (receiver as TypeReceiver).ValueType
 	if use == .call { return MemberReceiver(typ) }

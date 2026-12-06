@@ -127,18 +127,19 @@ pub const ambiguous_name = Resolution(Unresolved.ambiguous)
 
 pub const incomplete_scope = Resolution(Unresolved.incomplete)
 
-struct ScopeEntry {
-	Definition
-	next int
+struct ModuleBinding {
+mut:
+	local    Resolution = missing_name
+	exported Resolution = missing_name
 }
 
 struct Scope {
 mut:
-	ordered  SortedStrings
-	methods  map[string][]ItemId
-	heads    map[string]int
-	entries  []ScopeEntry
-	complete bool = true
+	ordered    SortedStrings
+	methods    map[string][]ItemId
+	entries    map[string]Definition
+	duplicates map[string]ModuleBinding
+	complete   bool = true
 }
 
 fn (mut s Scope) include(index &Index) {
@@ -152,30 +153,45 @@ fn (mut s Scope) include(index &Index) {
 	}
 }
 
+fn (mut b ModuleBinding) include(d Definition) {
+	found := d.visible(false)
+	b.local = b.local.merge(found)
+	if d.modifiers.has(.exported) { b.exported = b.exported.merge(found) }
+}
+
+fn (d Definition) visible(external bool) Resolution {
+	if external && !d.modifiers.has(.exported) { return missing_name }
+	if d.modifiers.has(.conditional) { return incomplete_scope }
+	return d
+}
+
 fn (mut s Scope) append(name string, definition Definition) {
 	key := Identifier.unescape(name)
-	s.entries << ScopeEntry{definition, s.heads[key]}
-	s.heads[key] = s.entries.len
+	first := s.entries[key] or {
+		s.entries[key] = definition
+		return
+	}
+	mut binding := s.duplicates[key] or {
+		ModuleBinding{first.visible(false), first.visible(true)}
+	}
+	binding.include(definition)
+	s.duplicates[key] = binding
 }
 
 fn (s &Scope) resolve(name string, external bool) Resolution {
 	if !s.complete { return incomplete_scope }
-	mut result := Resolution(Unresolved.missing)
-	mut cursor := s.heads[name]
-	for cursor > 0 {
-		entry := s.entries[cursor - 1]
-		cursor = entry.next
-		flags := entry.modifiers
-		if external && !flags.has(.exported) { continue }
-		if flags.has(.conditional) { return incomplete_scope }
-		result = result.merge(entry.Definition)
+	if s.duplicates.len > 0 {
+		if binding := s.duplicates[name] {
+			return if external { binding.exported } else { binding.local }
+		}
 	}
-	return result
+	found := s.entries[name] or { return missing_name }
+	return found.visible(external)
 }
 
 fn (mut s Scope) matching(prefix string) []string {
 	if s.ordered.len == 0 {
-		s.ordered = s.heads.keys()
+		s.ordered = s.entries.keys()
 		s.ordered.sort()
 	}
 	return s.ordered.prefixed(prefix)

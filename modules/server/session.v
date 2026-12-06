@@ -1,5 +1,6 @@
 module server
 
+import modules.formatting { DocumentFormatter }
 import modules.lsp { ServerCapabilities }
 import modules.rpc {
 	Fault,
@@ -227,7 +228,7 @@ fn (mut s Session) request(request Call) !Action {
 		s.state = .shutdown
 		return Response{request.id, Payload{}}
 	}
-	if request.method == 'textDocument/formatting' {
+	if request.method in formatting_methods {
 		return s.format_document(request)
 	}
 	handler := request_handlers[request.method] or {
@@ -295,11 +296,12 @@ fn (mut s Session) configure(params lsp.InitializeParams) !ServerCapabilities {
 	}
 	return ServerCapabilities{
 		...client.negotiate()
-		formatting:      s.formatter != none
-		inlay_hints:     lsp.ResolveProvider{s.inlay_fields.deferred()}
-		code_lens:       lenses
-		execute_command: if run { lsp.ExecuteCommandOptions{} } else { none }
-		semantic_tokens: tokens.provider
+		formatting:       s.formatter != none
+		range_formatting: s.formatter != none
+		inlay_hints:      lsp.ResolveProvider{s.inlay_fields.deferred()}
+		code_lens:        lenses
+		execute_command:  if run { lsp.ExecuteCommandOptions{} } else { none }
+		semantic_tokens:  tokens.provider
 	}
 }
 

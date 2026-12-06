@@ -1,5 +1,8 @@
 module server
 
+import modules.formatting { Document, DocumentFormatter }
+import modules.text as positions
+import json2
 import modules.testkit.protocol
 import modules.task { Cancellation, Control }
 import modules.rpc {
@@ -11,7 +14,7 @@ import modules.rpc {
 	Request,
 	Response,
 }
-import modules.vfs { Store, View }
+import modules.vfs { Store }
 
 fn test_mailbox_consumes_one_signal_per_batch_without_stale_wakeups() {
 	mut mailbox := &Mailbox{ limit: 4 }
@@ -235,16 +238,22 @@ struct PausedFormatter {
 	release chan bool
 }
 
-fn (f PausedFormatter) format(view View, control Control) !string {
+fn (f PausedFormatter) format(document Document, control Control) !string {
 	_ := <-f.release
 	control.check()!
-	return view.text.content + '\n'
+	return document.content + '\n'
 }
 
 fn test_formatting_allows_edits_and_rejects_the_outdated_response() {
+	for method in formatting_methods {
+		check_outdated_formatting(method)!
+	}
+}
+
+fn check_outdated_formatting(method string) ! {
 	store := &Store{}
 	uri := 'untitled:format'
-	store.open(uri, 1, 'fn main() {}')!
+	file := store.open(uri, 1, 'fn main() {}')!
 	source := &protocol.Workspace{ store: store }
 	formatter := PausedFormatter{chan bool{cap: 1}}
 	mut session := Session.new(store, source, DocumentFormatter(formatter))
@@ -254,9 +263,15 @@ fn test_formatting_allows_edits_and_rejects_the_outdated_response() {
 	mut inbox := &Mailbox{ limit: 4096 }
 	defer { inbox.ready.destroy() }
 	opts := '"options":{"tabSize":4,"insertSpaces":false}'
-	params := '{"textDocument":{"uri":"${uri}"},${opts}}'
-	args := Payload.fragments(params)
-	call := Request{Id(i32(1)), 'textDocument/formatting', args}
+	document := '{"textDocument":{"uri":"${uri}"},${opts}'
+	range := positions.Range{ end: positions.Position{0, 3} }
+	end := if method == range_formatting_method {
+		',"range":${json2.encode(range)}}'
+	} else {
+		'}'
+	}
+	args := Payload.fragments(document, end)
+	call := Request{Id(i32(1)), method, args}
 	packet := call.encode()
 	assert inbox.enqueue(Codec{}, packet)
 	app.dispatch(mut inbox)!
@@ -267,10 +282,12 @@ fn test_formatting_allows_edits_and_rejects_the_outdated_response() {
 	edit := Notification{'textDocument/didChange', Payload.fragments(change)}
 	assert inbox.enqueue(Codec{}, edit.encode())
 	app.dispatch(mut inbox)!
-	assert store.version(store.id(uri)?)! == 2
+	assert store.version(file)! == 2
 	assert wire.writes.len == 0
 	app.start_jobs(mut inbox)!
-	assert app.active?.token?.cancelled()
+	active := app.active or { return error('expected active formatting job') }
+	token := active.token or { return error('expected cancellation token') }
+	assert token.cancelled()
 	formatter.release <- true
 	app.dispatch(mut inbox)!
 	reply := Codec{}.decode(wire.writes[0])! as Response

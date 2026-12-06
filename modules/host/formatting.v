@@ -2,15 +2,15 @@ module host
 
 import modules.project { LocalPath }
 import modules.task { Control }
-import modules.vfs { View }
+import modules.formatting { Document }
 import modules.task.process
 import os
 import rand
 
-pub fn (v Compiler) format(view View, control Control) !string {
-	source := view.text.content
+pub fn (v Compiler) format(document Document, control Control) !string {
+	source := document.content
 	if source.len == 0 { return source }
-	local := LocalPath.from_uri(view.uri) or { LocalPath('source.v') }
+	local := LocalPath.from_uri(document.uri) or { LocalPath('source.v') }
 	if local.contains('_vfmt_off') { return source }
 	name := os.file_name(local)
 	folder := os.join_path(os.temp_dir(), 'vpls-fmt-' + rand.uuid_v4())

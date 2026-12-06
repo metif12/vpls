@@ -1,7 +1,5 @@
 module main
 
-import modules.lexer { Lexed }
-import modules.parser { EntryPoint }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
 import rand
@@ -44,12 +42,7 @@ fn Campaign.member_attributes() ! {
 	builder.write_string('fn next() {}')
 	attributes << 'inline'
 	source := builder.str()
-	input := Lexed.new(source)
-	parsed := EntryPoint.file.parse(input)!
-	assert parsed.diagnostics.len == 0, source
-	model := SyntaxModel{ input: input, entry: .file }
-	model.verify(parsed)
-	model.deterministic(parsed)!
+	parsed := SyntaxModel.valid(source, .file)!
 	kind := attributed_member_kinds[owner]
 	shape := Shape.new(parsed.tree, [kind, .attribute, .function_declaration])
 	assert shape.texts[kind] == members

@@ -249,8 +249,8 @@ fn (w &World) symbols(slot int) ?&Scope {
 		if w.control.checkpoint(0) { return none }
 		capacity += w.inputs.index(input).surface.top_names
 	}
-	mut scope := &Scope{ entries: []ScopeEntry{cap: capacity} }
-	scope.heads.reserve(u32(capacity))
+	mut scope := &Scope{}
+	scope.entries.reserve(u32(capacity))
 	for input in module_scope.start .. module_scope.end {
 		if w.control.checkpoint(0) { return none }
 		scope.include(w.inputs.index(input))

@@ -2,7 +2,6 @@ module main
 
 import modules.server { Silent }
 import modules.lsp { DiagnosticReport }
-import modules.rpc { Payload }
 import modules.testkit.protocol { Client, DiagnosticModel }
 import modules.testkit.text as textkit { TextModel }
 import modules.text { Edit, Range }
@@ -35,18 +34,14 @@ fn Campaign.diagnostic_edits() ! {
 			'"version":${version}},"contentChanges":${changes}}'
 		assert client.notify('textDocument/didChange', change)! is Silent
 		source = source[..start.offset] + inserted + source[end.offset..]
-		response := client.request('textDocument/diagnostic', params)!
-		payload := response.outcome as Payload
-		report := payload.decode[DiagnosticReport]()!
+		report := client.result[DiagnosticReport](protocol.pull_method, params)!
 		expected := DiagnosticModel{source, encoding.units}
 		expected.verify(report)!
-		previous := '{"textDocument":{"uri":"untitled:fuzz"},' +
+		prior := '{"textDocument":{"uri":"untitled:fuzz"},' +
 			'"previousResultId":${json2.encode(report.result_id)}}'
-		repeated := client.request('textDocument/diagnostic', previous)!
-		cached := repeated.outcome as Payload
-		unchanged := cached.decode[DiagnosticReport]()!
-		assert unchanged.kind == .unchanged
-		assert unchanged.result_id == report.result_id
+		cached := client.result[DiagnosticReport](protocol.pull_method, prior)!
+		assert cached.kind == .unchanged
+		assert cached.result_id == report.result_id
 	}
 }
 
@@ -57,9 +52,7 @@ fn (paths Corpus) diagnostics() ! {
 		source := os.read_file(path)!
 		client.store.set_disk('untitled:corpus', source)!
 		params := '{"textDocument":{"uri":"untitled:corpus"}}'
-		response := client.request('textDocument/diagnostic', params)!
-		payload := response.outcome as Payload
-		report := payload.decode[DiagnosticReport]()!
+		report := client.result[DiagnosticReport](protocol.pull_method, params)!
 		model := DiagnosticModel{source, .utf16}
 		model.verify(report)!
 		items := report.items or { return error('expected diagnostics') }

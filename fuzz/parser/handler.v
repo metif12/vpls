@@ -1,7 +1,5 @@
 module main
 
-import modules.lexer { Lexed }
-import modules.parser { EntryPoint }
 import modules.testkit.syntax { Shape, SyntaxModel }
 import rand
 import strings
@@ -39,12 +37,7 @@ fn Campaign.handler_expression() ! {
 		builder.write_string(ending)
 	}
 	source := builder.str()
-	input := Lexed.new(source)
-	parsed := EntryPoint.expression.parse(input)!
-	assert parsed.diagnostics.len == 0, source
-	model := SyntaxModel{ input: input }
-	model.verify(parsed)
-	model.deterministic(parsed)!
+	parsed := SyntaxModel.valid(source, .expression)!
 	mut actual := []string{}
 	mut walk := parsed.tree.walk()
 	for element in walk {

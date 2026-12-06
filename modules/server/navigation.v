@@ -40,7 +40,7 @@ fn (p DocumentPosition) resolve(mut d Documents) !ProjectPosition {
 	return ProjectPosition{project, p.view.id, p.offset}
 }
 
-fn (mut s Session) position[T](params T) !DocumentPosition {
+fn (mut s Session) position(params PositionParams) !DocumentPosition {
 	view := s.documents.view(params.text_document.uri)!
 	encoding := s.documents.encoding
 	offset := params.position.offset(view.text, encoding) or {

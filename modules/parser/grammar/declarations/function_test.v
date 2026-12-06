@@ -1,7 +1,7 @@
 module parser
 
 import modules.syntax { Kind }
-import modules.testkit.syntax as syntaxkit { Shape }
+import modules.testkit.syntax as syntaxkit { SyntaxModel, Shape }
 
 fn test_function_expression_retains_signature_bindings_and_body() {
 	source := 'fn [base, mut total] (value int) int { return value + base }'
@@ -143,12 +143,7 @@ fn test_unfinished_closures_preserve_following_declarations() {
 		'fn [value] () { consume(',
 	]
 	for prefix in prefixes {
-		source := 'fn broken() { callback := ' + prefix + '\nfn next() {}'
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len > 0, prefix
-		mut items := parsed.tree.root().children()
-		assert items.next()?.kind == .function_declaration
-		assert items.next()?.text() == 'fn next() {}', prefix
+		SyntaxModel.recover_statement('callback := ' + prefix)!
 	}
 }
 

@@ -2,12 +2,6 @@ module main
 
 import strings
 
-fn (b Benchmark) run_concurrency_regions() ! {
-	for count in [10, 1000] {
-		b.concurrent_size(count)!
-	}
-}
-
 fn (b Benchmark) concurrent_size(count int) ! {
 	header := 'import lib as api\nfn f(ch chan int, state int) {'
 	selected := header + 'select { value := <-ch {'.repeat(count) +

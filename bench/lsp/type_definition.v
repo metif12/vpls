@@ -6,13 +6,11 @@ import modules.project { Module }
 import modules.vfs { Store }
 import strings
 
-fn (b Benchmark) run_type_definitions() ! {
-	for size in [10, 1000] {
-		b.type_definition_size(size)!
-		b.type_definition_chain(size)!
-		b.external_type_definition(size)!
-		b.interface_lookup(size)!
-	}
+fn (b Benchmark) run_type_definitions(size int) ! {
+	b.type_definition_size(size)!
+	b.type_definition_chain(size)!
+	b.external_type_definition(size)!
+	b.interface_lookup(size)!
 }
 
 fn (b Benchmark) type_definition_size(size int) ! {

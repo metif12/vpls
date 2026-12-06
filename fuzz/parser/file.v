@@ -1,7 +1,5 @@
 module main
 
-import modules.lexer { Lexed }
-import modules.parser { EntryPoint }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { SyntaxModel }
 import rand
@@ -52,12 +50,7 @@ fn Campaign.source_file() ! {
 		expected << .function_declaration
 	}
 	source := parts.join(ending)
-	input := Lexed.new(source)
-	parsed := EntryPoint.file.parse(input)!
-	assert parsed.diagnostics.len == 0, source
-	model := SyntaxModel{ input: input, entry: .file }
-	model.verify(parsed)
-	model.deterministic(parsed)!
+	parsed := SyntaxModel.valid(source, .file)!
 	mut actual := []Kind{}
 	mut items := parsed.tree.root().children()
 	for item in items {

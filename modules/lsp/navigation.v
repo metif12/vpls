@@ -169,17 +169,15 @@ pub:
 }
 
 pub struct ReferenceParams {
+	PositionParams
 pub:
-	text_document DocumentIdentifier @[json: 'textDocument'; required]
-	position      InputPosition      @[required]
-	context       ReferenceContext   @[required]
+	context ReferenceContext @[required]
 }
 
 pub struct RenameParams {
+	PositionParams
 pub:
-	text_document DocumentIdentifier @[json: 'textDocument'; required]
-	position      InputPosition      @[required]
-	new_name      string             @[json: 'newName'; required]
+	new_name string @[json: 'newName'; required]
 }
 
 pub struct PrepareRenameResult {

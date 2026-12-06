@@ -111,15 +111,13 @@ fn (mut l BodyLowering) project(origin ValueOrigin,
 	return ValueOrigin{start, l.projections.len, origin.root}
 }
 
-pub struct FunctionResult {}
-
 pub struct ArgumentSlot {
 pub:
 	callee ValueOrigin
 	index  int
 }
 
-pub type TypeSource = ArgumentSlot | FunctionResult | ValueOrigin
+pub type TypeSource = ArgumentSlot | ResultSlot | ValueOrigin
 
 pub struct Expected[T] {
 pub:
@@ -151,7 +149,7 @@ fn (want TypeSource) input() ?ValueOrigin {
 	return match want {
 		ValueOrigin { want }
 		ArgumentSlot { want.callee }
-		FunctionResult { none }
+		ResultSlot { none }
 	}
 }
 
@@ -180,8 +178,8 @@ fn (mut l BodyLowering) expected_value(node Element, scope ScopeId,
 	}
 	source := hint.source
 	mut expected := hint
-	if source is FunctionResult {
-		base := l.return_type(scope) or {
+	if source is ResultSlot {
+		base := source.expected(scope, mut l) or {
 			l.visit(node, scope, .value)
 			return
 		}
@@ -275,7 +273,7 @@ pub enum Operator as u8 {
 	choice
 }
 
-pub type Operation = TypeLayer | Operator
+pub type Operation = TypeLayer | Operator | ResultSlot
 
 pub struct Formula {
 pub:
@@ -306,7 +304,11 @@ struct Specialization {
 	use       ValueUse
 }
 
-type ValueTarget = ExpectedValue | &BranchResult | Walk | BindingSlot
+type ValueTarget = ExpectedValue
+	| &BranchResult
+	| Walk
+	| BindingSlot
+	| ResultBindings
 
 type ValueStep = ScopeId
 	| Operand
@@ -324,8 +326,40 @@ struct InputSlot {
 	hint  ?EnumContext
 }
 
-struct BindingSlot {
-	index int
+type BindingSlot = int
+
+struct ResultBindings {
+	slots Span
+	check ?Span
+}
+
+fn (r ResultBindings) bind(value ValueInput, scope ScopeId,
+	mut l BodyLowering) {
+	defer {
+		if r.check != none { l.binding_values.trim(r.slots.start) }
+	}
+	if value !is ValueOrigin { return }
+	if r.check != none && !l.check_types { return }
+	first := l.evidence.len
+	l.evidence << value
+	input := Span{first, first + 1}
+	arity := r.slots.end - r.slots.start
+	for i in 0 .. arity {
+		if l.control.checkpoint(i) { return }
+		formula := Formula{ResultSlot{i, arity}, input}
+		range := r.check or {
+			l.binding_values << formula.lower(scope, mut l)
+			continue
+		}
+		target := l.binding_values[r.slots.start + i]
+		if target !is ValueOrigin { continue }
+		want := target as ValueOrigin
+		actual := formula.lower(scope, mut l)
+		l.required.include(want.root)
+		l.required.include(actual.root)
+		expected := ExpectedType{ source: want }
+		l.checks << TypeCheck{range, expected, actual}
+	}
 }
 
 struct ExpectedValue {
@@ -441,7 +475,8 @@ fn (mut l BodyLowering) deliver(target ValueTarget, scope ScopeId,
 			patterns := l.patterns(value, none)
 			l.frames << BodyFrame{patterns, scope, sink}
 		}
-		BindingSlot { l.binding_values[sink.index] = value }
+		BindingSlot { l.binding_values[int(sink)] = value }
+		ResultBindings { sink.bind(value, scope, mut l) }
 		ExpectedValue {
 			if !l.check_types || value !is ValueOrigin { return }
 			actual := value as ValueOrigin
@@ -534,7 +569,7 @@ fn (input Operand) lower(run &ValueRun, mut l BodyLowering) ValueInput {
 		l.children(node, scope, .write)
 		return InputKind.unknown
 	}
-	frame := if node.kind in value_expressions {
+	frame := if BodyTraversal.from(node) == .expression {
 		BodyFrame{ scope: scope, action: role, walk: node.children() }
 	} else {
 		BodyFrame.region(node, scope)

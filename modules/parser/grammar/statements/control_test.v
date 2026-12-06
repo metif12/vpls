@@ -1,7 +1,7 @@
 module parser
 
 import modules.syntax { Kind }
-import modules.testkit.syntax as syntaxkit { Shape }
+import modules.testkit.syntax as syntaxkit { SyntaxModel, Shape }
 
 fn test_if_expression_has_ordered_conditions_and_blocks() {
 	source := 'if ready { 1 } else if waiting { 2 } else { 3 }'
@@ -192,13 +192,7 @@ fn test_unfinished_control_flow_preserves_following_function() {
 		'for { outer:',
 	]
 	for prefix in prefixes {
-		source := 'fn broken() { ' + prefix + '\nfn next() {}'
-		parsed := EntryPoint.file.source(source)!
-		assert parsed.diagnostics.len > 0, prefix
-		mut items := parsed.tree.root().children()
-		assert items.next()?.kind == .function_declaration
-		assert items.next()?.text() == 'fn next() {}', prefix
-		assert parsed.tree.root().text() == source
+		SyntaxModel.recover_statement(prefix)!
 	}
 }
 

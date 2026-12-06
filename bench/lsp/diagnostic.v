@@ -23,9 +23,7 @@ fn (b Benchmark) run_diagnostics() ! {
 		'"version":1,"text":${json2.encode(source)}}}'
 	client.notify('textDocument/didOpen', open)!
 	params := '{"textDocument":{"uri":"untitled:bench"}}'
-	response := client.request('textDocument/diagnostic', params)!
-	payload := response.outcome as Payload
-	report := payload.decode[DiagnosticReport]()!
+	report := client.result[DiagnosticReport](protocol.pull_method, params)!
 	previous := '{"textDocument":{"uri":"untitled:bench"},' +
 		'"previousResultId":${json2.encode(report.result_id)}}'
 	full := lsp.DiagnosticParams{
@@ -33,9 +31,9 @@ fn (b Benchmark) run_diagnostics() ! {
 	}
 	unchanged := json2.decode[lsp.DiagnosticParams](previous)!
 	id := rpc.Id(i32(1))
-	full_request := Request{id, 'textDocument/diagnostic', Payload.from(full)}
+	full_request := Request{id, protocol.pull_method, Payload.from(full)}
 	parameters := Payload.from(unchanged)
-	hit_request := Request{id, 'textDocument/diagnostic', parameters}
+	hit_request := Request{id, protocol.pull_method, parameters}
 	batch.request_sample(mut client.session, full_request, 'diagnostic/full')
 	b.request_sample(mut client.session, hit_request, 'diagnostic/unchanged')
 	items := report.items or { return error('expected diagnostics') }

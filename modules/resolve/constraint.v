@@ -117,7 +117,13 @@ fn (r &Requirement) matches(found TypeEnvironment) bool {
 		if !e.same_hint(formal.typ, found, candidate.typ) { return false }
 	}
 	if spec.returns != .typed { return true }
-	return e.same_hint(spec.annotation(), found, item.annotation())
+	a := spec.result_types() or {
+		return e.same_hint(spec.annotation(), found, item.annotation())
+	}
+	b := item.result_types() or { return false }
+	left := CallResults{e, a, a.layer}
+	right := CallResults{found, b, b.layer}
+	return left.same(right)
 }
 
 fn (e TypeEnvironment) same_hint(left ?&TypeHint, other TypeEnvironment,

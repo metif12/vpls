@@ -1,9 +1,9 @@
 module server
 
+import modules.text { Replacement }
 import modules.analysis {
 	CompletionQuery,
 	Declaration,
-	SourceEdit,
 	Project,
 	RenameTarget,
 }
@@ -54,7 +54,7 @@ fn (mut s Session) rename(request Call) !Payload {
 	name := Identifier.new(params.new_name) or {
 		return Fault{.invalid_params, err.msg()}
 	}
-	point := s.position(params)!
+	point := s.position(params.PositionParams)!
 	target := point.rename_target(mut s.documents)!
 	if target is WorkspaceDeclaration {
 		plan := target.rename(name, mut s.documents)!
@@ -135,7 +135,7 @@ fn (mut s Session) rename_edit(plan WorkspaceRename) !Payload {
 
 fn (mut s Session) completion(request Call) !Payload {
 	params := request.arguments[lsp.CompletionParams]()!
-	point := s.position(params)!
+	point := s.position(params.PositionParams)!
 
 	source := point.Source
 	if path := source.module_path_at(point.offset) {
@@ -225,7 +225,7 @@ fn (mut s Session) resolve_action(request Call) !Payload {
 }
 
 fn (mut d Documents) action_edits(view View, kind lsp.ActionKind,
-	span Span) ![]SourceEdit {
+	span Span) ![]Replacement {
 	if kind == lsp.organize_imports {
 		if d.files.imports(view)!.paths.len == 0 { return [] }
 		file := d.files.parse(view, .file)!
@@ -235,20 +235,14 @@ fn (mut d Documents) action_edits(view View, kind lsp.ActionKind,
 		}
 		return snapshot.organize_imports(view.id, &file)
 	}
-	fixes := d.files.delimiter_fix(view, span)!
-	return fixes.map(SourceEdit{Span{it.at, it.at}, it.text})
+	return d.files.delimiter_fix(view, span)
 }
 
 fn (mut s Session) action_edit(view View,
-	fixes []SourceEdit) !WorkspaceEdit {
+	fixes []Replacement) !WorkspaceEdit {
 	mut d := &s.documents
 	document := d.target(view, .editor)!
-	mut edits := []TextEdit{cap: fixes.len}
-	mut cursor := view.text.cursor(d.encoding)
-	for fix in fixes {
-		range := cursor.range(fix.range.start, fix.range.end)!
-		edits << TextEdit{range, fix.text}
-	}
+	edits := TextEdit.replacements(view.text, fixes, d.encoding)!
 	mut workspace := WorkspaceEdit.new(s.versioned_edits)
 	workspace.add(document, edits)
 	return workspace

@@ -203,7 +203,6 @@ pub fn (w &World) completions(file FileId, scope CompletionScope,
 fn (s VisibleNames) keys(prefix string) []string {
 	mut home := s.world.symbols(s.module) or { return [] }
 	mut keys := []string{}
-	keys << home.matching(prefix)
 	if types := s.types { types.parameter_names(prefix, mut keys) }
 	builtin := s.world.imports.bindings[s.module]['builtin'] or { -1 }
 	if prefix != '' && builtin >= 0 {
@@ -215,6 +214,9 @@ fn (s VisibleNames) keys(prefix string) []string {
 		if edge.alias.starts_with(prefix) { keys << edge.alias }
 		keys << edge.symbols.prefixed(prefix)
 	}
+	declared := home.matching(prefix)
+	if keys.len == 0 { return declared }
+	keys << declared
 	sort_unique(mut keys)
 	return keys
 }

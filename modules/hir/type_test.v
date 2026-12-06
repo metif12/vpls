@@ -49,9 +49,9 @@ fn test_nested_type_names_are_ordered_and_ignore_parameter_labels() {
 	source := 'fn(mut state State, cb fn(int) !string, ...u8) ?bool'
 	named := type_refs(source)
 	assert named.sites.map(it.id) == ['State', 'int', 'string', 'u8', 'bool']
-	unnamed := type_refs(source.replace('state ', '').replace('cb ', ''))
-	assert named.sites.map(it.id) == unnamed.sites.map(it.id)
-	assert named.sites.map(it.selection) != unnamed.sites.map(it.selection)
+	unlabeled := type_refs(source.replace('state ', '').replace('cb ', ''))
+	assert named.sites.map(it.id) == unlabeled.sites.map(it.id)
+	assert named.sites.map(it.selection) != unlabeled.sites.map(it.selection)
 }
 
 fn test_type_spellings_are_normalized_without_retaining_other_syntax() {

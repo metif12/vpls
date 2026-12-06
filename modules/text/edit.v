@@ -1,5 +1,7 @@
 module text
 
+import strings
+
 @[noinit]
 pub struct Change {
 pub:
@@ -33,28 +35,59 @@ fn Change.common(before string, after string, limit int, suffix bool) int {
 	return matched
 }
 
-@[noinit]
 pub struct Replacement {
 pub:
-	start int
-	end   int
-	text  string
+	start int    @[required]
+	end   int    @[required]
+	text  string @[required]
 }
 
-fn (s Source) replacement(content string, base int) !Replacement {
-	change := Change.between(s.content, content)
+pub fn Replacement.between(old string, new string, base int) !Replacement {
+	s := Source{old}
+	change := Change.between(old, new)
 	mut start, mut end := change.start, change.before
 	for s.splits_position(start) { start-- }
 	for s.splits_position(end) { end++ }
 	after := change.after + (end - change.before)
-	inserted := content.substr_unsafe(start, after)
+	inserted := new.substr_unsafe(start, after)
 	if !Source.valid_utf8(inserted) {
 		return error('text must be valid UTF-8')
 	}
 	return Replacement{base + start, base + end, inserted}
 }
 
+pub fn (e Replacement) changes_lines(source string) bool {
+	removed := source.substr_unsafe(e.start, e.end)
+	return e.text.contains_any('\r\n') || removed.contains_any('\r\n')
+}
+
 fn (s Source) splits_position(at int) bool {
 	if at == 0 || at >= s.content.len { return false }
 	return s.content[at] & 0xc0 == 0x80 || s.inside_crlf(at)
+}
+
+fn (e Replacement) validate(source Source, from int) ! {
+	if e.start < from || e.end < e.start || e.end > source.content.len {
+		return error('expected ordered replacements within the source')
+	}
+	if source.splits_position(e.start) || source.splits_position(e.end) {
+		return error('replacement splits a character or line ending')
+	}
+	if !Source.valid_utf8(e.text) { return error('text must be valid UTF-8') }
+}
+
+pub type Replacements = []Replacement
+
+pub fn (edits Replacements) apply(source string) !string {
+	if edits.len == 0 { return source }
+	original := Source{source}
+	mut out := strings.new_builder(source.len)
+	mut at := 0
+	for edit in edits {
+		edit.validate(original, at)!
+		out.write_string2(source.substr_unsafe(at, edit.start), edit.text)
+		at = edit.end
+	}
+	out.write_string(source.substr_unsafe(at, source.len))
+	return out.str()
 }

@@ -15,7 +15,7 @@ mut:
 
 fn (mut s Session) references(request Call) !Payload {
 	params := request.arguments[lsp.ReferenceParams]()!
-	point := s.position(params)!
+	point := s.position(params.PositionParams)!
 	include := params.context.include_declaration
 	mut d := &s.documents
 	if local := point.Source.local(point.offset, request.Control) {

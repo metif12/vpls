@@ -226,7 +226,13 @@ fn (e TypeEnvironment) required(formal hir.Formal) bool {
 fn (typ ValueType) value_class() TypeClass {
 	if typ.shape.head() != .nominal { return .opaque }
 	head := typ.head
-	if head is Nominal && head.kind == .aggregate { return .aggregate }
+	if head is Nominal {
+		return match head.kind {
+			.aggregate { TypeClass.aggregate }
+			.enumeration { .enumeration }
+			else { .opaque }
+		}
+	}
 	if head !is string { return .opaque }
 	kind := TypeClass.builtin(head) or { return .opaque }
 	return if kind == .character { TypeClass.integer } else { kind }
@@ -254,6 +260,7 @@ fn (w &World) incompatible(expected ValueType, actual ValueType) bool {
 	if got.shape.head() == .array { return left !in [.opaque, .aggregate] }
 	if left == .opaque || right == .opaque { return false }
 	if left != right { return true }
+	if left == .enumeration { return want.head != got.head }
 	if left != .aggregate || want.head == got.head { return false }
 	base := want.nominal() or { return false }
 	return !w.embeds(got, base)

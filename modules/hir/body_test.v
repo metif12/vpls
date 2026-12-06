@@ -223,6 +223,40 @@ fn test_nested_match_results_keep_dependencies_before_their_consumers() {
 	}
 }
 
+fn test_else_if_chain_builds_one_choice_for_all_terminal_values() {
+	depth := 3000
+	arms := 'if ok { n } else '.repeat(depth)
+	content := 'fn f(ok bool, n int) { output := ' + arms + '{ n } }'
+	body := body_source(content).bodies[0]
+	output := body.local_sites.ordered.last().id
+	origin := body.types.get(output)?
+	id := origin.reference()?
+	assert body.operations.get(id)? == Operation(Operator.choice)
+	assert body.actuals.entries.len == 1
+	range := body.actuals.get(id)?.range
+	assert range.end - range.start == depth + 1
+}
+
+fn test_branch_witnesses_preserve_member_sites_and_literal_types() {
+	arms := 'if ok { .blue } else if ok { .red } else '.repeat(32)
+	content := [
+		'enum Tone { blue red }',
+		'fn f(ok bool, t Tone) {',
+		'i := if ok { 1 } else { 2 }',
+		'decimal := match ok { true { 1.0 } else { 2.0 } }',
+		'color := ${arms}{ t }',
+		'}',
+	].join('\n')
+	body := body_source(content).bodies.last()
+	assert body.types.get(LocalId{2})?.root == ValueRoot(Literal.integer)
+	assert body.types.get(LocalId{3})?.root == ValueRoot(Literal.floating)
+	members := body.references.filter(it.kind == .implicit_member)
+	assert members.len == 64
+	assert body.actuals.entries.len == 1
+	formula := body.formula(body.actuals.entries[0].id)?
+	assert body.arguments(formula.range).len == 3
+}
+
 fn test_body_lowering_recovers_without_inventing_member_bindings() {
 	cases := [
 		'fn f(x int) { obj.field := x\nuse(obj) }',

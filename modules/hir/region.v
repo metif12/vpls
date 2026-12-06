@@ -215,7 +215,7 @@ pub fn (mut l BodyLowering) body(node Element, owner ItemId) ?&Body {
 	l.functions.clear()
 	l.frames.clear()
 	l.value_steps.clear()
-	l.pending.clear()
+	l.binding_values.clear()
 	l.checks.clear()
 	l.locals.clear()
 	l.references.clear()

@@ -49,35 +49,17 @@ fn (mut l BodyLowering) scope(parent ScopeId, origin ScopeOrigin) ScopeId {
 	return id
 }
 
-fn (mut l BodyLowering) branch(node Element, scope ScopeId) {
-	guard := node.lookup(.guard_expression) or {
-		l.children(node, scope, .value)
-		return
-	}
-	initializer := Assignment.cast(guard) or { return }
-	mut children := node.children()
-	children.skip_children(guard)
-	block := children.seek(.block) or { return }
-	positive := l.scope(scope)
-	if failure := children.node() {
-		negative := l.scope(scope)
-		l.locals << Local{'err', negative, l.references.len, .implicit, false}
-		recovery := BodyFrame.region(failure, negative)
-		l.frames << recovery
-	}
-	success := BodyFrame.region(block, positive)
-	l.frames << success
-	first := l.pending.len
-	group := LocalBindings{positive, .guard, initializer.targets, first}
-	l.initialize(group, initializer, scope)
+fn (mut l BodyLowering) error_scope(parent ScopeId) ScopeId {
+	scope := l.scope(parent)
+	l.locals << Local{'err', scope, l.references.len, .implicit, false}
+	return scope
 }
 
 fn (mut l BodyLowering) handler(node Element, scope ScopeId) ?Element {
 	mut children := node.children()
 	operand := children.node()?
 	block := children.seek(.block)?
-	inner := l.scope(scope)
-	l.locals << Local{'err', inner, l.references.len, .implicit, false}
+	inner := l.error_scope(scope)
 	handler := BodyFrame.region(block, inner)
 	l.frames << handler
 	return operand

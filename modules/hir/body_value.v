@@ -164,6 +164,7 @@ pub:
 
 const contextual_values = [
 	Kind.match_expression,
+	.if_expression,
 	.group_expression,
 	.array_literal,
 	.fixed_array_literal,
@@ -203,6 +204,20 @@ pub enum InputKind as u8 {
 }
 
 pub type ValueInput = ValueOrigin | InputKind
+
+fn (l &BodyLowering) same_witness(a ValueInput, b ValueInput) bool {
+	if a !is ValueOrigin { return false }
+	if b !is ValueOrigin { return false }
+	previous, current := a as ValueOrigin, b as ValueOrigin
+	if !previous.plain() || !current.plain() { return false }
+	left, right := previous.root, current.root
+	if left is Literal { return right is Literal && left == right }
+	if left !is ReferenceId || right !is ReferenceId { return false }
+	ref := l.references[left.index]
+	if ref.kind != .implicit_member { return false }
+	other := l.references[right.index]
+	return ref.ReferenceUse == other.ReferenceUse && ref.name == other.name
+}
 
 fn Literal.from(node Element) ?Literal {
 	mut value := node
@@ -291,7 +306,7 @@ struct Specialization {
 	use       ValueUse
 }
 
-type ValueTarget = ExpectedValue | &MatchResult | Walk | PendingSlot
+type ValueTarget = ExpectedValue | &BranchResult | Walk | BindingSlot
 
 type ValueStep = ScopeId
 	| Operand
@@ -299,7 +314,7 @@ type ValueStep = ScopeId
 	| Specialization
 	| Operands
 	| &CallInputs
-	| Walk
+	| Element
 	| InputSlot
 	| Formula
 	| ValueUse
@@ -309,7 +324,7 @@ struct InputSlot {
 	hint  ?EnumContext
 }
 
-struct PendingSlot {
+struct BindingSlot {
 	index int
 }
 
@@ -322,6 +337,28 @@ struct ValueRun {
 	base   int
 	scope  ScopeId
 	target ?ValueTarget
+}
+
+fn (run &ValueRun) context(elements int, mut l BodyLowering) ?EnumContext {
+	mut depth := elements
+	for i := l.value_steps.len - 1; i >= run.base; i-- {
+		step := l.value_steps[i]
+		if step is InputSlot {
+			hint := step.hint?
+			return EnumContext{hint.source, hint.elements + depth}
+		}
+		if step !is Operands { return none }
+		if step.op is Operator { return none }
+		depth++
+	}
+	mut target := run.target?
+	if mut target is &BranchResult {
+		hint := target.enum_context(mut l)?
+		return EnumContext{hint.source, hint.elements + depth}
+	}
+	if target !is ExpectedValue { return none }
+	expected := target.expected
+	return EnumContext{expected.source, expected.elements + depth}
 }
 
 fn (mut l BodyLowering) value(node Element, scope ScopeId,
@@ -343,8 +380,8 @@ fn (mut l BodyLowering) resume(run ValueRun, value ValueInput) {
 			active = ValueRun{ ...active, scope: step }
 			continue
 		}
-		if step is Walk {
-			l.start_match(step, active, origin)
+		if step is Element {
+			l.start_choice(step, active, origin)
 			return
 		}
 		origin = l.evaluate(step, active, origin)
@@ -397,18 +434,19 @@ fn (mut l BodyLowering) evaluate(step ValueStep, run &ValueRun,
 
 fn (mut l BodyLowering) deliver(target ValueTarget, scope ScopeId,
 	value ValueInput) {
-	match target {
-		&MatchResult { l.pending << value }
+	mut sink := target
+	match mut sink {
+		&BranchResult { sink.record(value, l) }
 		Walk {
 			patterns := l.patterns(value, none)
-			l.frames << BodyFrame{patterns, scope, target}
+			l.frames << BodyFrame{patterns, scope, sink}
 		}
-		PendingSlot { l.pending[target.index] = value }
+		BindingSlot { l.binding_values[sink.index] = value }
 		ExpectedValue {
 			if !l.check_types || value !is ValueOrigin { return }
 			actual := value as ValueOrigin
 			l.required.include(actual.root)
-			check := TypeCheck{target.range, target.expected, actual}
+			check := TypeCheck{sink.range, sink.expected, actual}
 			l.checks << check
 		}
 	}
@@ -442,10 +480,15 @@ fn (mut l BodyLowering) projection(input Operand, scope ScopeId) ?Operand {
 
 fn (mut l BodyLowering) expression(input Operand, scope ScopeId) bool {
 	node := input.node
+	if node.kind == .if_expression {
+		if !input.needed { return false }
+		l.value_steps << node
+		return true
+	}
 	if node.kind == .match_expression {
 		if !input.needed { return false }
 		inputs := ast.MatchInputs.cast(node) or { return false }
-		l.value_steps << inputs.patterns
+		l.value_steps << inputs.pattern
 		l.value_steps << Operand{ node: inputs.subject }
 		return true
 	}

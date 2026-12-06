@@ -249,6 +249,7 @@ pub enum TypeClass as u8 {
 	floating
 	character
 	aggregate
+	enumeration
 }
 
 pub fn TypeClass.builtin(name string) ?TypeClass {

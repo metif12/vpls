@@ -5,7 +5,7 @@ import modules.lexer { Identifier }
 import modules.ast { Binding, Assignment }
 import modules.syntax { Element, Kind, Walk }
 
-type BodyStep = BodyFrame | LocalBindings | &MatchResult | AssignedValues
+type BodyStep = BodyFrame | LocalBindings | &BranchResult | AssignedValues
 
 struct LocalOrigin {
 	selection Span
@@ -23,7 +23,7 @@ struct LocalBindings {
 type FrameAction = ReferenceKind
 	| ReferenceUse
 	| Patterns
-	| &MatchResult
+	| &BranchResult
 	| ElementContext
 
 struct BodyFrame {
@@ -53,7 +53,7 @@ mut:
 	functions       []NestedFunction
 	frames          []BodyStep
 	value_steps     []ValueStep
-	pending         []ValueInput
+	binding_values  []ValueInput
 	locals          []Local
 	references      []Reference
 	local_sites     []NameSite[LocalId]
@@ -113,10 +113,10 @@ fn (mut l BodyLowering) finish(group LocalBindings) {
 	for slot := group.first; ; slot++ {
 		name := names.next() or { break }
 		id := l.binding(name, group.kind, group.scope) or { continue }
-		typ := l.pending[slot] or { continue }
+		typ := l.binding_values[slot] or { continue }
 		if typ is ValueOrigin { l.local_type(id, typ) }
 	}
-	l.pending.trim(group.first)
+	l.binding_values.trim(group.first)
 }
 
 fn (mut l BodyLowering) local_type(id LocalId, typ ValueOrigin) {
@@ -143,6 +143,7 @@ fn (mut l BodyLowering) visit(node Element, scope ScopeId,
 	}
 	action := rule as BodyTraversal
 	match action {
+		.conditional { l.conditional(node, scope, none) }
 		.ignore {}
 		.children { l.children(node, scope, role) }
 		.value { l.value(node, scope, role: role) }
@@ -172,9 +173,9 @@ fn (mut l BodyLowering) run(region Element) bool {
 			l.traverse(mut step)
 			continue
 		}
-		action := l.frames.pop()
-		if action is &MatchResult {
-			value := action.take_result(mut l)
+		mut action := l.frames.pop()
+		if mut action is &BranchResult {
+			value := action.finish(mut l) or { return false }
 			l.resume(action.run, value)
 			continue
 		}
@@ -191,11 +192,11 @@ fn (mut l BodyLowering) traverse(mut frame BodyFrame) {
 	mut action := frame.action
 	scope := frame.scope
 	node := frame.walk.node() or {
-		if action is &MatchResult { l.pending << InputKind.unknown }
+		if mut action is &BranchResult { action.record(InputKind.unknown, l) }
 		l.frames.delete_last()
 		return
 	}
-	if mut action is &MatchResult {
+	if mut action is &BranchResult {
 		mut rest := frame.walk
 		if rest.node() != none {
 			l.visit(node, scope, .value)
@@ -240,7 +241,7 @@ fn (mut l BodyLowering) assignment(node Element, scope ScopeId) {
 		l.frames << writes
 		return
 	}
-	group := AssignedValues{stmt.values, scope, l.pending.len, check}
+	group := AssignedValues{stmt.values, scope, l.binding_values.len, check}
 	l.frames << group
 	l.read_values(stmt.targets.Walk, scope, role: .write)
 }
@@ -248,9 +249,9 @@ fn (mut l BodyLowering) assignment(node Element, scope ScopeId) {
 fn (mut l BodyLowering) assign_values(group AssignedValues) {
 	scope := group.scope
 	mut values := group.values
-	for slot in group.first .. l.pending.len {
+	for slot in group.first .. l.binding_values.len {
 		value := values.node() or { break }
-		typ := l.pending[slot]
+		typ := l.binding_values[slot]
 		needed := group.check || ast.Selector.implicit(value) != none
 		if needed && typ is ValueOrigin {
 			l.expected_value(value, scope, source: typ)
@@ -258,7 +259,7 @@ fn (mut l BodyLowering) assign_values(group AssignedValues) {
 		}
 		l.value(value, scope)
 	}
-	l.pending.trim(group.first)
+	l.binding_values.trim(group.first)
 }
 
 fn (mut l BodyLowering) argument(node Element, scope ScopeId) {
@@ -269,29 +270,30 @@ fn (mut l BodyLowering) argument(node Element, scope ScopeId) {
 
 fn (mut l BodyLowering) initializer(node Element, scope ScopeId) {
 	stmt := Assignment.cast(node) or { return }
-	iterator := stmt.mode == .iteration
-	kind := if iterator { LocalKind.iterator } else { .variable }
-	first := l.pending.len
-	group := LocalBindings{scope, kind, stmt.targets, first}
-	l.initialize(group, stmt, scope)
-}
-
-fn (mut l BodyLowering) initialize(group LocalBindings, stmt Assignment,
-	scope ScopeId) {
+	mut origin := scope
+	kind := match node.kind {
+		.guard_expression {
+			origin = l.scopes.environment(scope).parent
+			LocalKind.guard
+		}
+		.iterator_clause { .iterator }
+		else { .variable }
+	}
+	group := LocalBindings{scope, kind, stmt.targets, l.binding_values.len}
 	l.frames << group
 	offset := stmt.value_offset(l.control) or {
-		l.frames << BodyFrame{ scope: scope, walk: stmt.values }
+		l.frames << BodyFrame{ scope: origin, walk: stmt.values }
 		return
 	}
 	for _ in 0 .. offset {
-		l.pending << InputKind.unknown
+		l.binding_values << InputKind.unknown
 	}
-	use := match group.kind {
+	use := match kind {
 		.iterator { ValueUse.iteration }
 		.guard { ValueUse.unwrap }
 		else { ValueUse.identity }
 	}
-	l.read_values(stmt.values, scope, use: use)
+	l.read_values(stmt.values, origin, use: use)
 }
 
 fn (mut l BodyLowering) read_values(inputs Walk, scope ScopeId,
@@ -300,11 +302,11 @@ fn (mut l BodyLowering) read_values(inputs Walk, scope ScopeId,
 	for {
 		value := values.node() or { break }
 		if atom := l.atom(value, scope, mode.role) {
-			l.pending << l.project(atom, mode.use)
+			l.binding_values << l.project(atom, mode.use)
 			continue
 		}
-		slot := PendingSlot{l.pending.len}
-		l.pending << InputKind.unknown
+		slot := BindingSlot{l.binding_values.len}
+		l.binding_values << InputKind.unknown
 		l.value(value, scope, ValueRequest{ ...mode, sink: slot })
 	}
 }
@@ -391,6 +393,7 @@ const nested_body_kinds = [
 
 enum BodyTraversal as u8 {
 	ignore
+	conditional
 	children
 	value
 	type_name
@@ -411,6 +414,7 @@ fn BodyTraversal.rules() [256]BodyRule {
 	for kind in nested_body_kinds {
 		rules[int(kind)] = BodyTraversal.children
 	}
+	rules[int(Kind.if_expression)] = BodyTraversal.conditional
 	rules[int(Kind.expression_statement)] = ScopedRule(BodyLowering.statement)
 	rules[int(Kind.named_type)] = BodyTraversal.type_name
 	rules[int(Kind.qualified_type)] = BodyTraversal.type_name
@@ -432,9 +436,10 @@ fn BodyTraversal.rules() [256]BodyRule {
 	rules[int(Kind.builtin_expression)] = ScopedRule(BodyLowering.builtin)
 	rules[int(Kind.assignment_statement)] = ScopedRule(BodyLowering.assignment)
 	rules[int(Kind.argument)] = ScopedRule(BodyLowering.argument)
-	rules[int(Kind.local_declaration)] = ScopedRule(BodyLowering.initializer)
-	rules[int(Kind.iterator_clause)] = ScopedRule(BodyLowering.initializer)
-	rules[int(Kind.if_expression)] = ScopedRule(BodyLowering.branch)
+	binding := ScopedRule(BodyLowering.initializer)
+	rules[int(Kind.local_declaration)] = binding
+	rules[int(Kind.guard_expression)] = binding
+	rules[int(Kind.iterator_clause)] = binding
 	rules[int(Kind.function_expression)] = ScopedRule(BodyLowering.closure)
 	rules[int(Kind.lambda_expression)] = ScopedRule(BodyLowering.lambda)
 	declaration := ScopedRule(BodyLowering.type_declaration)

@@ -237,6 +237,36 @@ fn test_parallel_assignment_checks_each_destination() {
 	assert items.map(it.range.start.character) == [7, 16]
 }
 
+fn test_conditional_enum_results_keep_their_declared_type() {
+	source := [
+		'enum Tone { red }',
+		'enum Light { red }',
+		'type Color = Tone',
+		'type Either = Tone | Light',
+		'fn f(ok bool, t Tone, l Light, c Color) {',
+		' mut value := l',
+		' value = if ok { t } else { t }',
+		' value = if ok { l } else { .red }',
+		' mut color := c',
+		' color = if ok { t } else { t }',
+		' mut either := Either(t)',
+		' either = if ok { t } else { t }',
+		'}',
+	].join('\n')
+	mut client := Client.initialize('{}')!
+	uri := 'untitled:branches'
+	client.store.open(uri, 1, source)!
+	params := '{"textDocument":{"uri":"${uri}"}}'
+	reply := client.request('textDocument/diagnostic', params)!
+	report := (reply.outcome as Payload).decode[DiagnosticReport]()!
+	issues := report.items?
+	assert issues.len == 1
+	issue := issues[0]
+	assert issue.range.start.line == 6
+	assert issue.code == 'semantic.type_mismatch'
+	assert issue.message == 'expected `Light`, got `Tone`'
+}
+
 fn test_diagnostics_distinguish_missing_bindings_from_incomplete_receivers() {
 	mut client := Client.start('utf-16')!
 	library := 'pub fn combine(left int, right int) int { return left + right }'

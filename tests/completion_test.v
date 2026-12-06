@@ -260,6 +260,82 @@ fn test_match_branch_completion_in_expected_and_inferred_contexts() {
 	check_enum_completions(header, cases, '\n}')!
 }
 
+fn test_conditional_results_follow_only_value_producing_paths() {
+	header := [
+		'enum Tone { blue }',
+		'enum Light { green }',
+		'fn maybe() ?Tone { return .blue }',
+		'fn f(ok bool, t Tone, l Light) {',
+		'v := ',
+	].join('\n')
+	nested := 'match l { .green { t } }'
+	cases := {
+		'if ok { .blue } else { t }':                   'blue'
+		'if ok { .green } else { t }':                  ''
+		'if ok { .blue } else { t := l\n t }':          ''
+		'if ok { t } else { t }':                       'blue'
+		'if ok { t } else if ok { return } else { t }': 'blue'
+		'if ok { l } else if ok { l } else { t }':      ''
+		'if ok { t } else if ok { t }':                 ''
+		'if ok { t := l\n t } else { l }':              'green'
+		'if ok { t := l\n t } else { t }':              ''
+		'if x := maybe() { x } else { t }':             'blue'
+		'if x := maybe() { x } else { x }':             ''
+		'if ok { ${nested} } else { t }':               'blue'
+		'if ok { t }':                                  ''
+		'if ok { t } else {}':                          ''
+		'if ok { t } else { unknown() }':               ''
+		'if ok { return } else { return }':             ''
+	}
+	check_enum_completions(header, cases, '\n v in [.|]\n}')!
+}
+
+fn test_parallel_conditional_results_keep_separate_value_slots() {
+	header := [
+		'enum Tone { blue }',
+		'enum Light { green }',
+		'fn maybe(t Tone) ?Tone { return t }',
+		'fn f(ok bool, t Tone, l Light) {',
+	].join('\n') + '\n'
+	tone := 'if ok { t } else { t }'
+	light := 'if ok { l } else { l }'
+	guard := 'if x := maybe(t) { x } else { t }'
+	both := 'a, b := ${tone}, ${light}'
+	first := 'a, b := ${guard}, ${light}'
+	last := 'a, b := ${light}, ${guard}'
+	cases := {
+		'${both}\n a in [.|]':  'blue'
+		'${both}\n b in [.|]':  'green'
+		'${first}\n a in [.|]': 'blue'
+		'${first}\n b in [.|]': 'green'
+		'${last}\n a in [.|]':  'green'
+		'${last}\n b in [.|]':  'blue'
+	}
+	check_enum_completions(header, cases, '\n}')!
+}
+
+fn test_conditional_branches_receive_the_expected_enum_type() {
+	header := [
+		'enum Tone { blue }',
+		'enum Light { green }',
+		'fn take(t Tone) Tone { return t }',
+		'fn f(ok bool, t Tone, l Light) Tone {',
+	].join('\n') + '\n'
+	choice := 'if ok { .| } else { .blue }'
+	cases := {
+		'x := if ok { .| } else { l }':                       'green'
+		'x := if ok { .| } else if ok { return } else { t }': 'blue'
+		'return ${choice}':                                   'blue'
+		'return take(${choice})':                             'blue'
+		'return match t { .blue { ${choice} } }':             'blue'
+		'mut x := l\n x = ${choice}':                         'green'
+		'x := if ok { t } else if ok { .| } else { t }':      'blue'
+		'x := if ok { t } else { ${choice} }':                'blue'
+		'x := ${choice}':                                     ''
+	}
+	check_enum_completions(header, cases, '\n}')!
+}
+
 fn test_constant_collection_element_types() {
 	header := [
 		'enum Tone { blue red }',

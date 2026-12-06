@@ -319,29 +319,36 @@ pub fn NominalHead.cast(node Element) ?NominalHead {
 @[noinit]
 pub struct MatchInputs {
 pub:
-	subject  Element @[required]
-	patterns Walk    @[required]
+	subject Element @[required]
+	pattern Element @[required]
 }
 
 pub fn MatchInputs.cast(node Element) ?MatchInputs {
 	mut parts := node.children()
 	left := parts.node()?
 	if node.kind == .match_expression {
-		return MatchInputs{left, parts.seek(.match_body)?.children()}
+		return MatchInputs{left, parts.seek(.match_body)?}
 	}
 	if node.kind != .binary_expression { return none }
 	mut op := parts.token()?.token
 	if op == .bang { op = parts.token()?.token }
 	right := parts.node()?
 	if op == .kw_in && right.kind == .array_literal {
-		return MatchInputs{left, right.children()}
+		return MatchInputs{left, right}
 	}
 	if op !in [.equal, .not_equal] { return none }
 	if Selector.shorthand(right) != none {
-		return MatchInputs{left, Walk.single(right)}
+		return MatchInputs{left, right}
 	}
 	Selector.shorthand(left)?
-	return MatchInputs{right, Walk.single(left)}
+	return MatchInputs{right, left}
+}
+
+pub fn (m MatchInputs) patterns() Walk {
+	if m.pattern.kind in [.match_body, .array_literal] {
+		return m.pattern.children()
+	}
+	return Walk.single(m.pattern)
 }
 
 @[noinit]

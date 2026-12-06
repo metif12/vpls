@@ -68,18 +68,6 @@ fn (run &ValueRun) element_context(seed ValueInput,
 	return run.context(1, mut l)
 }
 
-fn (l &BodyLowering) same_element(a ValueInput, b ValueInput) bool {
-	if a !is ValueOrigin { return false }
-	if b !is ValueOrigin { return false }
-	previous, current := a as ValueOrigin, b as ValueOrigin
-	if !previous.plain() || !current.plain() { return false }
-	left, right := previous.root, current.root
-	if left is Literal { return right is Literal && left == right }
-	if left !is ReferenceId || right !is ReferenceId { return false }
-	ref := l.references[left.index]
-	return ref.kind == .implicit_member && ref == l.references[right.index]
-}
-
 fn (inputs Operands) finish(run &ValueRun, seed ValueInput,
 	mut l BodyLowering) {
 	scope := run.scope
@@ -106,7 +94,7 @@ fn (inputs Operands) finish(run &ValueRun, seed ValueInput,
 		node := items.node() or { break }
 		value := l.element_value(node, scope)
 		source := l.argument_source(value, scope, hint)
-		if collection && l.same_element(l.evidence.last(), source) {
+		if collection && l.same_witness(l.evidence.last(), source) {
 			continue
 		}
 		l.evidence << source

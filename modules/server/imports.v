@@ -140,7 +140,7 @@ fn (mut d Documents) sync_exports() ! {
 	}
 	index.revision = d.store.visible_revision()
 	mut buffer := ParseBuffer{}
-	for uri, _ in index.dirty {
+	for uri in index.dirty.keys() {
 		if index.exports.header(uri) != none || index.includes(uri) {
 			d.update_exports(uri, mut buffer)!
 		} else {

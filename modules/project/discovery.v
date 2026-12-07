@@ -77,6 +77,10 @@ pub fn Discovery.new(fs FileSystem, config BuildConfig, roots []string) !Discove
 	return Discovery{ fs: fs, config: config, roots: paths }
 }
 
+pub fn (env Discovery) read(uri string) !string {
+	return env.fs.read(LocalPath.from_uri(uri)!)
+}
+
 @[params]
 pub struct WorkspaceInputs {
 pub:

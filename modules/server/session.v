@@ -24,7 +24,8 @@ import modules.project {
 }
 
 pub interface WorkspaceSource {
-	canonical(uri string) !string
+	project.PathResolver
+
 	read(uri string) !string
 	run_file(uri string) !RunFile
 	imports(uri string, inputs ImportInputs) !ImportLookup
@@ -233,8 +234,8 @@ fn (mut s Session) request(request Call) !Action {
 		s.state = .shutdown
 		return Response{request.id, Payload{}}
 	}
-	if request.method in external_formats {
-		return s.format_document(request)
+	if format := external_formats[request.method] {
+		return format(mut s, request)
 	}
 	handler := request_handlers[request.method] or {
 		return Fault{.method_not_found, 'unknown method: ${request.method}'}
@@ -299,10 +300,12 @@ fn (mut s Session) configure(params lsp.InitializeParams) !ServerCapabilities {
 	if lenses != none && client.workspace.code_lens.refresh_support {
 		s.refresh[lens_refresh] = Subscription{}
 	}
+	can_format := s.formatter != none
+	ranges := if can_format { document.range_format } else { none }
 	return ServerCapabilities{
 		...client.negotiate()
-		formatting:       s.formatter != none
-		range_formatting: s.formatter != none
+		formatting:       can_format
+		range_formatting: ranges
 		inlay_hints:      lsp.ResolveProvider{s.inlay_fields.deferred()}
 		code_lens:        lenses
 		execute_command:  if run { lsp.ExecuteCommandOptions{} } else { none }

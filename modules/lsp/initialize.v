@@ -93,6 +93,7 @@ pub:
 	signature_help  SignatureCapabilities @[json: 'signatureHelp']
 	semantic_tokens ?SemanticCapabilities @[json: 'semanticTokens']
 	document_symbol SymbolCapabilities    @[json: 'documentSymbol']
+	range_format    RangeOptions          @[json: 'rangeFormatting']
 	folding_range   FoldingCapabilities   @[json: 'foldingRange']
 }
 
@@ -148,7 +149,7 @@ pub:
 	completion          CompletionProvider     @[json: 'completionProvider']
 
 	formatting       bool          @[json: 'documentFormattingProvider']
-	range_formatting bool          @[json: 'documentRangeFormattingProvider']
+	range_formatting ?RangeOptions @[json: 'documentRangeFormattingProvider']
 	on_type          OnTypeOptions @[json: 'documentOnTypeFormattingProvider']
 
 	hover               bool = true     @[json: 'hoverProvider']

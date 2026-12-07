@@ -606,7 +606,8 @@ fn test_stdio_formats_the_open_snapshot_and_returns_applicable_edits() {
 	defer { client.close() }
 	caps := client.initialize('{"capabilities":{}}')!
 	assert caps['documentFormattingProvider']!.bool()
-	assert caps['documentRangeFormattingProvider']!.bool()
+	provider := caps['documentRangeFormattingProvider']!.as_map()
+	assert !provider['rangesSupport']!.bool()
 
 	name := 'vpls-formatting-${os.getpid()}.v'
 	path := os.join_path(os.temp_dir(), name)
@@ -665,6 +666,50 @@ fn test_stdio_range_formatting_is_local_to_the_open_snapshot() {
 	reversed := Range{range.end, range.start}
 	invalid := params + ',"range":${json2.encode(reversed)}}'
 	client.expect_fault(method, invalid, -32602)!
+	client.shutdown()!
+}
+
+fn test_stdio_ranges_formatting_preserves_the_gap_and_validates_the_batch() {
+	mut client := Client.start()
+	defer { client.close() }
+	support := '"rangeFormatting":{"rangesSupport":true}'
+	options := '{"textDocument":{${support}}}'
+	caps := client.initialize('{"capabilities":${options}}')!
+	provider := caps['documentRangeFormattingProvider']!.as_map()
+	assert provider == {
+		'rangesSupport': json2.Any(true)
+	}
+
+	first := "\ta := '🌍'  + 'V'\r\n"
+	gap := '\tgap:=2\r\n'
+	head := 'fn f() {\r\n'
+	tail := '}\r\n'
+	source := head + first + gap + '\tb:=3\r\n' + tail
+	mut doc := RepositoryDocument{'untitled:multi.v', source, 1}
+	doc.open(mut client)
+	name := 'rangesFormatting'
+	method := 'textDocument/' + name
+	style := '"options":{"tabSize":4,"insertSpaces":false}'
+	params := '{"textDocument":{"uri":"${doc.uri}"},${style}'
+	batch := fn [params] (ranges []Range) string {
+		return params + ',"ranges":${json2.encode(ranges)}}'
+	}
+	left := Range{Position{1, 9}, Position{2, 0}}
+	right := Range{Position{3, 0}, Position{4, 0}}
+	overlap := Range{Position{3, 2}, right.end}
+	query := batch([right, left, overlap, left])
+	split := Range{Position{1, 8}, left.end}
+	client.expect_fault(method, batch([right, split]), -32602)!
+	client.expect_fault(method, params + '}', -32602)!
+	edits := client.document[[]lsp.TextEdit](name, query)!
+	changes := edits.reverse().map(Edit{it.range, it.new_text})
+	doc.change(changes, mut client)!
+	formatted := first.replace('  +', ' +')
+	expected := head + formatted + gap + '\tb := 3\r\n' + tail
+	assert doc.content == expected
+	assert client.call(method, query)!.json_str() == '[]'
+	doc.change([Edit{ text: 'fn broken( }' }], mut client)!
+	assert client.call(method, batch([]))!.json_str() == '[]'
 	client.shutdown()!
 }
 
@@ -2563,6 +2608,69 @@ fn test_stdio_file_rename_preserves_import_bindings_before_a_batch_move() {
 	targets := [base + '/kit/fresh/api.v', base + '/kit/older/api.v']
 	assert links.map(it.target) == targets
 	reopened.shutdown()!
+}
+
+fn test_stdio_completed_renames_refresh_disk_and_preserve_open_documents() {
+	root := os.join_path(os.temp_dir(), 'vpls did move #${os.getpid()}')
+	defer { os.rmdir_all(root) or {} }
+	files := FixtureFiles({
+		'v.mod':        'Module {}'
+		'main.v':       'module main\nimport old\nimport kit\nimport older'
+		'old/item.v':   'module kit\npub struct Item {}'
+		'older/kept.v': 'module older\npub struct Kept {}'
+		'draft.tmp':    'module main\nstruct Incoming {}'
+		'src.v':        'module main\nstruct Source {}'
+		'dest.v':       'module main\nstruct Destination {}'
+	})
+	files.write(root)!
+	base := urllib.URL{ scheme: 'file', path: root }.str()
+	mut client := Client.start()
+	defer { client.close() }
+	workspace := '{"fileOperations":{"didRename":true}}'
+	caps := '{"workspace":${workspace}}'
+	client.initialize('{"capabilities":${caps},"rootUri":"${base}"}')!
+	old := base + '/old/item.v'
+	new := base + '/kit/item.v'
+	src := base + '/src.v'
+	dest := base + '/dest.v'
+	assert client.symbols('Item')!.map(it.location.uri) == [old]
+	assert client.symbols('Destination')!.map(it.location.uri) == [dest]
+	outline := fn (uri string) string {
+		return '{"textDocument":{"uri":"${uri}"}}'
+	}
+	name := 'documentSymbol'
+	alias := old.replace_once('file://', 'FiLe://LOCALHOST')
+	before := client.document[[]SymbolInformation](name, outline(alias))!
+	assert before.map(it.name) == ['Item']
+	source := RepositoryDocument{src, 'struct UnsavedSource {}', 5}
+	target := RepositoryDocument{dest, 'struct UnsavedTarget {}', 7}
+	source.open(mut client)
+	target.open(mut client)
+	os.mv(root + '/old', root + '/kit')!
+	os.mv(root + '/src.v', root + '/dest.v')!
+	os.mv(root + '/draft.tmp', root + '/added.v')!
+	incoming := lsp.FileRename{base + '/draft.tmp', base + '/added.v'}
+	folder := lsp.FileRename{base + '/old', base + '/kit'}
+	overwrite := lsp.FileRename{src, dest}
+	moves := lsp.RenameFilesParams{[folder, overwrite, incoming]}
+	client.notify('workspace/didRenameFiles', moves)
+	assert client.symbols('Item')!.map(it.location.uri) == [new]
+	assert client.symbols('Kept')!.len == 1
+	added := client.symbols('Incoming')!
+	assert added.map(it.location.uri) == [incoming.new_uri]
+	client.expect_fault('textDocument/' + name, outline(old), -32602)!
+	client.expect_fault('textDocument/' + name, outline(alias), -32602)!
+	for doc in [source, target] {
+		rows := client.document[[]SymbolInformation](name, outline(doc.uri))!
+		assert doc.content == 'struct ${rows[0].name} {}'
+	}
+	client.close_document(src)
+	client.expect_fault('textDocument/' + name, outline(src), -32602)!
+	client.close_document(dest)
+	after := client.document[[]SymbolInformation](name, outline(dest))!
+	assert after.map(it.name) == ['Source']
+	assert client.symbols('Destination')!.len == 0
+	client.shutdown()!
 }
 
 fn test_stdio_file_move_preserves_relative_imports_in_a_split_module() {

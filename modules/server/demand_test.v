@@ -1,8 +1,13 @@
 module server
 
 import modules.testkit.protocol
-import modules.host { Toolchain, Workspaces }
-import modules.project { WorkspaceInputs, WorkspaceRoots, LocalPath }
+import modules.host { Toolchain }
+import modules.project {
+	Discovery,
+	LocalPath,
+	WorkspaceInputs,
+	WorkspaceRoots,
+}
 import modules.lsp { DocumentIdentifier, InputPosition, PositionParams }
 import modules.rpc { Codec, Notification, Payload, Response }
 import modules.text { Edit }
@@ -485,25 +490,28 @@ mut:
 }
 
 struct ObservedWorkspace {
-	Workspaces
+	Discovery
 	reads &WorkspaceReads
 }
 
 fn ObservedWorkspace.system() !ObservedWorkspace {
 	workspace := Toolchain.system()!.workspace
-	return ObservedWorkspace{workspace, &WorkspaceReads{}}
+	return ObservedWorkspace{
+		Discovery: workspace
+		reads:     &WorkspaceReads{}
+	}
 }
 
 fn (w ObservedWorkspace) read(uri string) !string {
 	mut reads := w.reads
 	reads.files << uri
-	return w.Workspaces.read(uri)
+	return w.Discovery.read(uri)
 }
 
 fn (w ObservedWorkspace) discover(entries WorkspaceInputs) !project.Workspace {
 	mut reads := w.reads
 	reads.resolved << entries.files
-	return w.Workspaces.discover(entries)
+	return w.Discovery.discover(entries)
 }
 
 fn test_primed_graph_supplies_interactive_dependencies_after_detached_open() {

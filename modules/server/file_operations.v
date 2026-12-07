@@ -1,7 +1,7 @@
 module server
 
 import modules.lsp { RenameFilesParams, TextEdit, WorkspaceEdit }
-import modules.project { RenamePlan, WorkspaceInputs }
+import modules.project { RenamePlan, RenameScope, WorkspaceInputs }
 import modules.rpc { Fault, Payload }
 
 fn (mut s Session) will_rename_files(request Call) !Payload {
@@ -44,4 +44,11 @@ fn (mut d Documents) header_edit(plan RenamePlan, versioned bool) !Payload {
 		edit.add(document, edits)
 	}
 	return Payload.from(edit)
+}
+
+fn (mut d Documents) did_rename_files(payload Payload) ! {
+	params := payload.decode[RenameFilesParams]()!
+	moves := params.paths()!
+	scope := moves.resolve[RenameScope](d.workspace_source)!
+	if scope.len > 0 { d.invalidate_paths(scope) }
 }

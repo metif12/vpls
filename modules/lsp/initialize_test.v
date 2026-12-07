@@ -67,14 +67,25 @@ fn test_nonnullable_capability_objects_reject_null_and_scalars() {
 	}
 }
 
-fn test_will_rename_registration_uses_local_files_and_folders() {
-	enabled := '{"workspace":{"fileOperations":{"willRename":true}}}'
-	client := json2.decode[ClientCapabilities](enabled, strict: true)!
-	registration := client.negotiate().workspace?.file_operations?
-	filters := registration.will_rename.filters
-	assert filters.map(it.scheme) == ['file', 'file']
-	assert filters.map(it.pattern.glob) == ['**/*.v', '**']
-	assert filters.map(it.pattern.matches) == ['file', 'folder']
+fn test_file_rename_registrations_follow_each_client_capability() {
+	sources := FilePattern{'**/*.v', 'file'}
+	folders := FilePattern{'**', 'folder'}
+	all := FilePattern{'**', none}
+	cases := {
+		'willRename': [sources, folders]
+		'didRename':  [all]
+	}
+	for name, expected in cases {
+		options := '{"fileOperations":{"${name}":true}}'
+		packet := '{"workspace":${options}}'
+		client := json2.decode[ClientCapabilities](packet, strict: true)!
+		ops := client.negotiate().workspace?.file_operations?
+		wire := json2.decode[map[string]FileRegistration](json2.encode(ops))!
+		assert wire.keys() == [name]
+		filters := wire[name].filters
+		assert filters.all(it.scheme == 'file')
+		assert filters.map(it.pattern) == expected
+	}
 	empty := ClientCapabilities{}.negotiate()
 	assert empty.workspace?.file_operations == none
 }

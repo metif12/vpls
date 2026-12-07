@@ -38,7 +38,7 @@ fn (mut c SymbolCatalog) remove(uri string) {
 }
 
 fn (mut c SymbolCatalog) retain[T](sources T) {
-	for uri, _ in c.entries {
+	for uri in c.entries.keys() {
 		if !sources.includes(uri) { c.remove(uri) }
 	}
 }

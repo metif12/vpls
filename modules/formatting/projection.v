@@ -30,27 +30,22 @@ fn (mut s TokenStream) distance(kind Kind) !int {
 	return if i == s.kinds.len { max_int } else { i - s.at }
 }
 
-fn (mut s TokenStream) accept(word Token) Span {
+fn (mut s TokenStream) accept(word Token) (Span, Span) {
 	gap := Span{s.end, word.start}
 	s.end = word.end
 	s.at++
-	return gap
-}
-
-struct EditPlan {
-mut:
-	edits  Replacements
-	checks []int
-	split  bool
+	return gap, Span{word.start, word.end}
 }
 
 struct Projection {
-	EditPlan
-	selection Selection
-	endings   LineEndings
+	endings LineEndings
 mut:
-	before TokenStream
-	after  TokenStream
+	selection Selection
+	before    TokenStream
+	after     TokenStream
+	edits     Replacements
+	checks    []int
+	split     bool
 }
 
 fn (mut p Projection) resync(old Kind, new Kind) ! {
@@ -61,6 +56,7 @@ fn (mut p Projection) resync(old Kind, new Kind) ! {
 }
 
 fn (mut p Projection) align(control Control) ! {
+	end := p.selection.regions.last().end
 	mut unstable := false
 	for step := 0; ; step++ {
 		control.poll(step)!
@@ -71,31 +67,28 @@ fn (mut p Projection) align(control Control) ! {
 			unstable = true
 			continue
 		}
-		old := Span{a.start, a.end}
-		new := Span{b.start, b.end}
+		left, old := p.before.accept(a)
+		right, new := p.after.accept(b)
 		word := old.text(p.before.source)
 		changed := word != new.text(p.after.source)
-		left := p.before.accept(a)
-		right := p.after.accept(b)
 		p.change(left, right, unstable || changed)!
 		if changed { p.change(old, new, true)! }
 		unstable = changed
 		if a.kind == .eof { return }
-		if a.end <= p.selection.end { continue }
+		if a.end <= end { continue }
 		if p.split || p.checks.len == 0 { return }
 	}
 }
 
 fn (mut p Projection) change(before Span, after Span, rewrite bool) ! {
-	if p.split && before.end < p.selection.start { return }
-	if p.split && before.start > p.selection.end { return }
 	old := before.text(p.before.source)
 	new := after.text(p.after.source)
 	if old == new { return }
 	edit := p.endings.replacement(old, new, before.start)!
 	if edit.start == edit.end && edit.text.len == 0 { return }
 	sensitive := rewrite || edit.changes_lines(p.before.source)
-	if !p.selection.accepts(edit) {
+	area := Span{edit.start, edit.end}
+	if p.selection.intersection(area) != ?Span(area) {
 		p.split = p.split || sensitive
 		return
 	}
@@ -103,13 +96,21 @@ fn (mut p Projection) change(before Span, after Span, rewrite bool) ! {
 	p.edits << edit
 }
 
-fn (p &EditPlan) layout_edits() []Replacement {
-	mut edits := []Replacement{cap: p.edits.len - p.checks.len}
-	mut first := 0
-	for slot in p.checks {
-		edits << p.edits[first..slot]
-		first = slot + 1
+fn (mut p Projection) verify(uri string, fmt DocumentFormatter) !Replacements {
+	if !p.split || p.checks.len == 0 { return p.edits }
+	content := p.edits.apply(p.before.source)!
+	candidate := Document{uri, content}
+	control := p.before.control
+	if output := fmt.format(candidate, control) {
+		if output == p.after.source { return p.edits }
 	}
-	edits << p.edits[first..]
-	return edits
+	control.poll(0)!
+	mut kept, mut start := 0, 0
+	for slot in p.checks {
+		kept += copy(mut p.edits[kept..], p.edits[start..slot])
+		start = slot + 1
+	}
+	kept += copy(mut p.edits[kept..], p.edits[start..])
+	p.edits.trim(kept)
+	return p.edits
 }

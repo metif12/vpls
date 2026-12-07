@@ -6,23 +6,47 @@ type PathMapping = map[string]string
 
 fn (paths PathMapping) project(path string) string {
 	if paths.len == 0 { return path }
-	if dest := paths[path] { return dest }
-	mut prefix := path
-	for {
-		last := prefix.last_index_u8(os.path_separator[0])
-		if last <= 0 { break }
-		prefix = prefix.substr_unsafe(0, last)
-		if dest := paths[prefix] {
-			return dest + path.substr_unsafe(last, path.len)
-		}
+	mut root := path
+	for root !in paths {
+		end := root.last_index_u8(os.path_separator[0])
+		if end <= 0 { return path }
+		root = root.substr_unsafe(0, end)
 	}
-	return path
+	dest := paths[root]
+	if root.len == path.len { return dest }
+	return dest + path.substr_unsafe(root.len, path.len)
+}
+
+type Parents = map[string]string
+
+fn (mut dirs Parents) entry(path string, r PathResolver) !LocalPath {
+	dir := os.dir(path)
+	parent := dirs[dir] or {
+		resolved := r.resolve_path(dir)!
+		dirs[dir] = resolved
+		resolved
+	}
+	if dir == parent { return LocalPath(path) }
+	return LocalPath(os.join_path_single(parent, os.file_name(path)))
 }
 
 pub struct PathRenames {
 mut:
 	forward PathMapping
 	reverse PathMapping
+}
+
+pub fn (p &PathRenames) resolve[T](resolver PathResolver) !T {
+	mut dirs := Parents{}
+	mut result := T{}
+	keep_identity := $if T is PathRenames { true } $else { false }
+	for old, new in p.forward {
+		if old == new && !keep_identity { continue }
+		from := dirs.entry(old, resolver)!
+		to := dirs.entry(new, resolver)!
+		result.add(from, to)!
+	}
+	return result
 }
 
 pub fn (mut p PathRenames) add(old LocalPath, new LocalPath) ! {
@@ -48,6 +72,24 @@ pub fn (p &PathRenames) affects_modules() bool {
 	return false
 }
 
+pub type RenameScope = map[string]bool
+
+fn (mut scope RenameScope) add(old LocalPath, new LocalPath) ! {
+	if old == new { return }
+	scope[Directory.uri(old)!] = true
+	scope[Directory.uri(new)!] = true
+}
+
+pub fn (scope RenameScope) includes(uri string) bool {
+	mut end := uri.len
+	for end > 0 {
+		part := uri.substr_unsafe(0, end)
+		if part in scope { return false }
+		end = part.last_index_u8(`/`)
+	}
+	return true
+}
+
 struct ListingChanges {
 mut:
 	created bool
@@ -62,13 +104,7 @@ mut:
 	listings map[string]ListingChanges
 }
 
-fn (requested PathRenames) preview(fs FileSystem) !RenamedFiles {
-	mut p := PathRenames{}
-	for old, new in requested.forward {
-		from := LocalPath(old).resolved_from(os.dir(old), fs)!
-		to := LocalPath(new).resolved_from(os.dir(new), fs)!
-		p.add(from, to)!
-	}
+fn (p PathRenames) preview(fs FileSystem) RenamedFiles {
 	mut preview := RenamedFiles{ FileSystem: fs, paths: p }
 	for from, to in p.forward {
 		if from == to { continue }

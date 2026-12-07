@@ -1,10 +1,12 @@
 module server
 
+import modules.analysis { ExportFile }
 import modules.project { BuildConfig, Discovery }
 import modules.testkit.io { Memory }
 import modules.testkit.protocol
 import modules.vfs { Store }
-import modules.lsp { FileEvent }
+import modules.lsp { FileEvent, RenameFilesParams }
+import modules.rpc { Notification, Payload }
 
 fn workspace_files() Memory {
 	return Memory{
@@ -98,4 +100,60 @@ fn test_failed_dependency_notification_preserves_inputs_and_queries() {
 	}
 	assert store.view(view.id)! == committed
 	assert voidptr(session.documents.project(committed)!) == voidptr(before)
+}
+
+fn test_rename_batches_invalidate_both_trees_atomically() {
+	mut client := protocol.Client.start('utf-16')!
+	mut store := client.store
+	old := 'file:///old'
+	new := 'file:///new'
+	child := store.set_disk(old + '/dir/item.v', 'old')!
+	target := store.set_disk(new + '/dir/item.v', 'previous')!
+	adjacent := store.set_disk(old + 'er/item.v', 'stable')!
+	dst := store.uri(target)!
+	store.open(dst, 9, 'unsaved')!
+	method := 'workspace/didRenameFiles'
+	move := lsp.FileRename{old, new}
+	conflict := lsp.FileRename{old, 'file:///another'}
+	payload := fn (moves []lsp.FileRename) string {
+		return Payload.from(RenameFilesParams{moves}).to_json()
+	}
+	before := client.session.documents.workspace_version()
+	assert client.notify(method, payload([]))! is Silent
+	noop := lsp.FileRename{old, old}
+	assert client.notify(method, payload([noop]))! is Silent
+	assert client.notify(method, payload([move, conflict]))! is Notification
+	assert client.session.documents.workspace_version() == before
+	assert store.disk(child)?.content == 'old'
+	assert store.disk(target)?.content == 'previous'
+	swap := [move, lsp.FileRename{new, old}]
+	assert client.notify(method, payload(swap))! is Silent
+	assert store.disk(child) == none
+	assert store.disk(target) == none
+	assert store.disk(adjacent)?.content == 'stable'
+	assert store.view(target)!.text.content == 'unsaved'
+	assert store.version(target)! == 9
+}
+
+fn test_directory_move_evicts_every_cached_descendant() {
+	mut client := protocol.Client.start('utf-16')!
+	mut d := &client.session.documents
+	old := 'file:///pkg'
+	other := old + '_extra/a.v'
+	mut uris := [other]
+	for i in 0 .. 128 { uris << '${old}/${i}.v' }
+	table := &SymbolTable[u8]{}
+	for uri in uris {
+		d.symbols.entries[uri] = CachedSymbols{table, 1}
+		d.symbols.bytes++
+		d.imports.exports.include(uri, ExportFile{})
+	}
+	move := lsp.FileRename{old, 'file:///moved'}
+	d.did_rename_files(Payload.from(RenameFilesParams{[move]}))!
+	assert d.symbols.entries.keys() == [other]
+	assert d.symbols.bytes == 1
+	assert d.imports.exports.header(other) != none
+	for uri in uris[1..] {
+		assert d.imports.exports.header(uri) == none
+	}
 }

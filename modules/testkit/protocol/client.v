@@ -115,13 +115,13 @@ pub mut:
 	loader ?project.Discovery
 }
 
-pub fn (w &Workspace) canonical(uri string) !string {
-	return uri
+pub fn (w &Workspace) resolve_path(path string) !string {
+	return path
 }
 
 pub fn (w &Workspace) read(uri string) !string {
 	if loader := w.loader {
-		return loader.fs.read(project.LocalPath.from_uri(uri)!)
+		return loader.read(uri)
 	}
 	id := w.store.id(uri) or { return error('missing source') }
 	return w.store.view(id)!.text.content

@@ -245,7 +245,7 @@ fn (f PausedFormatter) format(document Document, control Control) !string {
 }
 
 fn test_formatting_allows_edits_and_rejects_the_outdated_response() {
-	for method in external_formats {
+	for method, _ in external_formats {
 		check_outdated_formatting(method)!
 	}
 }
@@ -265,10 +265,11 @@ fn check_outdated_formatting(method string) ! {
 	opts := '"options":{"tabSize":4,"insertSpaces":false}'
 	document := '{"textDocument":{"uri":"${uri}"},${opts}'
 	range := positions.Range{ end: positions.Position{0, 3} }
-	end := if method == range_format {
-		',"range":${json2.encode(range)}}'
-	} else {
-		'}'
+	encoded := json2.encode(range)
+	end := match method {
+		'textDocument/rangeFormatting' { ',"range":${encoded}}' }
+		'textDocument/rangesFormatting' { ',"ranges":[${encoded}]}' }
+		else { '}' }
 	}
 	args := Payload.fragments(document, end)
 	call := Request{Id(i32(1)), method, args}

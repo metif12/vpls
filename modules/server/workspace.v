@@ -220,11 +220,16 @@ fn (mut d Documents) change_folders(payload Payload) ! {
 	removed := params.event.removed.map(it.uri)
 	change := d.folders.update(added, removed)!
 	if change.after == d.folders { return }
-	d.store.retain_disk(change)
-	d.symbols.retain(change)
-	d.projects.retain_open()
-	d.imports = ImportCatalog{}
 	d.folders = change.after
+	d.invalidate_paths(change)
+}
+
+fn (mut d Documents) invalidate_paths[T](scope T) {
+	d.store.retain_disk(scope)
+	d.symbols.retain(scope)
+	d.projects.retain_open()
+	d.imports.scopes.clear()
+	d.imports.exports.retain(project.ExportPaths{}, scope)
 	d.graph = none
 	d.projects.structure++
 }
@@ -241,7 +246,7 @@ fn (mut d Documents) refresh_workspace(events []FileEvent) ! {
 		path := LocalPath.from_uri(event.uri)!
 		manifest := path.is_manifest()
 		if !manifest && !path.ends_with('.v') { continue }
-		uri := d.workspace_source.canonical(event.uri)!
+		uri := LocalPath.canonical(event.uri, d.workspace_source)!
 		touched[uri] = event.kind
 		topology = topology || manifest || event.kind != .changed
 	}

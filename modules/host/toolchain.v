@@ -1,6 +1,7 @@
 module host
 
 import modules.formatting { DocumentFormatter }
+import modules.project { BuildConfig, Directory, Discovery, Disk }
 import os
 
 type Compiler = string
@@ -79,7 +80,7 @@ fn Library.select(compiler ?Compiler, override ?string) ?Library {
 @[noinit]
 pub struct Toolchain {
 pub:
-	workspace Workspaces
+	workspace Discovery
 	formatter ?DocumentFormatter
 }
 
@@ -87,7 +88,30 @@ pub fn Toolchain.system() !Toolchain {
 	name := os.getenv_opt('VPLS_VEXE') or { 'v' }
 	compiler := Compiler.find(name)
 	library := Library.select(compiler, os.getenv_opt('VLIB'))
-	workspace := Workspaces.load(library)!
+	workspace := Toolchain.workspace(library)!
 	formatter := if v := compiler { DocumentFormatter(v) } else { none }
 	return Toolchain{workspace, formatter}
+}
+
+fn Toolchain.workspace(selected ?Library) !Discovery {
+	config := BuildConfig.from_platform(os.user_os(), os.uname().machine)!
+	mut roots := []string{}
+	mut implicit := []Directory{}
+	if library := selected {
+		roots << string(library)
+		builtin := os.join_path_single(library, 'builtin')
+		if os.is_dir(builtin) {
+			implicit << Directory{'builtin', os.real_path(builtin)}
+		}
+	}
+	modules := os.getenv_opt('VMODULES') or {
+		os.join_path_single(os.home_dir(), '.vmodules')
+	}
+	for path in modules.split(os.path_delimiter) {
+		root := os.expand_tilde_to_home(path)
+		if root == '' || !os.is_dir(root) { continue }
+		roots << root
+	}
+	env := Discovery.new(Disk{}, config, roots)!
+	return Discovery{ ...env, implicit: implicit }
 }

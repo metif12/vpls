@@ -15,6 +15,17 @@ pub:
 	range InputRange @[required]
 }
 
+pub struct RangesFormattingParams {
+	FormattingParams
+pub:
+	ranges []InputRange @[required]
+}
+
+pub struct RangeOptions {
+pub:
+	ranges_support bool @[json: 'rangesSupport']
+}
+
 pub struct OnTypeOptions {
 pub:
 	first string   = fmt.newline_trigger  @[json: 'firstTriggerCharacter']

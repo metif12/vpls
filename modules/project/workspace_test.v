@@ -137,22 +137,26 @@ fn test_source_roots_preserve_identity_after_deletion_through_aliases() {
 	alias := Directory.uri(root + '/alias')!
 	directory := DirectoryListing.read(Disk{}, LocalPath.from_uri(alias)!)!
 	scope := SourceRoot(directory.path)
+	config := BuildConfig.from_platform('linux', 'amd64')!
+	resolver := Discovery.new(Disk{}, config, [])!
 	uri := alias + '/missing%20file.v'
-	canonical := LocalPath.from_uri(uri)!.canonical_uri()!
+	canonical := LocalPath.canonical(uri, resolver)!
 	assert scope.contains(LocalPath.from_uri(canonical)!)
 	assert canonical == Directory.uri(root + '/actual dir/missing file.v')!
 	os.write_file(root + '/actual dir/missing file.v', 'struct Item {}')!
-	assert LocalPath.from_uri(uri)!.canonical_uri()! == canonical
+	assert LocalPath.canonical(uri, resolver)! == canonical
 	os.rm(root + '/actual dir/missing file.v')!
-	assert LocalPath.from_uri(uri)!.canonical_uri()! == canonical
-	hidden := LocalPath.from_uri(alias + '/%2ehidden/file.v')!.canonical_uri()!
+	assert LocalPath.canonical(uri, resolver)! == canonical
+	hidden := LocalPath.canonical(alias + '/%2ehidden/file.v', resolver)!
 	assert scope.contains(LocalPath.from_uri(hidden)!)
 	assert !scope.contains(root + '/actual dir-sibling/file.v')
 }
 
 fn test_missing_relative_path_keeps_its_first_component() {
 	name := 'vpls-missing-${os.getpid()}/file.v'
-	canonical := LocalPath(name).canonical_uri()!
+	config := BuildConfig.from_platform('linux', 'amd64')!
+	env := Discovery.new(Disk{}, config, [])!
+	canonical := Directory.uri(env.resolve_path(name)!)!
 	expected := os.join_path_single(os.real_path('.'), name)
 	assert canonical == Directory.uri(expected)!
 }

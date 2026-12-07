@@ -27,12 +27,12 @@ fn test_lifecycle_and_id_preservation() {
 	initialized := result.decode[InitializeResult]()!
 	assert initialized.server_info.name == 'vpls'
 	assert !initialized.capabilities.formatting
-	assert !initialized.capabilities.range_formatting
+	assert initialized.capabilities.range_formatting == none
 	assert session.state == .initializing
 	note := '{"jsonrpc":"2.0","method":"initialized","params":{}}'
 	assert session.handle(codec.decode(note)!) is Silent
 	assert session.state == .running
-	for method in external_formats {
+	for method, _ in external_formats {
 		request := Request{Id(i32(4)), method, none}
 		disabled := session.handle(request) as Response
 		assert (disabled.outcome as RemoteError).code == -32601

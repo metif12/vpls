@@ -101,7 +101,7 @@ pub fn (x &Exports) header(uri string) ?&ImportSummary {
 }
 
 pub fn (mut x Exports) retain[T](current ExportPaths, catalog T) {
-	for uri, _ in x.files {
+	for uri in x.files.keys() {
 		if uri in current.files || catalog.includes(uri) { continue }
 		x.remove(uri)
 	}

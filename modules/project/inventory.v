@@ -4,6 +4,7 @@ import modules.task { Control }
 import modules.sequence { SortedStrings }
 import os
 import net.urllib
+import strings { equal_fold }
 
 type SourceRoot = string
 
@@ -19,14 +20,22 @@ pub fn (path LocalPath) is_manifest() bool {
 	return os.file_name(path) in ['v.mod', '.v.mod.stop']
 }
 
-pub fn (path LocalPath) canonical_uri() !string {
-	return Directory.uri(path.resolved_from(path, Disk{})!)
+pub interface PathResolver {
+	resolve_path(path string) !string
 }
 
-fn (path LocalPath) resolved_from(start string, fs FileSystem) !LocalPath {
-	mut parent := start
+pub fn LocalPath.canonical(uri string, r PathResolver) !string {
+	scheme := 'file:'
+	if uri.len < scheme.len { return uri }
+	if !equal_fold(uri.substr_unsafe(0, scheme.len), scheme) { return uri }
+	path := LocalPath.from_uri(uri)!
+	return Directory.uri(r.resolve_path(path)!)
+}
+
+pub fn (env Discovery) resolve_path(path string) !string {
+	mut parent := path
 	for {
-		root := fs.canonical(parent) or {
+		root := env.fs.canonical(parent) or {
 			if !os.is_not_exist(err) { return err }
 			next := os.dir(parent)
 			if next == parent { return err }
@@ -34,10 +43,10 @@ fn (path LocalPath) resolved_from(start string, fs FileSystem) !LocalPath {
 			continue
 		}
 		if root == parent { return path }
-		if parent == path { return LocalPath(root) }
+		if parent == path { return root }
 		offset := if parent == '.' { 0 } else { parent.len }
 		tail := path.substr_unsafe(offset, path.len)
-		return LocalPath(os.join_path_single(root, tail))
+		return os.join_path_single(root, tail)
 	}
 	return error('missing filesystem root')
 }
@@ -48,7 +57,7 @@ pub fn LocalPath.from_uri(uri string) !LocalPath {
 		return LocalPath(uri[7..])
 	}
 	url := urllib.parse(uri)!
-	local := url.host == '' || url.host == 'localhost'
+	local := url.host == '' || equal_fold(url.host, 'localhost')
 	credentials := if user := url.user {
 		user.username != '' || user.password_set
 	} else {

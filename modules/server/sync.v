@@ -2,7 +2,7 @@ module server
 
 import modules.formatting { IndentCursor }
 import modules.lsp { DocumentVersion, FileAnchor }
-import modules.project { WorkspaceRoots }
+import modules.project { LocalPath, WorkspaceRoots }
 import modules.analysis { Files, Projects }
 import modules.rpc {
 	Fault,
@@ -18,6 +18,7 @@ import modules.vfs { FileId, View }
 type SyncHandler = fn (mut Documents, Payload) !
 
 const sync_handlers = map[string]SyncHandler{
+	'workspace/didRenameFiles':            Documents.did_rename_files
 	'workspace/didChangeWatchedFiles':     Documents.watched_files
 	'workspace/didChangeWorkspaceFolders': Documents.change_folders
 	'textDocument/didOpen':                Documents.open
@@ -56,7 +57,7 @@ fn (d &Documents) uri(requested string) !string {
 	if id := d.store.id(requested) {
 		return d.store.uri(id)
 	}
-	return d.workspace_source.canonical(requested) or {
+	return LocalPath.canonical(requested, d.workspace_source) or {
 		return Fault{.invalid_params, err.msg()}
 	}
 }
@@ -103,11 +104,12 @@ enum DocumentTarget {
 fn (mut d Documents) target(view View, backing DocumentTarget) !DocumentVersion {
 	uri := d.store.document_uri(view.id)!
 	stale := Fault{.content_modified, 'document target has changed'}
-	canonical := d.workspace_source.canonical(uri) or { return stale }
+	source := d.workspace_source
+	canonical := LocalPath.canonical(uri, source) or { return stale }
 	if canonical != view.uri { return stale }
 	document := DocumentVersion{uri, view.version}
 	if backing == .editor && view.version != none { return document }
-	content := d.workspace_source.read(canonical) or { return stale }
+	content := source.read(canonical) or { return stale }
 	if content == view.text.content { return document }
 	if view.version == none {
 		d.symbols.remove(canonical)

@@ -765,3 +765,33 @@ fn test_rename_probes_a_shared_import_once_per_module() {
 	assert probes[0] > 0
 	assert probes[0] == probes[1]
 }
+
+fn test_rename_resolves_each_parent_once_and_preserves_leaf_symlinks() {
+	mut memory := discovery_files()
+	memory.aliases['/alias'] = '/app/local'
+	memory.aliases['/app/local/link.v'] = '/lib/outside.v'
+	fs := CountedDirectories{memory, &DirectoryReads{}}
+	config := BuildConfig.from_platform('linux', 'amd64')!
+	env := Discovery.new(fs, config, [])!
+	mut moves := PathRenames{}
+	for name in ['link.v', 'nested'] {
+		moves.add(LocalPath('/alias/' + name), LocalPath('/app/' + name))!
+	}
+	resolved := moves.resolve[PathRenames](env)!
+	assert resolved.forward.project('/app/local/link.v') == '/app/link.v'
+	assert fs.reads.canonical == {
+		'/alias': 1
+		'/app':   1
+	}
+	fs.reads.canonical.clear()
+	identity := LocalPath('/missing/unchanged.v')
+	moves.add(identity, identity)!
+	scope := moves.resolve[RenameScope](env)!
+	assert fs.reads.canonical == {
+		'/alias': 1
+		'/app':   1
+	}
+	assert !scope.includes('file:///app/local/link.v')
+	assert !scope.includes('file:///app/nested/child.v')
+	assert scope.includes('file:///lib/outside.v')
+}

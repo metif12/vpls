@@ -4,6 +4,7 @@ import modules.ast { DeclarationKind }
 import modules.hir {
 	Body,
 	Region,
+	Occurrence,
 	Span,
 	Index,
 	ItemId,
@@ -114,12 +115,23 @@ pub struct BindingFacts {
 	inferred     []NameSite[TypedLocal]
 pub:
 	names     BindingSites
+	dependent []MemberSite
 	semantics &Region @[required]
+}
+
+pub fn (b BindingFacts) occurrences(symbol SymbolId, mut uses []Occurrence) {
+	file := b.semantics.index.file
+	for site in b.names.values {
+		if site.id.symbol != symbol { continue }
+		uses << Occurrence{file, site.selection, site.id.kind}
+	}
 }
 
 pub fn (b BindingFacts) cache_cost() uint {
 	names := uint(b.names.values.cap) * sizeof(NameSite[SymbolReference])
-	return names + uint(b.inferred.cap) * sizeof(NameSite[TypedLocal])
+	types := uint(b.inferred.cap) * sizeof(NameSite[TypedLocal])
+	members := uint(b.dependent.cap) * sizeof(MemberSite)
+	return names + types + members
 }
 
 pub fn (b BindingFacts) in_world(world &World) ?SourceBindings {
@@ -174,9 +186,9 @@ pub:
 	name   string
 }
 
-pub fn (q NameQuery) candidates(w &World) !BindingSites {
+pub fn (q NameQuery) candidates(w &World) !BindingFacts {
 	mut scratch := BindingBuffer{}
-	return q.bind(w, mut scratch)!.names
+	return q.bind(w, mut scratch)
 }
 
 fn (q NameQuery) bind(w &World, mut scratch BindingBuffer) !BindingFacts {
@@ -216,11 +228,13 @@ fn (q NameQuery) bind(w &World, mut scratch BindingBuffer) !BindingFacts {
 		NameSite.order(mut binder.sites[first..])
 		deduplicate(mut binder.sites)
 		NameSite.order(mut binder.inferred)
+		NameSite.order(mut binder.dependent)
 	}
 	return BindingFacts{
 		declarations: w.facts.declarations
 		semantics:    source
 		names:        BindingSites{binder.sites}
+		dependent:    binder.dependent
 		inferred:     binder.inferred
 	}
 }
@@ -253,10 +267,11 @@ struct SourceBinder {
 	name   string
 	source &Region
 mut:
-	inferred []NameSite[TypedLocal]
-	body     int
-	fragment int
-	sites    []hir.NameSite[hir.SymbolReference]
+	inferred  []NameSite[TypedLocal]
+	dependent []MemberSite
+	body      int
+	fragment  int
+	sites     []hir.NameSite[hir.SymbolReference]
 }
 
 fn (mut buffer BindingBuffer) binder(file FileScope, body &Body,
@@ -267,7 +282,7 @@ fn (mut buffer BindingBuffer) binder(file FileScope, body &Body,
 	} else {
 		for i in 0 .. count { buffer.receivers[i].value = none }
 	}
-	return BodyBinder{file, body, context, buffer.receivers}
+	return BodyBinder{file, body, context, buffer.receivers, none}
 }
 
 fn (mut b SourceBinder) collect(slot int) {
@@ -276,7 +291,8 @@ fn (mut b SourceBinder) collect(slot int) {
 	has_body := b.body < bodies.len && bodies[b.body].owner == owner
 	fragments := b.source.fragments
 	types := b.fragment < fragments.len && fragments[b.fragment].owner == owner
-	parameters := b.index.surface.items[slot].parameters
+	item := &b.index.surface.items[slot]
+	parameters := item.parameters
 	count := if names := parameters { names.names.len } else { 0 }
 	if !has_body && !types && count == 0 {
 		return
@@ -286,7 +302,7 @@ fn (mut b SourceBinder) collect(slot int) {
 		active := bodies[b.body]
 		binder := b.buffer.binder(b.FileScope, active, context)
 		b.body++
-		binder.collect(mut b)
+		binder.references(item.is_template(), mut b)
 		if b.name == '' { binder.locals(mut b) }
 	}
 	b.types(owner, context)

@@ -79,18 +79,20 @@ fn (mut c ConstantElements) uniform[T](first T) ?ConstantHead {
 	for {
 		value := c.sibling() or { break }
 		leaf := c.leaf(value, false)?
-		next := $if T is Literal {
-			Literal.from(leaf)?
+		$if T is Literal {
+			if Literal.from(leaf)? != first { return none }
 		} $else {
-			shaped := ShapedType.constructed(leaf)?
-			hint := TypeHint.from(shaped)?
-			if !hint.shape.known() { return none }
-			if hint.arguments.terms.any(!it.shape.known()) { return none }
-			hint
+			if !first.matches_constructor(leaf) { return none }
 		}
-		if next != first { return none }
 	}
 	return ConstantHead(first)
+}
+
+fn (expected TypeHint) matches_constructor(node Element) bool {
+	shaped := ShapedType.constructed(node) or { return false }
+	hint := TypeHint.from(shaped) or { return false }
+	if hint != expected || hint.shape.depth() == none { return false }
+	return hint.arguments.terms.all(it.shape.depth() != none)
 }
 
 fn (mut c ConstantElements) members(first Selector) ?EnumMembers {

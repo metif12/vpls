@@ -1,65 +1,86 @@
 module server
 
-import modules.analysis { Declaration, Project, References, Source }
-import modules.hir { Occurrence, Span }
-import modules.project { Reachability }
+import modules.analysis {
+	Declaration,
+	DefinitionSite,
+	Project,
+}
+import modules.hir { Occurrence, Occurrences, Span, DefinitionLink, SymbolId }
+import modules.project { ModuleSet, Reachability }
+import modules.resolve { MemberSite }
 import modules.sequence { sort_unique }
-import modules.text { Encoding }
+import modules.vfs { FileId }
 import modules.lsp { DocumentHighlight, Location, PositionParams }
 import modules.rpc { Payload }
-
-interface DeclarationConsumer {
-mut:
-	collect(snapshot &Project, decl Declaration) !
-}
 
 fn (mut s Session) references(request Call) !Payload {
 	params := request.arguments[lsp.ReferenceParams]()!
 	point := s.position(params.PositionParams)!
-	include := params.context.include_declaration
 	mut d := &s.documents
-	if local := point.Source.local(point.offset, request.Control) {
-		found := local.site.occurrences(request.Control)!
-		mut hits := ReferenceLocations{ encoding: d.encoding, include: include }
-		hits.append_file(point.Source, found.items)!
-		return Payload.from(hits.locations)
+	found := point.occurrences(mut d, none)!
+	include := params.context.include_declaration
+	return Payload.from(d.locations(found, include)!)
+}
+
+fn (p DocumentPosition) occurrences(mut d Documents,
+	file ?FileId) !Occurrences {
+	if local := p.Source.local(p.offset, d.files.Control) {
+		return local.site.occurrences(d.files.Control)!.Occurrences
 	}
-	query := point.resolve(mut d)!
-	return Payload.from(query.references(include, mut d)!)
+	at := p.resolve(mut d)!
+	if file != none && p.index().surface.templates.len == 0 {
+		site := at.site(false) or { return hir.no_occurrences }
+		return at.project.references_at(at.file, site, file)
+	}
+	return at.occurrences(mut d, file)
 }
 
 fn (q ProjectPosition) references(include bool, mut d Documents) ![]Location {
-	mut hits := ReferenceLocations{ encoding: d.encoding, include: include }
-	target := q.declaration() or {
-		found := q.project.references(q.file, q.offset)
-		hits.append_project(q.project, found)!
-		sort_unique(mut hits.locations)
-		return hits.locations
+	return d.locations(q.occurrences(mut d, none)!, include)
+}
+
+fn (mut d Documents) locations(found Occurrences, include bool) ![]Location {
+	mut locations := []Location{cap: found.items.len}
+	for group in found.by_file() {
+		view := d.project_view(group[0].file)!
+		mut cursor := view.text.cursor(d.encoding)
+		for use in group {
+			if !include && use.kind == .declaration { continue }
+			range := cursor.range(use.range.start, use.range.end)!
+			locations << Location{view.uri, range}
+		}
 	}
-	if target.item.module_local() {
-		hits.collect(q.project, target.Declaration)!
-	} else {
-		read := d.workspace()!
-		target.search(read, mut d, mut hits)!
+	sort_unique(mut locations)
+	return locations
+}
+
+fn (q ProjectPosition) occurrences(mut d Documents,
+	file ?FileId) !Occurrences {
+	base := q.project
+	site := q.site(false) or { return hir.no_occurrences }
+	mut items := []Occurrence{}
+	target := q.target(site) or {
+		return base.references_at(q.file, site, file)
 	}
-	sort_unique(mut hits.locations)
-	return hits.locations
+	builds := target.builds(mut d, none)!
+	for i in 0 .. builds.len {
+		snapshot := builds.project(i, mut d)!
+		found := snapshot.references_at(q.file, site, file)
+		d.files.poll(0)!
+		if builds.len == 1 { return found }
+		items << found.items
+	}
+	d.files.poll(0)!
+	return Occurrences.sorted(mut items)
 }
 
 fn (mut s Session) document_highlights(request Call) !Payload {
 	params := request.arguments[PositionParams]()!
 	point := s.position(params)!
-	control := request.Control
-	source := point.Source
-	items := if local := source.local(point.offset, control) {
-		local.site.occurrences(control)!.items
-	} else {
-		query := point.resolve(mut s.documents)!
-		found := query.project.references(query.file, query.offset)
-		found.in_file(query.file).items
-	}
+	found := point.occurrences(mut s.documents, point.view.id)!
+	items := found.items
 	mut highlights := []DocumentHighlight{cap: items.len}
-	mut cursor := source.view.text.cursor(point.encoding)
+	mut cursor := point.view.text.cursor(point.encoding)
 	for item in items {
 		span := item.range
 		range := cursor.range_at(span.start, span.end)!
@@ -68,65 +89,65 @@ fn (mut s Session) document_highlights(request Call) !Payload {
 	return Payload.from(highlights)
 }
 
-struct ReferenceLocations {
-	include  bool
-	encoding Encoding
-mut:
-	locations []Location
-}
-
-fn (mut r ReferenceLocations) append_file(source Source,
-	references []Occurrence) ! {
-	mut cursor := source.view.text.cursor(r.encoding)
-	for reference in references {
-		if !r.include && reference.kind == .declaration { continue }
-		span := reference.range
-		range := cursor.range_at(span.start, span.end)!
-		r.locations << Location{source.view.uri, range}
-	}
-}
-
-fn (mut r ReferenceLocations) append_project(snapshot &Project,
-	found References) ! {
-	for group in found.by_file() {
-		source := snapshot.source(group[0].file) or { continue }
-		r.append_file(source, group)!
-	}
-}
-
-fn (mut r ReferenceLocations) collect(snapshot &Project, decl Declaration) ! {
-	found := snapshot.declaration_references(decl.symbol)
-	r.append_project(snapshot, found)!
-}
-
 struct WorkspaceDeclaration {
 	Declaration
-	at    ProjectPosition
-	range Span
+	at     ProjectPosition
+	range  Span
+	member ?MemberSite
 }
 
-fn (q ProjectPosition) declaration() ?WorkspaceDeclaration {
-	link := q.project.definition(q.file, q.offset)?
-	decl := q.project.declared(link.target.symbol)?
-	return WorkspaceDeclaration{decl, q, link.source}
-}
-
-fn (target WorkspaceDeclaration) search(read WorkspaceRead,
-	mut d Documents, mut results DeclarationConsumer) ! {
-	base := target.at.project
-	view := d.project_view(target.at.file)!
-	if view.uri !in read.graph.files {
-		results.collect(base, target.Declaration)!
+fn (q ProjectPosition) target(input ?DefinitionSite) ?WorkspaceDeclaration {
+	site := input?
+	if site is DefinitionLink {
+		decl := q.project.declared(site.target.symbol)?
+		return WorkspaceDeclaration{decl, q, site.source, none}
 	}
-	uri := target.source.view.uri
-	sets := read.graph.builds(uri, Reachability.consumers)
-	read.load(sets, mut d)!
-	for modules in sets {
-		snapshot := d.build(modules, base)!
-		decl := snapshot.declared(target.symbol) or {
-			return error('stale declaration')
+	member := site as MemberSite
+	owner := q.project.declared(member.body.owner.symbol())?
+	return WorkspaceDeclaration{owner, q, member.selection, member}
+}
+
+fn (t WorkspaceDeclaration) declarations(mut d Documents) ![]Declaration {
+	member := t.member or { return [t.Declaration] }
+	mut targets := []Declaration{}
+	builds := t.builds(mut d, none)!
+	for i in 0 .. builds.len {
+		p := builds.project(i, mut d)!
+		for symbol in p.members(member).symbols {
+			if targets.any(it.symbol == symbol) { continue }
+			targets << p.declared(symbol) or { continue }
 		}
-		results.collect(snapshot, decl)!
 	}
 	d.files.poll(0)!
+	return targets
+}
+
+struct WorkspaceBuilds {
+	base   &Project
+	symbol SymbolId
+	sets   []ModuleSet
+	len    int
+}
+
+fn (b WorkspaceBuilds) project(slot int, mut d Documents) !&Project {
+	set := b.sets[slot] or { return b.base }
+	snapshot := d.build(set, b.base)!
+	snapshot.declared(b.symbol) or { return error('stale declaration') }
+	return snapshot
+}
+
+fn (t WorkspaceDeclaration) builds(mut d Documents,
+	workspace ?WorkspaceRead) !WorkspaceBuilds {
+	base := t.at.project
+	if workspace == none && t.local_search(base) {
+		return WorkspaceBuilds{base, t.symbol, [], 1}
+	}
+	read := workspace or { d.workspace()! }
+	view := d.project_view(t.at.file)!
+	detached := view.uri !in read.graph.files
+	uri := t.source.view.uri
+	sets := read.graph.builds(uri, Reachability.consumers)
+	read.load(sets, mut d)!
+	count := sets.len + int(detached)
+	return WorkspaceBuilds{base, t.symbol, sets, count}
 }

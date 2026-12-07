@@ -24,36 +24,42 @@ type ReceiverStore = ReceiverSlots | &ReceiverQuery
 
 struct BodyBinder {
 	FileScope
-	body    &Body
-	context ?TypeContext
-	values  ReceiverStore
+	body          &Body
+	context       ?TypeContext
+	values        ReceiverStore
+	instance_args ?&Substitution
 }
 
-fn (b &BodyBinder) collect(mut out SourceBinder) {
+fn (b &BodyBinder) references(template bool, mut out SourceBinder) {
 	body := b.body
 	name := out.name
 	if name != '' && !body.references.any(it.identifier() == name) { return }
 	for id in body.uses() {
-		step := id.index
-		if b.world.control.checkpoint(step) {
-			return
-		}
-		use := body.references[step]
+		if b.world.control.checkpoint(id.index) { return }
+		use := body.reference(id)
 		matches := name == '' || use.identifier() == name
 		if !matches && body.inputs.slot(id) == none { continue }
-		target := b.target(id) or { continue }
-		if !matches || target !is SymbolId { continue }
-		symbol := target as SymbolId
+		target := b.symbol(id)
+		if !matches { continue }
 		selection := body.reference_sites.selection(id) or { continue }
+		if target == none && template && !use.unqualified() {
+			cursor := ReferenceCursor{body, id}
+			out.dependent << MemberSite{cursor, selection}
+		}
+		symbol := target or { continue }
 		access := use.occurrence(body)
-		reference := symbol.occurrence(body, access) or { continue }
-		out.sites << NameSite[SymbolReference]{reference, selection}
+		ref := symbol.occurrence(body, access) or { continue }
+		out.sites << NameSite[SymbolReference]{ref, selection}
 	}
 }
 
 fn (b &BodyBinder) output(id ReferenceId) ?&ReceiverSlot {
 	store := &b.values
-	if store is &ReceiverQuery { return &store.output }
+	if store is &ReceiverQuery {
+		active := store.active?
+		if active != id { return none }
+		return &store.output
+	}
 	slot := b.body.inputs.slot(id)?
 	slots := store as ReceiverSlots
 	return &slots[slot]
@@ -66,6 +72,11 @@ fn (b &BodyBinder) value(root hir.ValueRoot) ?MemberReceiver {
 	mut store := &b.values
 	if mut store is &ReceiverQuery { return store.read(id, b) }
 	return b.output(id)?.value
+}
+
+fn (b &BodyBinder) symbol(id ReferenceId) ?SymbolId {
+	target := b.target(id)?
+	return if target is SymbolId { target } else { none }
 }
 
 fn (b &BodyBinder) target(id ReferenceId) ?ReferenceTarget {
@@ -118,12 +129,20 @@ fn (b &BodyBinder) expected(use hir.ReferenceUse) ?ValueType {
 fn (b &BodyBinder) expected_type(expected hir.ExpectedType) ?ValueType {
 	source := expected.source
 	mut typ := match source {
-		hir.ResultSlot { b.world.result_type(b.body.owner, source)? }
+		hir.ResultSlot { b.result_type(source)? }
 		ValueOrigin { b.instance(source)? }
 		hir.ArgumentSlot { b.formal(source)? }
 	}
 	for _ in 0 .. expected.elements { typ = b.project_type(typ, .index)? }
 	return typ
+}
+
+fn (b &BodyBinder) result_type(slot hir.ResultSlot) ?ValueType {
+	owner := b.body.owner
+	args := b.instance_args
+	if slot.arity == 1 { return b.world.value_type(owner, args) }
+	types := b.index.item(owner)?.typ[hir.ResultTypes]()?
+	return b.world.declared_type(b.index, owner, types.at(slot)?, args)
 }
 
 fn (b &BodyBinder) formal(slot hir.ArgumentSlot) ?ValueType {
@@ -162,7 +181,9 @@ fn (b &BodyBinder) unqualified(id ReferenceId,
 	visible := if original == local { target } else { local.symbol(body.owner) }
 	mut slot := b.output(id) or { return visible }
 	if target.kind == .parameter {
-		typ := ValueType{ head: target, shape: body.annotation(id) }
+		shape := body.annotation(id)
+		args := b.instance_args
+		typ := ValueType.parameter(target, shape, args) or { return visible }
 		slot.value = MemberReceiver(TypeReceiver{typ})
 		return visible
 	}
@@ -315,8 +336,9 @@ fn (b &BodyBinder) type_receiver(id ReferenceId,
 
 fn (b &BodyBinder) type_environment(id ReferenceId) ?TypeEnvironment {
 	return TypeEnvironment{
-		world:   b.world
-		context: b.context?
-		site:    ReferenceCursor{b.body, id}
+		world:        b.world
+		context:      b.context?
+		site:         ReferenceCursor{b.body, id}
+		substitution: b.instance_args
 	}
 }

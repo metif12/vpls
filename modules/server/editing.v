@@ -30,10 +30,15 @@ fn (p DocumentPosition) rename_target(mut d Documents) !RenameBinding {
 		}
 	}
 	query := p.resolve(mut d)!
-	target := query.declaration() or {
-		return Fault{.request_failed, 'no declaration at rename position'}
+	missing := Fault{.request_failed, 'no declaration at rename position'}
+	target := query.target(query.site(false)) or { return missing }
+	if target.member == none { return target }
+	decls := target.declarations(mut d)!
+	if decls.len == 0 { return missing }
+	if decls.len > 1 {
+		return Fault{.request_failed, 'generic member has multiple targets'}
 	}
-	return target
+	return WorkspaceDeclaration{decls[0], query, target.range, none}
 }
 
 fn (mut s Session) prepare_rename(request Call) !Payload {
@@ -57,7 +62,10 @@ fn (mut s Session) rename(request Call) !Payload {
 	point := s.position(params.PositionParams)!
 	target := point.rename_target(mut s.documents)!
 	if target is WorkspaceDeclaration {
-		plan := target.rename(name, mut s.documents)!
+		plan := target.rename(name, mut s.documents) or {
+			if err is Fault { return err }
+			return Fault{.request_failed, err.msg()}
+		}
 		return s.rename_edit(plan)
 	}
 	local := target as RenameTarget
@@ -80,8 +88,7 @@ mut:
 	files map[FileId]FileRename
 }
 
-fn (mut r WorkspaceRename) collect(project &Project, decl Declaration) ! {
-	found := project.rename(decl.symbol, r.name)!
+fn (mut r WorkspaceRename) record(found analysis.References) ! {
 	for group in found.by_file() {
 		file := group[0].file
 		ranges := group.map(it.range)
@@ -95,10 +102,13 @@ fn (decl WorkspaceDeclaration) rename(name Identifier,
 	mut d Documents) !WorkspaceRename {
 	mut plan := WorkspaceRename{ name: name }
 	read := d.workspace()!
-	decl.search(read, mut d, mut plan) or {
-		if err is Fault { return err }
-		return Fault{.request_failed, err.msg()}
+	builds := decl.builds(mut d, read)!
+	for i in 0 .. builds.len {
+		project := builds.project(i, mut d)!
+		edits := project.rename(decl.symbol, name)!
+		plan.record(edits)!
 	}
+	d.files.poll(0)!
 	if decl.range !in plan.files[decl.at.file].ranges {
 		return Fault{.request_failed, 'unverified rename site'}
 	}

@@ -52,7 +52,9 @@ struct TypeReceiver {
 	ValueType
 }
 
-struct Callable {
+@[noinit]
+pub struct Callable {
+pub:
 	owner     ItemId
 	arguments ?&Substitution
 	unbound   bool
@@ -151,6 +153,14 @@ struct ValueType {
 	arguments ?&Substitution
 }
 
+fn ValueType.parameter(symbol SymbolId, shape TypeShape,
+	args ?&Substitution) ?ValueType {
+	parameter := ValueType{ head: symbol, shape: shape }
+	bound := args or { return parameter }
+	if bound.owner != symbol.owner { return parameter }
+	return bound.apply(symbol.slot, shape)
+}
+
 fn ValueType.literal(literal Literal) ValueType {
 	typ := literal.builtin()
 	return ValueType{ head: typ.name, shape: typ.shape }
@@ -237,13 +247,6 @@ fn (w &World) value_type(owner ItemId, env ?&Substitution) ?ValueType {
 	index := w.scope(owner.file)?.index
 	hint := index.item(owner)?.typ[TypeHint]()?
 	return w.declared_type(index, owner, hint, env)
-}
-
-fn (w &World) result_type(owner ItemId, slot hir.ResultSlot) ?ValueType {
-	if slot.arity == 1 { return w.value_type(owner, none) }
-	index := w.scope(owner.file)?.index
-	types := index.item(owner)?.typ[ResultTypes]()?
-	return w.declared_type(index, owner, types.at(slot)?, none)
 }
 
 fn (w &World) type_name(context TypeContext, hint TypeName) Resolution {

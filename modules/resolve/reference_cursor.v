@@ -1,7 +1,7 @@
 module resolve
 
 import modules.ast { FieldArgument }
-import modules.hir { ValueInput, Body, ReferenceId }
+import modules.hir { ValueInput, Body, ReferenceId, Span, SymbolId }
 
 @[noinit]
 pub struct ReferenceCursor {
@@ -15,38 +15,62 @@ pub fn ReferenceCursor.at(body &Body, offset int) ?ReferenceCursor {
 	return ReferenceCursor{body, site.id}
 }
 
-fn (s ReferenceCursor) binder(w &World, call CallEvidence) ?BodyBinder {
-	file := w.scope(s.body.owner.file)?
-	query := &ReceiverQuery{ focus: s.id, call: call }
-	context := TypeContext.from(file.index, s.body.owner)
-	return BodyBinder{file, s.body, context, query}
+pub fn ReferenceCursor.call(body &Body, id ReferenceId,
+	name string) ?ReferenceCursor {
+	ref := body.references[id.index] or { return none }
+	if ref.kind != .callee || ref.identifier() != name { return none }
+	return ReferenceCursor{body, id}
 }
 
-fn (site ReferenceCursor) parameters(w &World, edit FieldArgument) ?Parameters {
-	ref := site.body.reference(site.id)
-	if ref.kind != .callee { return none }
-	formula := site.body.actuals.get(site.id)?
-	call := CallEvidence{site.body.arguments(formula.range), edit}
-	binder := site.binder(w, call)?
-	callable := binder.value(site.id)?
-	if callable !is Callable { return none }
-	return callable.parameters(w)
+@[noinit]
+pub struct MemberSite {
+	ReferenceCursor
+pub:
+	selection Span
+}
+
+@[params]
+pub struct CursorOptions {
+pub:
+	edit     ?FieldArgument
+	instance ?&Substitution
+}
+
+fn (s ReferenceCursor) binder(w &World, options CursorOptions) ?BodyBinder {
+	file := w.scope(s.body.owner.file)?
+	query := &ReceiverQuery{ focus: s.id, edit: options.edit }
+	context := TypeContext.from(file.index, s.body.owner)
+	return BodyBinder{file, s.body, context, query, options.instance}
+}
+
+pub fn (s ReferenceCursor) called(w &World, options CursorOptions) ?Callable {
+	if s.body.reference(s.id).kind != .callee { return none }
+	s.body.actuals.get(s.id)?
+	binder := s.binder(w, options)?
+	value := binder.value(s.id)?
+	return if value is Callable { value } else { none }
+}
+
+pub fn (s MemberSite) symbol(w &World, args &Substitution) ?SymbolId {
+	binder := s.binder(w, instance: args)?
+	return binder.symbol(s.id)
 }
 
 fn (s ReferenceCursor) parameter(entry hir.LocalEntry, name hir.TypeName,
-	context TypeContext) ?ValueType {
+	env TypeEnvironment) ?ValueType {
 	if name.qualifier != '' { return none }
 	id := s.body.names_at(s.id).binding(entry)?
 	local := s.body.local(id)
 	if local.kind != .type_parameter { return none }
 	if local.scope != hir.root_scope { return none }
-	symbol := context.parameter(name.name)?
-	return ValueType{ head: symbol, shape: name.shape }
+	symbol := env.context.parameter(name.name)?
+	return ValueType.parameter(symbol, name.shape, env.substitution)
 }
 
 struct CallEvidence {
 	sources []ValueInput
-	edit    ?FieldArgument
+mut:
+	edit ?FieldArgument
 }
 
 fn (e CallEvidence) at(slot int) ?ValueInput {
@@ -61,7 +85,7 @@ fn (e CallEvidence) at(slot int) ?ValueInput {
 
 struct ReceiverQuery {
 	focus ReferenceId
-	call  CallEvidence
+	edit  ?FieldArgument
 mut:
 	output  ReceiverSlot
 	values  map[int]?MemberReceiver

@@ -1,14 +1,16 @@
 module analysis
 
 import modules.project { Module }
-import modules.resolve { HierarchyType, World }
+import modules.resolve { HierarchyType, MemberSite, World }
 import modules.vfs { FileId }
 import modules.hir {
 	DefinitionLink,
 	DefinitionTarget,
 	ItemId,
+	NameSite,
 	SymbolId,
 	Occurrence,
+	Occurrences,
 	Span,
 }
 import modules.ast { Imports }
@@ -18,6 +20,7 @@ pub struct Project {
 mut:
 	world       &World
 	occurrences ?ReferenceMemo
+	instances   InstanceCache
 pub:
 	revision        u64
 	declarations_at u64
@@ -82,6 +85,7 @@ pub fn (p &Project) refresh(revision u64, sources []Source) !&Project {
 		world:       world
 		revision:    revision
 		occurrences: p.reference_changes(sources)
+		instances:   InstanceCache{}
 	}
 }
 
@@ -96,17 +100,33 @@ pub fn Project.new(revision u64, modules []Module[Source], previous ?&Project) !
 	return Project.indexed(world, revision)
 }
 
-pub fn (p &Project) definition(file FileId, offset int) ?DefinitionLink {
+pub type DefinitionSite = hir.DefinitionLink | resolve.MemberSite
+
+pub fn (p &Project) definition_site(file FileId, offset int) ?DefinitionSite {
 	if p.world.control.checkpoint(0) { return none }
-	input := p.source(file) or { return none }
+	input := p.source(file)?
 	point := Span{offset, offset}
-	owner := input.index().owner(point)?.item
-	if link := input.index().declaration_at(owner, point) { return link }
+	index := input.index()
+	owner := index.owner(point)?.item
+	if link := index.declaration_at(owner, point) { return link }
 	if reference := input.header(owner, point) {
-		return p.world.header_definition(reference)
+		link := p.world.header_definition(reference)?
+		return link
 	}
 	source := input.bind(point, p.world) or { return none }
-	return source.definition_at(offset)
+	if link := source.definition_at(offset) { return link }
+	site := NameSite.at(source.dependent, offset)?
+	return site
+}
+
+pub fn (p &Project) definition(file FileId, offset int) ?DefinitionLink {
+	site := p.definition_site(file, offset)?
+	if site is DefinitionLink { return site }
+	member := site as MemberSite
+	targets := p.members(member).symbols
+	if targets.len != 1 { return none }
+	target := p.world.definition(targets[0])?
+	return DefinitionLink{member.selection, target}
 }
 
 pub fn (p &Project) type_definition(file FileId,
@@ -168,64 +188,72 @@ pub fn (p &Project) hierarchy_type(file FileId, offset int) ?TypeDeclaration {
 
 fn (p &Project) reference_changes(sources []Source) ?ReferenceMemo {
 	memo := p.occurrences or { return none }
+	if sources.len == 0 { return memo }
+	if memo.found.dispatch.has(.dependent) { return none }
 	mut pending := memo.pending.clone()
 	for source in sources { pending[source.view.id] = true }
 	return ReferenceMemo{ ...memo, pending: pending }
 }
 
-pub fn (mut p Project) references(file FileId, offset int) References {
-	link := p.definition(file, offset) or { return References{} }
-	symbol := link.target.symbol
-	if symbol.kind == .declaration { return p.declaration_references(symbol) }
-	source := p.source(file) or { return References{} }
-	point := Span{offset, offset}
-	bound := source.bind(point, p.world) or { return References{} }
-	mut search := ReferenceSearch{ symbol: symbol }
-	search.record(file, bound.names)
-	if p.world.control.checkpoint(0) {
-		return References{}
-	}
-	return References.new(mut search.entries)
+pub fn (mut p Project) references(file FileId, offset int) Occurrences {
+	site := p.definition_site(file, offset) or { return hir.no_occurrences }
+	return p.references_at(file, site, none)
 }
 
-pub fn (mut p Project) declaration_references(symbol SymbolId) References {
+pub fn (mut p Project) references_at(file FileId,
+	site DefinitionSite, only ?FileId) Occurrences {
+	if site is MemberSite {
+		mut uses := []Occurrence{}
+		for id in p.members(site).symbols {
+			uses << p.declaration_references(id, only).items
+		}
+		return Occurrences.sorted(mut uses)
+	}
+	link := site as DefinitionLink
+	symbol := link.target.symbol
+	if symbol.kind == .declaration {
+		return p.declaration_references(symbol, only).Occurrences
+	}
+	source := p.source(file) or { return hir.no_occurrences }
+	bound := source.bind(link.source, p.world) or {
+		return hir.no_occurrences
+	}
+	mut hits := []Occurrence{}
+	bound.occurrences(symbol, mut hits)
+	if p.world.control.checkpoint(0) {
+		return hir.no_occurrences
+	}
+	return Occurrences.sorted(mut hits).in_file(only)
+}
+
+pub fn (mut p Project) declaration_references(symbol SymbolId,
+	only ?FileId) References {
 	memo := p.occurrences or { ReferenceMemo{ symbol: symbol } }
 	reuse := p.occurrences != none && memo.symbol == symbol
-	if reuse && memo.pending.len == 0 {
-		return memo.found
+	pending := memo.pending
+	fresh := if id := only { id !in pending } else { pending.len == 0 }
+	if reuse && fresh {
+		return References{memo.found.in_file(only), memo.found.dispatch}
 	}
 	decl := p.declared(symbol) or { return References{} }
-	ids := if reuse {
-		memo.pending.keys()
-	} else {
-		decl.reference_files(p.world)
+	mut changed := ?[]FileId(none)
+	mut entries := []Occurrence{}
+	if file := only {
+		changed = [file]
+	} else if reuse {
+		changed = memo.pending.keys()
+		entries = memo.found.items.filter(it.file !in memo.pending)
 	}
-	entries := if reuse {
-		memo.found.items.filter(it.file !in memo.pending)
-	} else {
-		[]Occurrence{}
-	}
-	name := decl.name()
-	mut search := ReferenceSearch{
-		symbol:  symbol
-		name:    if name.is_identifier() { name } else { '' }
-		entries: entries
-	}
-	if !reuse || symbol.owner.file in memo.pending {
-		file := symbol.owner.file
+	mut search := ReferenceSearch{ entries: entries }
+	file := symbol.owner.file
+	include := if files := changed { file in files } else { true }
+	if include {
 		search.entries << Occurrence{file, decl.selection, .declaration}
 	}
-	for step, id in ids {
-		if p.world.control.checkpoint(step) {
-			return References{}
-		}
-		source := p.source(id) or { continue }
-		search.collect(source, p.world)
-	}
-	found := References.new(mut search.entries)
-	if p.world.control.checkpoint(0) {
-		return References{}
-	}
-	p.occurrences = ReferenceMemo{ symbol: symbol, found: found }
+	decl.regions(p).visit(mut search, changed)
+	if p.world.control.checkpoint(0) { return References{} }
+	uses := Occurrences.sorted(mut search.entries)
+	found := References{uses, search.dispatch}
+	if only == none { p.occurrences = ReferenceMemo{symbol, found, {}} }
 	return found
 }

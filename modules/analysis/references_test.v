@@ -2,6 +2,8 @@ module analysis
 
 import modules.testkit.semantic
 import modules.hir
+import modules.resolve { MemberSite }
+import modules.lexer { Identifier }
 import modules.project { Membership, Module }
 import modules.text { Edit }
 import modules.vfs { FileId, Store }
@@ -250,4 +252,210 @@ fn test_method_references_distinguish_declaration_names_and_recursive_uses() {
 	project.check_sites(file, content, 'key_down() { t.', method)
 	project.check_sites(file, content, 'key_down() {}\nfn key',
 		['key_down() {}\nfn key'])
+}
+
+fn test_instantiated_members_use_only_types_at_resolved_calls() {
+	content := [
+		'struct First {}',
+		'struct Second {}',
+		'struct Unused {}',
+		'struct Dispatch {}',
+		'fn (mut f First) append() {}',
+		'fn (mut s Second) append() {}',
+		'fn (mut u Unused) append() {}',
+		'fn Dispatch.collect[T](mut x T) { x.append() }',
+		'fn forward[T](mut x T) { Dispatch.collect[T](mut x) }',
+		'fn run(mut a First, mut b Second) {',
+		'  Dispatch.collect(mut a)',
+		'  forward(mut b)',
+		'  forward(mut b)',
+		'}',
+	].join('\n')
+	project, file := semantic.single_file(content)!
+	call := content.index('append() }')?
+	first := content.index('append() {}')?
+	second := content.index_after('append() {}', first + 1)?
+	unused := content.index_after('append() {}', second + 1)?
+	for at in [first, second] {
+		hits := project.references(file, at).items
+		assert hits.map(it.range.start) == [at, call]
+	}
+	assert project.references(file, unused).items.len == 1
+	site := project.definition_site(file, call)? as MemberSite
+	symbols := project.members(site).symbols
+	mut targets := symbols.map(project.declared(it)?.selection.start)
+	targets.sort()
+	assert targets == [first, second]
+	root := project.call_hierarchy(site.body.owner.symbol())?
+	callees := root.outgoing()!
+	assert callees.len == 2
+	assert callees.all(it.sites == [site.selection])
+	for symbol in symbols {
+		callee := project.call_hierarchy(symbol)?
+		incoming := callee.incoming()!
+		assert incoming.len == 1
+		assert incoming[0].function.symbol == root.symbol
+		assert incoming[0].sites == [site.selection]
+		name := Identifier.new('push')!
+		if _ := project.rename(symbol, name) {
+			assert false
+		}
+	}
+}
+
+fn test_member_instances_follow_body_edits_across_files() {
+	mut store := &Store{}
+	template := 'fn apply[T](x T) { x.read() }'
+	types := 'struct Leaf {}\nfn (l Leaf) read() {}'
+	unused := 'fn unused[T]() { apply(Leaf{}) }'
+	file := store.open('untitled:types', 1, types)!
+	work := store.open('untitled:template', 1, template)!
+	uri := 'untitled:caller'
+	caller := store.open(uri, 1, unused)!
+	mut files := Files.new(store)
+	mut projects := Projects.new(files)
+	group := Module[FileId]{'app', [file, work, caller]}
+	projects.install(Membership.from([[group]]))
+	at := types.index('read')?
+	before := projects.project(store.view(file)!)!
+	assert before.references(file, at).items.len == 1
+	active := Edit{ text: 'fn use(x Leaf) { apply(x) }' }
+	store.change(uri, 2, [active], .utf16)!
+	during := projects.project(store.view(file)!)!
+	found := during.references(file, at)
+	uses := found.in_file(work).items
+	assert uses.map(it.range.start) == [template.index('read')?]
+	store.change(uri, 3, [Edit{ text: unused }], .utf16)!
+	after := projects.project(store.view(file)!)!
+	assert after.references(file, at).items.len == 1
+	assert before.references(file, at).items.len == 1
+	assert during.references(file, at) == found
+}
+
+fn test_recursive_generic_calls_terminate_and_preserve_receiver_bindings() {
+	content := [
+		'struct Leaf {}',
+		'fn (l Leaf) read() {}',
+		'struct Box[T] { value T }',
+		'fn (b Box[T]) visit() { b.value.read() }',
+		'fn loop[T](x T) { x.read()',
+		'  loop(x)',
+		'  loop([x])',
+		'}',
+		'fn use(b Box[Leaf]) { b.visit()',
+		'  loop(b.value)',
+		'}',
+	].join('\n')
+	project, file := semantic.single_file(content)!
+	at := content.index('read() {}')?
+	visit := content.index('read() }')?
+	loop := content.index('read()\n')?
+	found := project.references(file, at)
+	assert found.items.map(it.range.start) == [at, visit, loop]
+}
+
+fn test_generic_method_reached_through_an_independent_module() {
+	model := [
+		'module model',
+		'pub struct Leaf {}',
+		'pub fn (l Leaf) read() {}',
+		'pub struct Box[T] { pub: value T }',
+		'pub fn (b Box[T]) visit() { b.value.read() }',
+	].join('\n')
+	helper := 'module helper\npub fn apply[T](x T) { x.visit() }'
+	main := 'import model\nimport helper\n' +
+		'fn run(x model.Box[model.Leaf]) { helper.apply(x) }'
+	mut store := &Store{}
+	lib := store.set_disk('untitled:model', model)!
+	util := store.set_disk('untitled:helper', helper)!
+	app := store.open('untitled:app', 1, main)!
+	modules := [
+		Module[FileId]{'model', [lib]},
+		Module[FileId]{'helper', [util]},
+		Module[FileId]{'app', [app]},
+	]
+	mut files := Files.new(store)
+	snapshot := files.snapshot(modules, none)!
+	read := model.index('read')?
+	uses := snapshot.references(lib, read)
+	expected := [read, model.last_index('read')?]
+	assert uses.items.map(it.range.start) == expected
+	caller := helper.index('visit')?
+	link := snapshot.definition(util, caller)?
+	assert link.target.selection.start == model.index('visit')?
+	name := Identifier.new('walk')!
+	changed := snapshot.rename(link.target.symbol, name)!
+	assert changed.items.len == 2
+	assert changed.in_file(util).items[0].range == link.source
+}
+
+fn test_generic_enum_results_bind_shorthand_members_in_each_return_slot() {
+	code := [
+		'enum Tone { low }',
+		'fn one[T]() T { return .low }',
+		'fn pair[T]() (int, T) { return 1, .low }',
+		'fn run() { _ = one[Tone]()',
+		'  _, _ = pair[Tone]()',
+		'}',
+	].join('\n')
+	snapshot, file := semantic.single_file(code)!
+	first := code.index('low }')?
+	one := code.index('.low')? + 1
+	pair := code.last_index('.low')? + 1
+	uses := snapshot.references(file, first)
+	assert uses.items.map(it.range.start) == [first, one, pair]
+}
+
+fn test_file_scoped_references_preserve_the_workspace_result() {
+	mut store := &Store{}
+	symbol := store.set_disk('untitled:decl', 'fn target() {}')!
+	body := 'fn use() { target() }'
+	first := store.set_disk('untitled:first', body)!
+	second := store.set_disk('untitled:second', body)!
+	group := Module[FileId]{'app', [symbol, first, second]}
+	mut files := Files.new(store)
+	snapshot := files.snapshot([group], none)!
+	site := snapshot.definition_site(symbol, 3)?
+	hits := snapshot.references_at(symbol, site, first)
+	assert hits.items.map(it.file) == [first]
+	assert snapshot.occurrences == none
+	unread := snapshot.source(second)?.queries
+	assert unread.prepared(hir.BodyId(1)) == none
+	full := snapshot.references(symbol, 3)
+	assert full.items.map(it.file) == [symbol, first, second]
+	cached := snapshot.references_at(symbol, site, second)
+	assert cached == full.in_file(second)
+	assert snapshot.references(symbol, 3) == full
+}
+
+fn test_recursive_type_rotation_keeps_static_and_dependent_calls_ordered() {
+	names := ['First', 'Second', 'Third']
+	mut lines := []string{}
+	for name in names {
+		lines << 'struct ${name} {}'
+		lines << 'fn (x ${name}) read() {}'
+	}
+	lines << [
+		'fn rotate[T, U, V](x T, y U, z V) {',
+		'  First{}.read()',
+		'  x.read()',
+		'  First{}.read()',
+		'  rotate(y, z, x)',
+		'}',
+		'fn run() { rotate(First{}, Second{}, Third{}) }',
+	]
+	code := lines.join('\n')
+	snapshot, file := semantic.single_file(code)!
+	at := code.index('rotate[')?
+	function := snapshot.definition(file, at)?.target.symbol
+	root := snapshot.call_hierarchy(function)?
+	calls := root.outgoing()!
+	assert calls.len == 4
+	before := code.index('First{}.read')? + 'First{}.'.len
+	generic := code.index('x.read')? + 2
+	after := code.last_index('First{}.read')? + 'First{}.'.len
+	assert calls[0].sites.map(it.start) == [before, generic, after]
+	assert calls[1].sites.map(it.start) == [generic]
+	assert calls[2].sites.map(it.start) == [generic]
+	assert calls[3].function.symbol == function
 }

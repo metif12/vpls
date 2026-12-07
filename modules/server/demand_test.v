@@ -1227,9 +1227,11 @@ fn test_method_visibility_limits_reference_search_to_eligible_modules() {
 	uri := 'file://' + dir + '/item.v'
 	peer := 'file://' + dir + '/peer.v'
 	caller := 'file://' + fixture.root + '/caller/item.v'
-	declaration := 'module dep\npub struct Item {}\nfn (x Item) hidden() {}'
+	declaration := 'module dep\npub struct Item {}\nfn (x Item) hidden() {}' +
+		'\npub fn keep[T](x T) T { return x }'
 	os.write_file(dir + '/item.v', declaration)!
-	peer_code := 'module dep\nfn peer(x Item) { x.hidden() }'
+	peer_code := 'module dep\nfn invoke[T](x T) { x.hidden() }\n' +
+		'fn peer(x Item) { x.hidden()\ninvoke(x) }'
 	os.write_file(dir + '/peer.v', peer_code)!
 	external := 'module caller\nimport dep\nfn use(x dep.Item) { x.hidden() }'
 	os.write_file(fixture.root + '/caller/item.v', external)!
@@ -1244,12 +1246,12 @@ fn test_method_visibility_limits_reference_search_to_eligible_modules() {
 	query := ProjectPosition{snapshot, id, point}
 	loads := provider.reads.resolved.len
 	private := query.references(true, mut documents)!
-	assert private.map(it.uri) == [uri, peer]
+	assert private.map(it.uri) == [uri, peer, peer]
 	assert provider.reads.resolved.len == loads
 	exported := declaration.replace('fn (x', 'pub fn (x')
 	documents.store.change(uri, 2, [Edit{ text: exported }], .utf16)!
 	updated := documents.project(documents.store.view(id)!)!
 	target := ProjectPosition{updated, id, exported.index('hidden')?}
 	public := target.references(true, mut documents)!
-	assert public.map(it.uri) == [caller, uri, peer]
+	assert public.map(it.uri) == [caller, uri, peer, peer]
 }

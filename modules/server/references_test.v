@@ -235,3 +235,80 @@ fn rename_in_workspace(mut session Session, uri string, point Position,
 	request := rpc.Request{i32(2), 'textDocument/rename', params}
 	return session.handle(request) as rpc.Response
 }
+
+fn test_generic_member_navigation_collects_workspace_instantiations() {
+	mut store := &Store{}
+	uri := 'untitled:generic'
+	body := 'pub fn apply[T](x T) { x.read() }'
+	lib := store.open(uri, 1, body)!
+	callers := [
+		'pub struct Alpha {}\npub fn (x Alpha) read() {}',
+		'pub struct Bravo {}\npub fn (x Bravo) read() {}',
+	]
+	names := ['alpha', 'bravo']
+	mut workspace := &protocol.Workspace{ store: store }
+	library := Module[FileId]{'lib', [lib]}
+	for i, caller in callers {
+		name := names[i]
+		content := 'import lib\n' + caller +
+			'\nfn use(x ${name.capitalize()}) { lib.apply(x) }'
+		file := store.set_disk('untitled:' + name, content)!
+		group := Module[FileId]{name, [file]}
+		workspace.groups << [library, group]
+	}
+	mut session := Session.new(store, workspace)
+	session.state = .running
+	point := Position{0, body.index('read')?}
+	method := DocumentMethod{ name: 'definition' }
+	reply := method.at(mut session, uri, point)
+	locations := (reply.outcome as Payload).decode[[]lsp.Location]()!
+	expected := ['untitled:alpha', 'untitled:bravo']
+	assert locations.map(it.uri) == expected
+	session.definition_links = true
+	linked := method.at(mut session, uri, point)
+	links := (linked.outcome as Payload).decode[[]lsp.LocationLink]()!
+	assert links.map(it.target_uri) == expected
+	assert links.all(it.origin_selection_range.start == point)
+	found := references.at(mut session, uri, point)
+	hits := (found.outcome as Payload).decode[[]lsp.Location]()!
+	assert hits.map(it.uri) == ['untitled:alpha', 'untitled:bravo', uri]
+	hierarchy := DocumentMethod{ name: 'prepareCallHierarchy' }
+	prepared := hierarchy.at(mut session, uri, point)
+	roots := (prepared.outcome as Payload).decode[[]lsp.HierarchyItem]()!
+	assert roots.map(it.uri).sorted() == expected
+	highlight := DocumentMethod{ name: 'documentHighlight' }
+	marked := highlight.at(mut session, uri, point)
+	items := (marked.outcome as Payload).decode[[]lsp.DocumentHighlight]()!
+	assert items.len == 1
+	assert items[0].range.start == point
+	rename := rename_in_workspace(mut session, uri, point, 'visit')
+	assert (rename.outcome as RemoteError).code == -32803
+}
+
+fn test_private_method_in_a_template_instantiated_by_its_consumer() {
+	mut store := &Store{}
+	uri := 'untitled:library'
+	template := 'fn invoke[T](x T) { x.read() }'
+	entry := 'pub fn apply[T](x T) { invoke(x) }'
+	method := 'fn (x Leaf) read() {}'
+	contents := ['pub struct Leaf {}', method, template, entry].join('\n')
+	lib := store.open(uri, 1, contents)!
+	caller := 'import lib\nfn run(x lib.Leaf) { lib.apply(x) }'
+	app := store.set_disk('untitled:caller', caller)!
+	library := Module[FileId]{'lib', [lib]}
+	client := Module[FileId]{'app', [app]}
+	mut workspace := &protocol.Workspace{ store: store }
+	workspace.groups << [library, client]
+	mut session := Session.new(store, workspace)
+	session.state = .running
+	declaration := Position{1, method.index('read')?}
+	call := Position{2, template.index('read')?}
+	reply := references.at(mut session, uri, declaration)
+	locations := (reply.outcome as Payload).decode[[]lsp.Location]()!
+	assert locations.map(it.range.start) == [declaration, call]
+	rename := rename_in_workspace(mut session, uri, call, 'visit')
+	edit := (rename.outcome as Payload).decode[lsp.WorkspaceEdit]()!
+	changes := edit.changes?[uri]
+	assert changes.map(it.range.start) == [declaration, call]
+	assert changes.all(it.new_text == 'visit')
+}

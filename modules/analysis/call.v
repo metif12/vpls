@@ -1,10 +1,10 @@
 module analysis
 
 import modules.ast { Argument, Call, Invocation }
-import modules.hir { Item, Origin, ParameterSite, Span, SymbolId }
+import modules.hir { Origin, ParameterSite, Span, SymbolId }
 import modules.task { Control }
 import modules.text
-import modules.resolve { InferredType, TypeLabels }
+import modules.resolve { BindingSites, InferredType, TypeLabels }
 import modules.vfs { FileId, View }
 
 @[noinit]
@@ -154,26 +154,57 @@ pub fn (p &Project) call_hierarchy(symbol hir.SymbolId) ?CallHierarchy {
 	return CallHierarchy{decl, p}
 }
 
+struct Callees {
+	CallHierarchy
+	known BindingSites
+mut:
+	next   int
+	slots  map[FileId]map[int]int
+	groups []CallGroup
+}
+
+fn (mut c Callees) record(symbol SymbolId, site Span) {
+	if symbol.kind != .declaration { return }
+	owner := symbol.owner
+	if slot := c.slots[owner.file][owner.ordinal] {
+		c.groups[slot].sites << site
+		return
+	}
+	target := c.project.declared(symbol) or { return }
+	if !target.item.is_function() { return }
+	c.slots[owner.file][owner.ordinal] = c.groups.len
+	c.groups << CallGroup{target, c.source.view.text, [site]}
+}
+
+fn (mut c Callees) before(end int) ! {
+	control := c.project.world.control
+	for c.next < c.known.len() {
+		control.poll(c.next)!
+		site := c.known.at(c.next)
+		if site.selection.start >= end { return }
+		c.next++
+		if site.id.kind != .call { continue }
+		c.record(site.id.symbol, site.selection)
+	}
+}
+
 pub fn (h CallHierarchy) outgoing() ![]CallGroup {
 	world := h.project.world
 	bound := h.source.bind(h.range, world)!
-	mut slots := map[&Item]int{}
-	mut groups := []CallGroup{}
-	sites := bound.names.within(h.range)
-	for i in 0 .. sites.len() {
-		world.control.poll(i)!
-		site := sites.at(i)
-		if site.id.kind != .call { continue }
-		target := h.project.declared(site.id.symbol) or { continue }
-		if !target.item.is_function() { continue }
-		if slot := slots[target.item] {
-			groups[slot].sites << site.selection
-			continue
+	known := bound.names.within(h.range)
+	mut calls := Callees{ CallHierarchy: h, known: known }
+	for site in bound.dependent {
+		if site.body.owner != h.symbol.owner { continue }
+		use := site.body.reference(site.id)
+		if use.occurrence(site.body) != .call { continue }
+		calls.before(site.selection.start)!
+		for symbol in h.project.members(site).symbols {
+			calls.record(symbol, site.selection)
 		}
-		slots[target.item] = groups.len
-		groups << CallGroup{target, h.source.view.text, [site.selection]}
 	}
-	return groups
+	calls.before(h.range.end)!
+	world.control.poll(0)!
+	return calls.groups
 }
 
 pub fn (h CallHierarchy) incoming() ![]CallGroup {

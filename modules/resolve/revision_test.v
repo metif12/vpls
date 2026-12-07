@@ -828,7 +828,7 @@ fn test_name_query_keeps_receiver_dependencies_and_full_bindings() {
 	target := complete.definition_at(last)?.target.symbol
 	assert target.kind == .declaration
 	query := NameQuery{ source: &region, name: 'value' }
-	sites := query.candidates(world)!
+	sites := query.candidates(world)!.names
 	mut offsets := []int{}
 	for site in sites.values {
 		if site.id.symbol != target { continue }

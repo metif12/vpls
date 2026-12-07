@@ -2,6 +2,7 @@ module analysis
 
 import modules.hir { TypeClass, Occurrence, Span, LocalRename, SymbolId }
 import strings
+import modules.sequence { sort_unique }
 import modules.task { Control }
 import modules.lexer { Identifier }
 import modules.syntax { Element }
@@ -101,6 +102,9 @@ pub fn (p &Project) rename(symbol SymbolId, name Identifier) !References {
 	}
 	p.world.check_contract_rename(symbol)!
 	found := p.declaration_references(symbol)
+	if found.dispatch.has(.shared) {
+		return error('generic member has multiple targets')
+	}
 	control := p.world.control
 	control.poll(0)!
 	if found.items.len == 0 { return error('no declaration occurrences') }
@@ -109,7 +113,10 @@ pub fn (p &Project) rename(symbol SymbolId, name Identifier) !References {
 		updated:  name.text
 		expected: []Occurrence{cap: found.items.len}
 	}
-	for id in decl.reference_files(p.world) {
+	mut files := decl.reference_files(p.world).clone()
+	for group in found.by_file() { files << group[0].file }
+	sort_unique(mut files)
+	for id in files {
 		control.poll(0)!
 		source := p.source(id) or { return error('missing rename input') }
 		p.world.check_rename_scope(id, symbol, name)!

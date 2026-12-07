@@ -2,7 +2,7 @@ module hir
 
 import modules.vfs { FileId }
 import modules.task { Control }
-import modules.sequence { sort_unique }
+import modules.sequence { partition_point, sort_unique }
 
 pub enum SymbolKind as u8 {
 	declaration
@@ -55,10 +55,52 @@ pub fn (a Occurrence) < (b Occurrence) bool {
 }
 
 @[noinit]
-pub struct LocalOccurrences {
-	incomplete bool
+pub struct Occurrences {
 pub:
 	items []Occurrence
+}
+
+pub const no_occurrences = Occurrences{}
+
+pub fn Occurrences.sorted(mut items []Occurrence) Occurrences {
+	sort_unique(mut items)
+	return Occurrences{items}
+}
+
+pub struct ReferenceFiles {
+	items []Occurrence
+mut:
+	at int
+}
+
+pub fn (r Occurrences) by_file() ReferenceFiles {
+	return ReferenceFiles{ items: r.items }
+}
+
+pub fn (mut f ReferenceFiles) next() ?[]Occurrence {
+	start := f.at
+	first := f.items[start] or { return none }
+	f.at++
+	for f.at < f.items.len {
+		if f.items[f.at].file != first.file { break }
+		f.at++
+	}
+	return f.items[start..f.at]
+}
+
+pub fn (r Occurrences) in_file(scope ?FileId) Occurrences {
+	file := scope or { return r }
+	first := partition_point(r.items, file,
+		fn (entry Occurrence, id FileId) bool { return entry.file < id })
+	end := partition_point(r.items, file,
+		fn (entry Occurrence, id FileId) bool { return entry.file <= id })
+	return Occurrences{r.items[first..end]}
+}
+
+@[noinit]
+pub struct LocalOccurrences {
+	Occurrences
+	incomplete bool
 }
 
 fn (o LocalOccurrences) rename_ranges() ![]Span {
@@ -116,8 +158,7 @@ pub fn (site LocalSource) occurrences(control Control) !LocalOccurrences {
 		if original != site.id { continue }
 		items << Occurrence{file, reference.selection, use.occurrence(body)}
 	}
-	sort_unique(mut items)
-	return LocalOccurrences{incomplete, items}
+	return LocalOccurrences{Occurrences.sorted(mut items), incomplete}
 }
 
 pub struct LocalMatch {

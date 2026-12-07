@@ -361,7 +361,7 @@ pub:
 	selection Span @[required]
 }
 
-pub fn NameSite.order[T](mut sites []NameSite[T]) bool {
+pub fn NameSite.order[T](mut sites []T) bool {
 	mut moves := 0
 	for slot in 1 .. sites.len {
 		site := sites[slot]
@@ -376,7 +376,7 @@ pub fn NameSite.order[T](mut sites []NameSite[T]) bool {
 		sites[at] = site
 		moves += slot - at
 		if moves < sites.len { continue }
-		stable_sort(mut sites, fn (a NameSite[T], b NameSite[T]) bool {
+		stable_sort(mut sites, fn (a T, b T) bool {
 			return a.selection.start < b.selection.start
 		})
 		return true
@@ -384,13 +384,13 @@ pub fn NameSite.order[T](mut sites []NameSite[T]) bool {
 	return moves > 0
 }
 
-pub fn NameSite.first_at[T](sites []NameSite[T], offset int) int {
-	return partition_point(sites, offset, fn (site NameSite[T], at int) bool {
+pub fn NameSite.first_at[T](sites []T, offset int) int {
+	return partition_point(sites, offset, fn (site T, at int) bool {
 		return site.selection.end <= at
 	})
 }
 
-pub fn NameSite.at[T](sites []NameSite[T], offset int) ?NameSite[T] {
+pub fn NameSite.at[T](sites []T, offset int) ?T {
 	start := NameSite.first_at(sites, offset)
 	site := sites[start] or { return none }
 	return if offset < site.selection.start { none } else { site }

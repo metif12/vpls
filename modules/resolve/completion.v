@@ -102,9 +102,15 @@ struct FieldScope {
 
 fn (s RecordFields) scope(file FileScope) FieldScope {
 	arg := s.argument or { return FieldScope{ owner: s.constructor(file) } }
-	params := s.parameters(file.world, arg)
+	params := s.parameters(file.world)
 	owner := if p := params { p.type_at(arg.record) } else { none }
 	return FieldScope{owner, s.value_names(params)}
+}
+
+fn (s RecordFields) parameters(w &World) ?Parameters {
+	arg := s.argument?
+	call := s.called(w, edit: arg)?
+	return call.parameters(w)
 }
 
 fn (s RecordFields) value_names(params ?Parameters) ?NameScope {
@@ -192,7 +198,7 @@ pub fn (w &World) completions(file FileId, scope CompletionScope,
 		names := VisibleNames{caller, site.body.names_at(site.id), none}
 		return names.candidates(filter)
 	}
-	binder := site.binder(w, CallEvidence{})?
+	binder := site.binder(w)?
 	if lookup := binder.member(ref) {
 		return lookup.candidates(filter)
 	}
@@ -280,7 +286,7 @@ pub fn (w &World) import_search(file FileId,
 		arg := scope.argument?
 		if arg.positional == none { return none }
 		params := if arg.positional != arg.record {
-			scope.parameters(w, arg)
+			scope.parameters(w)
 		} else {
 			none
 		}

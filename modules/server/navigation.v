@@ -2,6 +2,7 @@ module server
 
 import modules.hir { DefinitionLink }
 import modules.analysis {
+	DefinitionSite,
 	Declaration,
 	Destination,
 	ImplementationQuery,
@@ -29,6 +30,12 @@ struct ProjectPosition {
 	offset  int
 }
 
+fn (q ProjectPosition) site(types bool) ?DefinitionSite {
+	if !types { return q.project.definition_site(q.file, q.offset) }
+	link := q.project.type_definition(q.file, q.offset)?
+	return link
+}
+
 struct DocumentPosition {
 	Source
 	offset   int
@@ -48,18 +55,12 @@ fn (mut s Session) position(params PositionParams) !DocumentPosition {
 	return DocumentPosition{source, offset, encoding}
 }
 
-fn (p DocumentPosition) location(link DefinitionLink, source Source,
-	links bool) !Payload {
+fn (p DocumentPosition) location[T](link DefinitionLink,
+	source Source) !Payload {
 	hit := Destination{link.target, source}
-	mut origin := text.Range{}
-	if links { origin = p.Source.range(link.source, p.encoding)! }
+	origin := p.Source.range(link.source, p.encoding)!
 	target := NavigationTarget{hit, p.encoding, origin}
-	if !links {
-		location := Location.at(target)!
-		return Payload.from([location]!)
-	}
-	location := LocationLink.at(target)!
-	return Payload.from([location]!)
+	return Payload.from([T.at(target)!]!)
 }
 
 fn (mut s Session) document_links(request Call) !Payload {
@@ -79,20 +80,37 @@ fn (mut s Session) document_links(request Call) !Payload {
 fn (mut s Session) definition(request Call) !Payload {
 	params := request.arguments[PositionParams]()!
 	point := s.position(params)!
-	mut links := s.definition_links
-	source := point.Source
-	mut lookup := Project.definition
-	if request.method == 'textDocument/typeDefinition' {
-		lookup = Project.type_definition
-		links = s.type_definition_links
-	} else if local := source.local(point.offset, request.Control) {
-		return point.location(local.link, source, links)
+	types := request.method == 'textDocument/typeDefinition'
+	mut d := &s.documents
+	links := if types { s.type_definition_links } else { s.definition_links }
+	if links { return point.definitions[LocationLink](types, mut d) }
+	return point.definitions[Location](types, mut d)
+}
+
+fn (p DocumentPosition) definitions[T](types bool, mut d Documents) !Payload {
+	if !types {
+		if local := p.Source.local(p.offset, d.files.Control) {
+			return p.location[T](local.link, p.Source)
+		}
 	}
-	at := point.resolve(mut s.documents)!
-	link := lookup(at.project, at.file, at.offset) or { return Payload{} }
-	owner := link.target.symbol.owner.file
-	target := at.project.source(owner) or { return error('missing target') }
-	return point.location(link, target, links)
+	at := p.resolve(mut d)!
+	site := at.site(types) or { return Payload{} }
+	if site is hir.DefinitionLink {
+		file := site.target.symbol.owner.file
+		source := at.project.source(file) or { return Payload{} }
+		return p.location[T](site, source)
+	}
+	target := at.target(site) or { return Payload{} }
+	origin := p.Source.range(target.range, p.encoding)!
+	decls := target.declarations(mut d)!
+	if decls.len == 0 { return Payload{} }
+	mut hits := []T{cap: decls.len}
+	for decl in decls {
+		hit := NavigationTarget{decl.Destination, p.encoding, origin}
+		hits << T.at(hit)!
+	}
+	sort_unique(mut hits)
+	return Payload.from(hits)
 }
 
 fn (mut s Session) implementations(request Call) !Payload {
@@ -155,23 +173,28 @@ const prepare_calls_method = 'textDocument/prepareCallHierarchy'
 const incoming_calls_method = 'callHierarchy/incomingCalls'
 const supertypes_method = 'typeHierarchy/supertypes'
 
-fn (at ProjectPosition) hierarchy_root(calls bool) ?Declaration {
-	project := at.project
-	if calls {
-		link := project.definition(at.file, at.offset)?
-		return project.call_hierarchy(link.target.symbol)?.Declaration
-	}
-	return project.hierarchy_type(at.file, at.offset)?.Declaration
-}
-
 fn (mut s Session) prepare_hierarchy(request Call) !Payload {
 	params := request.arguments[PositionParams]()!
 	point := s.position(params)!
-	at := point.resolve(mut s.documents)!
-	calls := request.method == prepare_calls_method
-	decl := at.hierarchy_root(calls) or { return Payload{} }
+	mut d := &s.documents
+	at := point.resolve(mut d)!
+	project, file := at.project, at.file
 	format := HierarchyFormat{point.encoding, point.view.uri, request.Control}
-	return Payload.from([format.item(decl)!])
+	if request.method != prepare_calls_method {
+		typ := project.hierarchy_type(file, at.offset) or { return Payload{} }
+		return Payload.from([format.item(typ.Declaration)!])
+	}
+	target := at.target(at.site(false)) or { return Payload{} }
+	mut items := []lsp.HierarchyItem{}
+	for decl in target.declarations(mut d)! {
+		if !decl.item.is_function() { continue }
+		local := project.source(decl.symbol.owner.file) != none
+		uri := if local { format.anchor } else { decl.source.view.uri }
+		context := HierarchyFormat{ ...format, anchor: uri }
+		items << context.item(decl)!
+	}
+	if items.len == 0 { return Payload{} }
+	return Payload.from(items)
 }
 
 struct HierarchyQuery {
@@ -210,7 +233,8 @@ fn (mut s Session) related_calls(request Call) !Payload {
 	mut project := d.workspace_project(query.anchor, query.base, deps)!
 	mut decl := query.resolve(project, d.store) or { return Payload{} }
 	incoming := request.method == incoming_calls_method
-	if incoming && !decl.item.module_local() {
+	uses_callers := incoming || decl.item.is_template()
+	if uses_callers && !decl.local_search(project) {
 		reach := ModuleReach{query.uri, .consumers}
 		project = d.workspace_project(query.anchor, project, reach)!
 		decl = query.resolve(project, d.store) or { return Payload{} }

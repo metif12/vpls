@@ -15,9 +15,38 @@ mut:
 	names []string
 }
 
-struct Substitution {
+@[noinit]
+pub struct Substitution {
 	TypeBindings
 	owner ItemId
+}
+
+pub fn (s &Substitution) extent() ?int {
+	if s.types.len == 0 { return none }
+	mut size := 0
+	mut pending := []&Substitution{}
+	for {
+		args := if pending.len == 0 { s } else { pending.pop() }
+		for entry in args.types {
+			value := entry?
+			if value.head is hir.SymbolId { return none }
+			size += 1 + value.shape.depth()?
+			if nested := value.arguments { pending << nested }
+		}
+		if pending.len == 0 { break }
+	}
+	return size
+}
+
+pub fn (s &Substitution) same(other &Substitution) bool {
+	if s.owner != other.owner { return false }
+	if s.types.len != other.types.len { return false }
+	for i, entry in s.types {
+		left := entry or { return false }
+		right := other.types[i] or { return false }
+		if !left.same(right) { return false }
+	}
+	return true
 }
 
 struct TypePair {
@@ -109,7 +138,7 @@ fn (e TypeEnvironment) resolve(name TypeName) ?ValueType {
 	key := if name.qualifier == '' { name.name } else { name.qualifier }
 	if site := e.site {
 		local := site.body.names_at(site.id).visible(key)
-		if local != none { return site.parameter(local, name, e.context) }
+		if local != none { return site.parameter(local, name, e) }
 	}
 	if name.qualifier == '' && TypeClass.builtin(key) != none {
 		return ValueType{ head: key, shape: name.shape }
@@ -157,21 +186,22 @@ fn (b &BodyBinder) callable(id ReferenceId, target BoundDefinition) ?MemberRecei
 	if inputs := explicit {
 		actual := b.type_environment(id)?.arguments(inputs)
 		inference.pin(actual)?
-	} else if formula := b.body.actuals.get(id) {
-		query := &b.values
-		sources := if query is &ReceiverQuery && id == query.focus {
-			query.call
-		} else {
-			CallEvidence{ sources: b.body.arguments(formula.range) }
-		}
-		b.infer_actuals(sources, call, mut inference)?
+	} else {
+		b.infer_actuals(id, call, mut inference)?
 	}
 	args := env.substitute(inference.bindings, params)?
 	return MemberReceiver(Callable{ ...call, arguments: args })
 }
 
-fn (b &BodyBinder) infer_actuals(args CallEvidence, call Callable,
+fn (b &BodyBinder) infer_actuals(id ReferenceId, call Callable,
 	mut inference CallInference) ? {
+	formula := b.body.actuals.get(id) or { return }
+	values := b.body.arguments(formula.range)
+	query := &b.values
+	mut args := CallEvidence{ sources: values }
+	if query is &ReceiverQuery && query.focus == id {
+		args.edit = query.edit
+	}
 	item := inference.env.context.item()
 	start := int(call.unbound)
 	for i, entry in item.formals {

@@ -14,7 +14,6 @@ import modules.parser { Parse, ParseBuffer }
 import modules.resolve {
 	World,
 	BindingFacts,
-	BindingSites,
 	NameQuery,
 	SourceBindings,
 }
@@ -76,9 +75,9 @@ struct PreparedRegion {
 	entry  &RegionEntry
 }
 
-fn (p PreparedRegion) candidates(name string, world &World) !BindingSites {
+fn (p PreparedRegion) candidates(name string, world &World) !BindingFacts {
 	if cached := p.entry.value.bound {
-		if bound := cached.in_world(world) { return bound.names }
+		if cached.in_world(world) != none { return cached }
 	}
 	query := NameQuery{ source: p.region, name: name }
 	return query.candidates(world)

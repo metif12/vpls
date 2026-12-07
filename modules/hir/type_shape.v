@@ -150,13 +150,15 @@ pub fn (s TypeShape) head() LayerKind {
 	return s.layers.layer.kind()
 }
 
-fn (s TypeShape) known() bool {
+pub fn (s TypeShape) depth() ?int {
+	mut depth := 0
 	mut shape := s
 	for shape.count > 0 {
-		if !shape.layers.layer.known() { return false }
+		if !shape.layers.layer.known() { return none }
+		depth += shape.count
 		shape = shape.drop(shape.count)
 	}
-	return true
+	return depth
 }
 
 pub fn (s TypeShape) dereferenced() TypeShape {

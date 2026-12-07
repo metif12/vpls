@@ -138,6 +138,14 @@ pub fn (a Item) == (b Item) bool {
 	return voidptr(left) == voidptr(right) || *left == *right
 }
 
+pub fn (i &Item) is_template() bool {
+	if i.kind != .function_declaration { return false }
+	params := i.parameters or { return false }
+	if params.names.len > 0 { return true }
+	method := i.method or { return false }
+	return method.kind == .parameterized
+}
+
 pub fn (i &Item) is_function() bool {
 	kind := DeclarationKind.from(i.kind) or { return false }
 	return kind in [.function, .method]
@@ -276,9 +284,14 @@ pub:
 	formals       []ParameterSite
 }
 
-pub fn (o &Origin) is_sole_name(span Span) bool {
-	if o.name_count != 1 || span.start == span.end { return false }
-	return o.sites[0] == span
+pub fn (o &Origin) mentions(source string, name string) bool {
+	if name == '' { return true }
+	text := o.range.text(source)
+	at := Identifier.find(text, name, 0) or { return false }
+	if o.name_count != 1 { return true }
+	start := o.range.start + at
+	if o.sites[0] != Span{start, start + name.len} { return true }
+	return Identifier.find(text, name, at + name.len) != none
 }
 
 fn (o &Origin) selections(kind SymbolKind) []Span {
@@ -303,6 +316,7 @@ pub:
 	imports           []&Import
 	aliases           map[string][]int
 	selected          map[string]?&Import
+	templates         []int
 	container_methods []int
 }
 
@@ -310,12 +324,14 @@ fn Declarations.from(name string, items []Item) SharedDeclarations {
 	mut imports := []&Import{}
 	mut selected := map[string]?&Import{}
 	mut aliases := map[string][]int{}
+	mut templates := []int{}
 	mut methods := []int{}
 	mut complete := true
 	mut names := 0
 	for slot, item in items {
 		flags := item.modifiers
 		if flags.has(.scoped) { continue }
+		if item.is_template() { templates << slot }
 		if flags.has(.method) {
 			if item.nominal_receiver() == none { methods << slot }
 			continue
@@ -340,6 +356,7 @@ fn Declarations.from(name string, items []Item) SharedDeclarations {
 		imports:           imports
 		selected:          selected
 		aliases:           aliases
+		templates:         templates
 		container_methods: methods
 	}
 }

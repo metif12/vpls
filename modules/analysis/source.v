@@ -9,7 +9,7 @@ import modules.hir {
 	NameSite,
 	HeaderReference,
 }
-import modules.syntax { Element }
+import modules.syntax { Element, Walk }
 import modules.text { Encoding, Range }
 import modules.vfs { FileId, View }
 import modules.resolve { World, SourceBindings }
@@ -164,6 +164,15 @@ fn (source Source) prepare(selection RegionTarget, control Control) !PreparedReg
 		Span { source.expand(source.select_region(key), control)! }
 	}
 	return source.lower(node, control)
+}
+
+fn (s Source) prepare_body(id BodyId, mut walk Walk,
+	control Control) !PreparedRegion {
+	if cached := s.queries.prepared(id) { return cached }
+	surface := s.index().surface
+	tree := s.queries.syntax.tree
+	node := surface.region_node(id, mut walk) or { tree.root() }
+	return s.lower(s.expand(node, control)!, control)
 }
 
 fn (source Source) lower(node Element, control Control) !PreparedRegion {

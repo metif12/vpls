@@ -19,6 +19,7 @@ type Dispatch = AsmGroup
 	| Invocation[Node]
 	| Invocation[Scope]
 	| Invocation[Scoped]
+	| ListStart
 	| Node
 	| RangeTail
 	| Sequence
@@ -33,7 +34,7 @@ fn (d Dispatch) execute(mut p Parser) Dispatch {
 		Finished { d }
 		Entry { d.resume(mut p) }
 		Expression, ExpressionTail, RangeTail { d.resume(mut p) }
-		Series, SeriesTail, Sequence { d.resume(mut p) }
+		Series, SeriesTail, ListStart, Sequence { d.resume(mut p) }
 		TypeMode, TypeOperand, FunctionName { d.resume(mut p) }
 		Node, AsmGroup, AttributePlacement, Statement { d.resume(mut p) }
 		Invocation[bool], Invocation[syntax.Marker], Invocation[Node],

@@ -111,7 +111,7 @@ fn (d &DiagnosticQuery) missing_module(node Element,
 fn (mut d DiagnosticQuery) check(binder BodyBinder) ! {
 	body := binder.body
 	for id in body.uses() {
-		if d.world.control.checkpoint(id.index) { return error('request cancelled') }
+		d.world.control.poll(id.index)!
 		target := binder.target(id) or { continue }
 		ref := body.reference(id)
 		if target is hir.SymbolId && ref.kind != .callee { continue }
@@ -135,20 +135,12 @@ fn (mut d DiagnosticQuery) check(binder BodyBinder) ! {
 }
 
 fn (missing MissingName) diagnostic(name string, range Span) SemanticDiagnostic {
-	return match missing {
-		.value {
-			message := 'unknown name `${name}`'
-			SemanticDiagnostic{range, .unknown_name, message}
-		}
-		.type_name {
-			message := 'unknown type `${name}`'
-			SemanticDiagnostic{range, .unknown_type, message}
-		}
-		.function {
-			message := 'unknown function `${name}`'
-			SemanticDiagnostic{range, .unknown_function, message}
-		}
+	code, noun := match missing {
+		.value { DiagnosticCode.unknown_name, 'name' }
+		.type_name { DiagnosticCode.unknown_type, 'type' }
+		.function { DiagnosticCode.unknown_function, 'function' }
 	}
+	return SemanticDiagnostic{range, code, 'unknown ${noun} `${name}`'}
 }
 
 fn (target ReferenceTarget) diagnostic(name string,

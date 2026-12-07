@@ -120,8 +120,10 @@ pub fn (e Element) documentation() (int, int) {
 }
 
 pub fn (e Element) same_syntax(other Element) bool {
-	a, b := Walk.single(e), Walk.single(other)
-	return a.same_entries(b) && e.borrowed_text() == other.borrowed_text()
+	count := e.limit - e.index
+	if count != other.limit - other.index { return false }
+	if e.borrowed_text() != other.borrowed_text() { return false }
+	return Walk.single(e).common(Walk.single(other), false) == count
 }
 
 pub fn (e Element) text() string {
@@ -145,10 +147,8 @@ pub fn (e Element) walk() Walk {
 }
 
 pub fn (e Element) lookup(kind Kind) ?Element {
-	for child in e.children() {
-		if child.kind == kind { return child }
-	}
-	return none
+	mut children := e.children()
+	return children.seek(kind)
 }
 
 pub fn (e Element) after(kind lexer.Kind) ?Walk {

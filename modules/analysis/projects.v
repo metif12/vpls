@@ -14,7 +14,7 @@ mut:
 fn (mut q ProjectQuery) refresh(mut files Files) !&Project {
 	changes := files.store.changes(q.verified_at)
 	revision := changes.revision
-	files.check()!
+	files.poll(0)!
 	q.value.world = q.value.world.with_control(files.Control)
 	if q.verified_at == revision {
 		return q.value
@@ -24,7 +24,7 @@ fn (mut q ProjectQuery) refresh(mut files Files) !&Project {
 		return error('project inputs were released')
 	}
 	for id in changes {
-		files.check()!
+		files.poll(0)!
 		previous := q.value.source(id) or { continue }
 		view := files.store.view(id)!
 		if voidptr(view.text) == voidptr(previous.view.text) { continue }
@@ -32,7 +32,7 @@ fn (mut q ProjectQuery) refresh(mut files Files) !&Project {
 	}
 	if sources.len > 0 {
 		value := q.value.refresh(revision, sources)!
-		files.check()!
+		files.poll(0)!
 		q.value = value
 	}
 	q.verified_at = revision
@@ -178,7 +178,7 @@ pub fn (p &Projects) cached(root FileId) ?&Project {
 }
 
 pub fn (mut d Projects) project(view View) !&Project {
-	d.files.check()!
+	d.files.poll(0)!
 	mut root := view.id
 	if scope := d.scope.owners[view.id] {
 		root = scope.root
@@ -264,7 +264,7 @@ pub fn (mut f Files) snapshot(inputs ModuleInputs,
 	}
 	revision := f.store.changes(0).revision
 	mut snapshot := Project.new(revision, modules, previous)!
-	f.check()!
+	f.poll(0)!
 	snapshot.world = snapshot.world.with_control(f.Control)
 	return snapshot
 }

@@ -108,7 +108,7 @@ fn (mut search DirectoryImports) reaches_caller(dest ModuleLayout) !bool {
 		dest.base: true
 	}
 	for i := 0; i < pending.len; i++ {
-		loader.capture.inputs.control.check()!
+		loader.capture.inputs.control.poll(0)!
 		root := pending[i].base
 		mut source := loader.capture.inventory(pending[i])!
 		imports := source.header(mut loader.capture)!.paths
@@ -162,7 +162,7 @@ fn (mut search DirectoryImports) exports(names SortedStrings) !ExportPaths {
 	mut seen := map[string]bool{}
 	mut files := map[string][]string{}
 	for path in paths {
-		capture.inputs.control.check()!
+		capture.inputs.control.poll(0)!
 		dest := search.binding(path) or { continue }
 		sources := capture.modules[dest.base] or { continue }
 		key := os.join_path_single(dest.base, path.all_after_last('.'))
@@ -195,7 +195,7 @@ fn (mut c Capture) import_directories(root string) ![]string {
 	mut seen := map[string]bool{}
 	mut pending := ['']
 	for pending.len > 0 {
-		control.check()!
+		control.poll(0)!
 		relative := pending.pop()
 		path := os.join_path(root, relative)
 		dir := c.listing(path) or { continue }

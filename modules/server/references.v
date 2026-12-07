@@ -128,5 +128,5 @@ fn (target WorkspaceDeclaration) search(read WorkspaceRead,
 		}
 		results.collect(snapshot, decl)!
 	}
-	d.files.check()!
+	d.files.poll(0)!
 }

@@ -76,7 +76,7 @@ fn test_alias_hints_keep_shape_and_reject_unresolved_representations() {
 		parsed := EntryPoint.file.source('type Alias = ${form}')!
 		assert parsed.diagnostics.len == 0
 		surface := Surface.lower(parsed.tree)
-		hint := surface.items[0].annotation() or {
+		hint := surface.items[0].typ[TypeHint]() or {
 			assert expected == 'unknown', form
 			continue
 		}
@@ -110,7 +110,7 @@ fn test_embedded_names_and_hints_preserve_terminal_source_positions() {
 		origin := surface.origins[slot].selections(.declaration)[0]
 		assert origin.start == content.index('Row')?
 		assert content[origin.start..origin.end] == 'Row'
-		hint := surface.items[slot].annotation() or {
+		hint := surface.items[slot].typ[TypeHint]() or {
 			assert head == 'unknown', form
 			continue
 		}

@@ -1,6 +1,7 @@
 module stdio
 
 import io
+import os
 import modules.task { Cancellation }
 
 #include <poll.h>
@@ -25,36 +26,18 @@ pub fn (mut input Input) stop() {
 }
 
 pub fn (mut input Input) read(mut buffer []u8) !int {
-	if buffer.len == 0 {
-		return 0
-	}
+	if buffer.len == 0 { return 0 }
 	mut descriptor := C.pollfd{ fd: 0, events: C.POLLIN }
 	for {
 		stopped := input.stopped.cancelled()
-		if stopped {
-			return io.Eof{}
-		}
+		if stopped { break }
 		ready := C.poll(&descriptor, 1, 25)
-		if ready == 0 {
-			continue
-		}
-		if ready < 0 && C.errno == C.EINTR {
-			continue
-		}
-		if ready < 0 {
-			return error('stdin poll failed')
-		}
-		count := int(C.read(0, buffer.data, uint(buffer.len)))
-		if count < 0 && C.errno == C.EINTR {
-			continue
-		}
-		if count < 0 {
-			return error('stdin read failed')
-		}
-		if count == 0 {
-			return io.Eof{}
-		}
-		return count
+		if ready == 0 { continue }
+		mut count := ready
+		if ready > 0 { count = C.read(0, buffer.data, uint(buffer.len)) }
+		if count > 0 { return count }
+		if count == 0 { break }
+		if C.errno != C.EINTR { return os.last_error() }
 	}
 	return io.Eof{}
 }

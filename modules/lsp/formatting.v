@@ -1,6 +1,7 @@
 module lsp
 
-import modules.rpc { Integer }
+import modules.rpc { Fault, Integer }
+import modules.formatting as fmt
 import modules.text { Encoding, Replacement, Snapshot }
 
 pub struct FormattingParams {
@@ -14,6 +15,25 @@ pub:
 	range InputRange @[required]
 }
 
+pub struct OnTypeOptions {
+pub:
+	first string   = fmt.newline_trigger  @[json: 'firstTriggerCharacter']
+	more  []string = fmt.closing_triggers @[json: 'moreTriggerCharacter']
+}
+
+pub struct OnTypeFormattingParams {
+	PositionParams
+pub:
+	options FormattingOptions @[required]
+	ch      string            @[required]
+}
+
+pub fn (p OnTypeFormattingParams) validate() ! {
+	if p.ch.len > 4 || p.ch.len_utf8() != 1 {
+		return error('expected one trigger character')
+	}
+}
+
 struct FormattingOptions {
 	tab_size                 string @[json: 'tabSize'; raw; required]
 	insert_spaces            bool   @[json: 'insertSpaces'; required]
@@ -22,8 +42,15 @@ struct FormattingOptions {
 	trim_final_newlines      ?bool  @[json: 'trimFinalNewlines']
 }
 
+pub fn (o FormattingOptions) indentation() !fmt.IndentStyle {
+	width := Integer.unsigned(o.tab_size, 'tabSize') or {
+		return Fault{.invalid_params, err.msg()}
+	}
+	return fmt.IndentStyle{u32(width), o.insert_spaces}
+}
+
 pub fn (p FormattingParams) validate() ! {
-	Integer.unsigned(p.options.tab_size, 'tabSize')!
+	p.options.indentation()!
 }
 
 pub fn TextEdit.replacements(original &Snapshot, changes []Replacement,

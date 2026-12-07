@@ -5,7 +5,7 @@ import modules.syntax { Kind, Marker }
 fn (mut p Parser) if_expression(marker Marker) Dispatch {
 	p.bump()
 	p.wait(marker, Parser.if_else)
-	p.pending << Entry{Parser.block}
+	p.pending << statement_block
 	p.wait(marker, Parser.if_condition)
 	return p.guard_operand()
 }
@@ -47,13 +47,13 @@ fn (mut p Parser) if_else(marker Marker) Dispatch {
 		p.pending << node
 		return p.if_expression(p.builder.start())
 	}
-	return p.block_finish(node)
+	return p.wrap(node, statement_block)
 }
 
 fn (mut p Parser) for_statement(outer Marker) Dispatch {
 	p.bump()
 	p.pending << Node{outer, .for_statement}
-	p.pending << Entry{Parser.block}
+	p.pending << statement_block
 	if p.current() == .left_brace {
 		return p.advance()
 	}
@@ -134,7 +134,7 @@ fn (mut p Parser) defer_statement(marker Marker) Dispatch {
 		}
 	}
 	node := Node{marker, .defer_statement}
-	return p.block_finish(node)
+	return p.wrap(node, statement_block)
 }
 
 fn (mut p Parser) assert_message(marker Marker) Dispatch {

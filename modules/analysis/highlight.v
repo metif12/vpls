@@ -92,7 +92,7 @@ mut:
 pub fn (p &Project) highlights[T](file FileId, range Span, mut output T) ! {
 	mut query := p.regions(file, range, .names)!
 	for {
-		node := query.next() or { return p.world.control.check() }
+		node := query.next() or { return p.world.control.poll(0) }
 		if node.kind != .token {
 			region := query.bind(node)!
 			region.highlight(mut output)!
@@ -114,7 +114,7 @@ fn (region BoundRange) highlight[T](mut output T) ! {
 	walk.skip_before(range.start)
 	control := region.project.world.control
 	for step := 0; ; step++ {
-		if control.checkpoint(step) { return error('request cancelled') }
+		control.poll(step)!
 		token := walk.seek(.token) or { break }
 		if token.start >= range.end { break }
 		if token.end <= range.start { continue }

@@ -18,7 +18,10 @@ pub fn (p InputPosition) position() !text.Position {
 }
 
 pub fn (p InputPosition) offset(snapshot &Snapshot, encoding Encoding) !int {
-	return snapshot.offset(p.position()!, encoding)
+	point := p.position() or { return Fault{.invalid_params, err.msg()} }
+	return snapshot.offset(point, encoding) or {
+		return Fault{.invalid_params, err.msg()}
+	}
 }
 
 pub struct InputRange {

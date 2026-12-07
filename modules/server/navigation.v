@@ -43,9 +43,7 @@ fn (p DocumentPosition) resolve(mut d Documents) !ProjectPosition {
 fn (mut s Session) position(params PositionParams) !DocumentPosition {
 	view := s.documents.view(params.text_document.uri)!
 	encoding := s.documents.encoding
-	offset := params.position.offset(view.text, encoding) or {
-		return Fault{.invalid_params, err.msg()}
-	}
+	offset := params.position.offset(view.text, encoding)!
 	source := s.documents.files.source(view)!
 	return DocumentPosition{source, offset, encoding}
 }
@@ -119,7 +117,7 @@ fn (mut s ImplementationSearch[T]) collect(project &Project,
 	query ImplementationQuery) ! {
 	range := s.Source.range(query.source, s.encoding)!
 	for id in project.implementations(query)! {
-		s.control.check()!
+		s.control.poll(0)!
 		decl := project.declared(id.symbol()) or { continue }
 		target := NavigationTarget{decl.Destination, s.encoding, range}
 		s.hits << T.at(target)!
@@ -234,7 +232,7 @@ fn (mut s Session) related_types(request Call) !Payload {
 	direction := if supers { HierarchyDirection.supertypes } else { .subtypes }
 	mut items := ArrayOutput{}
 	for owner in root.related(direction)! {
-		request.check()!
+		request.poll(0)!
 		target := project.declared(owner.symbol()) or { continue }
 		items.write(query.item(target)!)
 	}

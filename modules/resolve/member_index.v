@@ -3,24 +3,13 @@ module resolve
 import modules.ast { DeclarationKind }
 import modules.hir { Index, Item, ItemId }
 import modules.task { Control }
-import modules.sequence { partition_point }
-
-struct NamedDefinition {
-	Definition
-	name string
-}
+import modules.sequence { SortedStrings }
 
 struct MemberScope {
 	Nominal
 mut:
-	names     ?&MemberNames
-	embedding ?&Embedding
-}
-
-fn (s MemberScope) parents() ?[]EmbeddedScope {
-	group := s.embedding or { return []EmbeddedScope{} }
-	if group.invalid { return none }
-	return group.edges
+	names   ?&MemberNames
+	parents ?[]EmbeddedScope = []EmbeddedScope{}
 }
 
 struct MemberBase {
@@ -31,13 +20,16 @@ struct MemberBase {
 struct MemberNames {
 	base ?MemberBase
 mut:
-	entries  []NamedDefinition
+	entries  map[string][]Definition
+	names    SortedStrings
 	complete bool = true
 }
 
 fn (mut s MemberNames) append(name string, definition Definition) {
 	key := definition.kind.member_name(name)
-	s.entries << NamedDefinition{definition, key}
+	mut group := s.entries[key] or { []Definition{} }
+	group << definition
+	s.entries[key] = group
 }
 
 fn (mut names MemberNames) embedded(kind NominalKind, index &Index, slot int) {
@@ -73,25 +65,10 @@ fn (mut names MemberNames) method(world &World, owner ItemId, receiver ItemId) {
 	}
 }
 
-fn (s &MemberNames) lower_bound(name string) int {
-	before := fn (row NamedDefinition, key string) bool {
-		return row.name < key
-	}
-	return partition_point(s.entries, name, before)
-}
-
-fn (s &MemberNames) contains(name string) bool {
-	entry := s.entries[s.lower_bound(name)] or { return false }
-	return entry.name == name
-}
-
-fn (s &MemberNames) collect(prefixes [2]string, mut keys []string) {
+fn (mut s MemberNames) collect(prefixes [2]string, mut keys []string) {
+	s.names.load_keys(s.entries)
 	for prefix in prefixes {
-		for i in s.lower_bound(prefix) .. s.entries.len {
-			name := s.entries[i].name
-			if !name.starts_with(prefix) { break }
-			keys << name
-		}
+		keys << s.names.prefixed(prefix)
 		if prefix == '' { break }
 	}
 }
@@ -105,7 +82,6 @@ fn (w &World) container_methods() ?&MemberNames {
 		index := w.inputs.index(slot)
 		names.include_containers(index, w.control)?
 	}
-	names.entries.sort(a.name < b.name)
 	members.containers = names
 	return names
 }
@@ -125,10 +101,8 @@ fn (s &MemberNames) select[T](query &T, w &World) MemberSelection {
 	restricted := query.access !in [.contract, .layout]
 	if !s.complete { return uncertain_member }
 	mut selected := MemberSelection{}
-	start := s.lower_bound(query.name)
-	for slot in start .. s.entries.len {
-		entry := &s.entries[slot]
-		if entry.name != query.name { break }
+	group := s.entries[query.name] or { return selected }
+	for slot, entry in group {
 		if query.kind != entry.kind { continue }
 		if w.control.checkpoint(slot) { return uncertain_member }
 		fit := query.bind(w, entry) or { continue }
@@ -136,7 +110,7 @@ fn (s &MemberNames) select[T](query &T, w &World) MemberSelection {
 		owner := entry.id.owner.file
 		visible := !private || w.slots[owner].module == query.module_id
 		active := !entry.modifiers.has(.conditional) && fit.rank != .unknown
-		member := BoundDefinition{entry.Definition, fit.bindings}
+		member := BoundDefinition{entry, fit.bindings}
 		found := if visible && active { ?BoundDefinition(member) } else { none }
 		selected = selected.merge(MemberSelection{fit.rank, found})
 	}
@@ -154,21 +128,28 @@ mut:
 
 fn (mut m MemberIndex) validate_embeddings(first int) {
 	count := m.scopes.len - first
-	mut order := EmbeddingOrder{
-		parents: [][]int{len: count}
-		pending: []int{len: count}
-	}
+	mut parents := [][]int{len: count}
+	mut pending := []int{len: count}
+	mut ready := []int{}
 	for slot in 0 .. count {
-		order.include(m, first, slot)
+		edges := m.scopes[first + slot].parents or { continue }
+		for edge in edges {
+			child := edge.target - first
+			if child >= 0 { parents[child] << slot }
+			blocked := m.scopes[edge.target].parents == none
+			pending[slot] += int(child >= 0 || blocked)
+		}
+		if pending[slot] == 0 { ready << slot }
 	}
-	for order.ready.len > 0 {
-		leaf := order.ready.pop()
-		order.release(leaf)
+	for ready.len > 0 {
+		leaf := ready.pop()
+		for parent in parents[leaf] {
+			pending[parent]--
+			if pending[parent] == 0 { ready << parent }
+		}
 	}
-	for slot, pending in order.pending {
-		if pending == 0 { continue }
-		mut group := m.scopes[first + slot].embedding or { continue }
-		group.invalid = true
+	for slot, dependencies in pending {
+		if dependencies > 0 { m.scopes[first + slot].parents = none }
 	}
 }
 
@@ -182,7 +163,7 @@ fn (mut m MemberIndex) promoted(root int, mode Promotion,
 	control Control) ?[]int {
 	plan := m.plans[int(mode)]
 	if plan.root == root { return plan.slots }
-	edges := m.scopes[root].parents()?
+	edges := m.scopes[root].parents?
 	if edges.len == 0 { return []int{} }
 	interfaces := mode != .fields || m.scopes[root].kind == .interface_type
 	mut seen := []MemberVisit{len: m.scopes.len}
@@ -200,39 +181,10 @@ fn (mut m MemberIndex) promoted(root int, mode Promotion,
 		if mode == .methods && source.kind == .alias { continue }
 		if seen[edge.target].has(.expanded) { continue }
 		seen[edge.target].set(.expanded)
-		if group := target.embedding { pending << group.edges }
+		pending << target.parents?
 	}
 	m.plans[int(mode)] = MemberPlan{root, slots}
 	return slots
-}
-
-struct EmbeddingOrder {
-mut:
-	parents [][]int
-	pending []int
-	ready   []int
-}
-
-fn (mut order EmbeddingOrder) include(members &MemberIndex, first int, slot int) {
-	scope := members.scopes[first + slot].embedding or { return }
-	if scope.invalid { return }
-	for edge in scope.edges {
-		child := members.scopes[edge.target].embedding or { continue }
-		if edge.target < first {
-			order.pending[slot] += int(child.invalid)
-			continue
-		}
-		order.pending[slot]++
-		order.parents[edge.target - first] << slot
-	}
-	if order.pending[slot] == 0 { order.ready << slot }
-}
-
-fn (mut order EmbeddingOrder) release(leaf int) {
-	for parent in order.parents[leaf] {
-		order.pending[parent]--
-		if order.pending[parent] == 0 { order.ready << parent }
-	}
 }
 
 fn (w &World) member_scope(owner ItemId) ?int {
@@ -243,9 +195,9 @@ fn (w &World) member_scope(owner ItemId) ?int {
 	mut linked := false
 	for current := first; current < members.scopes.len; current++ {
 		if w.control.checkpoint(current) { break }
-		group := w.embedding_group(members.scopes[current]) or { continue }
-		members.scopes[current].embedding = group
-		linked = true
+		edges := w.embeddings(members.scopes[current])
+		members.scopes[current].parents = edges
+		if parents := edges { linked = linked || parents.len > 0 }
 	}
 	if linked { members.validate_embeddings(first) }
 	if !w.control.checkpoint(0) { return root }
@@ -295,7 +247,6 @@ fn (w &World) scope_names(slot int) ?&MemberNames {
 		names.method(w, method, scope.owner)
 	}
 	if w.control.checkpoint(0) { return none }
-	names.entries.sort(a.name < b.name)
 	members.scopes[slot].names = names
 	return names
 }
@@ -323,13 +274,7 @@ struct EmbeddedScope {
 	target int
 }
 
-struct Embedding {
-mut:
-	edges   []EmbeddedScope
-	invalid bool
-}
-
-fn (w &World) embedding_group(scope MemberScope) ?&Embedding {
+fn (w &World) embeddings(scope MemberScope) ?[]EmbeddedScope {
 	file := w.scope(scope.owner.file)?
 	index := file.index
 	parent := index.slot(scope.owner)?
@@ -338,15 +283,12 @@ fn (w &World) embedding_group(scope MemberScope) ?&Embedding {
 		item := &index.surface.items[i]
 		if item.kind != .embedded_type { continue }
 		if item.names.len != 1 || item.modifiers.has(.conditional) {
-			return &Embedding{ invalid: true }
+			return none
 		}
-		edge := w.embedding(index.id(i), scope.kind) or {
-			return &Embedding{ invalid: true }
-		}
+		edge := w.embedding(index.id(i), scope.kind)?
 		edges << edge
 	}
-	if edges.len == 0 { return none }
-	return &Embedding{ edges: edges }
+	return edges
 }
 
 fn (world &World) embedding(owner ItemId, parent NominalKind) ?EmbeddedScope {

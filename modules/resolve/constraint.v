@@ -1,7 +1,7 @@
 module resolve
 
 import modules.ast { DeclarationKind }
-import modules.hir { TypeHint, ItemId, SymbolId }
+import modules.hir { TypeHint, ResultTypes, ItemId, SymbolId }
 import modules.sequence { sort_unique }
 
 enum BoundCheck {
@@ -103,7 +103,7 @@ fn (r &Requirement) matches(found TypeEnvironment) bool {
 	mutable := spec.modifiers.has(.mutable)
 	if r.kind == .field {
 		if mutable && !item.modifiers.has(.mutable) { return false }
-		return e.same_hint(spec.annotation(), found, item.annotation())
+		return e.same_hint(spec.typ[TypeHint](), found, item.typ[TypeHint]())
 	}
 	if !spec.accepts_method_shape(item) { return false }
 	params := item.parameters or { return false }
@@ -117,10 +117,10 @@ fn (r &Requirement) matches(found TypeEnvironment) bool {
 		if !e.same_hint(formal.typ, found, candidate.typ) { return false }
 	}
 	if spec.returns != .typed { return true }
-	a := spec.result_types() or {
-		return e.same_hint(spec.annotation(), found, item.annotation())
+	a := spec.typ[ResultTypes]() or {
+		return e.same_hint(spec.typ[TypeHint](), found, item.typ[TypeHint]())
 	}
-	b := item.result_types() or { return false }
+	b := item.typ[ResultTypes]() or { return false }
 	left := CallResults{e, a, a.layer}
 	right := CallResults{found, b, b.layer}
 	return left.same(right)
@@ -212,14 +212,14 @@ fn (c &InterfaceContract) implementations(types &TypeCatalog,
 	control := c.world.control
 	mut ids := []ItemId{}
 	for slot in types.candidates(c) {
-		control.check()!
+		control.poll(0)!
 		value := types.concrete[slot].value()
 		matched := c.implementation(value, selection) or { continue }
 		if excluding.any(it.implementation(value, none) != none) { continue }
 		ids << matched
 	}
 	sort_unique(mut ids)
-	control.check()!
+	control.poll(0)!
 	return ids
 }
 

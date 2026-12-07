@@ -103,7 +103,7 @@ pub fn (p &Project) inlay_hints(file FileId, range Span) ![]Inlay {
 		region := query.bind(node)!
 		hints.region(region)!
 	}
-	p.world.control.check()!
+	p.world.control.poll(0)!
 	hints.items.sort(a.offset < b.offset)
 	return hints.items
 }
@@ -122,7 +122,7 @@ fn (mut h InlayHints) region(region &BoundRange) ! {
 		call := Invocation.cast(node) or { continue }
 		h.arguments(call, region)
 	}
-	control.check()!
+	control.poll(0)!
 }
 
 fn (mut h InlayHints) arguments(call Invocation, region &BoundRange) {
@@ -161,7 +161,7 @@ pub fn (h CallHierarchy) outgoing() ![]CallGroup {
 	mut groups := []CallGroup{}
 	sites := bound.names.within(h.range)
 	for i in 0 .. sites.len() {
-		if world.control.checkpoint(i) { return error('request cancelled') }
+		world.control.poll(i)!
 		site := sites.at(i)
 		if site.id.kind != .call { continue }
 		target := h.project.declared(site.id.symbol) or { continue }
@@ -179,7 +179,7 @@ pub fn (h CallHierarchy) outgoing() ![]CallGroup {
 pub fn (h CallHierarchy) incoming() ![]CallGroup {
 	found := h.project.declaration_references(h.symbol)
 	control := h.project.world.control
-	control.check()!
+	control.poll(0)!
 	mut callers := []CallGroup{}
 	for file in found.by_file() {
 		source := h.project.source(file[0].file) or { continue }
@@ -201,7 +201,7 @@ fn (s Source) collect_callers(uses []hir.Occurrence, control Control,
 	index := s.index()
 	mut enclosing := Span{}
 	for i, use in uses {
-		if control.checkpoint(i) { return error('request cancelled') }
+		control.poll(i)!
 		if use.kind != .call { continue }
 		if enclosing.contains(use.range) {
 			callers.last().sites << use.range

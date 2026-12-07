@@ -17,7 +17,7 @@ fn (mut p Parser) match_body(scoped Scoped) Dispatch {
 fn (mut p Parser) branches(node Node, kind Kind, scope Scope) Dispatch {
 	if p.current() == .left_brace {
 		p.pending << node
-		return p.braced(kind, scope)
+		return ListStart{ kind: kind, scope: scope }
 	}
 	p.expect(.left_brace)
 	return node.resume(mut p)
@@ -38,9 +38,9 @@ fn (mut p Parser) match_block(scoped Scoped) Dispatch {
 	node := Node{scoped.marker, .match_branch}
 	if scoped.scope.site in [.file, .member] {
 		p.pending << node
-		return p.comptime_body(scoped.scope)
+		return ListStart{ kind: .comptime_block, scope: scoped.scope }
 	}
-	return p.block_finish(node)
+	return p.wrap(node, statement_block)
 }
 
 fn (mut p Parser) match_pattern() Dispatch {

@@ -20,6 +20,7 @@ struct Scope {
 
 fn (mut p Parser) comptime_start(scoped Scoped) Dispatch {
 	p.expect(.dollar)
+	body := ListStart{ kind: .comptime_block, scope: scoped.scope }
 	if p.current() == .kw_match {
 		node := Node{scoped.marker, .comptime_expression}
 		p.pending << node
@@ -28,7 +29,7 @@ fn (mut p Parser) comptime_start(scoped Scoped) Dispatch {
 	}
 	if p.take(.kw_if) {
 		p.wait(scoped, Parser.comptime_else)
-		return p.then(head_expr, scoped.scope, Parser.comptime_body)
+		return p.wrap(body, head_expr)
 	}
 	if p.take(.kw_for) {
 		first := p.builder.start()
@@ -41,14 +42,10 @@ fn (mut p Parser) comptime_start(scoped Scoped) Dispatch {
 		}
 		p.expect(.kw_in)
 		p.pending << Node{scoped.marker, .comptime_for}
-		return p.then(head_expr, scoped.scope, Parser.comptime_body)
+		return p.wrap(body, head_expr)
 	}
 	p.expect_word()
 	return p.complete(scoped.marker, .comptime_expression)
-}
-
-fn (mut p Parser) comptime_body(scope Scope) Dispatch {
-	return p.braced(.comptime_block, scope)
 }
 
 fn (mut p Parser) scoped_item(scope Scope) Dispatch {
@@ -74,5 +71,5 @@ fn (mut p Parser) comptime_else(scoped Scoped) Dispatch {
 		nested := Scoped{p.builder.start(), scoped.scope}
 		return Invocation[Scoped]{nested, Parser.comptime_start}
 	}
-	return p.comptime_body(scoped.scope)
+	return ListStart{ kind: .comptime_block, scope: scoped.scope }
 }

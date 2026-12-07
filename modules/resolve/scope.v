@@ -190,10 +190,7 @@ fn (s &Scope) resolve(name string, external bool) Resolution {
 }
 
 fn (mut s Scope) matching(prefix string) []string {
-	if s.ordered.len == 0 {
-		s.ordered = s.entries.keys()
-		s.ordered.sort()
-	}
+	s.ordered.load_keys(s.entries)
 	return s.ordered.prefixed(prefix)
 }
 

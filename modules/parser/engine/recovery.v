@@ -9,60 +9,40 @@ mut:
 	input  &Lexed @[required]
 	cursor int
 	next   int
-	pairs  []int
+	pairs  map[int]int
+	opens  []int
 }
 
 fn (p &TokenCursor) current() lexer.Kind {
 	return p.input.kinds[p.cursor]
 }
 
-fn (mut p TokenCursor) paired(index int) int {
-	if p.pairs.len > 0 { return p.pairs[index] }
-	opening := p.input.kinds[index]
-	return p.closing(index, opening)
-}
-
-fn (mut p TokenCursor) closing(index int, opening Kind) int {
+fn (mut p TokenCursor) paired(index int, virtual ?Kind) int {
+	if end := p.pairs[index] { return end }
 	kinds := p.input.kinds
+	opening := virtual or { kinds[index] }
+	close := opening.closer() or { panic('expected an opening token') }
 	eof := kinds.len - 1
-	end := opening.closer() or { panic('expected an opening token') }
-	mut slot := index + 1
-	for slot < eof {
+	p.opens.clear()
+	p.opens << index
+	for slot := index + 1; slot < eof; slot++ {
 		if p.input.control.checkpoint(slot) { return eof }
 		kind := kinds[slot]
-		if kind == end { return slot }
-		bracket := end == .right_bracket && kind.is_bracket()
-		if kind != opening && !bracket {
-			slot++
+		if kind == close {
+			p.pairs[p.opens.pop()] = slot
+			if p.opens.len == 0 { return slot }
 			continue
 		}
-		if p.pairs.len == 0 {
-			p.pairs = p.delimiter_pairs() or { return eof }
+		bracket := close == .right_bracket && kind.is_bracket()
+		if kind != opening && !bracket { continue }
+		if end := p.pairs[slot] {
+			slot = end
+			continue
 		}
-		slot = p.pairs[slot] + 1
+		p.opens << slot
 	}
+	for open in p.opens { p.pairs[open] = eof }
 	return eof
-}
-
-fn (p &TokenCursor) delimiter_pairs() ?[]int {
-	input := p.input
-	eof := input.kinds.len - 1
-	mut pending := [256]int{init: eof}
-	mut links := []int{len: input.kinds.len}
-	links[eof] = eof
-	for slot := eof - 1; slot >= 0; slot-- {
-		if input.control.checkpoint(slot) { return none }
-		kind := input.kinds[slot]
-		end := kind.closer() or {
-			links[slot] = pending[int(kind)]
-			pending[int(kind)] = slot
-			continue
-		}
-		close := pending[int(end)]
-		links[slot] = close
-		pending[int(end)] = links[close]
-	}
-	return links
 }
 
 fn (p &TokenCursor) significant_after(index int) int {
@@ -118,12 +98,8 @@ fn (p &TokenCursor) next_on_line(index int) ?lexer.Kind {
 	kind := p.input.kinds[next]
 	start := p.input.token(index).end
 	end := p.input.token(next).start
-	for offset in start .. end {
-		if p.input.source[offset] in [`\n`, `\r`] {
-			return none
-		}
-	}
-	return kind
+	gap := p.input.source.substr_unsafe(start, end)
+	return if gap.contains_any('\r\n') { none } else { kind }
 }
 
 fn (mut p TokenCursor) block_boundary() bool {

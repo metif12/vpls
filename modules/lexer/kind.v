@@ -148,28 +148,36 @@ pub fn (k Kind) is_word() bool {
 	return k == .identifier || k.is_keyword()
 }
 
-fn Kind.keywords() [256]Keyword {
-	mut values := [256]Keyword{}
-	$for kind in Kind.values {
-		Keyword.insert(mut values, Kind(kind.value), kind.name)
+fn Keyword.table() [256][]Keyword {
+	mut buckets := [256][]Keyword{}
+	$for entry in Kind.values {
+		kind := Kind(entry.value)
+		if kind.is_keyword() { kind.register_word(entry.name, mut buckets) }
 	}
-	return values
+	return buckets
 }
 
 pub fn Kind.word(word string) Kind {
 	if word.len == 0 { return .identifier }
-	mut slot := Keyword.slot(word)
-	for {
-		entry := keyword_kinds[slot]
-		if entry.word.len == 0 { return .identifier }
+	for entry in keyword_kinds[Keyword.bucket(word)] {
 		if entry.word == word { return entry.kind }
-		slot = (slot + 1) & max_u8
 	}
 	return .identifier
 }
 
 pub fn (k Kind) is_bracket() bool {
 	return k in [.left_bracket, .gated_left_bracket, .attribute_start]
+}
+
+pub fn (k Kind) continues_expression() bool {
+	return match k {
+		.kw_or, .dot, .logical_and, .logical_or, .pipe { true }
+		.less, .less_equal, .greater, .greater_equal { true }
+		.equal, .not_equal { true }
+		.slash, .percent, .left_shift, .right_shift { true }
+		.unsigned_shift, .caret { true }
+		else { false }
+	}
 }
 
 pub fn (token Kind) closer() ?Kind {
@@ -202,30 +210,25 @@ struct Keyword {
 	kind Kind
 }
 
-@[inline]
-fn Keyword.slot(word string) int {
-	first := int(word[0])
-	last := word[word.len - 1]
-	return (first * 31 + last * 7 + word.len) & max_u8
-}
-
-fn Keyword.insert(mut values [256]Keyword, kind Kind, spelling string) {
-	if !kind.is_keyword() { return }
-	name := match kind {
+fn (kind Kind) register_word(spelling string, mut buckets [256][]Keyword) {
+	word := match kind {
 		.kw_global { '__global' }
 		.kw_likely { '_likely_' }
 		.kw_offsetof { '__offsetof' }
 		.kw_unlikely { '_unlikely_' }
 		else { spelling.all_after('kw_') }
 	}
-	mut slot := Keyword.slot(name)
-	for values[slot].word.len > 0 {
-		slot = (slot + 1) & max_u8
-	}
-	values[slot] = Keyword{name, kind}
+	buckets[Keyword.bucket(word)] << Keyword{word, kind}
 }
 
-const keyword_kinds = Kind.keywords()
+@[inline]
+fn Keyword.bucket(word string) int {
+	first := int(word[0])
+	last := word[word.len - 1]
+	return (first * 31 + last * 7 + word.len) & max_u8
+}
+
+const keyword_kinds = Keyword.table()
 
 type Transitions = [256]Kind
 

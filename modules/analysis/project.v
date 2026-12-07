@@ -48,7 +48,7 @@ pub fn (p &Project) import_links(file FileId) ![]ImportLink {
 	root := source.queries.syntax.tree.root()
 	mut links := []ImportLink{}
 	for path in Imports.from(root) {
-		p.world.control.check()!
+		p.world.control.poll(0)!
 		id := p.world.import_file(file, path.name) or { continue }
 		target := p.source(id) or { continue }
 		range := Span{path.start, path.end}
@@ -145,7 +145,7 @@ pub fn (p &Project) implementation_at(file FileId, offset int) ?ImplementationQu
 }
 
 pub fn (p &Project) implementations(query ImplementationQuery) ![]ItemId {
-	p.world.control.check()!
+	p.world.control.poll(0)!
 	root := p.world.hierarchy_type(query.owner) or { return [] }
 	return root.implementations(query.method)
 }

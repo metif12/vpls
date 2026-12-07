@@ -668,6 +668,48 @@ fn test_stdio_range_formatting_is_local_to_the_open_snapshot() {
 	client.shutdown()!
 }
 
+fn test_stdio_on_type_formatting_uses_the_synchronized_line() {
+	mut client := Client.start()
+	defer { client.close() }
+	caps := client.initialize('{"capabilities":{}}')!
+	provider := caps['documentOnTypeFormattingProvider']!.as_map()
+	assert provider['firstTriggerCharacter']!.str() == '\n'
+	triggers := provider['moreTriggerCharacter']!.as_array()
+	assert triggers.map(it.str()) == ['}', ']', ')']
+	mut doc := RepositoryDocument{
+		uri:     'untitled:typing'
+		content: "fn f() {\r\n  println('🌍')\r\n"
+	}
+	doc.open(mut client)
+	name := 'onTypeFormatting'
+	method := 'textDocument/' + name
+	document := json2.encode(lsp.DocumentIdentifier{doc.uri})
+	params := fn [document] (at Position, width int, ch string) string {
+		point := json2.encode(at)
+		style := '{"tabSize":${width},"insertSpaces":true}'
+		return '{"textDocument":${document},"position":${point},' +
+			'"options":${style},"ch":${ch}}'
+	}
+	at := Position{2, 0}
+	empty := Range{at, at}
+	enter := params(at, 2, r'"\n"')
+	edits := client.document[[]lsp.TextEdit](name, enter)!
+	assert edits == [lsp.TextEdit{empty, '  '}]
+	doc.change([Edit{empty, '  }'}], mut client)!
+	closing := params(Position{2, 3}, 2, '"}"')
+	aligned := client.document[[]lsp.TextEdit](name, closing)!
+	range := Range{at, Position{2, 2}}
+	assert aligned == [lsp.TextEdit{range, ''}]
+	doc.change([Edit{range, ''}], mut client)!
+	assert client.call(method, closing)! is json2.Null
+	client.expect_fault(method, params(at, -1, r'"\n"'), -32602)!
+	for ch in ['""', '"}}"', 'null', '42'] {
+		client.expect_fault(method, params(at, 2, ch), -32602)!
+	}
+	assert client.call(method, params(at, 2, '"x"'))! is json2.Null
+	client.shutdown()!
+}
+
 fn test_stdio_signature_help_edits_close_and_reopen() {
 	mut client := Client.start()
 	defer { client.close() }
@@ -2290,6 +2332,7 @@ fn test_stdio_auto_import_resolves_visible_modules_at_one_version() {
 	root := os.join_path(os.temp_dir(), 'vpls_import_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
+	os.write_file(root + '/.v.mod.stop', '')!
 	os.write_file(root + '/v.mod', "Module { name: 'imports' }")!
 	library := [
 		'module helpers',

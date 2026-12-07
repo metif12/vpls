@@ -58,7 +58,7 @@ fn (f &FileLenses) encode(outline Outline, mut d Documents) !Payload {
 	mut cursor := f.text.cursor(d.encoding)
 	mut output := ArrayOutput{}
 	for i in 0 .. count {
-		if d.files.checkpoint(i) { return error('request cancelled') }
+		d.files.poll(i)!
 		slot := if all { i } else { outline.entries[i] }
 		row := outline.items[slot]
 		launch := row.role == f.entry && uri != ''

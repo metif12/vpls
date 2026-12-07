@@ -105,7 +105,7 @@ type DeclarationType = &ConstantType | &TypeHint | &ResultTypes
 
 pub struct Item {
 	SharedItemFacts = empty_facts
-	typ             ?DeclarationType
+	type_data       ?DeclarationType
 pub:
 	kind      Kind
 	names     []string
@@ -113,21 +113,9 @@ pub:
 	modifiers Modifiers
 }
 
-pub fn (i &Item) annotation() ?&TypeHint {
-	typ := i.typ?
-	if typ is &TypeHint { return typ }
-	return none
-}
-
-pub fn (i &Item) result_types() ?&ResultTypes {
-	typ := i.typ?
-	if typ is &ResultTypes { return typ }
-	return none
-}
-
-pub fn (i &Item) initializer() ?&ConstantType {
-	typ := i.typ?
-	if typ is &ConstantType { return typ }
+pub fn (i &Item) typ[T]() ?&T {
+	typ := i.type_data?
+	if typ is &T { return typ }
 	return none
 }
 
@@ -141,12 +129,10 @@ pub fn (i &Item) formal_at(slot int) ?Formal {
 pub fn (a Item) == (b Item) bool {
 	if a.kind != b.kind || a.parent != b.parent { return false }
 	if a.modifiers != b.modifiers || a.names != b.names { return false }
-	if a.kind == .const_declaration {
-		if a.initializer() != b.initializer() { return false }
-	} else if a.annotation() != b.annotation() {
-		return false
-	} else if a.result_types() != b.result_types() {
-		return false
+	if a.type_data != b.type_data {
+		if a.typ[TypeHint]() != b.typ[TypeHint]() { return false }
+		if a.typ[ResultTypes]() != b.typ[ResultTypes]() { return false }
+		if a.typ[ConstantType]() != b.typ[ConstantType]() { return false }
 	}
 	left, right := a.SharedItemFacts, b.SharedItemFacts
 	return voidptr(left) == voidptr(right) || *left == *right

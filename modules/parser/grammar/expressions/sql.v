@@ -21,12 +21,8 @@ const sql_clause_words = [
 
 fn (mut p Parser) sql_start(marker Marker) Dispatch {
 	p.bump()
-	return p.then(head_expr, marker, Parser.sql_body)
-}
-
-fn (mut p Parser) sql_body(marker Marker) Dispatch {
 	p.pending << Node{marker, .sql_expression}
-	return p.braced(.sql_body, Scope{})
+	return p.wrap(ListStart{ kind: .sql_body }, head_expr)
 }
 
 fn (mut p Parser) sql_statement() Dispatch {

@@ -49,44 +49,37 @@ pub fn (o SymbolOptions) is_empty() bool {
 
 type SymbolKinds = []u8
 
-struct SymbolPreference {
-	declaration DeclarationKind
-	preferred   u8
-	fallback    u8
+const symbol_choices = {
+	DeclarationKind.function: [u8(12)]
+	.method:                  [u8(6)]
+	.structure:               [u8(23), 5]
+	.union_type:              [u8(23), 5]
+	.enumeration:             [u8(10)]
+	.interface_type:          [u8(11)]
+	.type_alias:              [u8(5)]
+	.field:                   [u8(8)]
+	.enum_member:             [u8(22), 14]
+	.constant:                [u8(14)]
+	.global:                  [u8(13)]
+	.sum_type:                [u8(10)]
+	.variant:                 [u8(22), 14]
 }
-
-const symbol_preferences = [
-	SymbolPreference{.function, 12, 12},
-	SymbolPreference{.method, 6, 6},
-	SymbolPreference{.structure, 23, 5},
-	SymbolPreference{.union_type, 23, 5},
-	SymbolPreference{.enumeration, 10, 10},
-	SymbolPreference{.interface_type, 11, 11},
-	SymbolPreference{.type_alias, 5, 5},
-	SymbolPreference{.field, 8, 8},
-	SymbolPreference{.enum_member, 22, 14},
-	SymbolPreference{.constant, 14, 14},
-	SymbolPreference{.global, 13, 13},
-	SymbolPreference{.sum_type, 10, 10},
-	SymbolPreference{.variant, 22, 14},
-]!
 
 const default_symbol_kinds = SymbolKinds.negotiate((u32(1) << 18) - 1)
 
 fn SymbolKinds.negotiate(mask u32) SymbolKinds {
-	mut codes := SymbolKinds{ len: symbol_preferences.len }
+	mut codes := SymbolKinds{ len: symbol_choices.len }
 	if mask == 0 { return codes }
 	first := u8(bits.trailing_zeros_32(mask) + 1)
-	for option in symbol_preferences {
-		codes[int(option.declaration)] = option.select(mask, first)
+	for kind, choices in symbol_choices {
+		codes[int(kind)] = first
+		for code in choices {
+			if mask & (u32(1) << (code - 1)) == 0 { continue }
+			codes[int(kind)] = code
+			break
+		}
 	}
 	return codes
-}
-
-fn (p SymbolPreference) select(mask u32, first u8) u8 {
-	if mask & (u32(1) << (p.preferred - 1)) != 0 { return p.preferred }
-	if mask & (u32(1) << (p.fallback - 1)) != 0 { return p.fallback }
-	return first
 }
 
 pub struct SymbolInformation {

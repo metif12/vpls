@@ -13,27 +13,19 @@ fn (s Source) lines(mut rows []int) {
 	rows.clear()
 	content := s.content
 	if content.len >= piece_copy_bytes && rows.cap == 0 {
-		mut count := 1
-		for byte in content { count += int(byte == `\n`) }
-		rows.ensure_cap(count)
+		rows.ensure_cap(1 + content.count('\n'))
 	}
 	rows << 0
-	if content.index_u8(`\r`) >= 0 {
-		s.mixed_lines(mut rows)
-		return
+	if !content.contains_u8(`\r`) {
+		mut start := 0
+		for {
+			tail := content.substr_unsafe(start, content.len)
+			newline := tail.index_u8(`\n`)
+			if newline < 0 { return }
+			start += newline + 1
+			rows << start
+		}
 	}
-	mut start := 0
-	for {
-		tail := content.substr_unsafe(start, content.len)
-		newline := tail.index_u8(`\n`)
-		if newline < 0 { return }
-		start += newline + 1
-		rows << start
-	}
-}
-
-fn (s Source) mixed_lines(mut rows []int) {
-	content := s.content
 	for offset, byte in content {
 		if byte == `\n` { rows << offset + 1 }
 		if byte != `\r` { continue }
@@ -56,25 +48,20 @@ fn Source.valid_utf8(content string) bool {
 	mut start := 0
 	for start < content.len {
 		size := int_min(4096, content.len - start)
-		end := Source.scalar_end(content, start + size)
+		mut end := start + size
+		for end < content.len {
+			if content[end] & 0xc0 != 0x80 { break }
+			end++
+		}
 		mut high := u8(0)
 		for offset in start .. end { high |= content[offset] }
-		part := content.substr_unsafe(start, end)
-		if high >= 0x80 && !utf8.validate_str(part) {
-			return false
+		if high >= 0x80 {
+			part := content.substr_unsafe(start, end)
+			if !utf8.validate_str(part) { return false }
 		}
 		start = end
 	}
 	return true
-}
-
-fn Source.scalar_end(content string, offset int) int {
-	mut end := offset
-	for end < content.len {
-		if content[end] & 0xc0 != 0x80 { break }
-		end++
-	}
-	return end
 }
 
 fn Source.boundary(content string, offset int) ! {

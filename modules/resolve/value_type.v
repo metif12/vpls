@@ -7,6 +7,7 @@ import modules.hir {
 	Literal,
 	TypeClass,
 	Region,
+	ResultTypes,
 	Index,
 	ItemId,
 	SymbolId,
@@ -98,7 +99,7 @@ fn (c Callable) result(w &World) ?MemberReceiver {
 	if args != none && args.types.any(it == none) { return none }
 	if typ := w.value_type(c.owner, args) { return MemberReceiver(typ) }
 	env := w.type_scope(c.owner, args, .instance)?
-	types := env.context.item().result_types()?
+	types := env.context.item().typ[ResultTypes]()?
 	return MemberReceiver(CallResults{env, types, types.layer})
 }
 
@@ -188,10 +189,10 @@ fn (w &World) type_fact(owner ItemId) ?&TypeFact {
 	value := if item.kind == .enum_variant {
 		nominal := Nominal{index.id(item.parent), .enumeration}
 		?ValueType(nominal.value())
-	} else if init := item.initializer() {
+	} else if init := item.typ[ConstantType]() {
 		file.constant_type(owner, init)
 	} else {
-		hint := item.annotation()?
+		hint := item.typ[TypeHint]()?
 		w.declared_type(index, owner, hint, none)
 	}
 	if w.control.checkpoint(0) { return none }
@@ -234,14 +235,14 @@ fn (w &World) declared_type(index &Index, owner ItemId,
 fn (w &World) value_type(owner ItemId, env ?&Substitution) ?ValueType {
 	if env == none { return w.type_fact(owner)?.value }
 	index := w.scope(owner.file)?.index
-	hint := index.item(owner)?.annotation()?
+	hint := index.item(owner)?.typ[TypeHint]()?
 	return w.declared_type(index, owner, hint, env)
 }
 
 fn (w &World) result_type(owner ItemId, slot hir.ResultSlot) ?ValueType {
 	if slot.arity == 1 { return w.value_type(owner, none) }
 	index := w.scope(owner.file)?.index
-	types := index.item(owner)?.result_types()?
+	types := index.item(owner)?.typ[ResultTypes]()?
 	return w.declared_type(index, owner, types.at(slot)?, none)
 }
 
@@ -294,7 +295,7 @@ pub fn (mut labels TypeLabels) collect[T](source &SourceBindings,
 	control := source.world.control
 	first := hir.NameSite.first_at(source.inferred, range.start - 1)
 	for slot in first .. source.inferred.len {
-		if control.checkpoint(slot) { return error('request cancelled') }
+		control.poll(slot)!
 		site := source.inferred[slot]
 		offset := site.selection.end
 		if offset >= range.end { break }
@@ -449,7 +450,7 @@ pub fn (w &World) type_destination(target DefinitionTarget) ?TypeDestination {
 	}
 	typ := w.value_type(symbol.owner, none) or {
 		if item.kind != .field_declaration { return none }
-		item.annotation()?
+		item.typ[TypeHint]()?
 		return BodyType.field
 	}
 	return TypeDestination(w.definition(typ.head.symbol()?)?)

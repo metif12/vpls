@@ -111,10 +111,10 @@ fn (mut d Documents) export_file(uri string,
 }
 
 fn (mut d Documents) update_exports(uri string, mut buffer ParseBuffer) ! {
-	d.files.check()!
+	d.files.poll(0)!
 	mut index := &d.imports
 	file := d.export_file(uri, mut buffer) or {
-		d.files.check()!
+		d.files.poll(0)!
 		index.exports.remove(uri)
 		index.invalidate(uri)
 		return
@@ -161,7 +161,7 @@ fn (mut d Documents) import_request(uri string) !ImportRequest {
 	mut request := ImportRequest{uri, d, scope, none}
 	mut lookup := request.resolver()!
 	scope.names = lookup.spellings()!
-	d.files.check()!
+	d.files.poll(0)!
 	id := d.store.id(uri) or { return request }
 	if d.store.is_open(id) { index.scopes[dir] = scope }
 	return request
@@ -181,11 +181,11 @@ fn (mut d Documents) export_request(uri string) !ExportRequest {
 	d.imports.exports.retain(paths, &d.imports)
 	mut buffer := ParseBuffer{}
 	for path, _ in paths.files {
-		d.files.check()!
+		d.files.poll(0)!
 		if d.imports.exports.header(path) != none { continue }
 		d.update_exports(path, mut buffer)!
 	}
-	d.files.check()!
+	d.files.poll(0)!
 	scope.index = paths
 	return ExportRequest{request, paths}
 }
@@ -205,7 +205,7 @@ fn (mut s Session) module_paths(point DocumentPosition,
 	query ImportSegment) !CompletionList {
 	mut d := &s.documents
 	mut request := d.import_request(point.view.uri) or {
-		d.files.check()!
+		d.files.poll(0)!
 		return CompletionList{}
 	}
 	paths := request.scope.names.prefixed(query.prefix)
@@ -214,14 +214,14 @@ fn (mut s Session) module_paths(point DocumentPosition,
 	limit := int_min(completion_limit, paths.len)
 	mut items := []CompletionItem{cap: limit}
 	for path in paths {
-		d.files.check()!
+		d.files.poll(0)!
 		name := query.insertion(path) or { continue }
 		request.resolve(path) or { continue }
 		if items.len == limit { return CompletionList{true, items} }
 		edit := TextEdit{range, name}
 		items << CompletionItem{ label: name, kind: kind, text_edit: edit }
 	}
-	d.files.check()!
+	d.files.poll(0)!
 	return CompletionList{false, items}
 }
 
@@ -236,19 +236,19 @@ fn (mut r ExportRequest) candidate(query ImportQuery,
 fn (mut d Documents) import_candidates(query ImportQuery,
 	limit int) ![]ImportCandidate {
 	mut request := d.export_request(query.view.uri) or {
-		d.files.check()!
+		d.files.poll(0)!
 		return []
 	}
 	mut index := &d.imports.exports
 	mut matches := index.search(query.pattern, request.paths)
 	mut items := []ImportCandidate{}
 	for items.len < limit {
-		d.files.check()!
+		d.files.poll(0)!
 		entry := matches.next(d.files.Control) or { break }
 		offer := request.candidate(query, entry) or { continue }
 		items << offer
 	}
-	d.files.check()!
+	d.files.poll(0)!
 	return items
 }
 
@@ -258,7 +258,7 @@ fn (mut s Session) completions(at CompletionQuery) !CompletionList {
 	range := at.view.text.range(span.start, span.end, d.encoding)!
 	options := s.completion_options
 	snapshot := d.project(at.view) or {
-		d.files.check()!
+		d.files.poll(0)!
 		local := at.complete(none, completion_limit)!
 		if local.candidates.len == 0 { return err }
 		return options.report(local, range)
@@ -326,7 +326,7 @@ fn (mut s Session) import_fixes(view View, selection Span) ![]CodeAction {
 	queries := source.import_targets(selection, d.files.Control)
 	if queries.len == 0 { return [] }
 	snapshot := d.project(view) or {
-		d.files.check()!
+		d.files.poll(0)!
 		return []
 	}
 	mut actions := []CodeAction{}

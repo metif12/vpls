@@ -8,7 +8,7 @@ import modules.lsp {
 	SelectionRangeParams,
 	SelectionRanges,
 }
-import modules.rpc { ArrayOutput, Fault, Payload }
+import modules.rpc { ArrayOutput, Payload }
 
 fn (mut s Session) analysis(uri string) !File {
 	view := s.documents.view(uri)!
@@ -67,10 +67,7 @@ fn (mut s Session) selection_ranges(request Call) !Payload {
 	encoding := s.documents.encoding
 	mut offsets := []int{cap: params.positions.len}
 	for point in params.positions {
-		offset := point.offset(file.text, encoding) or {
-			return Fault{.invalid_params, err.msg()}
-		}
-		offsets << offset
+		offsets << point.offset(file.text, encoding)!
 	}
 	selected := file.selections(offsets)!
 	mut ranges := []SelectionRange{cap: selected.ranges.len}

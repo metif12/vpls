@@ -1,5 +1,6 @@
 module server
 
+import modules.formatting { IndentCursor }
 import modules.lsp { DocumentVersion, FileAnchor }
 import modules.project { WorkspaceRoots }
 import modules.analysis { Files, Projects }
@@ -33,6 +34,7 @@ mut:
 	files     &Files
 	projects  &Projects
 	tokens    TokenCache
+	indent    IndentCursor
 	symbols   SymbolCatalog
 	imports   ImportCatalog
 	folders   WorkspaceRoots
@@ -139,6 +141,7 @@ fn (mut d Documents) open(payload Payload) ! {
 }
 
 fn (mut d Documents) suspend(id FileId) {
+	d.indent = IndentCursor{}
 	d.tokens.remove(id)
 	if mut publisher := d.publisher { publisher.withdraw(id) }
 }

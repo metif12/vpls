@@ -31,8 +31,7 @@ fn (mut p Parser) aggregate_declaration(marker Marker) Dispatch {
 		return p.then(TypeMode.normal, node, Parser.aggregate_bases)
 	}
 	if kind != .enum_declaration && p.current() == .left_bracket {
-		entry := Entry{Parser.generic_parameters}
-		return p.then(entry, node, Parser.aggregate_bases)
+		return p.then(generics, node, Parser.aggregate_bases)
 	}
 	return p.aggregate_bases(node)
 }
@@ -45,7 +44,7 @@ fn (mut p Parser) aggregate_body(node Node) Dispatch {
 		return node.resume(mut p)
 	}
 	p.pending << node
-	return p.braced(.member_list, Scope{.member, node.kind})
+	return ListStart{ kind: .member_list, scope: Scope{.member, node.kind} }
 }
 
 fn (mut p Parser) member_item(scope Scope) Dispatch {

@@ -120,7 +120,7 @@ fn (mut p Parser) atom(marker Marker) Dispatch {
 		.member_expression { p.member(marker) }
 		.function_expression { p.function_expression(marker) }
 		.array_initializer { Sequence{ marker: marker, kind: kind } }
-		.unsafe_expression { p.block_finish(Node{marker, kind}) }
+		.unsafe_expression { p.wrap(Node{marker, kind}, statement_block) }
 		.string_expression { p.string_parts(marker) }
 		else { p.complete(marker, kind) }
 	}
@@ -143,14 +143,7 @@ fn (tail ExpressionTail) resume(mut p Parser) Dispatch {
 	if rules.has(.sql) && p.sql_operation(expr) {
 		return p.sql_operator(expr, left)
 	}
-	mut continued := match current {
-		.kw_or, .dot, .logical_and, .logical_or, .pipe { true }
-		.less, .less_equal, .greater, .greater_equal { true }
-		.equal, .not_equal { true }
-		.slash, .percent, .left_shift, .right_shift { true }
-		.unsigned_shift, .caret { true }
-		else { false }
-	}
+	mut continued := current.continues_expression()
 	if current == .left_paren && left.kind == .name {
 		first := p.significant_after(p.cursor)
 		next := p.significant_after(first)
@@ -235,7 +228,7 @@ fn (mut p Parser) postfix(expr Expression, left Completed) Dispatch {
 		.dot { p.member(marker) }
 		.left_paren { Sequence{ marker: marker, kind: .call_expression } }
 		.left_bracket, .gated_left_bracket { p.index_start(marker) }
-		.kw_or { p.block_finish(Node{marker, .or_expression}) }
+		.kw_or { p.wrap(Node{marker, .or_expression}, statement_block) }
 		else { p.complete(marker, .postfix_expression) }
 	}
 }

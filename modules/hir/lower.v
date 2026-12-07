@@ -126,7 +126,7 @@ fn (mut l Lowering) declare(node Element, mut scope Scope) {
 	facts := ItemFacts.from(node, flags, method, params)
 	item := Item{
 		SharedItemFacts: facts
-		typ:             l.templates.declaration(node)
+		type_data:       l.templates.declaration(node)
 		kind:            node.kind
 		names:           names
 		parent:          if parent < 0 { -1 } else { parent + l.start }

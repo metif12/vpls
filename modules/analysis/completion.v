@@ -231,11 +231,11 @@ fn (s Source) recover_completion(range Span,
 
 pub fn (source Source) completions(offset int, limit int,
 	control Control) !Completions {
-	control.check()!
+	control.poll(0)!
 	source.view.text.position(offset, .utf8)!
 	if limit <= 0 { return error('completion limit must be positive') }
 	query := CompletionQuery.at(source, offset, control) or {
-		control.check()!
+		control.poll(0)!
 		span := Span{offset, offset}
 		site := CompletionSite{
 			view:   source.view
@@ -260,9 +260,9 @@ pub fn (q CompletionQuery) complete(project ?&Project,
 		return error('completion document has changed')
 	}
 	w := snapshot.world
-	w.control.check()!
+	w.control.poll(0)!
 	names := w.completions(q.view.id, q.scope, filter) or { Candidates{} }
-	w.control.check()!
+	w.control.poll(0)!
 	return Completions{names, q.CompletionSite, snapshot}
 }
 

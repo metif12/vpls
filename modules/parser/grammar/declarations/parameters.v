@@ -40,12 +40,6 @@ fn (mut p Parser) function_parameters(node Node) Dispatch {
 	return p.then(list, node, Parser.function_return)
 }
 
-fn (mut p Parser) generic_parameters() Dispatch {
-	marker := p.builder.start()
-	p.expect(.left_bracket)
-	return Sequence{ marker: marker, kind: .generic_parameters }
-}
-
 fn (mut p Parser) generic_parameter() Dispatch {
 	if p.current() == .caret {
 		p.lifetime()

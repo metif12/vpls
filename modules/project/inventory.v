@@ -21,20 +21,16 @@ pub fn (path LocalPath) is_manifest() bool {
 
 pub fn (path LocalPath) canonical_uri() !string {
 	mut parent := string(path)
-	mut suffix := []string{}
 	for !os.exists(parent) {
-		suffix << os.file_name(parent)
 		next := os.dir(parent)
-		if next == parent {
-			return error('missing filesystem root')
-		}
+		if next == parent { return error('missing filesystem root') }
 		parent = next
 	}
-	mut canonical := os.real_path(parent)
-	for suffix.len > 0 {
-		canonical = os.join_path_single(canonical, suffix.pop())
-	}
-	return Directory.uri(canonical)
+	root := os.real_path(parent)
+	if parent == path { return Directory.uri(root) }
+	start := if parent == '.' { 0 } else { parent.len }
+	tail := path.substr_unsafe(start, path.len)
+	return Directory.uri(os.join_path_single(root, tail))
 }
 
 pub fn LocalPath.from_uri(uri string) !LocalPath {
@@ -240,7 +236,7 @@ fn (mut i SourceInventory) scan(root DirectoryListing, recursive bool) ! {
 	if root.path in i.visited { return }
 	mut pending := i.collect(root, recursive)!
 	for pending.len > 0 {
-		i.control.check()!
+		i.control.poll(0)!
 		path := pending.pop()
 		if path in i.visited { continue }
 		listing := DirectoryListing.at(root.fs, path) or { continue }

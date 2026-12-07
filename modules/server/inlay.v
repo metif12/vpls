@@ -31,7 +31,7 @@ fn (mut s Session) inlay_hints(request Call) !Payload {
 	mut cursor := view.text.cursor(d.encoding)
 	result.reserve[InlayHint](hints.len)
 	for i, hint in hints {
-		if request.checkpoint(i) { return error('request cancelled') }
+		request.poll(i)!
 		at := cursor.advance(hint.offset)!
 		if !fields.has(.parts) {
 			result.write(InlayHint.at(hint, at))

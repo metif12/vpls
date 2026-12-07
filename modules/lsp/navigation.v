@@ -89,7 +89,7 @@ pub:
 pub fn (f HierarchyFormat) item(decl Declaration) !HierarchyItem {
 	source := decl.source
 	kind := decl.item.declaration_kind() or { return error('unknown symbol') }
-	code := int(symbol_preferences[int(kind)].preferred)
+	code := int(symbol_choices[kind][0])
 	name := decl.item.names[decl.symbol.slot]
 	symbol := HierarchySymbol{name, code, source.view.uri}
 	range := source.range(decl.range, f.encoding)!
@@ -113,7 +113,7 @@ fn (f HierarchyFormat) ranges(group CallGroup) ![]Range {
 	mut ranges := []Range{cap: group.sites.len}
 	mut cursor := group.document.cursor(f.encoding)
 	for i, site in group.sites {
-		if f.control.checkpoint(i) { return error('request cancelled') }
+		f.control.poll(i)!
 		ranges << cursor.range(site.start, site.end)!
 	}
 	return ranges

@@ -5,10 +5,10 @@ import strings
 type CrlfOutput = string
 
 fn (out CrlfOutput) after_line(body string) ?CrlfOutput {
-	if !out.starts_with(body) { return none }
 	mut end := body.len
-	if (out[end] or { return none }) == `\r` { end++ }
-	if (out[end] or { return none }) != `\n` { return none }
+	if end >= out.len || !out.starts_with(body) { return none }
+	if out[end] == `\r` { end++ }
+	if end >= out.len || out[end] != `\n` { return none }
 	return CrlfOutput(out.substr_unsafe(end + 1, out.len))
 }
 
@@ -18,23 +18,6 @@ fn (out CrlfOutput) before_line(body string) ?CrlfOutput {
 	if lf < 0 || out[lf] != `\n` { return none }
 	end := lf - int(lf > 0 && out[lf - 1] == `\r`)
 	return CrlfOutput(out.substr_unsafe(0, end))
-}
-
-fn (out CrlfOutput) render() string {
-	mut start := 0
-	mut text := strings.Builder{}
-	for at, byte in out {
-		if byte != `\n` { continue }
-		if at > 0 && out[at - 1] == `\r` { continue }
-		if start == 0 {
-			text.ensure_cap(out.len + out.count('\n') + 1)
-		}
-		text.write_string2(out.substr_unsafe(start, at), '\r\n')
-		start = at + 1
-	}
-	if start == 0 { return out }
-	text.write_string(out.substr_unsafe(start, out.len))
-	return text.str()
 }
 
 pub enum LineEndings {
@@ -50,8 +33,18 @@ pub:
 
 pub fn (e LineEndings) replacement(old string, raw string,
 	start int) !Replacement {
-	output := if e == .crlf { CrlfOutput(raw).render() } else { raw }
-	return Replacement.between(old, output, start)
+	if e == .verbatim { return Replacement.between(old, raw, start) }
+	mut out := strings.Builder{}
+	mut from := 0
+	for at, byte in raw {
+		if byte != `\n` || (at > 0 && raw[at - 1] == `\r`) { continue }
+		if from == 0 { out.ensure_cap(raw.len + raw.count('\n')) }
+		out.write_string2(raw.substr_unsafe(from, at), '\r\n')
+		from = at + 1
+	}
+	if from == 0 { return Replacement.between(old, raw, start) }
+	out.write_string(raw.substr_unsafe(from, raw.len))
+	return Replacement.between(old, out.str(), start)
 }
 
 pub fn (s &Snapshot) formatted_edit(output string) !FormattedEdit {
@@ -60,7 +53,7 @@ pub fn (s &Snapshot) formatted_edit(output string) !FormattedEdit {
 	}
 	mut last := s.line_count() - 1
 	mut rest := CrlfOutput(output)
-	mut first := 0
+	mut first, mut base := 0, 0
 	for row in 0 .. last {
 		lf := s.line(row + 1) - 1
 		if !s.inside_crlf(lf) {
@@ -68,8 +61,9 @@ pub fn (s &Snapshot) formatted_edit(output string) !FormattedEdit {
 			return FormattedEdit{ Replacement: edit }
 		}
 		if row != first { continue }
-		body := s.content.substr_unsafe(s.line(row), lf - 1)
+		body := s.content.substr_unsafe(base, lf - 1)
 		rest = rest.after_line(body) or { continue }
+		base = lf + 1
 		first++
 	}
 	for first < last {
@@ -77,7 +71,6 @@ pub fn (s &Snapshot) formatted_edit(output string) !FormattedEdit {
 		rest = rest.before_line(body) or { break }
 		last--
 	}
-	base := s.line(first)
 	before := s.content.substr_unsafe(base, s.line_end(last))
 	endings := if s.line_count() > 1 { LineEndings.crlf } else { .verbatim }
 	edit := endings.replacement(before, rest, base)!

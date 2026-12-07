@@ -83,10 +83,19 @@ struct ListGrammar {
 	required  bool
 }
 
-fn (mut p Parser) braced(kind Kind, scope Scope) Dispatch {
+struct ListStart {
+	kind    Kind = .block
+	scope   Scope
+	opening lexer.Kind = .left_brace
+}
+
+const statement_block = ListStart{}
+const generics = ListStart{.generic_parameters, Scope{}, .left_bracket}
+
+fn (list ListStart) resume(mut p Parser) Dispatch {
 	marker := p.builder.start()
-	if !p.expect(.left_brace) { return p.complete(marker, kind) }
-	return Sequence{ marker: marker, kind: kind, scope: scope }
+	if !p.expect(list.opening) { return p.complete(marker, list.kind) }
+	return Sequence{ marker: marker, kind: list.kind, scope: list.scope }
 }
 
 fn (mut p Parser) sequence_boundary(list &Sequence) bool {
@@ -207,7 +216,7 @@ fn (mut p Parser) sequence_skip(kind syntax.Kind) bool {
 fn (mut p Parser) sequence_item(list &Sequence) Dispatch {
 	return match list.kind {
 		.root { p.file_item() }
-		.block { Entry{ resume: Parser.statement } }
+		.block { Entry{Parser.statement} }
 		.comptime_block { Invocation[Scope]{list.scope, Parser.scoped_item} }
 		.member_list { p.member_item(list.scope) }
 		.match_body { p.match_branch(list.scope) }

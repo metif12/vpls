@@ -7,7 +7,7 @@ import modules.text { Replacements, Snapshot }
 type FormatterFixture = map[string]string
 
 fn (f FormatterFixture) format(input Document, control Control) !string {
-	control.check()!
+	control.poll(0)!
 	return f[input.content] or { return error('unexpected input') }
 }
 
@@ -57,4 +57,12 @@ fn test_contained_rewrite_with_only_spacing_changes_outside() {
 	selection := Selection{Span{start, start + 3}, snapshot}
 	edits := selection.format('untitled:quotes', driver, Control{})!
 	assert Replacements(edits).apply(source)! == expected
+}
+
+fn test_document_path_respects_local_opt_out_and_virtual_documents() {
+	assert Document.path('file:///project/%5fvfmt_off/main.v') == none
+	assert Document.path('FILE:///project/main_vfmt_off.v') == none
+	assert Document.path('untitled:_vfmt_off')? == 'source.v'
+	local := Document.path('file:///project/main%20test.v')?
+	assert local.ends_with('main test.v')
 }

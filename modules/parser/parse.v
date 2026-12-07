@@ -18,7 +18,7 @@ pub enum EntryPoint as u8 {
 }
 
 pub fn (entry EntryPoint) parse(input &Lexed) !&Parse {
-	input.control.check()!
+	input.control.poll(0)!
 	mut p := Parser{ entry: entry }
 	return p.parse[&Parse](input)
 }
@@ -122,7 +122,7 @@ pub fn (mut b ParseBuffer) read[T](source string, entry EntryPoint,
 
 pub fn (mut b ParseBuffer) revise(previous &Parse, source string,
 	control Control) !&Parse {
-	control.check()!
+	control.poll(0)!
 	original := previous.tree.source
 	change := Change(text.Change.between(original, source))
 	if change.start == original.len && change.start == source.len {
@@ -138,7 +138,7 @@ pub fn (mut b ParseBuffer) revise(previous &Parse, source string,
 	tree := p.reparse() or {
 		return b.source(source, previous.entry, control)
 	}
-	control.check()!
+	control.poll(0)!
 	lexical := change.relocate(previous.lexical)
 	diagnostics := change.relocate(previous.diagnostics)
 	issues := Diagnostics{lexical, diagnostics}
@@ -184,7 +184,7 @@ fn (mut p Parser) parse[T](input &Lexed) !T {
 }
 
 fn (mut p Parser) recognize(input &Lexed, output TreeOutput) !Diagnostics {
-	input.control.check()!
+	input.control.poll(0)!
 	p.reset(input, output)
 	root := p.builder.start()
 	p.trivia()
@@ -194,7 +194,7 @@ fn (mut p Parser) recognize(input &Lexed, output TreeOutput) !Diagnostics {
 		.type_expression { TypeMode.normal }
 	}
 	p.drive(first)
-	input.control.check()!
+	input.control.poll(0)!
 	if p.current() != .eof {
 		p.report(.unexpected_token, .eof)
 		remainder := p.builder.start()
@@ -203,7 +203,7 @@ fn (mut p Parser) recognize(input &Lexed, output TreeOutput) !Diagnostics {
 		}
 		p.builder.complete(remainder, .error)
 	}
-	input.control.check()!
+	input.control.poll(0)!
 	p.bump()
 	p.builder.complete(root, .root)
 	issues := p.diagnostics[..p.diagnostics.len].clone()

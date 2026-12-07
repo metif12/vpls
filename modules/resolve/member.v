@@ -85,7 +85,7 @@ struct MemberQuery {
 	arguments ?&Substitution
 }
 
-fn (q &MemberQuery) bind(w &World, entry &NamedDefinition) ?ReceiverMatch {
+fn (q &MemberQuery) bind(w &World, entry &Definition) ?ReceiverMatch {
 	interface_method := entry.kind == .method && entry.modifiers.has(.scoped)
 	if interface_method || entry.kind in [.field, .variant] {
 		return ReceiverMatch{ bindings: q.arguments }
@@ -119,7 +119,6 @@ fn (q MemberQuery) search(w &World, start int,
 	}
 	if reach != .promoted { return MemberSelection{} }
 	mut members := w.facts.members
-	if members.scopes[slot].embedding == none { return MemberSelection{} }
 	mode := if q.kind == .method { Promotion.methods } else { .fields }
 	slots := members.promoted(slot, mode, w.control) or {
 		return uncertain_member
@@ -139,7 +138,7 @@ struct ContainerQuery {
 	actual ValueType
 }
 
-fn (q &ContainerQuery) bind(w &World, entry &NamedDefinition) ?ReceiverMatch {
+fn (q &ContainerQuery) bind(w &World, entry &Definition) ?ReceiverMatch {
 	actual := q.actual
 	unknown := ReceiverMatch{ rank: .unknown }
 	env := w.type_scope(entry.id.owner, none, .template) or { return unknown }
@@ -283,7 +282,7 @@ fn (m &MemberLookup) missing(ref hir.Reference) ?MissingMember {
 	erased := file.module == builtin && owner in ['array', 'map']
 	if erased && m.container() == none {
 		extensions := w.container_methods()?
-		if extensions.contains(name) { return none }
+		if name in extensions.entries { return none }
 	}
 	return MissingMember{owner}
 }
@@ -295,12 +294,12 @@ fn (m &MemberLookup) candidates(filter CompletionFilter) ?Candidates {
 	prefix := filter.prefix
 	prefixes := [prefix, '@' + prefix]!
 	root := m.collect_names(m.root, prefixes, mut names)?
-	if m.reach == .promoted && index.scopes[root].embedding != none {
+	if m.reach == .promoted {
 		slots := index.promoted(root, .names, w.control) or { []int{} }
 		for slot in slots { m.collect_names(slot, prefixes, mut names)? }
 	}
 	if m.container() != none {
-		extensions := w.container_methods()?
+		mut extensions := w.container_methods()?
 		extensions.collect(prefixes, mut names)
 	}
 	for name in m.enum_methods() {
@@ -314,7 +313,7 @@ fn (m &MemberLookup) collect_names(start int, prefixes [2]string,
 	mut names []string) ?int {
 	mut slot := start
 	for {
-		group := m.world.scope_names(slot)?
+		mut group := m.world.scope_names(slot)?
 		group.collect(prefixes, mut names)
 		base := group.base or { break }
 		slot = base.slot

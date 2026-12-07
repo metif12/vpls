@@ -201,7 +201,7 @@ fn (q NameQuery) bind(w &World, mut scratch BindingBuffer) !BindingFacts {
 	}
 	mut first, mut limit := 0, 0
 	for slot in start .. end {
-		control.check()!
+		control.poll(0)!
 		range := source.index.surface.origins[slot].range
 		if q.name == '' && range.start >= limit {
 			NameSite.order(mut binder.sites[first..])
@@ -211,7 +211,7 @@ fn (q NameQuery) bind(w &World, mut scratch BindingBuffer) !BindingFacts {
 		binder.collect(slot)
 		binder.declare(slot)
 	}
-	control.check()!
+	control.poll(0)!
 	if q.name == '' {
 		NameSite.order(mut binder.sites[first..])
 		deduplicate(mut binder.sites)

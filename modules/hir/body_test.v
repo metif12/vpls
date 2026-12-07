@@ -53,7 +53,8 @@ fn test_site_index_keeps_sparse_ids_and_stable_source_order() {
 		id := ReferenceId{2 * i + 1}
 		sites << NameSite[ReferenceId]{id, Span{start, start + 1}}
 	}
-	ranges := SiteRanges.from(sites)
+	mut input := sites.clone()
+	ranges := SiteRanges.indexed(mut input)
 	expected := [9, 13, 3, 11, 17, 7, 15, 1, 5]
 	assert ranges.ordered.map(it.id.index) == expected
 	for site in sites {
@@ -248,7 +249,7 @@ fn test_else_if_chain_builds_one_choice_for_all_terminal_values() {
 	output := body.local_sites.ordered.last().id
 	origin := body.types.get(output)?
 	id := origin.reference()?
-	assert body.operations.get(id)? == Operation(Operator.choice)
+	assert body.formula(id)?.op == Operation(Operator.choice)
 	assert body.actuals.entries.len == 1
 	range := body.actuals.get(id)?.range
 	assert range.end - range.start == depth + 1

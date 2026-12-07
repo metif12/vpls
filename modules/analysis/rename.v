@@ -102,7 +102,7 @@ pub fn (p &Project) rename(symbol SymbolId, name Identifier) !References {
 	p.world.check_contract_rename(symbol)!
 	found := p.declaration_references(symbol)
 	control := p.world.control
-	control.check()!
+	control.poll(0)!
 	if found.items.len == 0 { return error('no declaration occurrences') }
 	mut preview := RenamePreview{
 		original: spelling
@@ -110,7 +110,7 @@ pub fn (p &Project) rename(symbol SymbolId, name Identifier) !References {
 		expected: []Occurrence{cap: found.items.len}
 	}
 	for id in decl.reference_files(p.world) {
-		control.check()!
+		control.poll(0)!
 		source := p.source(id) or { return error('missing rename input') }
 		p.world.check_rename_scope(id, symbol, name)!
 		sites := found.in_file(id).items
@@ -125,7 +125,7 @@ pub fn (p &Project) rename(symbol SymbolId, name Identifier) !References {
 		return error('missing renamed declaration')
 	}
 	actual := project.declaration_references(renamed.symbol)
-	control.check()!
+	control.poll(0)!
 	preview.expected.sort()
 	spelling_changed := renamed.item.names[symbol.slot] != name.text
 	if spelling_changed || actual.items != preview.expected {
@@ -145,7 +145,7 @@ fn (p &Project) rename_coverage(source Source, decl Declaration, sites []Occurre
 	mut slot := 0
 	file := source.view.id
 	for step := 0; ; step++ {
-		if control.checkpoint(step) { return error('request cancelled') }
+		control.poll(step)!
 		node := walk.next() or { break }
 		if node.kind in [.import_declaration, .module_declaration] {
 			walk.skip_children(node)

@@ -4,7 +4,7 @@ import os
 import strings
 import v.vmod
 import modules.ast { ImportSummary }
-import modules.lexer { Lexed }
+import modules.lexer { Scanner }
 import modules.vfs { Store }
 import modules.text { EditBuffer }
 import modules.parser { Parse, ParseBuffer }
@@ -88,7 +88,7 @@ pub fn (env Discovery) discover(input WorkspaceInputs) !Workspace {
 	mut capture := Capture.open(env, input.sources)!
 	folders := capture.folders(input.directories)!
 	for uri in input.files {
-		input.sources.control.check()!
+		input.sources.control.poll(0)!
 		capture.include_file(uri)!
 	}
 	mut local := []string{}
@@ -123,7 +123,7 @@ mut:
 fn Capture.open(env Discovery, inputs SourceInputs) !&Capture {
 	mut capture := &Capture{ Discovery: env, inputs: inputs }
 	for uri, _ in inputs.overlays {
-		inputs.control.check()!
+		inputs.control.poll(0)!
 		if !uri.starts_with('file:') { continue }
 		path := LocalPath.from_uri(uri)!
 		name := os.file_name(path)
@@ -206,7 +206,7 @@ fn (mut m ModuleSources) header(mut capture Capture) !&ImportSummary {
 	if known := m.summary { return known }
 	mut files := []&ImportSummary{cap: m.files.len}
 	for uri in m.files {
-		capture.inputs.control.check()!
+		capture.inputs.control.poll(0)!
 		files << capture.file(uri, uri !in m.unsaved)!
 	}
 	result := ImportSummary.merge(files)
@@ -293,7 +293,7 @@ fn (mut c Capture) folders(roots []string) ![]SourceRoot {
 	mut pending := roots.clone()
 	mut seen := map[string]bool{}
 	for cursor := 0; cursor < pending.len; cursor++ {
-		c.inputs.control.check()!
+		c.inputs.control.poll(0)!
 		dir := c.listing(pending[cursor])!
 		if dir.path in seen { continue }
 		seen[dir.path] = true
@@ -331,7 +331,7 @@ fn (mut c Capture) matching_paths(mut paths []string, part string) ![]string {
 	mut matches := []string{}
 	mut seen := map[string]bool{}
 	for i := 0; i < paths.len; i++ {
-		c.inputs.control.check()!
+		c.inputs.control.poll(0)!
 		if !c.is_directory(paths[i])! { continue }
 		dir := c.listing(paths[i])!
 		if dir.path in seen { continue }
@@ -356,20 +356,19 @@ fn (c &Capture) is_directory(path string) !bool {
 }
 
 fn parse_manifest(content string) !vmod.Manifest {
-	input := Lexed.new(content)
-	if input.diagnostics.len > 0 {
-		return error('invalid manifest token')
-	}
+	mut scan := Scanner{ source: content }
 	mut source := strings.new_builder(content.len)
 	mut previous_word := false
-	for slot, kind in input.kinds {
-		if kind.is_trivia() || kind == .eof { continue }
+	for {
+		token := scan.next() or { break }
+		kind := token.kind
+		if kind.is_trivia() { continue }
 		word := kind.is_word() || kind == .number
 		if word && previous_word { source.write_u8(` `) }
 		previous_word = word
-		token := input.token(slot)
 		source.write_string(content.substr_unsafe(token.start, token.end))
 	}
+	if scan.finish().len != 0 { return error('invalid manifest token') }
 	if source.len == 0 { return vmod.Manifest{} }
 	return vmod.decode(source.str())
 }
@@ -409,7 +408,7 @@ fn (mut d Loader) finish(folders []SourceRoot, mut local []string) !ModuleSet {
 	entries := d.pending.len
 	mut modules := ModuleSet{ cap: entries }
 	for slot := 0; slot < d.pending.len; slot++ {
-		d.capture.inputs.control.check()!
+		d.capture.inputs.control.poll(0)!
 		layout := d.pending[slot]
 		input := d.module(layout)!
 		modules << input

@@ -2,6 +2,7 @@ module formatting
 
 import modules.hir { Span }
 import modules.lexer { Lexed }
+import modules.project { LocalPath }
 import modules.task { Control }
 import modules.text { Replacement, Snapshot }
 
@@ -9,6 +10,11 @@ pub struct Document {
 pub:
 	uri     string @[required]
 	content string @[required]
+}
+
+pub fn Document.path(uri string) ?string {
+	local := LocalPath.from_uri(uri) or { return 'source.v' }
+	return if local.contains('_vfmt_off') { none } else { string(local) }
 }
 
 pub interface DocumentFormatter {
@@ -31,12 +37,12 @@ pub fn (s Selection) format(uri string, driver DocumentFormatter,
 	if s.start == s.end { return [] }
 	input := Document{uri, s.source.content}
 	output := driver.format(input, control)!
-	control.check()!
+	control.poll(0)!
 	plan := s.project(output, control)!
 	if !plan.split || plan.checks.len == 0 { return plan.edits }
 	candidate := Document{uri, plan.edits.apply(input.content)!}
 	verified := driver.format(candidate, control) or {
-		control.check()!
+		control.poll(0)!
 		return plan.layout_edits()
 	}
 	return if verified == output { plan.edits } else { plan.layout_edits() }

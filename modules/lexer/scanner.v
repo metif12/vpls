@@ -13,12 +13,26 @@ mut:
 	braces int
 }
 
-struct Scanner {
-	source string
+pub struct Scanner {
+pub:
+	source string @[required]
 mut:
 	offset      int
 	frames      []Frame
 	diagnostics []Diagnostic
+}
+
+pub fn (mut s Scanner) finish() []Diagnostic {
+	for frame in s.frames {
+		code := if frame.mode == .quoted {
+			Code.unterminated_string
+		} else {
+			Code.unterminated_interpolation
+		}
+		s.diagnostics << Diagnostic{code, frame.start, s.source.len}
+	}
+	s.frames.clear()
+	return s.diagnostics
 }
 
 fn (s &Scanner) peek(distance int) u8 {
@@ -28,7 +42,14 @@ fn (s &Scanner) peek(distance int) u8 {
 	return s.source[s.offset + distance]
 }
 
-fn (mut s Scanner) next() Kind {
+pub fn (mut s Scanner) next() ?Token {
+	start := s.offset
+	if start == s.source.len { return none }
+	kind := s.scan()
+	return Token{kind, start, s.offset}
+}
+
+fn (mut s Scanner) scan() Kind {
 	if s.frames.len > 0 {
 		frame := s.frames.last()
 		if frame.mode == .quoted {

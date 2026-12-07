@@ -240,12 +240,12 @@ struct PausedFormatter {
 
 fn (f PausedFormatter) format(document Document, control Control) !string {
 	_ := <-f.release
-	control.check()!
+	control.poll(0)!
 	return document.content + '\n'
 }
 
 fn test_formatting_allows_edits_and_rejects_the_outdated_response() {
-	for method in formatting_methods {
+	for method in external_formats {
 		check_outdated_formatting(method)!
 	}
 }
@@ -265,7 +265,7 @@ fn check_outdated_formatting(method string) ! {
 	opts := '"options":{"tabSize":4,"insertSpaces":false}'
 	document := '{"textDocument":{"uri":"${uri}"},${opts}'
 	range := positions.Range{ end: positions.Position{0, 3} }
-	end := if method == range_formatting_method {
+	end := if method == range_format {
 		',"range":${json2.encode(range)}}'
 	} else {
 		'}'

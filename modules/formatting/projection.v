@@ -22,7 +22,7 @@ fn (mut s TokenStream) distance(kind Kind) !int {
 	slot := int(kind)
 	mut i := int_max(s.ahead[slot], s.at)
 	for i < s.kinds.len {
-		if s.control.checkpoint(i) { return error('request cancelled') }
+		s.control.poll(i)!
 		if s.kinds[i] == kind { break }
 		i++
 	}
@@ -63,7 +63,7 @@ fn (mut p Projection) resync(old Kind, new Kind) ! {
 fn (mut p Projection) align(control Control) ! {
 	mut unstable := false
 	for step := 0; ; step++ {
-		if control.checkpoint(step) { return error('request cancelled') }
+		control.poll(step)!
 		a := p.before.word()
 		b := p.after.word()
 		if a.kind != b.kind {

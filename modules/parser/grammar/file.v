@@ -110,8 +110,7 @@ fn (mut p Parser) type_declaration(marker Marker) Dispatch {
 	p.bump()
 	p.declaration_name()
 	if p.current() == .left_bracket {
-		entry := Entry{Parser.generic_parameters}
-		return p.then(entry, marker, Parser.type_alias)
+		return p.then(generics, marker, Parser.type_alias)
 	}
 	return p.type_alias(marker)
 }

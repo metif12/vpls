@@ -112,8 +112,10 @@ mut:
 	signatures  SparseMap[LocalId, Span]
 	captures    SparseMap[LocalId, LocalId]
 	evidence    []ValueInput
-	operations  SparseMap[ReferenceId, Operation]
+	operations  []Operation
 pub:
+	locals       []Local
+	references   []Reference
 	actuals      SparseMap[ReferenceId, InputRange]
 	applications SparseMap[ReferenceId, TypeArguments]
 	patterns     SparseMap[ReferenceId, ReferenceUse]
@@ -125,8 +127,6 @@ pub struct Body {
 	BodyDetails
 	names LocalNames
 pub:
-	locals          []Local
-	references      []Reference
 	local_sites     SiteRanges[LocalId]
 	reference_sites SiteRanges[ReferenceId]
 	owner           ItemId
@@ -136,16 +136,13 @@ pub:
 
 fn (mut l BodyLowering) build(owner ItemId, range Span) &Body {
 	l.scopes.index_subtrees()
-	locals := l.locals[..].clone()
 	mut body := &Body{
-		locals:          locals
 		BodyDetails:     l.BodyDetails
-		references:      l.references[..].clone()
-		local_sites:     SiteRanges.from(l.local_sites)
-		reference_sites: SiteRanges.from(l.reference_sites)
+		local_sites:     SiteRanges.indexed(mut l.local_spans)
+		reference_sites: SiteRanges.indexed(mut l.reference_spans)
 		owner:           owner
 		range:           range
-		names:           LocalNames.from(locals)
+		names:           LocalNames.from(l.locals)
 		inputs:          l.required.resolve(&l.BodyDetails)
 	}
 	for id in body.declarations() {
@@ -168,7 +165,7 @@ pub fn (b &Body) cache_cost() uint {
 	bytes += uint(b.projections.cap) * sizeof(ValueUse)
 	bytes += b.types.cost() + b.captures.cost()
 	bytes += b.signatures.cost() + b.annotations.cost()
-	bytes += b.actuals.cost() + b.operations.cost()
+	bytes += b.actuals.cost() + uint(b.operations.cap) * sizeof(Operation)
 	bytes += b.patterns.cost() + b.applications.cost()
 	for entry in b.applications.entries {
 		bytes += uint(entry.value.terms.cap) * sizeof(TypeArgument)
@@ -243,7 +240,9 @@ pub fn (body &Body) names_at(id ReferenceId) NameScope {
 }
 
 pub fn (body &Body) formula(id ReferenceId) ?Formula {
-	op := body.operations.get(id)?
+	ref := body.references[id.index] or { return none }
+	if ref.kind != .computed { return none }
+	op := body.operations[ref.slot]
 	inputs := body.actuals.get(id)?
 	return Formula{op, inputs.range}
 }
@@ -328,18 +327,16 @@ pub:
 	ordered []NameSite[T]
 }
 
-fn SiteRanges.from[T](sites []NameSite[T]) SiteRanges[T] {
+fn SiteRanges.indexed[T](mut sites []NameSite[T]) SiteRanges[T] {
 	if sites.len == 0 { return SiteRanges[T]{} }
 	first := sites[0].id.index
 	width := sites.last().id.index - first + 1
-	mut ordered := sites[..].clone()
-	reordered := NameSite.order(mut ordered)
-	if !reordered && width == sites.len {
-		return SiteRanges[T]{ first: first, ordered: ordered }
+	if !NameSite.order(mut sites) && width == sites.len {
+		return SiteRanges[T]{ first: first, ordered: sites }
 	}
 	mut slots := []int{len: width, init: -1}
-	for slot, site in ordered { slots[site.id.index - first] = slot }
-	return SiteRanges[T]{first, slots, ordered}
+	for slot, site in sites { slots[site.id.index - first] = slot }
+	return SiteRanges[T]{first, slots, sites}
 }
 
 pub fn (s &SiteRanges[T]) selection(id T) ?Span {

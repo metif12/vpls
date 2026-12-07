@@ -123,13 +123,16 @@ fn (mut d Document) string() !int {
 	d.expect(`"`)!
 	start := d.position - 1
 	for d.position < d.text.len {
-		at := json2.next_string_escape(d.text, d.position, true)
+		mut at := json2.next_string_escape(d.text, d.position, true)
 		if at == d.text.len { break }
-		ch := d.text[at]
-		if ch >= 0x80 {
-			d.position = d.utf8_end(at)!
-			continue
+		if d.text[at] >= 0x80 {
+			end := json2.next_string_escape(d.text, at, false)
+			run := d.text.substr_unsafe(at, end)
+			if !utf8.validate_str(run) { return error('invalid UTF-8') }
+			if end == d.text.len { break }
+			at = end
 		}
+		ch := d.text[at]
 		d.position = at + 1
 		if ch == `"` { return start }
 		if ch != `\\` { break }
@@ -220,16 +223,4 @@ fn (mut d Document) whitespace() {
 
 fn (d &Document) peek() u8 {
 	return if d.position < d.text.len { d.text[d.position] } else { u8(0) }
-}
-
-fn (d &Document) utf8_end(start int) !int {
-	mut end := start + 1
-	for end < d.text.len {
-		if d.text[end] < 0x80 { break }
-		end++
-	}
-	if !utf8.validate_str(d.text.substr_unsafe(start, end)) {
-		return error('invalid UTF-8')
-	}
-	return end
 }

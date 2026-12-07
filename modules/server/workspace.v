@@ -94,7 +94,7 @@ fn (mut d Documents) workspace() !WorkspaceRead {
 	}
 	input := d.workspace_source.discover(entries)!
 	graph := input.graph()!
-	d.files.check()!
+	d.files.poll(0)!
 	d.projects.structure++
 	cache := &WorkspaceCache{
 		WorkspaceGraph: graph
@@ -195,7 +195,7 @@ fn (read &WorkspaceRead) load(sets []ModuleSet, mut d Documents) ! {
 			read.stage(group.files, mut disk, mut d)!
 		}
 	}
-	d.files.check()!
+	d.files.poll(0)!
 	d.store.update_disk(disk)!
 	d.files.seed(read.files)
 }
@@ -203,7 +203,7 @@ fn (read &WorkspaceRead) load(sets []ModuleSet, mut d Documents) ! {
 fn (read &WorkspaceRead) stage(uris []string, mut disk DiskChanges,
 	mut d Documents) ! {
 	for uri in uris {
-		d.files.check()!
+		d.files.poll(0)!
 		if uri in disk { continue }
 		id := d.store.id(uri) or { FileId(-1) }
 		d.synchronized(id)!

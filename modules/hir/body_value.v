@@ -425,9 +425,10 @@ fn (mut l BodyLowering) resume(run ValueRun, value ValueInput) {
 
 fn (formula Formula) lower(scope ScopeId, mut l BodyLowering) ValueOrigin {
 	id := ReferenceId{l.references.len}
-	l.references << Reference{ scope: scope, kind: .computed }
+	slot := l.operations.len
+	l.references << Reference{ scope: scope, kind: .computed, slot: slot }
 	l.actuals.append(id, InputRange{scope, formula.range})
-	l.operations.append(id, formula.op)
+	l.operations << formula.op
 	return ValueOrigin{ root: id }
 }
 

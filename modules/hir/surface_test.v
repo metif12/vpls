@@ -550,7 +550,7 @@ fn test_declaration_type_hints_ignore_bodies_positions_and_type_arguments() {
 	}
 	mut found := 0
 	for item in before.items {
-		hint := item.annotation() or { continue }
+		hint := item.typ[TypeHint]() or { continue }
 		found++
 		name := item.names[0]
 		assert hint.name == expected[name]
@@ -694,7 +694,7 @@ fn test_declaration_strings_do_not_retain_input_text() {
 		values << parameters.names
 	}
 	for item in surface.items {
-		if hint := item.annotation() {
+		if hint := item.typ[TypeHint]() {
 			values << hint.name
 			values << hint.qualifier
 		}
@@ -719,7 +719,7 @@ fn test_signature_templates_preserve_builtin_shapes_and_qualified_names() {
 	mut names := []string{}
 	mut hints := []TypeHint{}
 	for item in surface.items {
-		hint := item.annotation() or { continue }
+		hint := item.typ[TypeHint]() or { continue }
 		names << item.names[0]
 		hints << *hint
 	}
@@ -843,7 +843,7 @@ fn test_delayed_index_queries_keep_their_own_tree_and_declaration_generation() {
 fn test_constant_signatures_track_types_independently_of_literal_data() {
 	before := lower("const colors = {'a': Tone.red, 'b': .blue}")
 	revised := lower("const colors = {'b': Tone.blue, 'c': Tone.red}")
-	assert before.items[0].initializer() != none
+	assert before.items[0].typ[ConstantType]() != none
 	assert before.items == revised.items
 	changes := [
 		"const colors = {'a': Light.red, 'b': .blue}",

@@ -49,29 +49,18 @@ pub:
 pub mut:
 	checks []TypeCheck
 mut:
+	local_spans     []NameSite[LocalId]
+	reference_spans []NameSite[ReferenceId]
 	names           NamePool
 	required        InputSet
 	functions       []NestedFunction
 	frames          []BodyStep
 	value_steps     []ValueStep
 	binding_values  []ValueInput
-	locals          []Local
-	references      []Reference
-	local_sites     []NameSite[LocalId]
-	reference_sites []NameSite[ReferenceId]
 }
 
 pub fn BodyLowering.checking(control Control) BodyLowering {
 	return BodyLowering{ check_types: true, control: control }
-}
-
-fn (mut w BodyLowering) reverse_frames(first int) {
-	mut left, mut right := first, w.frames.len - 1
-	for left < right {
-		w.frames[left], w.frames[right] = w.frames[right], w.frames[left]
-		left++
-		right--
-	}
 }
 
 fn (mut l BodyLowering) declarations(node Element,
@@ -96,7 +85,7 @@ fn (mut l BodyLowering) declare(name string, origin LocalOrigin,
 	label := l.names.intern(key).name
 	local := Local{label, scope, l.references.len, kind, origin.mutable}
 	l.locals << local
-	l.local_sites << NameSite[LocalId]{id, origin.selection}
+	l.local_spans << NameSite[LocalId]{id, origin.selection}
 	if origin.signature != origin.selection {
 		l.signatures.append(id, origin.signature)
 	}
@@ -140,7 +129,9 @@ fn (mut l BodyLowering) visit(node Element, scope ScopeId,
 		.expression_statement { l.statement(node, scope) }
 		.comptime_for { l.reflection_loop(node, scope) }
 		.comptime_if { l.conditional_regions(node, scope) }
-		.comptime_block, .block, .for_statement { l.scoped(node, scope) }
+		.comptime_block, .block, .for_statement {
+			l.children(node, l.scope(scope), .value)
+		}
 		.match_expression, .binary_expression { l.match_subject(node, scope) }
 		.return_statement { l.return_value(node, scope) }
 		.sql_statement, .sql_clause { l.sql_region(node, scope) }
@@ -185,10 +176,6 @@ fn (mut l BodyLowering) children(node Element, scope ScopeId,
 	role ReferenceKind) {
 	frame := BodyFrame{ scope: scope, action: role, walk: node.children() }
 	l.frames << frame
-}
-
-fn (mut l BodyLowering) scoped(node Element, parent ScopeId) {
-	l.children(node, l.scope(parent), .value)
 }
 
 fn (mut l BodyLowering) run(region Element) bool {

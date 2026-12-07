@@ -31,7 +31,7 @@ fn (slots DiagnosticSlots) verify(parsed &Parse, mut buffer ParseBuffer,
 	source := parsed.tree.source
 	mut patch := DelimiterCheck{}
 	for slot in slots.first .. slots.end {
-		if control.checkpoint(slot) { return error('request cancelled') }
+		control.poll(slot)!
 		issue := parsed.diagnostics[slot]
 		fix := DelimiterCheck.insertion(issue, source) or { continue }
 		patch.edits << fix
@@ -90,7 +90,7 @@ fn (d &DelimiterCheck) preserves(before &Diagnostics, after &Diagnostics,
 	if after.lexical.len != before.lexical.len { return false }
 	mut fixed := 0
 	for i, old in issues {
-		if control.checkpoint(i) { return error('request cancelled') }
+		control.poll(i)!
 		if fixed < d.indices.len && d.indices[fixed] == i {
 			fixed++
 			continue
@@ -98,7 +98,7 @@ fn (d &DelimiterCheck) preserves(before &Diagnostics, after &Diagnostics,
 		if after.diagnostics[i - fixed] != d.relocate(old) { return false }
 	}
 	for i, old in before.lexical {
-		if control.checkpoint(i) { return error('request cancelled') }
+		control.poll(i)!
 		if after.lexical[i] != d.relocate(old) { return false }
 	}
 	return true

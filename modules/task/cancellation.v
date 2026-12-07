@@ -31,8 +31,7 @@ pub fn (c Control) checkpoint(step int) bool {
 	return token.cancelled()
 }
 
-pub fn (c Control) check() ! {
-	if c.checkpoint(0) {
-		return error('request cancelled')
-	}
+@[inline]
+pub fn (c Control) poll(step int) ! {
+	if c.checkpoint(step) { return error('request cancelled') }
 }

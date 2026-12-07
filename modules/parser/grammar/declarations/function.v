@@ -39,7 +39,7 @@ fn (mut p Parser) function_declaration(marker Marker) Dispatch {
 fn (mut p Parser) function_generics(node Node) Dispatch {
 	if p.current() == .left_bracket {
 		parameters := Parser.function_parameters
-		return p.then(Entry{Parser.generic_parameters}, node, parameters)
+		return p.then(generics, node, parameters)
 	}
 	return p.function_parameters(node)
 }
@@ -64,7 +64,7 @@ fn (mut p Parser) function_body(node Node) Dispatch {
 		if outline {
 			return p.function_outline(node)
 		}
-		return p.block_finish(node)
+		return p.wrap(node, statement_block)
 	}
 	if node.kind == .function_expression {
 		p.expect(.left_brace)
@@ -95,7 +95,7 @@ fn (mut p Parser) function_outline(node Node) Dispatch {
 		qualified = kind == .dot
 		depth += int(kind == .left_brace) - int(kind == .right_brace)
 	}
-	if end == p.cursor { return p.block_finish(node) }
+	if end == p.cursor { return p.wrap(node, statement_block) }
 	marker := p.open()
 	start := p.input.token(p.cursor).start
 	width := p.input.token(end).start - start

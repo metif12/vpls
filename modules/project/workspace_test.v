@@ -150,6 +150,13 @@ fn test_source_roots_preserve_identity_after_deletion_through_aliases() {
 	assert !scope.contains(root + '/actual dir-sibling/file.v')
 }
 
+fn test_missing_relative_path_keeps_its_first_component() {
+	name := 'vpls-missing-${os.getpid()}/file.v'
+	canonical := LocalPath(name).canonical_uri()!
+	expected := os.join_path_single(os.real_path('.'), name)
+	assert canonical == Directory.uri(expected)!
+}
+
 fn test_directory_identity_distinguishes_files_links_and_directory_cycles() {
 	root := os.join_path(os.temp_dir(), 'vpls-entry-${os.getpid()}')
 	os.mkdir_all(root + '/src')!

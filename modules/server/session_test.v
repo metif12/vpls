@@ -32,7 +32,7 @@ fn test_lifecycle_and_id_preservation() {
 	note := '{"jsonrpc":"2.0","method":"initialized","params":{}}'
 	assert session.handle(codec.decode(note)!) is Silent
 	assert session.state == .running
-	for method in formatting_methods {
+	for method in external_formats {
 		request := Request{Id(i32(4)), method, none}
 		disabled := session.handle(request) as Response
 		assert (disabled.outcome as RemoteError).code == -32601

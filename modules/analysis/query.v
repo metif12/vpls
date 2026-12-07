@@ -131,7 +131,7 @@ fn (q &Regions) lower(node Element, epoch u64, control Control) !Region {
 	work := hir.BodyLowering{ control: control }
 	mut bodies := CachedBodies{ work: work }
 	for _, entry in q.slots {
-		control.check()!
+		control.poll(0)!
 		if entry.value.epoch != epoch { continue }
 		region := entry.value.prepared or { continue }
 		for body in region.bodies { bodies.previous[body.owner.ordinal] = body }

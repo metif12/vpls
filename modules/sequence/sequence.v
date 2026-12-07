@@ -53,6 +53,12 @@ pub fn coalesce[T](mut parts []T, value T, join fn (T, T) (T, bool)) T {
 
 pub type SortedStrings = []string
 
+pub fn (mut keys SortedStrings) load_keys[V](entries map[string]V) {
+	if keys.len > 0 || entries.len == 0 { return }
+	keys = SortedStrings(entries.keys())
+	keys.sort()
+}
+
 pub fn (values SortedStrings) lower_bound(value string) int {
 	return partition_point(values, value,
 		fn (a string, b string) bool { return a < b })

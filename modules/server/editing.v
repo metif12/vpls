@@ -143,7 +143,7 @@ fn (mut s Session) completion(request Call) !Payload {
 	}
 	control := request.Control
 	query := CompletionQuery.at(source, point.offset, control) or {
-		control.check()!
+		control.poll(0)!
 		return Payload.from(lsp.CompletionList{})
 	}
 	return Payload.from(s.completions(query)!)
@@ -230,7 +230,7 @@ fn (mut d Documents) action_edits(view View, kind lsp.ActionKind,
 		if d.files.imports(view)!.paths.len == 0 { return [] }
 		file := d.files.parse(view, .file)!
 		snapshot := d.project(view) or {
-			d.files.check()!
+			d.files.poll(0)!
 			return []
 		}
 		return snapshot.organize_imports(view.id, &file)

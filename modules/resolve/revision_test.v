@@ -613,9 +613,9 @@ fn test_member_recomputation_keeps_old_definitions_valid() {
 	assert before.scopes[before_slot].names == none
 	old := world.scope_names(before_slot)?.entries
 	current := revised.scope_names(after_slot)?.entries
-	assert current[0].name == old[0].name
-	old_field := old[0].id.owner
-	new_field := current[0].id.owner
+	assert current.keys() == old.keys()
+	old_field := old['value']![0].id.owner
+	new_field := current['value']![0].id.owner
 	assert world.value_type(old_field, none)?.head == TypeHead('int')
 	assert revised.value_type(new_field, none)?.head == TypeHead('string')
 	renamed := changed.replace('value string', 'other string')
@@ -647,10 +647,9 @@ fn test_member_recomputation_includes_embedding_targets() {
 	old := world.scope_names(before_slot)?.entries
 	current := revised.scope_names(after_slot)?.entries
 	assert current != old
-	assert current.map(it.name) ==
-		old.map(it.name)
-	after_edge := after.scopes[after_slot].embedding?.edges[0]
-	before_edge := before.scopes[before_slot].embedding?.edges[0]
+	assert current.keys() == old.keys()
+	after_edge := after.scopes[after_slot].parents?[0]
+	before_edge := before.scopes[before_slot].parents?[0]
 	old_owner := before.scopes[before_edge.target].owner
 	new_owner := after.scopes[after_edge.target].owner
 	assert old_owner != new_owner
@@ -782,9 +781,9 @@ fn test_new_embedding_inherits_an_invalid_already_loaded_target() {
 	leaf := (world.lookup(FileId(1), 'Bad') as Definition).id.owner
 	outer := (world.lookup(FileId(2), 'Box') as Definition).id.owner
 	first := world.member_scope(leaf)?
-	assert world.facts.members.scopes[first].embedding?.invalid
+	assert world.facts.members.scopes[first].parents == none
 	second := world.member_scope(outer)?
-	assert world.facts.members.scopes[second].embedding?.invalid
+	assert world.facts.members.scopes[second].parents == none
 }
 
 fn test_member_lookup_only_materializes_the_selected_receiver() {
@@ -873,9 +872,9 @@ fn test_cancelled_member_expansion_preserves_published_receivers() {
 	assert active.member_scope(parent) == none
 	assert world.facts.members.scopes.len == 1
 	assert world.facts.members.slots.len == 1
-	assert world.facts.members.scopes[0].embedding == none
+	assert world.facts.members.scopes[0].parents?.len == 0
 	second := world.member_scope(parent)?
-	assert world.facts.members.scopes[second].embedding?.edges.len == 1
+	assert world.facts.members.scopes[second].parents?.len == 1
 	assert world.member_scope(keep)? == 0
 }
 

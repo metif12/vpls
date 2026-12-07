@@ -71,7 +71,8 @@ fn (mut p Parser) braced_expression(marker Marker) Dispatch {
 
 fn (mut p Parser) construction(node Node) Dispatch {
 	p.pending << node
-	return p.braced(.construction_body, Scope{ owner: node.kind })
+	scope := Scope{ owner: node.kind }
+	return ListStart{ kind: .construction_body, scope: scope }
 }
 
 fn (mut p Parser) construct_item(owner Kind) Dispatch {

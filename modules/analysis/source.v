@@ -73,7 +73,7 @@ fn (s Source) select_region(id BodyId) Element {
 }
 
 fn (s Source) region(selection Span, control Control) !Element {
-	control.check()!
+	control.poll(0)!
 	id := s.query_id(selection)!
 	node := s.select_region(id)
 	expanded := s.expand(node, control)!
@@ -156,7 +156,7 @@ fn (s Source) header(owner ItemId, point Span) ?HeaderReference {
 }
 
 fn (source Source) prepare(selection RegionTarget, control Control) !PreparedRegion {
-	control.check()!
+	control.poll(0)!
 	key := source.query_id(selection)!
 	if ready := source.queries.prepared(key) { return ready }
 	node := match selection {
@@ -170,7 +170,7 @@ fn (source Source) lower(node Element, control Control) !PreparedRegion {
 	mut owner := source.queries
 	epoch := owner.epoch_of(node)
 	lowered := owner.lower(node, epoch, control)!
-	control.check()!
+	control.poll(0)!
 	mut queries := owner.query(lowered.id)
 	queries.value.epoch = epoch
 	queries.value.prepared = &lowered
@@ -187,7 +187,7 @@ fn (source Source) bind(target RegionTarget, world &World) !SourceBindings {
 		if bound := cached.in_world(world) { return bound }
 	}
 	bound := world.bind_source(prepared.region)!
-	world.control.check()!
+	world.control.poll(0)!
 	queries.value.bound = bound.BindingFacts
 	queries.changed()
 	return bound

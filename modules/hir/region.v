@@ -83,7 +83,7 @@ pub fn (index &Index) walk(root Element, control Control,
 	first := index.surface.partition(region.start, false)
 	last := index.surface.partition(region.end, true)
 	for slot := first; slot < last; slot++ {
-		control.check()!
+		control.poll(0)!
 		range := index.surface.origins[slot].range
 		if range.end > root.end {
 			continue
@@ -104,7 +104,7 @@ pub fn (index &Index) walk(root Element, control Control,
 	if root.kind != .root && id == 0 {
 		return error('syntax region does not belong to declaration index')
 	}
-	control.check()!
+	control.poll(0)!
 	return id
 }
 
@@ -175,6 +175,8 @@ pub fn (mut l BodyLowering) body(node Element, owner ItemId) ?&Body {
 		else { return none }
 	}
 	root := LexicalScope{ parent: root_scope, boundary: root_scope }
+	l.local_spans = []NameSite[LocalId]{}
+	l.reference_spans = []NameSite[ReferenceId]{}
 	l.BodyDetails = BodyDetails{ scopes: [root] }
 	l.required.clear()
 	l.functions.clear()
@@ -182,10 +184,6 @@ pub fn (mut l BodyLowering) body(node Element, owner ItemId) ?&Body {
 	l.value_steps.clear()
 	l.binding_values.clear()
 	l.checks.clear()
-	l.locals.clear()
-	l.references.clear()
-	l.local_sites.clear()
-	l.reference_sites.clear()
 	if callable := Function.cast(node) {
 		l.parameters(node, root_scope)
 		l.arguments(callable, root_scope, root_scope)

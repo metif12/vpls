@@ -47,31 +47,24 @@ fn (mut p Parser) asm_items(node Node) Dispatch {
 		return Invocation[Node]{Node{section, kind}, Parser.asm_items}
 	}
 	marker := p.builder.start()
+	p.wait(node, Parser.asm_items)
 	if node.kind in [.asm_outputs, .asm_inputs] {
-		items := Rule[Node](Parser.asm_items)
-		constraint := Invocation[Marker]{marker, Parser.asm_constraint_start}
-		return p.then(constraint, node, items)
+		return p.asm_constraint_start(marker)
 	}
 	if current in [.identifier, .number] && p.peek() == .colon {
 		p.bump()
 		p.bump()
-		p.builder.complete(marker, .asm_label)
-		return Invocation[Node]{node, Parser.asm_items}
+		return p.complete(marker, .asm_label)
 	}
 	instruction := Node{marker, .asm_instruction}
-	parse_instruction := Invocation[Node]{instruction, Parser.asm_instruction}
-	return p.then(parse_instruction, node, Parser.asm_items)
-}
-
-fn (mut p Parser) asm_instruction(node Node) Dispatch {
 	if !p.take(.identifier) {
-		return p.then(Entry{Parser.asm_token}, node, Parser.asm_line)
+		return p.then(Entry{Parser.asm_token}, instruction, Parser.asm_line)
 	}
 	for p.current() == .dot && !p.line_break {
 		p.bump()
 		p.expect_word()
 	}
-	return p.asm_line(node)
+	return p.asm_line(instruction)
 }
 
 fn (mut p Parser) asm_line(node Node) Dispatch {
@@ -82,42 +75,34 @@ fn (mut p Parser) asm_line(node Node) Dispatch {
 	if p.take(.comma) {
 		return Invocation[Node]{node, Parser.asm_line}
 	}
-	operand := Invocation[Marker]{p.builder.start(), Parser.asm_operand}
+	operand := AsmGroup{ marker: p.builder.start() }
 	return p.then(operand, node, Parser.asm_line)
-}
-
-fn (mut p Parser) asm_operand(marker Marker) Dispatch {
-	return p.then(Entry{Parser.asm_token}, marker, Parser.asm_operand_end)
-}
-
-fn (mut p Parser) asm_operand_end(marker Marker) Dispatch {
-	boundary := p.current() in [.right_brace, .semicolon, .eof, .comma]
-	if !p.line_break && !boundary {
-		return Invocation[Marker]{marker, Parser.asm_operand}
-	}
-	operand := p.builder.complete(marker, .asm_operand)
-	if p.take(.comma) {
-		if p.current() in [.right_brace, .semicolon, .eof] {
-			p.report(.expected_expression, .eof)
-		}
-	}
-	return p.emit(operand)
 }
 
 struct AsmGroup {
 	marker  Marker @[required]
-	closing lexer.Kind
+	closing ?lexer.Kind
 }
 
 fn (group AsmGroup) resume(mut p Parser) Dispatch {
 	current := p.current()
 	boundary := current in [.eof, .semicolon, .right_brace]
-	outer := p.line_break && p.declaration_start()
-	if current == group.closing || boundary || outer {
-		p.expect(group.closing)
+	if close := group.closing {
+		outer := p.line_break && p.declaration_start()
+		if !boundary && !outer && current != close {
+			return p.wrap(group, Entry{Parser.asm_token})
+		}
+		p.expect(close)
 		return p.complete(group.marker, .asm_operand)
 	}
-	return p.wrap(group, Entry{Parser.asm_token})
+	if !boundary && !p.line_break && current != .comma {
+		return p.wrap(group, Entry{Parser.asm_token})
+	}
+	operand := p.builder.complete(group.marker, .asm_operand)
+	if p.take(.comma) && p.current() in [.right_brace, .semicolon, .eof] {
+		p.report(.expected_expression, .eof)
+	}
+	return p.emit(operand)
 }
 
 fn (mut p Parser) asm_token() Dispatch {

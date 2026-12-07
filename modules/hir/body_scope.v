@@ -251,7 +251,7 @@ fn (mut l BodyLowering) sql_region(node Element, scope ScopeId) {
 		child := children.seek(.sql_clause) or { break }
 		l.frames << BodyFrame.region(child, scope)
 	}
-	l.reverse_frames(start)
+	l.frames[start..].reverse_in_place()
 }
 
 fn (mut l BodyLowering) reference(node Element, scope ScopeId,
@@ -310,7 +310,7 @@ fn (mut l BodyLowering) path_part(token Element, scope ScopeId,
 	l.references << Reference{use, name, scope}
 	if use.kind != .signature_type {
 		span := Span{token.start, token.end}
-		l.reference_sites << NameSite[ReferenceId]{id, span}
+		l.reference_spans << NameSite[ReferenceId]{id, span}
 	}
 	return id
 }

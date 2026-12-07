@@ -79,11 +79,6 @@ pub fn (w Walk) replace(source string, replacement Element) !&Tree {
 	return Tree.compact(mut segments, source)
 }
 
-fn (w Walk) same_entries(other Walk) bool {
-	count := w.end - w.index
-	return count == other.end - other.index && w.common(other, false) == count
-}
-
 fn (w Walk) common(other Walk, identity bool) int {
 	count := int_min(w.end - w.index, other.end - other.index)
 	mut cursor := 0

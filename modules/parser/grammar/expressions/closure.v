@@ -69,7 +69,7 @@ fn (mut p Parser) lambda_expression(marker Marker) Dispatch {
 		p.bindings(Node{parameters, .lambda_parameters})
 	}
 	if p.current() == .left_brace {
-		return p.block_finish(Node{marker, .lambda_expression})
+		return p.wrap(Node{marker, .lambda_expression}, statement_block)
 	}
 	return p.wrap(Node{marker, .lambda_expression}, line_expr)
 }

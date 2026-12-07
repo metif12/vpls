@@ -104,9 +104,7 @@ pub fn (site LocalSource) occurrences(control Control) !LocalOccurrences {
 	mut items := [Occurrence{file, declaration, .declaration}]
 	mut incomplete := false
 	for slot, reference in body.reference_sites.ordered {
-		if control.checkpoint(slot) {
-			return error('request cancelled')
-		}
+		control.poll(slot)!
 		id := reference.id
 		use := body.reference(id)
 		if !use.unqualified() || use.name != name { continue }

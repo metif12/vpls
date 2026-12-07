@@ -126,7 +126,7 @@ fn (s &SymbolIndex) pack[T](uri string, names string) CachedSymbols {
 
 fn (mut s SymbolIndex) file(uri string) !SearchableSymbols {
 	mut d := s.documents
-	d.files.check()!
+	d.files.poll(0)!
 	id := d.store.id(uri) or { FileId(-1) }
 	if d.store.is_open(id) {
 		view := d.project_view(id)!
@@ -153,7 +153,7 @@ fn (mut s SymbolIndex) file(uri string) !SearchableSymbols {
 	} else {
 		s.pack[int](uri, names)
 	}
-	d.files.check()!
+	d.files.poll(0)!
 	if catalog.bytes + value.cost <= catalog.budget {
 		catalog.entries[uri] = value
 		catalog.bytes += value.cost
@@ -209,7 +209,7 @@ fn (mut s Session) prime_workspace(imports ?View) ! {
 		captured:  read.files
 	}
 	for cache.warmed < cache.local.len {
-		d.files.check()!
+		d.files.poll(0)!
 		uri := cache.local[cache.warmed]
 		id := d.store.id(uri) or { FileId(-1) }
 		if id !in d.lost && uri !in d.symbols.entries { index.file(uri)! }

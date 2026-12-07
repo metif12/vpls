@@ -55,8 +55,7 @@ pub fn Stream.new(config Config) !&Stream {
 
 @[manualfree]
 pub fn (mut s Stream) receive() !string {
-	header := s.header()!
-	length := header.content_length(s.limits.content_bytes)!
+	length := s.content_length()!
 	if length == max_int {
 		return error('frame body length overflows storage')
 	}
@@ -96,25 +95,29 @@ pub fn (mut s Stream) send(parts ...string) ! {
 	for part in parts { s.write_all(part)! }
 }
 
-fn (mut s Stream) header() !Header {
-	mut bytes := []u8{cap: 128}
-	for bytes.len < s.limits.header_bytes {
-		if s.start == s.end { s.refill_header(bytes.len > 0)! }
+fn (mut s Stream) content_length() !int {
+	mut header := Header{}
+	mut line := strings.new_builder(64)
+	mut cr := false
+	for count in 0 .. s.limits.header_bytes {
+		if s.start == s.end { s.refill_header(count > 0)! }
 		ch := s.buffer[s.start]
 		s.start++
-		if ch > 126 || (ch < 32 && ch !in [`\t`, `\r`, `\n`]) {
-			return error('invalid header character')
+		if cr && ch != `\n` { return error('invalid header line ending') }
+		if cr && line.len == 0 {
+			return header.length or { return error('missing Content-Length') }
 		}
-		bytes << ch
-		if bytes.len < 4 || ch != `\n` {
+		if cr {
+			header.accept(line.str(), s.limits.content_bytes)!
+			cr = false
 			continue
 		}
-		end := bytes.len
-		line_end := bytes[end - 4] == `\r` && bytes[end - 3] == `\n`
-		terminated := line_end && bytes[end - 2] == `\r`
-		if terminated {
-			return Header(bytes[..bytes.len - 4].bytestr())
+		cr = ch == `\r`
+		if cr { continue }
+		if ch != `\t` && (ch < 32 || ch > 126) {
+			return error('invalid header character')
 		}
+		line.write_u8(ch)
 	}
 	return error('frame header exceeds limit')
 }

@@ -1,6 +1,6 @@
 module analysis
 
-import modules.syntax { Element, Walk }
+import modules.syntax { Element }
 import modules.lexer { Kind }
 import modules.hir { Span }
 import modules.vfs { FileId }
@@ -45,32 +45,47 @@ fn (f &File) rename_region(span Span) !Element {
 }
 
 pub fn (f &File) selections(offsets []int) !Selections {
-	if offsets.len == 0 {
-		return Selections{}
-	}
-	if offsets.any(it < 0 || it > f.text.content.len) {
-		return error('selection offset outside text')
-	}
+	if offsets.len == 0 { return Selections{} }
+	root := f.syntax.tree.root()
+	last := int_max(0, root.end - 1)
 	mut points := []SelectionPoint{cap: offsets.len}
 	mut ordered := true
-	for index, offset in offsets {
-		points << SelectionPoint{offset, index}
-		ordered = ordered && (index == 0 || offsets[index - 1] <= offset)
+	for i, offset in offsets {
+		if offset < 0 || offset > root.end {
+			return error('selection offset outside text')
+		}
+		at := int_min(offset, last)
+		ordered = ordered && (i == 0 || at >= points[i - 1].offset)
+		points << SelectionPoint{at, i}
 	}
-	if !ordered {
-		points.sort(a.offset < b.offset)
-	}
-	root := f.syntax.tree.root()
-	mut builder := SelectionBuilder{
-		ranges: [Selection{root.start, root.end, -1}]
-		scopes: [SelectionScope{0, root.end, root.children()}]
-	}
+	if !ordered { points.sort(a.offset < b.offset) }
+	mut ranges := [Selection{root.start, root.end, -1}]
 	mut leaves := []int{len: points.len}
-	for point in points {
-		offset := int_min(point.offset, int_max(0, root.end - 1))
-		leaves[point.index] = builder.seek(offset)
+	mut walk := root.walk()
+	mut at, mut parent := 0, 0
+	for at < points.len {
+		node := walk.next() or { break }
+		if node.end <= points[at].offset {
+			walk.skip_children(node)
+			continue
+		}
+		for node.start >= ranges[parent].end {
+			parent = ranges[parent].parent
+		}
+		outer := ranges[parent]
+		distinct := node.start != outer.start || node.end != outer.end
+		if distinct && node.token != .whitespace {
+			ranges << Selection{node.start, node.end, parent}
+			parent = ranges.len - 1
+		}
+		if node.kind !in [.token, .unparsed_body] { continue }
+		for at < points.len {
+			if points[at].offset >= node.end { break }
+			leaves[points[at].index] = parent
+			at++
+		}
 	}
-	return Selections{builder.ranges, leaves}
+	return Selections{ranges, leaves}
 }
 
 pub struct Selection {
@@ -89,51 +104,6 @@ pub:
 struct SelectionPoint {
 	offset int
 	index  int
-}
-
-struct SelectionScope {
-	parent int
-	end    int
-mut:
-	walk Walk
-}
-
-struct SelectionBuilder {
-mut:
-	ranges []Selection
-	scopes []SelectionScope
-}
-
-fn (mut b SelectionBuilder) seek(offset int) int {
-	for b.scopes.len > 1 {
-		if offset < b.scopes.last().end {
-			break
-		}
-		b.scopes.delete_last()
-	}
-	for {
-		index := b.scopes.len - 1
-		parent := b.scopes[index].parent
-		node := b.scopes[index].walk.next() or { return parent }
-		if node.end <= offset {
-			continue
-		}
-		selected := b.include(node, parent)
-		b.scopes << SelectionScope{selected, node.end, node.children()}
-	}
-}
-
-fn (mut b SelectionBuilder) include(node Element, parent int) int {
-	if node.kind == .token && node.token == .whitespace {
-		return parent
-	}
-	outer := b.ranges[parent]
-	if node.start == outer.start && node.end == outer.end {
-		return parent
-	}
-	index := b.ranges.len
-	b.ranges << Selection{node.start, node.end, parent}
-	return index
 }
 
 pub enum FoldingKind as u8 {
@@ -158,41 +128,26 @@ pub fn (f Folding) ends_line(source string) bool {
 }
 
 fn Folding.from(node Element) ?Folding {
-	if node.kind != .token {
-		return Folding.delimited(node)
-	}
 	if node.token == .block_comment {
 		return Folding{node.start + 2, node.end, .comment}
 	}
-	if node.token != .raw_string {
-		return none
+	if node.token == .raw_string {
+		start, end := node.start + 2, node.end - 1
+		source := node.tree.source
+		if start >= end || source[start - 1] != source[end] { return none }
+		return Folding{start, end, .region}
 	}
-	source := node.tree.source
-	start := node.start + 2
-	end := node.end - 1
-	if start >= end || source[node.start + 1] != source[end] {
-		return none
-	}
-	return Folding{start, end, .region}
-}
-
-fn Folding.delimited(node Element) ?Folding {
-	mut children := node.children()
+	if node.kind == .token { return none }
 	mut opening := -1
 	mut closing := Kind.eof
 	if node.kind == .asm_expression {
-		body := node.lookup(.asm_body)?
-		first := body.lookup(.token)?
-		if first.token != .left_brace {
-			return none
-		}
-		opening = first.end
-		closing = .right_brace
+		first := node.lookup(.asm_body)?.lookup(.token)?
+		if first.token != .left_brace { return none }
+		opening, closing = first.end, .right_brace
 	}
-	for child in children {
-		if child.kind != .token {
-			continue
-		}
+	mut tokens := node.children()
+	for {
+		child := tokens.token() or { return none }
 		if opening >= 0 && child.token == closing {
 			return Folding{opening, child.start, .region}
 		}

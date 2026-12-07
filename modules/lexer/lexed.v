@@ -69,10 +69,10 @@ pub fn (l &Lexed) token(index int) Token {
 pub fn Lexed.leading(source string, accepts fn (Kind) bool,
 	control Control) !int {
 	mut scan := Scanner{ source: source }
-	for step := 0; scan.offset < source.len; step++ {
-		start := scan.offset
-		if control.checkpoint(step) { return error('request cancelled') }
-		if !accepts(scan.next()) { return start }
+	for step := 0; ; step++ {
+		control.poll(step)!
+		token := scan.next() or { break }
+		if !accepts(token.kind) { return token.start }
 	}
 	return source.len
 }
@@ -122,7 +122,7 @@ fn (mut b TokenBuffer) lex[T](source string, control Control) &Lexed {
 		mut length := 0
 		for length < kind_buffer.len && scanner.offset < source.len {
 			offset_buffer[length] = T(scanner.offset)
-			kind_buffer[length] = scanner.next()
+			kind_buffer[length] = scanner.scan()
 			length++
 		}
 		unsafe {
@@ -130,18 +130,10 @@ fn (mut b TokenBuffer) lex[T](source string, control Control) &Lexed {
 			offsets.push_many(&offset_buffer[0], length)
 		}
 	}
-	for frame in scanner.frames {
-		code := if frame.mode == .quoted {
-			Code.unterminated_string
-		} else {
-			Code.unterminated_interpolation
-		}
-		scanner.diagnostics << Diagnostic{code, frame.start, source.len}
-	}
 	kinds << .eof
 	offsets << T(source.len)
 	offsets << T(source.len)
 	b.kinds = kinds
 	b.offsets = TokenOffsets(offsets)
-	return &Lexed{b.offsets, source, kinds, scanner.diagnostics, control}
+	return &Lexed{b.offsets, source, kinds, scanner.finish(), control}
 }

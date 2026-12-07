@@ -199,10 +199,7 @@ pub fn (mut x Exports) search(p ExportPattern,
 		matches.prefix = [p.name]
 		return matches
 	}
-	if x.order.len != x.names.len {
-		x.order = SortedStrings(x.names.keys())
-		x.order.sort()
-	}
+	x.order.load_keys(x.names)
 	matches.prefix = x.order.prefixed(p.name)
 	fuzzy := p.fold || p.name.len >= 3
 	if fuzzy && p.name != '' { matches.rest = x.order }

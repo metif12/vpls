@@ -149,9 +149,9 @@ struct Call {
 const request_cancelled = Fault{.request_cancelled, 'request cancelled'}
 
 fn (call Call) execute(mut s Session) Action {
-	call.check() or { return Response.failure(call.id, request_cancelled) }
+	call.poll(0) or { return Response.failure(call.id, request_cancelled) }
 	action := s.request(call) or { Action(Response.failure(call.id, err)) }
-	call.check() or { return Response.failure(call.id, request_cancelled) }
+	call.poll(0) or { return Response.failure(call.id, request_cancelled) }
 	return action
 }
 
@@ -208,6 +208,7 @@ const request_handlers = map[string]RequestHandler{
 	'textDocument/prepareRename':        Session.prepare_rename
 	'textDocument/rename':               Session.rename
 	'textDocument/documentHighlight':    Session.document_highlights
+	'textDocument/onTypeFormatting':     Session.on_type_formatting
 }
 
 fn (mut s Session) request(request Call) !Action {
@@ -228,7 +229,7 @@ fn (mut s Session) request(request Call) !Action {
 		s.state = .shutdown
 		return Response{request.id, Payload{}}
 	}
-	if request.method in formatting_methods {
+	if request.method in external_formats {
 		return s.format_document(request)
 	}
 	handler := request_handlers[request.method] or {

@@ -41,7 +41,7 @@ fn (mut f Format) number(mut p TokenCursor) bool {
 	if f.cursor < f.end && text[f.cursor] == `0` { f.cursor++ }
 	if f.cursor < f.end && text[f.cursor] == `(` {
 		for p.input.token(f.index).start < f.cursor { f.index++ }
-		f.index = p.closing(f.index, .left_paren)
+		f.index = p.paired(f.index, .left_paren)
 		token := p.input.token(f.index)
 		f.cursor = token.end
 		return token.kind == .right_paren && f.cursor <= f.end
@@ -53,7 +53,7 @@ fn (mut f Format) number(mut p TokenCursor) bool {
 fn (mut p Parser) format_spec() Dispatch {
 	marker := p.builder.start()
 	start := p.input.token(p.cursor).end
-	index := p.closing(p.cursor, .interpolation_start)
+	index := p.paired(p.cursor, .interpolation_start)
 	end := p.input.token(index).start
 	mut format := Format{
 		cursor: start

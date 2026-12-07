@@ -56,9 +56,7 @@ fn (q OutlineQuery) visit[T](walk Walk, start int, control Control,
 	mut scopes := [root]
 	mut count, mut steps := start, 0
 	for scopes.len > 0 {
-		if control.checkpoint(steps) {
-			return error('request cancelled')
-		}
+		control.poll(steps)!
 		steps++
 		last := scopes.len - 1
 		node := scopes[last].walk.node() or {

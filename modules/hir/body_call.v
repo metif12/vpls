@@ -136,5 +136,5 @@ fn (inputs &CallInputs) bind(callee ValueOrigin, mut l BodyLowering) {
 		range := Span{arg.value.start, arg.value.trimmed_end()}
 		l.checks << TypeCheck{range, expected, actual as ValueOrigin}
 	}
-	l.reverse_frames(start)
+	l.frames[start..].reverse_in_place()
 }

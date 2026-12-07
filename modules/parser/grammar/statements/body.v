@@ -60,18 +60,10 @@ fn (mut p Parser) statement_close(node Node) Dispatch {
 	return node.resume(mut p)
 }
 
-fn (mut p Parser) block() Dispatch {
-	return p.braced(.block, Scope{})
-}
-
-fn (mut p Parser) block_finish(node Node) Dispatch {
-	return p.wrap(node, Entry{Parser.block})
-}
-
 fn (mut p Parser) statement() Dispatch {
 	current := p.current()
 	if current == .left_brace && !p.map_literal_start() {
-		return p.block()
+		return statement_block
 	}
 	marker := p.builder.start()
 	local_type := current in [.kw_struct, .kw_union, .kw_enum, .kw_type]

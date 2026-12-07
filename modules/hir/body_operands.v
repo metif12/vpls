@@ -123,7 +123,7 @@ fn (mut l BodyLowering) container(node Element,
 		}
 		l.frames << BodyFrame.region(child, scope)
 	}
-	l.reverse_frames(start)
+	l.frames[start..].reverse_in_place()
 	return origin
 }
 

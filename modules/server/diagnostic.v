@@ -37,7 +37,7 @@ fn (mut d Documents) report(view View, context DiagnosticContext,
 	previous string) !DiagnosticReport {
 	input := d.files.inspect(view)!
 	snapshot := context.project(view, mut d)
-	d.files.check()!
+	d.files.poll(0)!
 	scope := if context is &Project { 'w' } else { 'd' }
 	revision := if p := snapshot { p.declarations_at } else { u64(0) }
 	structure := d.projects.structure
@@ -146,7 +146,7 @@ fn ReportStream.open(context RequestContext, frame ?Frame) ?&ReportStream {
 fn (mut s ReportStream) flush(mut items ArrayOutput) ! {
 	if items.buffer.len == 0 { return }
 	parts := s.frame.fragments(items.finish())
-	s.check()!
+	s.poll(0)!
 	s.output.send(...parts)!
 	s.remaining = diagnostic_batch_size
 }
@@ -186,7 +186,7 @@ fn (mut r DiagnosticReports) pull(read WorkspaceRead,
 	}
 	empty := DiagnosticReport.new('', [])
 	for uri, _ in r.previous {
-		d.files.check()!
+		d.files.poll(0)!
 		document := DocumentVersion{ uri: uri }
 		r.write(WorkspaceDocumentReport{document, empty})!
 	}

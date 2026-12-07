@@ -12,7 +12,7 @@ pub:
 }
 
 pub fn (cmd Command) run(control Control, stdout ?fn (string)) ! {
-	control.check()!
+	control.poll(0)!
 	mut child := os.new_process(cmd.program)
 	child.set_args(cmd.args)
 	if env := cmd.environment { child.set_environment(env) }
@@ -39,7 +39,7 @@ pub fn (cmd Command) run(control Control, stdout ?fn (string)) ! {
 		time.sleep(time.millisecond)
 	}
 	child.wait()
-	control.check()!
+	control.poll(0)!
 	if child.code != 0 {
 		return error('${cmd.program} exited with code ${child.code}')
 	}

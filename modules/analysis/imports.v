@@ -206,7 +206,7 @@ fn (s ImportSection) unused(p &Project, f &File,
 	mut walk := root.walk()
 	control := p.world.control
 	for step := 0; ; step++ {
-		if control.checkpoint(step) { control.check()! }
+		control.poll(step)!
 		node := walk.next() or { break }
 		if node.kind == .import_declaration {
 			walk.skip_children(node)
@@ -247,7 +247,7 @@ fn (mut usage UnusedImports) retain_types(root Element,
 	mut walk := root.walk()
 	control := p.world.control
 	for step := 0; pending.len > 0; step++ {
-		if control.checkpoint(step) { control.check()! }
+		control.poll(step)!
 		node := walk.node() or { break }
 		word := if node.kind == .name {
 			node
@@ -334,7 +334,7 @@ fn (p &Project) pins_import(target ?FileId,
 	mut pending := [first]
 	mut seen := map[FileId]bool{}
 	for pending.len > 0 {
-		p.world.control.check()!
+		p.world.control.poll(0)!
 		root := pending.pop()
 		if root in seen { continue }
 		seen[root] = true

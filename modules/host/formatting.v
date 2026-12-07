@@ -1,6 +1,5 @@
 module host
 
-import modules.project { LocalPath }
 import modules.task { Control }
 import modules.formatting { Document }
 import modules.task.process
@@ -10,8 +9,7 @@ import rand
 pub fn (v Compiler) format(document Document, control Control) !string {
 	source := document.content
 	if source.len == 0 { return source }
-	local := LocalPath.from_uri(document.uri) or { LocalPath('source.v') }
-	if local.contains('_vfmt_off') { return source }
+	local := Document.path(document.uri) or { return source }
 	name := os.file_name(local)
 	folder := os.join_path(os.temp_dir(), 'vpls-fmt-' + rand.uuid_v4())
 	os.mkdir(folder, mode: 0o700)!

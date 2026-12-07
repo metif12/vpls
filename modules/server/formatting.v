@@ -1,6 +1,6 @@
 module server
 
-import modules.formatting { DocumentFormatter, Selection }
+import modules.formatting { DocumentFormatter, Selection, TypedLine }
 import modules.hir { Span }
 import modules.lsp { FormattingParams, InputRange, RangeFormattingParams }
 import modules.rpc { Fault, Payload }
@@ -8,8 +8,26 @@ import modules.task { Control }
 import modules.text { Encoding }
 import modules.vfs { View }
 
-const range_formatting_method = 'textDocument/rangeFormatting'
-const formatting_methods = ['textDocument/formatting', range_formatting_method]!
+const range_format = 'textDocument/rangeFormatting'
+const external_formats = ['textDocument/formatting', range_format]!
+
+fn (mut s Session) on_type_formatting(request Call) !Payload {
+	params := request.arguments[lsp.OnTypeFormattingParams]()!
+	style := params.options.indentation()!
+	view := s.documents.view(params.text_document.uri)!
+	encoding := s.documents.encoding
+	offset := params.position.offset(view.text, encoding)!
+	if formatting.Document.path(view.uri) == none { return Payload{} }
+	control := request.Control
+	line := TypedLine.at(view.text, offset, params.ch, control) or {
+		return Payload{}
+	}
+	edit := s.documents.indent.edit(line, style, control) or {
+		return Payload{}
+	}
+	range := view.text.range(edit.start, edit.end, encoding)!
+	return Payload.from([lsp.TextEdit{range, edit.text}]!)
+}
 
 struct FormatDocument {
 	formatter DocumentFormatter
@@ -21,7 +39,7 @@ fn (mut s Session) format_document(request Call) !Action {
 		return Fault{.method_not_found, 'formatting is unavailable'}
 	}
 	mut range := ?InputRange(none)
-	uri := if request.method == range_formatting_method {
+	uri := if request.method == range_format {
 		params := request.arguments[RangeFormattingParams]()!
 		range = params.range
 		params.text_document.uri

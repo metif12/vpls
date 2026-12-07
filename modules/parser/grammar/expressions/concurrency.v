@@ -5,7 +5,7 @@ import modules.syntax { Marker }
 fn (mut p Parser) lock_expression(marker Marker) Dispatch {
 	node := Node{marker, .lock_expression}
 	p.pending << node
-	p.pending << Entry{Parser.block}
+	p.pending << statement_block
 	return p.lock_group()
 }
 
@@ -22,7 +22,7 @@ fn (mut p Parser) lock_separator() Dispatch {
 	mixed := p.current() == .semicolon && p.peek() in [.kw_lock, .kw_rlock]
 	if mixed {
 		p.bump()
-		return Entry{ resume: Parser.lock_group }
+		return Entry{Parser.lock_group}
 	}
 	return p.advance()
 }
@@ -35,10 +35,9 @@ fn (mut p Parser) select_expression(marker Marker) Dispatch {
 
 fn (mut p Parser) select_branch() Dispatch {
 	branch := Node{p.builder.start(), .select_branch}
-	if p.take(.kw_else) {
-		return p.block_finish(branch)
-	}
-	p.wait(branch, Parser.block_finish)
+	p.pending << branch
+	if p.take(.kw_else) { return statement_block }
+	p.pending << statement_block
 	marker := p.builder.start()
 	return p.then(head_expr, marker, Parser.select_value)
 }

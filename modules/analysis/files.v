@@ -149,7 +149,7 @@ pub fn (i Inspection) file(mut files Files) !File {
 
 fn (mut d Files) parse_cached(mut memo CacheEntry[FileMemo],
 	entry EntryPoint) !File {
-	d.check()!
+	d.poll(0)!
 	view := memo.value.view
 	parsed := if previous := memo.value.previous(entry) {
 		if previous.tree.source == view.text.content {
@@ -159,7 +159,7 @@ fn (mut d Files) parse_cached(mut memo CacheEntry[FileMemo],
 	} else {
 		d.parsing.source(view.text.content, entry, d.Control)!
 	}
-	d.check()!
+	d.poll(0)!
 	memo.value.publish(parsed)
 	return File{view.text, parsed}
 }
@@ -174,7 +174,7 @@ pub fn (mut d Files) delimiter_fix(view View, range Span) !text.Replacements {
 	cached := memo.value.repairs[key]
 	if cached.slots == slots { return cached.edits }
 	plan := slots.verify(parsed, mut d.parsing, d.Control)!
-	d.check()!
+	d.poll(0)!
 	memo.value.repairs[key] = plan
 	memo.changed()
 	return plan.edits
@@ -182,12 +182,12 @@ pub fn (mut d Files) delimiter_fix(view View, range Span) !text.Replacements {
 
 pub fn (mut d Files) source(view View) !Source {
 	mut memo := d.input(view)
-	d.check()!
+	d.poll(0)!
 	if owner := memo.value.queries { return Source{owner, view} }
 	file := d.parse_cached(mut memo, .declarations)!
 	mut registry := memo.value.registry
 	revision := registry.capture(file.syntax.tree)
-	d.check()!
+	d.poll(0)!
 	mut queries := &Regions{
 		syntax:   file.syntax
 		parsing:  d.parsing
@@ -211,7 +211,7 @@ pub fn (mut d Files) imports(view View) !&ImportSummary {
 }
 
 pub fn (mut d Files) symbols(view View, query OutlineQuery) !Outline {
-	d.check()!
+	d.poll(0)!
 	entry := d.files[view.id] or { d.input(view) }
 	prior := entry.value.outline or { Outline{} }
 	reuse := prior.query == query && prior.items.len > 0
@@ -343,10 +343,10 @@ pub fn (mut d Files) disk_outline[T](uri string, source text.Source,
 	captured ?&Parse, mut output T) ! {
 	memo := d.matching_file(uri, source.content)
 	parsed := if entry := memo {
-		d.check()!
+		d.poll(0)!
 		if ready := entry.value.symbols(OutlineQuery{}) {
 			ready.write(mut output)!
-			return d.check()
+			return d.poll(0)
 		}
 		entry.value.parsed or { return error('missing cached syntax') }
 	} else if fresh := captured {

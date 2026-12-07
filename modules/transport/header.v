@@ -1,79 +1,53 @@
 module transport
 
 import strconv
+import strings { equal_fold }
 
-type Header = string
+struct Header {
+mut:
+	length ?int
+	typed  bool
+}
 
-fn (h Header) content_length(limit int) !int {
-	mut length := ?int(none)
-	mut content_type := false
-	for line in h.split('\r\n') {
-		name, value := Header.field(line)!
-		if name == 'content-length' && length != none {
-			return error('duplicate Content-Length')
-		}
-		if name == 'content-length' {
-			length = Header.decimal(value, limit)!
-			continue
-		}
-		if name != 'content-type' {
-			continue
-		}
-		if content_type {
-			return error('duplicate Content-Type')
-		}
+fn (mut h Header) accept(line string, limit int) ! {
+	colon := line.index_u8(`:`)
+	if colon < 0 { return error('invalid header field') }
+	name := line.substr_unsafe(0, colon)
+	if !Header.is_token(name) { return error('invalid header name') }
+	value := line.substr_unsafe(colon + 1, line.len).trim(' \t')
+	if equal_fold(name, 'content-type') {
+		if h.typed { return error('duplicate Content-Type') }
 		Header.encoding(value)!
-		content_type = true
+		h.typed = true
+		return
 	}
-	return length or { return error('missing Content-Length') }
-}
-
-fn Header.field(line string) !(string, string) {
-	colon := line.index(':') or { return error('invalid header field') }
-	name := line[..colon]
-	if !Header.is_token(name) {
-		return error('invalid header name')
-	}
-	value := line[colon + 1..].trim(' \t')
-	if value.contains('\r') || value.contains('\n') {
-		return error('invalid header line ending')
-	}
-	return name.to_lower(), value
-}
-
-fn Header.decimal(text string, limit int) !int {
-	if !text.is_int() || !text[0].is_digit() {
+	if !equal_fold(name, 'content-length') { return }
+	if h.length != none { return error('duplicate Content-Length') }
+	if !value.is_int() || !value[0].is_digit() {
 		return error('invalid Content-Length')
 	}
-	value := strconv.atoi64(text)!
-	if value > limit { return error('frame body exceeds limit') }
-	return int(value)
+	length := strconv.atoi64(value)!
+	if length > limit { return error('frame body exceeds limit') }
+	h.length = int(length)
 }
 
 fn Header.encoding(text string) ! {
 	parameters := text.split(';')
-	media_type := parameters[0].trim_space().split_nth('/', 2)
-	if media_type.len != 2 {
+	media, subtype := parameters[0].trim_space().split_once('/') or {
 		return error('invalid Content-Type')
 	}
-	if !Header.is_token(media_type[0]) || !Header.is_token(media_type[1]) {
+	if !Header.is_token(media) || !Header.is_token(subtype) {
 		return error('invalid media type')
 	}
 	mut charset := false
 	for parameter in parameters[1..] {
-		parts := parameter.split_nth('=', 2)
-		if parts.len != 2 {
+		key, raw := parameter.split_once('=') or {
 			return error('invalid Content-Type parameter')
 		}
-		if parts[0].trim_space().to_lower() != 'charset' {
-			continue
-		}
-		value := parts[1].trim_space().to_lower()
-		quoted := value.len > 1 && value[0] == `"` && value.ends_with('"')
-		encoding := if quoted { value[1..value.len - 1] } else { value }
-		if charset || encoding != 'utf-8' {
-			return error('unsupported or duplicate charset')
-		}
+		if !equal_fold(key.trim_space(), 'charset') { continue }
+		value := raw.trim_space()
+		utf8 := equal_fold(value, 'utf-8') || equal_fold(value, '"utf-8"')
+		if charset || !utf8 { return error('invalid charset') }
 		charset = true
 	}
 }

@@ -1,0 +1,255 @@
+module project
+
+import os
+import modules.ast { Imports }
+import modules.syntax { Element }
+import modules.text { Replacement }
+
+pub struct ChangedHeader {
+pub:
+	original string
+	edits    []Replacement
+}
+
+pub type RenamePlan = map[string]ChangedHeader
+
+pub fn (env Discovery) rename_files(moves PathRenames,
+	input WorkspaceInputs) !RenamePlan {
+	preview := moves.preview(env.fs)!
+	mut before := Capture.open(env, input.sources)!
+	future := Discovery{ ...env, fs: preview }
+	sources := SourceInputs{ control: input.sources.control }
+	overlays := input.sources.entries(env.config, preview.paths.forward)!
+	after := &Capture{ Discovery: future, inputs: sources, overlays: overlays }
+	mut rename := ModuleRelocation{
+		paths:  preview.paths
+		before: before
+		after:  after
+	}
+	rename.index(input)!
+	for _, mut loader in before.loaders { rename.resolve(mut loader)! }
+	return rename.plan
+}
+
+struct HeaderFile {
+	content string
+	root    Element
+	dest    ModuleSite
+}
+
+struct ModuleMoves {
+	home &Loader
+mut:
+	target  string
+	files   map[string]HeaderFile
+	checked bool
+}
+
+struct ModuleRelocation {
+	paths PathRenames
+mut:
+	before  &Capture
+	after   &Capture
+	modules map[string]&ModuleMoves
+	plan    RenamePlan
+}
+
+fn (mut r ModuleRelocation) index(input WorkspaceInputs) ! {
+	mut dirs := map[string]bool{}
+	mut roots := r.before.folders(input.directories)!
+	mut files := map[string]bool{}
+	for uri in input.files {
+		if !uri.starts_with('file:') { continue }
+		path := LocalPath.from_uri(uri)!
+		files[path] = true
+		if roots.len == 0 { dirs[os.dir(path)] = true }
+	}
+	if roots.len == 0 {
+		for path, _ in r.paths.forward {
+			kind := r.before.fs.kind(path) or { continue }
+			if kind == .directory { roots << SourceRoot(path) }
+			if kind == .file { dirs[os.dir(path)] = true }
+		}
+	}
+	for root in roots {
+		children := r.before.import_directories(root, .workspace)!
+		for child in children { dirs[os.join_path_single(root, child)] = true }
+	}
+	for dir, _ in dirs {
+		r.before.inputs.control.poll(0)!
+		listing := r.before.listing(dir) or {
+			if os.is_not_exist(err) { continue }
+			return err
+		}
+		for entry in listing.scan(none, false)!.files {
+			if entry.kind == .file { files[entry.path] = true }
+		}
+	}
+	for path, _ in files { r.include(path)! }
+}
+
+fn (mut r ModuleRelocation) include(path string) ! {
+	r.before.inputs.control.poll(0)!
+	source := r.before.site(os.dir(path))!
+	base := source.loader.schedule(source.layout)
+	new := r.paths.forward.project(path)
+	active := new.ends_with('.v')
+	dest := if active { r.after.site(os.dir(new))! } else { source }
+	fallback := r.paths.forward.project(base)
+	target := if active { dest.layout.base } else { fallback }
+	mut module := r.modules[base] or {
+		moves := &ModuleMoves{ home: source.loader, target: target }
+		r.modules[base] = moves
+		moves
+	}
+	if target != module.target { module.target = fallback }
+	if !active { return }
+	uri := Directory.uri(path)!
+	inputs := r.before.inputs
+	content := inputs.overlay(uri) or {
+		inputs.disk(uri) or { r.before.fs.read(path)! }
+	}
+	header := inputs.parsing.imports(content, inputs.control)!
+	module.files[uri] = HeaderFile{content, header.tree.root(), dest}
+}
+
+fn (mut r ModuleRelocation) resolve(mut loader Loader) ! {
+	path := r.paths.forward.project(loader.root)
+	projected := r.after.site(path)!.loader
+	for i := 0; i < loader.pending.len; i++ {
+		source := ModuleSite{loader, loader.pending[i]}
+		mut moves := r.modules[source.layout.base] or { continue }
+		native := moves.home.root == loader.root
+		context := if native { none } else { projected }
+		moves.check(source, context, mut r)!
+	}
+}
+
+fn (mut m ModuleMoves) check(source ModuleSite, context ?&Loader,
+	mut r ModuleRelocation) ! {
+	mut routes := map[string]&ModuleTransfer{}
+	for uri, file in m.files {
+		r.before.inputs.control.poll(0)!
+		layout := file.dest.layout
+		home := context or { file.dest.loader }
+		mut transfer := routes[layout.base] or {
+			site := ModuleSite{home, layout}
+			route := &ModuleTransfer{ source: source, dest: site }
+			routes[layout.base] = route
+			route
+		}
+		edits := transfer.edits(file.root, mut r)!
+		if m.checked && r.plan[uri].edits != edits {
+			return error('conflicting import contexts for ${uri}')
+		}
+		if m.checked || edits.len == 0 { continue }
+		r.plan[uri] = ChangedHeader{file.content, edits}
+	}
+	m.checked = true
+}
+
+struct ModuleTransfer {
+	source ModuleSite
+	dest   ModuleSite
+mut:
+	names    map[string]string
+	bindings map[string]string
+}
+
+fn (mut t ModuleTransfer) edits(root Element,
+	mut r ModuleRelocation) ![]Replacement {
+	mut edits := []Replacement{}
+	if token := root.module_identifier() {
+		old := token.borrowed_text()
+		name := t.module_name(old, mut r)!
+		if name != old { edits << Replacement{token.start, token.end, name} }
+	}
+	for path in Imports.from(root) {
+		name := t.bindings[path.name] or {
+			next := t.spelling(path.name, r)!
+			t.bindings[path.name] = next
+			next
+		}
+		if name != path.name { path.rewrite(name, mut edits) }
+	}
+	edits.sort(a.start < b.start)
+	return edits
+}
+
+fn (t &ModuleTransfer) spelling(name string, r &ModuleRelocation) !string {
+	r.before.inputs.control.poll(0)!
+	old := t.source.loader.resolve(t.source.layout.base, name)!
+	if old.base == '' { return name }
+	base := t.source.loader.schedule(old)
+	target := if moved := r.modules[base] {
+		moved.target
+	} else {
+		r.paths.forward.project(base)
+	}
+	caller := t.dest.layout.base
+	if target == caller && base != t.source.layout.base {
+		return error('move would introduce a self-import in ${caller}')
+	}
+	loader := t.dest.loader
+	if loader.resolve(caller, name)!.base == target { return name }
+	mut path := loader.capture.module_directory(target)!
+	mut suffix := ''
+	for {
+		part := os.file_name(path)
+		if !part.is_identifier() { break }
+		suffix = if suffix == '' { part } else { part + '.' + suffix }
+		if loader.resolve(caller, suffix)!.base == target { return suffix }
+		path = os.dir(path)
+	}
+	return error('cannot resolve moved import ${name} from ${caller}')
+}
+
+fn (mut c Capture) module_directory(base string) !string {
+	owner := c.enclosing(c.known(base)!)!
+	if c.package(owner)!.sources.base == base { return owner.path }
+	return base
+}
+
+fn (mut t ModuleTransfer) module_name(name string,
+	mut r ModuleRelocation) !string {
+	old, dest := t.source.layout.base, t.dest.layout
+	if old == dest.base { return name }
+	if known := t.names[name] { return known }
+	mut next := ''
+	merged := r.paths.forward.project(old) != dest.base
+	if merged { next = r.resident_name(dest)! }
+	if next == '' && name != 'main' {
+		from := r.before.module_directory(old)!
+		if os.file_name(from) == name {
+			folder := r.after.module_directory(dest.base)!
+			next = os.file_name(folder)
+		}
+	}
+	if !next.is_identifier() { next = name }
+	t.names[name] = next
+	return next
+}
+
+fn (mut r ModuleRelocation) resident_name(layout ModuleLayout) !string {
+	source := r.after.inventory(layout)!
+	mut name := ''
+	for uri in source.files {
+		path := LocalPath.from_uri(uri)!
+		if r.paths.reverse.project(path) != path { continue }
+		member := r.resident(uri, layout.base)!
+		if member == '' { continue }
+		if name != '' && name != member {
+			return error('conflicting module declarations in ${layout.base}')
+		}
+		name = member
+	}
+	return name
+}
+
+fn (mut r ModuleRelocation) resident(uri string, base string) !string {
+	if group := r.modules[base] {
+		if file := group.files[uri] { return file.root.module_name() }
+	}
+	on_disk := uri !in r.before.inputs.overlays
+	return r.before.file(uri, on_disk)!.module_name
+}

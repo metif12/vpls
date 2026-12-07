@@ -36,12 +36,13 @@ pub:
 
 pub type CapturedSources = map[string]CapturedFile
 
+fn (s &SourceInputs) overlay(uri string) ?string {
+	mut buffer := s.overlays[uri] or { return none }
+	return buffer.snapshot().content
+}
+
 fn (s &SourceInputs) capture(uri string, disk ?string) !CapturedFile {
-	content := if mut buffer := s.overlays[uri] {
-		buffer.snapshot().content
-	} else {
-		disk or { '' }
-	}
+	content := s.overlay(uri) or { disk or { '' } }
 	if cache := s.cache {
 		if imports := cache.cached_imports(uri, content) {
 			return CapturedFile{ disk: disk, imports: imports }
@@ -112,7 +113,8 @@ mut:
 	headers     ?ImportHeaders
 	sources     CapturedSources
 	extras      map[string][]string
-	overlays    map[string][]EntryPath
+	overlays    OverlayEntries
+	sites       map[string]ModuleSite
 	listings    map[string]DirectoryListing
 	packages    map[string]Package
 	loaders     map[string]&Loader
@@ -120,18 +122,25 @@ mut:
 	directories map[string]bool
 }
 
+type OverlayEntries = map[string][]EntryPath
+
 fn Capture.open(env Discovery, inputs SourceInputs) !&Capture {
-	mut capture := &Capture{ Discovery: env, inputs: inputs }
-	for uri, _ in inputs.overlays {
-		inputs.control.poll(0)!
+	overlays := inputs.entries(env.config, PathMapping{})!
+	return &Capture{ Discovery: env, inputs: inputs, overlays: overlays }
+}
+
+fn (s &SourceInputs) entries(config BuildConfig,
+	paths PathMapping) !OverlayEntries {
+	mut overlays := OverlayEntries{}
+	for uri, _ in s.overlays {
+		s.control.poll(0)!
 		if !uri.starts_with('file:') { continue }
-		path := LocalPath.from_uri(uri)!
+		path := paths.project(LocalPath.from_uri(uri)!)
 		name := os.file_name(path)
-		if !env.config.accepts(name) { continue }
-		entry := EntryPath{name, path, .file}
-		capture.overlays[os.dir(path)] << entry
+		if !config.accepts(name) { continue }
+		overlays[os.dir(path)] << EntryPath{name, path, .file}
 	}
-	return capture
+	return overlays
 }
 
 fn (mut c Capture) file(uri string, on_disk bool) !&ImportSummary {
@@ -373,6 +382,20 @@ fn parse_manifest(content string) !vmod.Manifest {
 	return vmod.decode(source.str())
 }
 
+struct ModuleSite {
+	loader &Loader
+	layout ModuleLayout
+}
+
+fn (mut c Capture) site(path string) !ModuleSite {
+	if known := c.sites[path] { return known }
+	dir := c.listing(path)!
+	loader := c.loader(dir)!
+	site := ModuleSite{loader, loader.layout.owner(dir.path)}
+	c.sites[path] = site
+	return site
+}
+
 fn (mut c Capture) include_file(uri string) ! {
 	if !uri.starts_with('file:') {
 		mut loader := c.context('', ModuleLayout{})
@@ -381,8 +404,8 @@ fn (mut c Capture) include_file(uri string) ! {
 	}
 	path := LocalPath.from_uri(uri)!
 	dir := c.listing(os.dir(path))!
-	mut loader := c.loader(dir)!
-	loader.schedule(loader.layout.owner(dir.path))
+	site := c.site(dir.path)!
+	site.loader.schedule(site.layout)
 	if uri in c.inputs.overlays {
 		c.extras[dir.path] << uri
 		return

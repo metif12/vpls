@@ -20,17 +20,26 @@ pub fn (path LocalPath) is_manifest() bool {
 }
 
 pub fn (path LocalPath) canonical_uri() !string {
-	mut parent := string(path)
-	for !os.exists(parent) {
-		next := os.dir(parent)
-		if next == parent { return error('missing filesystem root') }
-		parent = next
+	return Directory.uri(path.resolved_from(path, Disk{})!)
+}
+
+fn (path LocalPath) resolved_from(start string, fs FileSystem) !LocalPath {
+	mut parent := start
+	for {
+		root := fs.canonical(parent) or {
+			if !os.is_not_exist(err) { return err }
+			next := os.dir(parent)
+			if next == parent { return err }
+			parent = next
+			continue
+		}
+		if root == parent { return path }
+		if parent == path { return LocalPath(root) }
+		offset := if parent == '.' { 0 } else { parent.len }
+		tail := path.substr_unsafe(offset, path.len)
+		return LocalPath(os.join_path_single(root, tail))
 	}
-	root := os.real_path(parent)
-	if parent == path { return Directory.uri(root) }
-	start := if parent == '.' { 0 } else { parent.len }
-	tail := path.substr_unsafe(start, path.len)
-	return Directory.uri(os.join_path_single(root, tail))
+	return error('missing filesystem root')
 }
 
 pub fn LocalPath.from_uri(uri string) !LocalPath {
@@ -160,11 +169,11 @@ mut:
 	children []string
 }
 
-fn (d DirectoryListing) scan(c BuildConfig, recursive bool) !DirectorySources {
+fn (d DirectoryListing) scan(c ?BuildConfig, recursive bool) !DirectorySources {
 	mut children := []string{}
 	mut files := []EntryPath{}
 	for name in d.entries {
-		source := c.accepts(name)
+		source := if b := c { b.accepts(name) } else { name.ends_with('.v') }
 		descend := recursive && !name.starts_with('.')
 		if !source && !descend { continue }
 		entry := d.entry(name) or {

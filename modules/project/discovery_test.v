@@ -739,3 +739,29 @@ fn test_virtual_modules_resolve_only_configured_import_roots() {
 		}
 	}
 }
+
+fn test_rename_probes_a_shared_import_once_per_module() {
+	config := BuildConfig.from_platform('linux', 'amd64')!
+	mut moves := PathRenames{}
+	dep := LocalPath('/app/local/dep')
+	moves.add(dep, LocalPath('/app/local/next'))!
+	mut probes := []int{}
+	for count in [1, 32] {
+		mut memory := discovery_files()
+		memory.directories['/app/local'] << 'dep'
+		memory.directories[dep] = ['item.v']
+		memory.contents[dep + '/item.v'] = 'module dep'
+		for i in 0 .. count {
+			name := 'use_${i}.v'
+			memory.directories['/app/local'] << name
+			memory.contents['/app/local/' + name] = 'import dep'
+		}
+		fs := CountedDirectories{memory, &DirectoryReads{}}
+		env := Discovery.new(fs, config, ['/stdlib'])!
+		plan := env.rename_files(moves, directories: ['/app'])!
+		assert plan.len == count + 2
+		probes << fs.reads.kinds[dep]
+	}
+	assert probes[0] > 0
+	assert probes[0] == probes[1]
+}

@@ -29,11 +29,8 @@ fn EntryKind.from_mode(kind os.FileType) EntryKind {
 pub struct Disk {}
 
 pub fn (d Disk) canonical(path string) !string {
-	if !os.exists(path) {
-		if os.is_link(path) {
-			return error('broken symbolic link: ${path}')
-		}
-		return error_with_code('missing path: ${path}', os.error_code_noent)
+	os.stat(path) or {
+		return error_with_code('${path}: ${err.msg()}', err.code())
 	}
 	return os.real_path(path)
 }

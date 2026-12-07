@@ -6,7 +6,7 @@ import json2
 import modules.rpc { Codec, Id, Payload, Response }
 import modules.text { Position }
 import modules.vfs { Store }
-import modules.project { WorkspaceInputs }
+import modules.project { RenamePlan, PathRenames, WorkspaceInputs }
 
 pub struct DocumentMethod {
 pub:
@@ -130,6 +130,12 @@ pub fn (w &Workspace) read(uri string) !string {
 pub fn (w &Workspace) run_file(uri string) !project.RunFile {
 	loader := w.loader or { return error('no configured build target') }
 	return loader.run_file(uri)
+}
+
+pub fn (w &Workspace) rename_files(moves PathRenames,
+	input WorkspaceInputs) !RenamePlan {
+	loader := w.loader or { return RenamePlan{} }
+	return loader.rename_files(moves, input)
 }
 
 pub fn (w &Workspace) discover(entries WorkspaceInputs) !project.Workspace {

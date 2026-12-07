@@ -15,10 +15,14 @@ pub:
 }
 
 pub fn (root Element) module_name() string {
-	header := root.lookup(.module_declaration) or { return '' }
-	mut tokens := header.after(.kw_module) or { return '' }
-	name := tokens.token() or { return '' }
+	name := root.module_identifier() or { return '' }
 	return name.borrowed_text()
+}
+
+pub fn (root Element) module_identifier() ?Element {
+	header := root.lookup(.module_declaration)?
+	mut tokens := header.after(.kw_module)?
+	return tokens.token()
 }
 
 pub fn (list Element) has_attribute(name string) bool {

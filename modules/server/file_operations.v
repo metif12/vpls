@@ -1,0 +1,47 @@
+module server
+
+import modules.lsp { RenameFilesParams, TextEdit, WorkspaceEdit }
+import modules.project { RenamePlan, WorkspaceInputs }
+import modules.rpc { Fault, Payload }
+
+fn (mut s Session) will_rename_files(request Call) !Payload {
+	params := request.arguments[RenameFilesParams]()!
+	moves := params.paths() or { return Fault{.invalid_params, err.msg()} }
+	if !moves.affects_modules() { return Payload{} }
+	mut d := &s.documents
+	for id, _ in d.lost {
+		if d.store.uri(id)!.starts_with('file:') { d.synchronized(id)! }
+	}
+	sources := d.files.inputs()
+	input := WorkspaceInputs{
+		directories: d.folders.map(string(it.path))
+		files:       sources.overlays.keys()
+		sources:     sources
+	}
+	plan := d.workspace_source.rename_files(moves, input) or {
+		return Fault{.request_failed, err.msg()}
+	}
+	return d.header_edit(plan, s.versioned_edits)
+}
+
+fn (mut d Documents) header_edit(plan RenamePlan, versioned bool) !Payload {
+	if plan.len == 0 { return Payload{} }
+	mut edit := WorkspaceEdit.new(versioned)
+	mut uris := plan.keys()
+	uris.sort()
+	for uri in uris {
+		d.files.poll(0)!
+		change := plan[uri]
+		id := d.store.loaded(uri) or {
+			d.store.set_disk(uri, change.original)!
+		}
+		view := d.project_view(id)!
+		if view.text.content != change.original {
+			return Fault{.content_modified, 'rename source has changed'}
+		}
+		document := d.target(view, .editor)!
+		edits := TextEdit.replacements(view.text, change.edits, d.encoding)!
+		edit.add(document, edits)
+	}
+	return Payload.from(edit)
+}

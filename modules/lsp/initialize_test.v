@@ -66,3 +66,15 @@ fn test_nonnullable_capability_objects_reject_null_and_scalars() {
 		}
 	}
 }
+
+fn test_will_rename_registration_uses_local_files_and_folders() {
+	enabled := '{"workspace":{"fileOperations":{"willRename":true}}}'
+	client := json2.decode[ClientCapabilities](enabled, strict: true)!
+	registration := client.negotiate().workspace?.file_operations?
+	filters := registration.will_rename.filters
+	assert filters.map(it.scheme) == ['file', 'file']
+	assert filters.map(it.pattern.glob) == ['**/*.v', '**']
+	assert filters.map(it.pattern.matches) == ['file', 'folder']
+	empty := ClientCapabilities{}.negotiate()
+	assert empty.workspace?.file_operations == none
+}

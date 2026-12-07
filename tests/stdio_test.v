@@ -2480,3 +2480,159 @@ fn test_stdio_organize_imports_preserves_effects_and_attached_comments() {
 	client.expect_fault(resolve, anchor, -32801)!
 	client.shutdown()!
 }
+
+const will_rename = 'workspace/willRenameFiles'
+
+type FileMoves = string
+
+fn (root FileMoves) params(paths map[string]string) string {
+	mut files := []lsp.FileRename{}
+	for old, new in paths {
+		files << lsp.FileRename{root + '/' + old, root + '/' + new}
+	}
+	return json2.encode(lsp.RenameFilesParams{files})
+}
+
+fn test_stdio_file_rename_preserves_import_bindings_before_a_batch_move() {
+	root := os.join_path(os.temp_dir(), 'vpls move #${os.getpid()}')
+	defer { os.rmdir_all(root) or {} }
+	files := FixtureFiles({
+		'v.mod':              'Module {}'
+		'main.v':             'module main'
+		'lib/old/api.v':      'module old\npub struct Item {}'
+		'lib/old/api_test.v': 'module old\nfn test_item() {}'
+		'lib/older/api.v':    'module older'
+		'second/use.v':       'module second\nimport lib.old as kit'
+		'other/v.mod':        'Module {}'
+		'other/lib/old/a.v':  'module old'
+		'other/use.v':        'module other\nimport lib.old'
+	})
+	files.write(root)!
+	base := urllib.URL{ scheme: 'file', path: root }.str()
+	moves := FileMoves(base)
+	mut client := Client.start()
+	defer { client.close() }
+	ops := '"fileOperations":{"willRename":true}'
+	edit := '"workspaceEdit":{"documentChanges":true}'
+	caps := '{"workspace":{${ops},${edit}}}'
+	client.initialize('{"capabilities":${caps},"rootUri":"${base}"}')!
+	prefix := '/* 😀 */ import lib /*keep*/ .'
+	source := ['module main', prefix + 'old { Item }', 'import lib.older']
+	uri := base + '/main.v'
+	mut doc := RepositoryDocument{ uri: uri, content: source.join('\n') }
+	doc.open(mut client)
+	batch := moves.params({
+		'lib':     'kit'
+		'lib/old': 'kit/fresh'
+	})
+	reply := client.call(will_rename, batch)!
+	report := json2.decode[WorkspaceEdit](reply.json_str())!
+	assert report.changes == none
+	assert report.documents.len == 4
+	imported := prefix.replace('lib', 'kit') + 'fresh as old { Item }'
+	app := ['module main', imported, 'import kit.older'].join('\n')
+	expected := {
+		'main.v':             app
+		'second/use.v':       'module second\nimport kit.fresh as kit'
+		'lib/old/api.v':      'module fresh\npub struct Item {}'
+		'lib/old/api_test.v': 'module fresh\nfn test_item() {}'
+	}
+	for item in report.documents {
+		name := item.text_document.uri.all_after(base + '/')
+		updated := expected[name]!
+		opened := name == 'main.v'
+		version := if opened { ?i32(doc.version) } else { none }
+		assert item.text_document.version == version
+		content := if opened { doc.content } else { files[name] }
+		snapshot := Snapshot.new(content)!
+		edits := item.edits.reverse().map(Edit{it.range, it.new_text})
+		mut buffer := EditBuffer(snapshot).apply(edits, .utf16)!
+		body := buffer.snapshot().content
+		assert body == updated
+		os.write_file(os.join_path_single(root, name), body)!
+	}
+	assert !os.exists(root + '/kit')
+	os.mv(root + '/lib', root + '/kit')!
+	os.mv(root + '/kit/old', root + '/kit/fresh')!
+	client.shutdown()!
+	mut reopened := Client.start()
+	defer { reopened.close() }
+	reopened.initialize_repository(base)!
+	params := '{"textDocument":{"uri":"${doc.uri}"}}'
+	links := reopened.document[[]DocumentLink]('documentLink', params)!
+	targets := [base + '/kit/fresh/api.v', base + '/kit/older/api.v']
+	assert links.map(it.target) == targets
+	reopened.shutdown()!
+}
+
+fn test_stdio_file_move_preserves_relative_imports_in_a_split_module() {
+	root := os.join_path(os.temp_dir(), 'vpls-split-${os.getpid()}')
+	defer { os.rmdir_all(root) or {} }
+	files := FixtureFiles({
+		'v.mod':           'Module {}'
+		'one/a.v':         'module one\nimport dep'
+		'one/b.v':         'module one'
+		'one/dep/a.v':     'module dep'
+		'two/c.v':         'module two'
+		'two/dep/other.v': 'module dep'
+		'main.v':          'module main\nimport one'
+	})
+	files.write(root)!
+	base := urllib.URL{ scheme: 'file', path: root }.str()
+	moves := FileMoves(base)
+	mut client := Client.start()
+	defer { client.close() }
+	client.initialize_repository(base)!
+	batch := moves.params({
+		'one/a.v': 'two/a.v'
+	})
+	reply := client.call(will_rename, batch)!
+	report := json2.decode[WorkspaceEdit](reply.json_str())!
+	uri := base + '/one/a.v'
+	assert report.changes?.keys() == [uri]
+	assert report.changes?[uri].map(it.new_text) == ['two', 'one.dep']
+	merge := {
+		'one/dep/a.v': 'one/merged.v'
+	}
+	client.expect_fault(will_rename, moves.params(merge), -32803)!
+	transfer := {
+		'two/c.v': 'new/place/c.v'
+	}
+	preview := client.call(will_rename, moves.params(transfer))!
+	moved := json2.decode[WorkspaceEdit](preview.json_str())!
+	assert moved.changes?[base + '/two/c.v'][0].new_text == 'place'
+	assert !os.exists(root + '/new')
+	noop := moves.params({
+		'one/a.v': 'one/new.v'
+	})
+	assert client.call(will_rename, noop)! is json2.Null
+	assert client.call(will_rename, '{"files":[]}')! is json2.Null
+	for invalid in ['{}', '{"files":[{}]}', '{"files":false}'] {
+		client.expect_fault(will_rename, invalid, -32602)!
+	}
+	client.shutdown()!
+}
+
+fn test_stdio_file_move_rejects_conflicting_build_contexts() {
+	root := os.join_path(os.temp_dir(), 'vpls-rename-roots-${os.getpid()}')
+	defer { os.rmdir_all(root) or {} }
+	files := FixtureFiles({
+		'one/v.mod':     'Module {}'
+		'two/v.mod':     'Module {}'
+		'one/app.v':     'module main\nimport shared'
+		'two/app.v':     'module main\nimport shared'
+		'one/dep/a.v':   'module dep'
+		'two/dep/b.v':   'module dep'
+		'shared/main.v': 'module shared\nimport dep'
+	})
+	files.write(root)!
+	base := urllib.URL{ scheme: 'file', path: root }.str()
+	mut client := Client.start()
+	defer { client.close() }
+	client.initialize_repository(base)!
+	move := {
+		'one/dep': 'one/fresh'
+	}
+	client.expect_fault(will_rename, FileMoves(base).params(move), -32803)!
+	client.shutdown()!
+}

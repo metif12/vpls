@@ -77,6 +77,21 @@ pub fn Lexed.leading(source string, accepts fn (Kind) bool,
 	return source.len
 }
 
+pub fn Lexed.has_keyword(source string, word string, from int,
+	control Control) !bool {
+	mut at := Identifier.find(source, word, from) or { return false }
+	mut scan := Scanner{ source: source, offset: from }
+	kind := Kind.word(word)
+	for step := 0; scan.offset < source.len; step++ {
+		control.poll(step)!
+		token := scan.scan()
+		if scan.offset <= at { continue }
+		if token == kind { return true }
+		at = Identifier.find(source, word, scan.offset) or { return false }
+	}
+	return false
+}
+
 pub const empty_input = Lexed.new('')
 
 pub struct TokenBuffer {

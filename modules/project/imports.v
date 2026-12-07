@@ -64,8 +64,7 @@ pub fn (modules ImportModules) exports(names SortedStrings) !ExportPaths {
 }
 
 struct DirectoryImports {
-	caller string
-	loader &Loader
+	ModuleSite
 mut:
 	safe map[string]bool
 }
@@ -76,17 +75,15 @@ pub fn (env Discovery) imports(uri string,
 	dir := os.dir(LocalPath.from_uri(uri)!)
 	mut capture := Capture.open(env, inputs.SourceInputs)!
 	capture.headers = inputs.headers
-	loader := capture.loader(capture.listing(dir)!)!
-	caller := loader.layout.owner(dir).base
-	return &DirectoryImports{ caller: caller, loader: loader }
+	site := capture.site(dir)!
+	return &DirectoryImports{ ModuleSite: site }
 }
 
 fn (mut search DirectoryImports) binding(path string) !ModuleLayout {
-	dest := search.loader.resolve(search.caller, path)!
-	if dest.base == '' || dest.base == search.caller { return ModuleLayout{} }
-	if !LocalPath(dest.base).importable_from(search.caller) {
-		return ModuleLayout{}
-	}
+	caller := search.layout.base
+	dest := search.loader.resolve(caller, path)!
+	if dest.base == '' || dest.base == caller { return ModuleLayout{} }
+	if !LocalPath(dest.base).importable_from(caller) { return ModuleLayout{} }
 	return dest
 }
 
@@ -115,7 +112,7 @@ fn (mut search DirectoryImports) reaches_caller(dest ModuleLayout) !bool {
 		for path in imports {
 			target := loader.resolve(root, path)!
 			base := target.base
-			if base == search.caller { return true }
+			if base == search.layout.base { return true }
 			if base == '' || base in visited || base in search.safe { continue }
 			visited[base] = true
 			pending << target
@@ -126,7 +123,7 @@ fn (mut search DirectoryImports) reaches_caller(dest ModuleLayout) !bool {
 }
 
 fn (search DirectoryImports) spellings() !SortedStrings {
-	caller := search.caller
+	caller := search.layout.base
 	mut capture := search.loader.capture
 	mut roots := search.loader.paths.clone()
 	mut ancestors := []string{}
@@ -174,7 +171,7 @@ fn (mut search DirectoryImports) exports(names SortedStrings) !ExportPaths {
 }
 
 fn (mut c Capture) import_paths(root SourceRoot, mut paths []string) ! {
-	mut dirs := c.import_directories(root)!
+	mut dirs := c.import_directories(root, .imports)!
 	for directory, _ in c.overlays {
 		if !root.contains(directory) { continue }
 		dirs << directory[root.len..].trim_left(os.path_separator)
@@ -186,7 +183,13 @@ fn (mut c Capture) import_paths(root SourceRoot, mut paths []string) ! {
 	}
 }
 
-fn (mut c Capture) import_directories(root string) ![]string {
+enum DirectoryScope {
+	imports
+	workspace
+}
+
+fn (mut c Capture) import_directories(root string,
+	scope DirectoryScope) ![]string {
 	control := c.inputs.control
 	if c.fs is Disk {
 		if paths := GitDirectories.read(root, control) { return paths }
@@ -201,11 +204,12 @@ fn (mut c Capture) import_directories(root string) ![]string {
 		dir := c.listing(path) or { continue }
 		if dir.path in seen { continue }
 		seen[dir.path] = true
-		if dir.entries.any(it == 'v.mod' || c.config.accepts(it)) {
+		if dir.entries.any(it == 'v.mod' || it.ends_with('.v')) {
 			directories << relative
 		}
 		for name in dir.entries {
-			if !name.is_identifier() { continue }
+			if name.starts_with('.') { continue }
+			if scope == .imports && !name.is_identifier() { continue }
 			entry := dir.entry(name) or { continue }
 			if entry.kind != .directory { continue }
 			pending << os.join_path(relative, name)

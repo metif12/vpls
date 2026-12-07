@@ -1,5 +1,7 @@
 module ast
 
+import modules.lexer { Identifier }
+import modules.text { Replacement }
 import modules.syntax { Element, Walk }
 import modules.sequence { sort_unique }
 
@@ -61,6 +63,7 @@ pub fn (mut imports Imports) next() ?ImportPath {
 
 @[noinit]
 pub struct ImportPath {
+	spec Element
 pub:
 	name  string
 	start int
@@ -75,7 +78,34 @@ pub fn ImportPath.read(spec Element) ?ImportPath {
 	if !word.last.kind.is_word() { return none }
 	name := word.text()
 	if name.contains_u8(`@`) { return none }
-	return ImportPath{name, word.start, word.last.end}
+	return ImportPath{spec, name, word.start, word.last.end}
+}
+
+pub fn (p ImportPath) rewrite(new string, mut edits []Replacement) {
+	old := p.name.all_after_last('.')
+	implicit := p.spec.lookup(.import_alias) == none
+	alias := implicit && old != new.all_after_last('.')
+	binding := if alias { ' as ' + Identifier.escape(old) } else { '' }
+	if p.end - p.start == p.name.len {
+		edits << Replacement{p.start, p.end, new + binding}
+		return
+	}
+	mut rest := new
+	mut tokens := p.spec.children()
+	mut token := tokens.token() or { return }
+	for token.end < p.end {
+		dot := rest.index_u8(`.`)
+		width := if dot < 0 { rest.len } else { int_max(dot, 1) }
+		word := rest.substr_unsafe(0, width)
+		rest = rest.substr_unsafe(width, rest.len)
+		if !token.matches(word) {
+			edits << Replacement{token.start, token.end, word}
+		}
+		token = tokens.token() or { return }
+	}
+	word := rest + binding
+	if token.matches(word) { return }
+	edits << Replacement{token.start, token.end, word}
 }
 
 pub struct ImportSegment {

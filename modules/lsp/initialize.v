@@ -69,6 +69,7 @@ pub:
 	semantic_tokens RefreshCapabilities @[json: 'semanticTokens']
 	watched_files   DynamicRegistration @[json: 'didChangeWatchedFiles']
 	symbol          SymbolCapabilities
+	file_operations FileOperations[bool]       @[json: 'fileOperations']
 	workspace_edit  ?WorkspaceEditCapabilities @[json: 'workspaceEdit']
 }
 
@@ -168,6 +169,7 @@ pub:
 
 pub struct WorkspaceServerCapabilities {
 pub:
+	file_operations   ?FileProviders         @[json: 'fileOperations']
 	workspace_folders WorkspaceFolderSupport @[json: 'workspaceFolders']
 }
 
@@ -191,8 +193,12 @@ pub fn (c ClientCapabilities) negotiate() ServerCapabilities {
 	}
 	actions := CodeActionOptions.negotiate(c)
 	folders := WorkspaceFolderSupport{true, c.workspace.folders}
+	workspace := WorkspaceServerCapabilities{
+		workspace_folders: folders
+		file_operations:   c.workspace.file_operations.provider()
+	}
 	return ServerCapabilities{
-		workspace:           WorkspaceServerCapabilities{folders}
+		workspace:           workspace
 		position_encoding:   name
 		diagnostic_provider: DiagnosticOptions.negotiate(c)
 		rename:              RenameOptions{c.text_document.rename.prepare_support}

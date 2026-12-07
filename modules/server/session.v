@@ -15,6 +15,8 @@ import modules.task { Control }
 import modules.vfs
 import modules.project {
 	WorkspaceInputs,
+	RenamePlan,
+	PathRenames,
 	ImportInputs,
 	ImportLookup,
 	RunFile,
@@ -27,6 +29,7 @@ pub interface WorkspaceSource {
 	run_file(uri string) !RunFile
 	imports(uri string, inputs ImportInputs) !ImportLookup
 	discover(input WorkspaceInputs) !Workspace
+	rename_files(moves PathRenames, input WorkspaceInputs) !RenamePlan
 }
 
 enum State {
@@ -177,6 +180,7 @@ const request_handlers = map[string]RequestHandler{
 	'textDocument/diagnostic':           Session.diagnostic
 	'workspace/diagnostic':              Session.workspace_diagnostics
 	'textDocument/documentSymbol':       Session.document_symbols
+	'workspace/willRenameFiles':         Session.will_rename_files
 	'workspace/symbol':                  Session.workspace_symbols
 	'textDocument/selectionRange':       Session.selection_ranges
 	'textDocument/foldingRange':         Session.folding_ranges

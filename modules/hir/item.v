@@ -315,6 +315,7 @@ pub:
 	top_names         int
 	imports_complete  bool = true
 	imports           []&Import
+	aliases           map[string][]int
 	selected          map[string]?&Import
 	container_methods []int
 }
@@ -322,6 +323,7 @@ pub:
 fn Declarations.from(name string, items []Item) SharedDeclarations {
 	mut imports := []&Import{}
 	mut selected := map[string]?&Import{}
+	mut aliases := map[string][]int{}
 	mut methods := []int{}
 	mut complete := true
 	mut names := 0
@@ -336,6 +338,7 @@ fn Declarations.from(name string, items []Item) SharedDeclarations {
 		if item.kind != .import_declaration { continue }
 		if item.imported == none { complete = false }
 		imported := item.imported or { continue }
+		aliases[imported.alias] << imports.len
 		imports << imported
 		for symbol in imported.symbols {
 			unique := symbol !in selected
@@ -350,6 +353,7 @@ fn Declarations.from(name string, items []Item) SharedDeclarations {
 		imports_complete:  complete
 		imports:           imports
 		selected:          selected
+		aliases:           aliases
 		container_methods: methods
 	}
 }
@@ -388,21 +392,15 @@ fn (s &Surface) partition(offset int, inclusive bool) int {
 
 pub fn Surface.lower(tree &Tree) Surface {
 	element := tree.root()
-	mut count := 0
-	mut walk := element.walk()
-	for {
-		node := walk.node() or { break }
-		role := SurfaceNode.of(node.kind)
-		if role in [.pruned, .section] { walk.skip_children(node) }
-		count += int(role in [.region, .auxiliary])
-	}
+	children := element.children()
+	count := children.count_nodes()
 	mut lowering := Lowering{
 		items:   []Item{cap: count}
 		origins: []Origin{cap: count}
 		spans:   []Span{cap: count}
 		labels:  []string{cap: count}
 	}
-	root := Scope{ parent: -1, walk: element.children() }
+	root := Scope{ parent: -1, walk: children }
 	lowering.walk(root)
 	name := element.module_name()
 	return Surface{Declarations.from(name, lowering.items), lowering.origins}

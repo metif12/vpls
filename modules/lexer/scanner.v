@@ -37,7 +37,11 @@ fn (mut s Scanner) next() Kind {
 	}
 	c := s.source[s.offset]
 	match c {
-		` `, `\t`, `\r`, `\n` { return s.whitespace() }
+		` `, `\t`, `\r`, `\n` {
+			s.offset++
+			s.skip(.space)
+			return .whitespace
+		}
 		`a`...`z`, `A`...`Z`, `_` { return s.identifier() }
 		`0`...`9` { return s.number() }
 		`'`, `"` {
@@ -63,22 +67,10 @@ fn (mut s Scanner) next() Kind {
 	return s.punctuation()
 }
 
-fn (mut s Scanner) whitespace() Kind {
-	mut offset := s.offset + 1
-	for offset < s.source.len {
-		if s.source[offset] !in [` `, `\t`, `\r`, `\n`] {
-			break
-		}
-		offset++
-	}
-	s.offset = offset
-	return .whitespace
-}
-
 fn (mut s Scanner) identifier() Kind {
 	start := s.offset
 	s.offset++
-	s.word_tail(false)
+	s.skip(.word)
 	word := s.source.substr_unsafe(start, s.offset)
 	quote := s.peek(0)
 	if quote !in [`'`, `"`] {
@@ -94,23 +86,34 @@ fn (mut s Scanner) identifier() Kind {
 	return Kind.word(word)
 }
 
-const word_bytes = Scanner.word_bytes()
+@[flag]
+enum ByteClass as u8 {
+	word
+	decimal
+	space
+	line
+}
 
-fn Scanner.word_bytes() [256]u8 {
-	mut classes := [256]u8{}
-	for i in 0 .. classes.len {
+const byte_classes = ByteClass.table()
+
+fn ByteClass.table() [256]ByteClass {
+	mut table := [256]ByteClass{}
+	for i in 0 .. table.len {
 		c := u8(i)
-		classes[i] = u8(c.is_alnum() || c == `_`) + u8(c.is_digit() || c == `_`)
+		if c.is_alnum() || c == `_` { table[i].set(.word) }
+		if c.is_digit() || c == `_` { table[i].set(.decimal) }
+		if c in [` `, `\t`, `\r`, `\n`] { table[i].set(.space) }
+		if c !in [`\r`, `\n`] { table[i].set(.line) }
 	}
-	return classes
+	return table
 }
 
 @[direct_array_access; inline]
-fn (mut s Scanner) word_tail(decimal bool) {
-	content := s.source
+fn (mut s Scanner) skip(class ByteClass) {
+	source := s.source
 	mut offset := s.offset
-	for offset < content.len {
-		if word_bytes[content[offset]] <= u8(decimal) { break }
+	for offset < source.len {
+		if !byte_classes[source[offset]].has(class) { break }
 		offset++
 	}
 	s.offset = offset
@@ -140,44 +143,31 @@ fn (mut s Scanner) brace() Kind {
 
 fn (mut s Scanner) comment() Kind {
 	if s.peek(1) == `/` {
-		s.line_end()
+		s.offset += 2
+		s.skip(.line)
 		return .line_comment
 	}
 	start := s.offset
 	s.offset += 2
 	mut depth := 1
 	for s.offset < s.source.len {
-		c := s.source[s.offset]
-		next := s.peek(1)
-		opens := c == `/` && next == `*` && s.peek(2) != `/`
-		if opens {
-			depth++
-			s.offset += 2
-			continue
+		tail := s.source.substr_unsafe(s.offset, s.source.len)
+		next := tail.index_u8(`*`)
+		if next < 0 {
+			s.offset = s.source.len
+			break
 		}
-		if c != `*` || next != `/` {
+		s.offset += next + 1
+		if s.peek(0) == `/` {
+			depth--
 			s.offset++
-			continue
-		}
-		depth--
-		s.offset += 2
-		if depth == 0 {
-			return .block_comment
+			if depth == 0 { return .block_comment }
+		} else if next > 0 && tail[next - 1] == `/` {
+			depth++
 		}
 	}
 	s.diagnostics << Diagnostic{.unterminated_comment, start, s.offset}
 	return .block_comment
-}
-
-fn (mut s Scanner) line_end() {
-	mut offset := s.offset
-	for offset < s.source.len {
-		if s.source[offset] in [`\r`, `\n`] {
-			break
-		}
-		offset++
-	}
-	s.offset = offset
 }
 
 fn (mut s Scanner) hash() Kind {
@@ -199,7 +189,7 @@ fn (mut s Scanner) hash() Kind {
 		else { false }
 	}
 	shebang := leading && s.peek(1) == `!`
-	s.line_end()
+	s.skip(.line)
 	return if shebang { .shebang } else { .directive }
 }
 
@@ -277,20 +267,18 @@ fn (mut s Scanner) number() Kind {
 	prefix := s.peek(1)
 	if s.peek(0) == `0` && prefix in [`b`, `B`, `o`, `O`, `x`, `X`] {
 		s.offset += 2
-		s.word_tail(false)
+		s.skip(.word)
 		return .number
 	}
-	if leading_dot {
-		s.offset++
-	}
-	s.word_tail(true)
+	s.offset++
+	s.skip(.decimal)
 	if !leading_dot && s.peek(0) == `.` {
 		next := s.peek(1)
 		fraction := next.is_digit() || next in [`e`, `E`]
 		trailing := next in [0, ` `, `\t`, `\r`, `\n`, `,`, `;`, `)`, `]`, `}`]
 		if fraction || trailing {
 			s.offset++
-			s.word_tail(true)
+			s.skip(.decimal)
 		}
 	}
 	if s.peek(0) in [`e`, `E`] {
@@ -298,7 +286,7 @@ fn (mut s Scanner) number() Kind {
 		if s.peek(0) in [`+`, `-`] {
 			s.offset++
 		}
-		s.word_tail(true)
+		s.skip(.decimal)
 	}
 	return .number
 }
@@ -315,9 +303,10 @@ fn (mut s Scanner) punctuation() Kind {
 		s.diagnostics << Diagnostic{.unexpected_character, start, s.offset}
 		return .invalid
 	}
-	for operator_table.extended[int(kind)] && s.offset < s.source.len {
-		column := operator_table.column[s.source[s.offset]]
-		next := operator_table.next[int(kind) * operator_table.width + column]
+	for s.offset < s.source.len {
+		branch := operator_table.branch[int(kind)]
+		if branch == 0 { break }
+		next := operator_table.next[branch - 1][s.source[s.offset]]
 		if next == .eof { break }
 		s.offset++
 		kind = next

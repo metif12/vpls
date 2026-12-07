@@ -81,68 +81,52 @@ fn (mut p Parser) statement() Dispatch {
 	if current == .dollar && p.peek() in [.kw_if, .kw_for] {
 		return p.comptime_start(Scoped{marker, Scope{}})
 	}
-	if current in [.directive, .semicolon] {
-		p.bump()
-		return p.complete(marker, .directive)
-	}
-	match current {
+	form := match current {
+		.directive, .semicolon {
+			p.bump()
+			return p.complete(marker, .directive)
+		}
 		.kw_for { return p.for_statement(marker) }
 		.kw_defer { return p.defer_statement(marker) }
 		.kw_assert {
 			p.bump()
-			message := Rule[Marker](Parser.assert_message)
-			return p.then(line_expr, marker, message)
+			return p.then(line_expr, marker, Parser.assert_message)
 		}
-		else {}
-	}
-	if current == .identifier && p.peek() == .colon {
-		return p.labeled_statement(marker)
-	}
-	return p.simple_statement(marker)
-}
-
-fn (mut p Parser) simple_statement(marker Marker) Dispatch {
-	current := p.current()
-	mut kind := match current {
-		.kw_return { Kind.return_statement }
-		.kw_break { Kind.break_statement }
-		.kw_continue { Kind.continue_statement }
-		.kw_goto { Kind.goto_statement }
-		.kw_mut, .kw_static, .kw_shared, .kw_atomic, .kw_volatile {
-			Kind.local_declaration
+		.kw_return {
+			p.bump()
+			node := Node{marker, .return_statement}
+			ended := p.current() in [.right_brace, .semicolon, .eof]
+			if p.line_break || ended { return p.statement_end(node) }
+			return p.then(p.values(line_expr), node, Parser.statement_end)
 		}
-		.right_paren, .right_bracket, .comma, .colon, .range { Kind.error }
-		.string_end, .interpolation_end { Kind.error }
+		.kw_break { return p.jump_statement(marker, .break_statement) }
+		.kw_continue { return p.jump_statement(marker, .continue_statement) }
+		.kw_goto { return p.jump_statement(marker, .goto_statement) }
+		.kw_mut, .kw_static, .kw_atomic, .kw_volatile, .kw_shared {
+			p.local_modifiers()
+		}
+		.right_paren, .right_bracket, .comma, .colon, .range,
+		.string_end, .interpolation_end {
+			p.report(.unexpected_token, .eof)
+			p.bump()
+			return p.complete(marker, .error)
+		}
 		else { Kind.expression_statement }
 	}
-	if current == .kw_shared && p.peek() != .identifier {
-		kind = .expression_statement
-	}
-	if kind in [.break_statement, .continue_statement, .goto_statement] {
-		return p.jump_statement(marker, kind)
-	}
-	if kind == .error {
-		p.report(.unexpected_token, .eof)
+	if current == .identifier && p.peek() == .colon {
 		p.bump()
-		return p.complete(marker, kind)
-	}
-	if kind == .local_declaration {
-		return p.local_declaration(marker)
-	}
-	node := Node{marker, kind}
-	if kind == .return_statement {
 		p.bump()
-		ended := p.line_break || p.current() in [.right_brace, .semicolon, .eof]
-		if ended {
-			return p.statement_end(node)
-		}
-		return p.then(p.values(line_expr), node, Parser.statement_end)
+		node := Node{marker, .labeled_statement}
+		return p.wrap(node, Entry{Parser.statement})
 	}
-	statement := Statement{marker, kind, line_expr.rules, true}
+	statement := Statement{marker, form, line_expr.rules, true}
 	return p.wrap(statement, p.values(line_expr))
 }
 
-fn (mut p Parser) local_declaration(marker Marker) Dispatch {
+fn (mut p Parser) local_modifiers() Kind {
+	if p.current() == .kw_shared && p.peek() != .identifier {
+		return .expression_statement
+	}
 	for {
 		current := p.current()
 		modifier := current in [.kw_mut, .kw_static, .kw_volatile]
@@ -155,8 +139,7 @@ fn (mut p Parser) local_declaration(marker Marker) Dispatch {
 		}
 		p.bump()
 	}
-	statement := Statement{marker, .local_declaration, line_expr.rules, true}
-	return p.wrap(statement, p.values(line_expr))
+	return .local_declaration
 }
 
 fn (p &Parser) assignment_kind() ?Kind {

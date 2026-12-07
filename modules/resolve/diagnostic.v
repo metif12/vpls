@@ -2,7 +2,6 @@ module resolve
 
 import modules.ast { ImportPath }
 import modules.hir {
-	Body,
 	BodyLowering,
 	DeclarationHeader,
 	HeaderRefs,
@@ -39,9 +38,10 @@ pub:
 struct DiagnosticQuery {
 	TypeLabels
 mut:
-	damaged []Span
-	bodies  BodyLowering
-	issues  []SemanticDiagnostic
+	damaged  []Span
+	bindings BindingBuffer
+	bodies   BodyLowering
+	issues   []SemanticDiagnostic
 }
 
 pub fn (w &World) diagnostics(file FileId, root Element,
@@ -74,11 +74,11 @@ fn (mut d DiagnosticQuery) visit(header DeclarationHeader, owner ItemId) !Span {
 		d.issues << issue
 		return Span{}
 	}
-	if context := TypeContext.from(d.index, owner) {
-		d.header(header, context)
-	}
+	context := TypeContext.from(d.index, owner)
+	if context != none { d.header(header, context) }
 	body := d.bodies.body(node, owner) or { return Span{} }
-	d.check(body)!
+	binder := d.bindings.binder(d.FileScope, body, context)
+	d.check(binder)!
 	return body.range
 }
 
@@ -108,10 +108,8 @@ fn (d &DiagnosticQuery) missing_module(node Element,
 	return SemanticDiagnostic{range, .unknown_module, message}
 }
 
-fn (mut d DiagnosticQuery) check(body &Body) ! {
-	context := TypeContext.from(d.index, body.owner)
-	values := ReceiverSlots{ len: body.inputs.len }
-	binder := BodyBinder{d.FileScope, body, context, values}
+fn (mut d DiagnosticQuery) check(binder BodyBinder) ! {
+	body := binder.body
 	for id in body.uses() {
 		if d.world.control.checkpoint(id.index) { return error('request cancelled') }
 		target := binder.target(id) or { continue }

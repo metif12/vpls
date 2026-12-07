@@ -117,5 +117,5 @@ pub:
 
 pub fn (o TokenOptions) encoder(snapshot &Snapshot, encoding Encoding) TokenEncoder {
 	cursor := snapshot.cursor(encoding)
-	return TokenEncoder{ options: o, text: snapshot.content, cursor: cursor }
+	return TokenEncoder{ options: o, cursor: cursor }
 }

@@ -215,7 +215,7 @@ fn (b &BodyBinder) locals(mut out SourceBinder) {
 		symbol := b.local_symbol(id) or { continue }
 		reference := symbol.occurrence(body, .declaration) or { continue }
 		out.sites << NameSite[SymbolReference]{reference, selection}
-		if out.detail == .names { continue }
+		if out.buffer.detail == .names { continue }
 		origin := body.types.get(id) or { continue }
 		typ := b.instance(origin) or { continue }
 		local := TypedLocal{body.local(id).kind, typ}

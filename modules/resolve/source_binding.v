@@ -2,6 +2,7 @@ module resolve
 
 import modules.ast { DeclarationKind }
 import modules.hir {
+	Body,
 	Region,
 	Span,
 	Index,
@@ -186,21 +187,17 @@ fn (q NameQuery) bind(w &World, mut scratch BindingBuffer) !BindingFacts {
 	}
 	start, end := source.slots()
 	mut count := end - start
-	mut inputs := 0
-	for body in source.bodies {
-		inputs = int_max(inputs, body.inputs.len)
-		if q.name != '' { continue }
-		count += body.locals.len + body.references.len
-	}
-	if inputs > scratch.receivers.len {
-		scratch.receivers = ReceiverSlots{ len: inputs }
+	if q.name == '' {
+		for body in source.bodies {
+			count += body.locals.len + body.references.len
+		}
 	}
 	mut binder := SourceBinder{
-		BindingBuffer: scratch
-		FileScope:     file
-		source:        source
-		name:          q.name
-		sites:         []hir.NameSite[hir.SymbolReference]{cap: count}
+		buffer:    &scratch
+		FileScope: file
+		source:    source
+		name:      q.name
+		sites:     []hir.NameSite[hir.SymbolReference]{cap: count}
 	}
 	mut first, mut limit := 0, 0
 	for slot in start .. end {
@@ -252,7 +249,7 @@ pub fn (mut buffer BindingBuffer) bind(w &World, source &Region) !SourceBindings
 
 struct SourceBinder {
 	FileScope
-	BindingBuffer
+	buffer &BindingBuffer
 	name   string
 	source &Region
 mut:
@@ -260,6 +257,17 @@ mut:
 	body     int
 	fragment int
 	sites    []hir.NameSite[hir.SymbolReference]
+}
+
+fn (mut buffer BindingBuffer) binder(file FileScope, body &Body,
+	context ?TypeContext) BodyBinder {
+	count := body.inputs.len
+	if count > buffer.receivers.len {
+		buffer.receivers = ReceiverSlots{ len: count }
+	} else {
+		for i in 0 .. count { buffer.receivers[i].value = none }
+	}
+	return BodyBinder{file, body, context, buffer.receivers}
 }
 
 fn (mut b SourceBinder) collect(slot int) {
@@ -276,8 +284,7 @@ fn (mut b SourceBinder) collect(slot int) {
 	context := TypeContext.from(b.index, owner)
 	if has_body {
 		active := bodies[b.body]
-		for i in 0 .. active.inputs.len { b.receivers[i].value = none }
-		binder := BodyBinder{b.FileScope, active, context, b.receivers}
+		binder := b.buffer.binder(b.FileScope, active, context)
 		b.body++
 		binder.collect(mut b)
 		if b.name == '' { binder.locals(mut b) }

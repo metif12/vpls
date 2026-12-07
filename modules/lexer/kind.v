@@ -227,14 +227,14 @@ fn Keyword.insert(mut values [256]Keyword, kind Kind, spelling string) {
 
 const keyword_kinds = Kind.keywords()
 
+type Transitions = [256]Kind
+
 struct Operators {
 mut:
-	labels   [256]string
-	start    [256]Kind
-	column   [256]int
-	extended [256]bool
-	width    int
-	next     []Kind
+	labels [256]string
+	start  Transitions
+	branch [256]int
+	next   []Transitions
 }
 
 const operator_table = Operators.new()
@@ -244,21 +244,13 @@ fn Operators.new() Operators {
 		'@': Kind.identifier
 		'#': Kind.directive
 	}
-	mut table := Operators{ width: 1 }
+	mut table := Operators{}
 	$for value in Kind.values {
 		kind := Kind(value.value)
 		$for attr in value.attributes {
 			table.register(kind, attr.name, attr.arg, mut symbols)
 		}
 	}
-	for word, _ in symbols {
-		if word.len < 2 { continue }
-		byte := word[word.len - 1]
-		if table.column[byte] != 0 { continue }
-		table.column[byte] = table.width
-		table.width++
-	}
-	table.next = []Kind{len: 256 * table.width}
 	for word, kind in symbols {
 		last := word.len - 1
 		if last == 0 {
@@ -266,8 +258,12 @@ fn Operators.new() Operators {
 			continue
 		}
 		prefix := symbols[word[..last]] or { panic('missing operator prefix') }
-		table.extended[int(prefix)] = true
-		table.next[int(prefix) * table.width + table.column[word[last]]] = kind
+		slot := int(prefix)
+		if table.branch[slot] == 0 {
+			table.next << Transitions{}
+			table.branch[slot] = table.next.len
+		}
+		table.next[table.branch[slot] - 1][word[last]] = kind
 	}
 	return table
 }

@@ -2,7 +2,7 @@ module hir
 
 import modules.task { Control }
 import modules.ast { Function }
-import modules.syntax { Element, Tree, Walk }
+import modules.syntax { Element, Walk }
 
 @[noinit]
 pub struct HeaderFragment {
@@ -13,7 +13,6 @@ pub:
 
 @[heap; noinit]
 pub struct Region {
-	input ?&BodyOrigin
 pub:
 	id        BodyId
 	index     &Index @[required]
@@ -53,20 +52,9 @@ pub fn (s &Region) local(symbol SymbolId) ?LocalSource {
 	return LocalSource{body, LocalId{symbol.slot}}
 }
 
-struct BodyOrigin {}
-
-pub struct BodySource {
-	origin &BodyOrigin = &BodyOrigin{}
-pub:
-	tree &Tree @[required]
-}
-
-@[params]
-pub struct RegionInputs {
-pub:
-	control Control
-	source  ?BodySource
-	regions []&Region
+pub interface BodyProvider {
+mut:
+	body(node Element, owner ItemId) ?&Body
 }
 
 pub interface DeclarationVisitor {
@@ -121,58 +109,34 @@ pub fn (index &Index) walk(root Element, control Control,
 }
 
 struct RegionBuilder {
-	index &Index @[required]
 mut:
-	work      &BodyLowering
-	input     ?&BodyOrigin
+	work      BodyProvider
 	covered   BodyRanges
-	previous  []&Body
 	bodies    []&Body
 	fragments []HeaderFragment
-}
-
-fn (mut b RegionBuilder) reuse(root Element, inputs &RegionInputs) {
-	source := inputs.source or { return }
-	if voidptr(source.tree) != voidptr(root.tree) { return }
-	b.input = source.origin
-	for seed in inputs.regions {
-		origin := seed.input or { continue }
-		if voidptr(origin) != voidptr(source.origin) { continue }
-		if voidptr(seed.index) != voidptr(b.index) { continue }
-		if b.previous.len > 0 && seed.id <= b.previous.last().owner.ordinal {
-			continue
-		}
-		b.previous << seed.bodies
-	}
 }
 
 fn (mut s RegionBuilder) visit(header DeclarationHeader, owner ItemId) !Span {
 	refs := HeaderRefs.lower(header)
 	if refs.sites.len > 0 { s.fragments << HeaderFragment{owner, refs} }
 	if s.covered.covering(header.syntax.start) != none { return Span{} }
-	body := Body.at(s.previous, owner) or {
-		s.work.body(header.syntax, owner) or { return Span{} }
-	}
+	body := s.work.body(header.syntax, owner) or { return Span{} }
 	s.bodies << body
 	s.covered << body.range
 	return Span{}
 }
 
-pub fn (index &Index) lower(root Element, inputs RegionInputs) !Region {
-	mut buffer := BodyLowering{}
-	return buffer.lower(index, root, inputs)
+pub fn (index &Index) lower(root Element, control Control) !Region {
+	mut bodies := BodyLowering{ control: control }
+	return index.region(root, control, mut bodies)
 }
 
-pub fn (mut buffer BodyLowering) lower(index &Index, root Element,
-	inputs RegionInputs) !Region {
-	control := inputs.control
-	buffer.control = control
-	mut lowering := RegionBuilder{ index: index, work: &buffer }
-	lowering.reuse(root, inputs)
+pub fn (index &Index) region(root Element, control Control,
+	mut bodies BodyProvider) !Region {
+	mut lowering := RegionBuilder{ work: bodies }
 	id := index.walk(root, control, mut lowering)!
 	return Region{
 		index:     index
-		input:     lowering.input
 		id:        id
 		fragments: lowering.fragments
 		bodies:    lowering.bodies

@@ -1,8 +1,9 @@
 module analysis
 
 import modules.hir {
-	BodySource,
+	Body,
 	BodyId,
+	ItemId,
 	IndexRevision,
 	NameSite,
 	Region,
@@ -19,14 +20,13 @@ import modules.resolve {
 }
 import modules.storage { Cache }
 import modules.task { Control }
-import modules.sequence { partition_point }
 import modules.syntax { Element, Walk }
 import modules.vfs { FileId }
 
 type RegionEntry = storage.CacheEntry[RegionMemo]
 
 struct ParsedRegion {
-	BodySource
+	tree &syntax.Tree
 	file ?&Parse
 }
 
@@ -34,6 +34,7 @@ struct RegionMemo {
 	id    BodyId
 	owner &Regions
 mut:
+	epoch    u64
 	parsed   ?ParsedRegion
 	header   ?HeaderRefs
 	prepared ?&Region
@@ -89,44 +90,57 @@ struct Regions {
 	parsing  &ParseBuffer = &ParseBuffer{ limit: 1024 * 1024 }
 	revision &IndexRevision @[required]
 mut:
-	slots []&RegionEntry
+	epoch u64
+	slots map[BodyId]&RegionEntry
 	cache ?&Cache[RegionMemo]
 }
 
 fn (mut q Regions) input(parsed &Parse) {
 	if parsed.entry != .file { return }
-	mut query := q.query(BodyId(0))
 	if previous := q.parsed() {
 		if voidptr(previous) == voidptr(parsed) { return }
 	}
-	source := BodySource{ tree: parsed.tree }
-	query.value.parsed = ParsedRegion{source, parsed}
+	mut query := q.query(BodyId(0))
+	q.epoch++
+	query.value.parsed = ParsedRegion{parsed.tree, parsed}
 	query.changed()
 }
 
-fn (q &Regions) inputs(node syntax.Element, control Control) hir.RegionInputs {
-	empty := hir.RegionInputs{ control: control }
-	root := q.cached(BodyId(0)) or { return empty }
-	parsed := root.value.parsed or { return empty }
-	mut regions := []&Region{}
-	base := hir.RegionInputs{ control: control, source: parsed.BodySource }
-	if node.kind != .root { return base }
-	for entry in q.slots {
-		if region := entry.value.prepared { regions << region }
-	}
-	return hir.RegionInputs{ ...base, regions: regions }
+fn (q &Regions) epoch_of(node Element) u64 {
+	root := q.parsed() or { return 0 }
+	return if voidptr(root.tree) == voidptr(node.tree) { q.epoch } else { 0 }
 }
 
-fn (q &Regions) slot(id BodyId) int {
-	before := fn (entry &RegionEntry, key BodyId) bool {
-		return entry.value.id < key
+struct CachedBodies {
+mut:
+	work     hir.BodyLowering
+	previous map[int]&Body
+}
+
+fn (mut b CachedBodies) body(node Element, owner ItemId) ?&Body {
+	if body := b.previous[owner.ordinal] { return body }
+	return b.work.body(node, owner)
+}
+
+fn (q &Regions) lower(node Element, epoch u64, control Control) !Region {
+	mut revision := q.revision
+	index := revision.index()
+	if node.kind != .root || epoch == 0 || q.slots.len <= 1 {
+		return index.lower(node, control)
 	}
-	return partition_point(q.slots, id, before)
+	work := hir.BodyLowering{ control: control }
+	mut bodies := CachedBodies{ work: work }
+	for _, entry in q.slots {
+		control.check()!
+		if entry.value.epoch != epoch { continue }
+		region := entry.value.prepared or { continue }
+		for body in region.bodies { bodies.previous[body.owner.ordinal] = body }
+	}
+	return index.region(node, control, mut bodies)
 }
 
 fn (q &Regions) cached(id BodyId) ?&RegionEntry {
-	mut entry := q.slots[q.slot(id)] or { return none }
-	if entry.value.id != id { return none }
+	mut entry := q.slots[id] or { return none }
 	entry.touch()
 	return entry
 }
@@ -146,35 +160,35 @@ fn (q &Regions) parsed() ?&Parse {
 fn (mut q Regions) query(id BodyId) &RegionEntry {
 	if entry := q.cached(id) { return entry }
 	mut cache := q.cache or {
-		q.discard(0)
+		q.discard(none)
 		&Cache[RegionMemo]{}
 	}
 	entry := cache.insert(RegionMemo{ id: id, owner: q })
-	q.slots.insert(q.slot(id), entry)
+	q.slots[id] = entry
 	return entry
 }
 
-fn (mut q Regions) discard(keep int) {
-	if keep == q.slots.len { return }
-	for slot in keep .. q.slots.len {
-		mut entry := q.slots[slot]
-		entry.remove()
+fn (mut q Regions) discard(keep ?BodyId) {
+	if q.slots.len == 0 { return }
+	mut slots := q.slots.move()
+	for id, mut entry in slots {
+		if keep != none && id == keep {
+			q.slots[id] = entry
+		} else {
+			entry.remove()
+		}
 	}
-	q.slots.delete_many(keep, q.slots.len - keep)
-	if keep == 0 { q.slots = [] }
 }
 
 fn (mut q Regions) detach() {
-	q.discard(0)
+	q.discard(none)
 	q.cache = none
 }
 
 fn (mut q Regions) remove(id BodyId) {
-	slot := q.slot(id)
-	mut entry := q.slots[slot] or { return }
-	if entry.value.id != id { return }
+	mut entry := q.slots[id] or { return }
 	entry.remove()
-	q.slots.delete(slot)
+	q.slots.delete(id)
 }
 
 struct BoundRange {
@@ -234,7 +248,8 @@ fn (p &Project) regions(file FileId, range Span, detail resolve.BindingDetail) !
 	mut buffers := ?&RegionBuffers(none)
 	if large && original && outline.entry == .declarations {
 		bindings := resolve.BindingBuffer{ detail: detail }
-		buffers = &RegionBuffers{ bindings: bindings }
+		bodies := hir.BodyLowering{ control: p.world.control }
+		buffers = &RegionBuffers{bodies, bindings}
 		walk = root.walk()
 	}
 	window := SyntaxWindow{range, p.world.control, none, walk, 0}
@@ -273,7 +288,7 @@ fn (mut q RangeQuery) bind(node Element) !BoundRange {
 	}
 	source := if mut buffers := q.buffers {
 		index := input.index()
-		region := buffers.bodies.lower(index, root, control: world.control)!
+		region := index.region(root, world.control, mut buffers.bodies)!
 		buffers.bindings.bind(world, &region)!
 	} else {
 		input.bind(root, world)!

@@ -55,14 +55,17 @@ fn (w &World) representation(value ValueType, view TypeView) ?ValueType {
 			typ = w.alias_type(owner)?
 			continue
 		}
-		if view == .value { return typ }
+		if view == .receiver && layer == .reference {
+			typ = ValueType{ ...typ, shape: typ.shape.dereferenced() }
+			continue
+		}
+		if view != .initializer { return typ }
 		if layer == .reference {
-			if view == .initializer && borrowed { return none }
+			if borrowed { return none }
 			borrowed = true
 			typ = typ.project(.dereference)?
 			continue
 		}
-		if view != .initializer { return typ }
 		typ = typ.project(.option)?
 	}
 	return none

@@ -117,12 +117,6 @@ fn (mut p Parser) jump_statement(marker Marker, kind Kind) Dispatch {
 	return p.complete(marker, kind)
 }
 
-fn (mut p Parser) labeled_statement(marker Marker) Dispatch {
-	p.bump()
-	p.bump()
-	return p.wrap(Node{marker, .labeled_statement}, Entry{Parser.statement})
-}
-
 fn (mut p Parser) defer_statement(marker Marker) Dispatch {
 	p.bump()
 	if p.current() == .left_paren {

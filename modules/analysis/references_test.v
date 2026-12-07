@@ -26,7 +26,7 @@ fn test_reference_cache_updates_changed_files_and_preserves_old_results() {
 		store.change('untitled:caller', version, [edit], .utf16)!
 	}
 	current := projects.project(store.view(target)!)!
-	assert current.occurrences?.pending == [call]
+	assert current.occurrences?.pending.keys() == [call]
 	updated := current.declaration_references(symbol)
 	offset := caller.index('target')? + 9
 	assert updated.in_file(call).items[0].range.start == offset

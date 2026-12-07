@@ -1165,9 +1165,10 @@ fn test_symbol_summaries_reuse_all_positions_across_queries() {
 	rejected := 'absent'
 	assert protocol.symbols(mut session, rejected)!.len == 0
 	summary := index.entries[fixture.uri] or { panic('missing summary') }
-	assert summary.rows.len == 2
-	assert summary.name(0) == 'Present'
-	assert summary.name(1) == 'next'
+	table := summary.data as &SymbolTable[u8]
+	assert table.rows.len == 2
+	assert table.name(0) == 'Present'
+	assert table.name(1) == 'next'
 	assert provider.reads.files.len == 0
 	assert protocol.symbols(mut session, rejected)!.len == 0
 	assert provider.reads.files.len == 0
@@ -1177,11 +1178,31 @@ fn test_symbol_summaries_reuse_all_positions_across_queries() {
 	assert found[0].name == 'Present'
 	assert found[0].location.range.start.line == 1
 	complete := index.entries[fixture.uri] or { panic('missing summary') }
-	assert voidptr(complete) == voidptr(summary)
+	assert voidptr(complete.data as &SymbolTable[u8]) == voidptr(table)
 	assert provider.reads.files.len == 0
 	assert session.documents.store.id(fixture.uri) == none
 	assert protocol.symbols(mut session, query)! == found
 	assert index.bytes <= index.budget
+}
+
+fn test_closed_symbol_coordinates_match_open_files_across_integer_widths() {
+	fixture := DemandFixture.new()!
+	defer { os.rmdir_all(fixture.root) or { panic(err) } }
+	for width in [255, 256, 65535, 65536] {
+		padding := ' '.repeat(width)
+		line := 'struct Outer { /*😀*/ ' + padding + 'value string }'
+		content := '\n'.repeat(width) + line
+		os.write_file(fixture.root + '/main.v', content)!
+		mut session := fixture.session()!
+		closed := protocol.symbols(mut session, 'value')!
+		assert closed.len == 1
+		field := closed[0]
+		assert field.container_name? == 'Outer'
+		assert field.location.range.start.line == width
+		assert field.location.range.start.character > width
+		session.documents.store.open(fixture.uri, 1, content)!
+		assert protocol.symbols(mut session, 'value')! == closed
+	}
 }
 
 fn test_new_module_input_invalidates_references_without_target_spelling() {

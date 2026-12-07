@@ -1,12 +1,11 @@
 module lsp
 
 import modules.analysis { Highlight }
-import modules.text { Position, PositionCursor }
+import modules.text { Position, PositionCursor, Range }
 
 pub struct TokenEncoder {
 	TokenWriter
 	options TokenOptions
-	text    string
 mut:
 	cursor   PositionCursor
 	previous Position
@@ -19,28 +18,16 @@ pub fn (mut e TokenEncoder) write(highlight Highlight) ! {
 	}
 	flags := e.options.masks[int(highlight.modifiers)]
 	range := highlight.range
-	if range.start < 0 || range.end > e.text.len || range.start > range.end {
-		return error('invalid semantic token range')
-	}
 	mut start := range.start
-	for start < highlight.range.end {
-		mut end := start
-		for end < highlight.range.end && e.text[end] !in [`\r`, `\n`] {
-			end++
-		}
-		e.segment(start, end, u32(kind), flags)!
-		start = end
-		for start < highlight.range.end && e.text[start] in [`\r`, `\n`] {
-			start++
-		}
+	for {
+		part, next := e.cursor.segment(start, range.end)!
+		if part != none { e.segment(part, u32(kind), flags)! }
+		if next >= range.end { return }
+		start = next
 	}
 }
 
-fn (mut e TokenEncoder) segment(start int, end int, kind u32, flags u32) ! {
-	if start == end {
-		return
-	}
-	range := e.cursor.range(start, end)!
+fn (mut e TokenEncoder) segment(range Range, kind u32, flags u32) ! {
 	position := range.start
 	line := position.line - e.previous.line
 	column := if line == 0 {

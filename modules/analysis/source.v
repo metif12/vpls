@@ -81,8 +81,7 @@ fn (s Source) region(selection Span, control Control) !Element {
 	if voidptr(expanded.tree) == voidptr(node.tree) { return expanded }
 	mut queries := s.queries
 	mut entry := queries.query(id)
-	source := hir.BodySource{ tree: expanded.tree }
-	entry.value.parsed = ParsedRegion{source, none}
+	entry.value.parsed = ParsedRegion{expanded.tree, none}
 	entry.changed()
 	return expanded
 }
@@ -169,14 +168,15 @@ fn (source Source) prepare(selection RegionTarget, control Control) !PreparedReg
 
 fn (source Source) lower(node Element, control Control) !PreparedRegion {
 	mut owner := source.queries
-	inputs := owner.inputs(node, control)
-	lowered := source.index().lower(node, inputs)!
+	epoch := owner.epoch_of(node)
+	lowered := owner.lower(node, epoch, control)!
 	control.check()!
 	mut queries := owner.query(lowered.id)
+	queries.value.epoch = epoch
 	queries.value.prepared = &lowered
 	queries.value.bound = none
 	queries.changed()
-	if lowered.id == 0 { owner.discard(1) }
+	if lowered.id == 0 && owner.slots.len > 1 { owner.discard(BodyId(0)) }
 	return PreparedRegion{&lowered, queries}
 }
 

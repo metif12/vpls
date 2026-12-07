@@ -1,7 +1,6 @@
 module server
 
 import strings
-import encoding.protobuf { put_varint, read_varint }
 import modules.vfs { FileId, View }
 import modules.lexer { Pattern }
 import modules.project { CapturedFile, CapturedSources }
@@ -14,6 +13,11 @@ interface SearchableSymbols {
 	search(query &Pattern, mut items ArrayOutput) !
 }
 
+struct CachedSymbols {
+	data SearchableSymbols
+	cost uint
+}
+
 struct SymbolOptions {
 mut:
 	document  lsp.SymbolOptions
@@ -22,86 +26,68 @@ mut:
 
 struct SymbolCatalog {
 mut:
-	entries map[string]&SymbolMemo
+	entries map[string]CachedSymbols
 	bytes   uint
 	budget  uint = 8 * 1024 * 1024
 }
 
 fn (mut c SymbolCatalog) remove(uri string) {
 	memo := c.entries[uri] or { return }
-	c.bytes -= memo.cache_cost()
+	c.bytes -= memo.cost
 	c.entries.delete(uri)
 }
 
 fn (mut c SymbolCatalog) retain[T](sources T) {
-	mut retired := []string{}
-	for _, memo in c.entries {
-		if !sources.includes(memo.key) { retired << memo.key }
-	}
-	for uri in retired { c.remove(uri) }
-}
-
-struct IndexedSymbol {
-	name_end int
-	position int
-}
-
-struct SymbolDetails {
-	kind       int
-	parent     int
-	line       int
-	column     int
-	end_line   int
-	end_column int
-}
-
-fn (detail SymbolDetails) append(mut data []u8) {
-	$for field in SymbolDetails.fields {
-		put_varint(mut data, u64(detail.$(field.name)))
+	for uri, _ in c.entries {
+		if !sources.includes(uri) { c.remove(uri) }
 	}
 }
 
-fn SymbolDetails.read(data []u8, position int) !SymbolDetails {
-	mut pos := position
-	mut detail := SymbolDetails{}
-	$for field in SymbolDetails.fields {
-		value, next := read_varint(data, pos)!
-		detail.$(field.name) = int(value)
-		pos = next
-	}
-	return detail
+struct SymbolRow[T] {
+mut:
+	name_end T
+	parent   T
+	kind     T
+	line     T
+	column   T
+	end_line T
+	end_col  T
 }
 
-@[noinit]
-struct SymbolMemo {
-	key   string
+fn (row SymbolRow[int]) pack[T]() SymbolRow[T] {
+	mut packed := SymbolRow[T]{}
+	$for field in SymbolRow[int].fields {
+		packed.$(field.name) = T(row.$(field.name))
+	}
+	return packed
+}
+
+struct SymbolTable[T] {
+	uri   string
 	names string
-	data  []u8
-	rows  []IndexedSymbol
+	rows  []SymbolRow[T]
 }
 
-fn (s &SymbolMemo) cache_cost() uint {
-	rows := uint(s.rows.cap) * sizeof(IndexedSymbol)
-	payload := uint(s.names.len) + uint(s.data.cap)
-	return sizeof(SymbolMemo) + payload + rows
+fn (t SymbolTable[T]) name(slot int) string {
+	start := if slot == 0 { 0 } else { int(t.rows[slot - 1].name_end) }
+	return t.names.substr_unsafe(start, int(t.rows[slot].name_end))
 }
 
-fn (s &SymbolMemo) name(slot int) string {
-	start := if slot == 0 { 0 } else { s.rows[slot - 1].name_end }
-	return s.names.substr_unsafe(start, s.rows[slot].name_end)
+fn (t &SymbolTable[T]) cache_cost() uint {
+	rows := uint(t.rows.cap) * sizeof(SymbolRow[T])
+	return sizeof(SymbolTable[T]) + uint(t.names.len) + rows
 }
 
-fn (s &SymbolMemo) search(query &Pattern, mut items ArrayOutput) ! {
-	for slot, row in s.rows {
-		name := s.name(slot)
+fn (t &SymbolTable[T]) search(query &Pattern, mut items ArrayOutput) ! {
+	for slot, row in t.rows {
+		name := t.name(slot)
 		if !query.contains(name) { continue }
-		detail := SymbolDetails.read(s.data, row.position)!
-		parent := detail.parent - 1
-		owner := if parent >= 0 { s.name(parent) } else { none }
-		start := Position{detail.line, detail.column}
-		end := Position{detail.end_line, detail.end_column}
-		location := Location{s.key, Range{start, end}}
-		items.write(SymbolInformation{name, detail.kind, location, owner})
+		parent := int(row.parent) - 1
+		owner := if parent >= 0 { t.name(parent) } else { none }
+		start := Position{int(row.line), int(row.column)}
+		end := Position{int(row.end_line), int(row.end_col)}
+		location := Location{t.uri, Range{start, end}}
+		items.write(SymbolInformation{name, int(row.kind), location, owner})
 	}
 }
 
@@ -110,27 +96,32 @@ struct SymbolIndex {
 	options   lsp.SymbolOptions
 	captured  CapturedSources
 mut:
-	lines text.LineIndex
-	rows  []IndexedSymbol
-	data  []u8
-	names strings.Builder
+	lines   text.LineIndex
+	rows    []SymbolRow[int]
+	names   strings.Builder
+	maximum int
 }
 
 fn (mut s SymbolIndex) write(row Symbol) ! {
 	range := s.lines.range(row.start, row.end, s.documents.encoding)!
-	kind := s.options.kind(row.kind)
 	s.names.write_string(row.name)
-	s.rows << IndexedSymbol{s.names.len, s.data.len}
-	start, end := range.start, range.end
-	detail := SymbolDetails{
-		kind:       kind
-		parent:     row.parent + 1
-		line:       start.line
-		column:     start.character
-		end_line:   end.line
-		end_column: end.character
+	s.rows << SymbolRow[int]{
+		name_end: s.names.len
+		parent:   row.parent + 1
+		kind:     s.options.kind(row.kind)
+		line:     range.start.line
+		column:   range.start.character
+		end_line: range.end.line
+		end_col:  range.end.character
 	}
-	detail.append(mut s.data)
+	column := int_max(range.start.character, range.end.character)
+	s.maximum = int_max(s.maximum, int_max(column, range.end.line))
+}
+
+fn (s &SymbolIndex) pack[T](uri string, names string) CachedSymbols {
+	rows := s.rows.map(it.pack[T]())
+	table := &SymbolTable[T]{uri, names, rows}
+	return CachedSymbols{table, table.cache_cost()}
 }
 
 fn (mut s SymbolIndex) file(uri string) !SearchableSymbols {
@@ -143,22 +134,31 @@ fn (mut s SymbolIndex) file(uri string) !SearchableSymbols {
 		return SymbolDocument{s.options, d.encoding, view, outline.items}
 	}
 	mut catalog := &d.symbols
-	if cached := catalog.entries[uri] { return cached }
+	if cached := catalog.entries[uri] { return cached.data }
 	file := s.captured[uri] or { CapturedFile{} }
-	source := d.disk_source(uri, id, file.disk) or { return SymbolMemo{} }
-	mut files := d.files
+	source := d.disk_source(uri, id, file.disk) or { return &SymbolTable[u8]{} }
 	s.lines.reset(source)
-	files.disk_outline(uri, source, file.syntax, mut s)!
-	value := &SymbolMemo{uri, s.names.str(), s.data, s.rows}
-	s.rows = []
-	s.data = []
-	files.check()!
-	cost := value.cache_cost()
-	if catalog.bytes + cost <= catalog.budget {
-		catalog.entries[uri] = value
-		catalog.bytes += cost
+	s.rows.clear()
+	s.names.clear()
+	s.maximum = 0
+	d.files.disk_outline(uri, source, file.syntax, mut s)!
+	names := s.names.str()
+	size := int_max(s.maximum, int_max(s.rows.len, names.len))
+	value := if size <= max_u8 {
+		s.pack[u8](uri, names)
+	} else if size <= max_u16 {
+		s.pack[u16](uri, names)
+	} else if u64(size) <= max_u32 {
+		s.pack[u32](uri, names)
+	} else {
+		s.pack[int](uri, names)
 	}
-	return value
+	d.files.check()!
+	if catalog.bytes + value.cost <= catalog.budget {
+		catalog.entries[uri] = value
+		catalog.bytes += value.cost
+	}
+	return value.data
 }
 
 fn (d &Documents) disk_source(uri string, id FileId, captured ?string) !text.Source {

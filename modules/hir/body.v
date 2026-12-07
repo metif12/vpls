@@ -136,11 +136,11 @@ pub:
 
 fn (mut l BodyLowering) build(owner ItemId, range Span) &Body {
 	l.scopes.index_subtrees()
-	locals := BodyLowering.snapshot(l.locals)
+	locals := l.locals[..].clone()
 	mut body := &Body{
 		locals:          locals
 		BodyDetails:     l.BodyDetails
-		references:      BodyLowering.snapshot(l.references)
+		references:      l.references[..].clone()
 		local_sites:     SiteRanges.from(l.local_sites)
 		reference_sites: SiteRanges.from(l.reference_sites)
 		owner:           owner
@@ -332,7 +332,7 @@ fn SiteRanges.from[T](sites []NameSite[T]) SiteRanges[T] {
 	if sites.len == 0 { return SiteRanges[T]{} }
 	first := sites[0].id.index
 	width := sites.last().id.index - first + 1
-	mut ordered := BodyLowering.snapshot(sites)
+	mut ordered := sites[..].clone()
 	reordered := NameSite.order(mut ordered)
 	if !reordered && width == sites.len {
 		return SiteRanges[T]{ first: first, ordered: ordered }

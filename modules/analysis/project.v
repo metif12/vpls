@@ -169,12 +169,7 @@ pub fn (p &Project) hierarchy_type(file FileId, offset int) ?TypeDeclaration {
 fn (p &Project) reference_changes(sources []Source) ?ReferenceMemo {
 	memo := p.occurrences or { return none }
 	mut pending := memo.pending.clone()
-	for source in sources {
-		id := source.view.id
-		if id !in pending {
-			pending << id
-		}
-	}
+	for source in sources { pending[source.view.id] = true }
 	return ReferenceMemo{ ...memo, pending: pending }
 }
 
@@ -201,12 +196,12 @@ pub fn (mut p Project) declaration_references(symbol SymbolId) References {
 	}
 	decl := p.declared(symbol) or { return References{} }
 	ids := if reuse {
-		memo.pending
+		memo.pending.keys()
 	} else {
 		decl.reference_files(p.world)
 	}
 	entries := if reuse {
-		memo.found.items.filter(it.file !in ids)
+		memo.found.items.filter(it.file !in memo.pending)
 	} else {
 		[]Occurrence{}
 	}
@@ -216,7 +211,7 @@ pub fn (mut p Project) declaration_references(symbol SymbolId) References {
 		name:    if name.is_identifier() { name } else { '' }
 		entries: entries
 	}
-	if !reuse || symbol.owner.file in ids {
+	if !reuse || symbol.owner.file in memo.pending {
 		file := symbol.owner.file
 		search.entries << Occurrence{file, decl.selection, .declaration}
 	}

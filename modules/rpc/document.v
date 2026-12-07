@@ -1,7 +1,6 @@
 module rpc
 
 import json2
-import math.bits
 import encoding.utf8
 
 type JsonValue = string
@@ -30,21 +29,6 @@ mut:
 	data    JsonValue
 }
 
-fn (mut e Envelope) assign(key string, value JsonValue) !bool {
-	$for field in Envelope.fields {
-		if key == field.name && e.$(field.name) != '' {
-			return error('duplicate message field')
-		}
-		if key == field.name {
-			e.$(field.name) = value
-			return true
-		}
-	}
-	return false
-}
-
-const json_escapes = Document.simple_escapes()
-
 struct Document {
 	text      string
 	max_depth int
@@ -52,12 +36,6 @@ mut:
 	position int
 	fields   Envelope
 	unknown  ?map[string]bool
-}
-
-fn Document.simple_escapes() [256]bool {
-	mut valid := [256]bool{}
-	for byte in '\"\\/bfnrt' { valid[byte] = true }
-	return valid
 }
 
 fn (mut d Document) parse() !Envelope {
@@ -120,70 +98,47 @@ fn (mut d Document) member(depth int) ! {
 		return
 	}
 	raw := JsonValue(d.text.substr_unsafe(value_start, d.position))
-	if d.fields.assign(key, raw)! {
-		return
+	$for field in Envelope.fields {
+		known := key == field.name
+		if known && d.fields.$(field.name) != '' {
+			return error('duplicate message field')
+		}
+		if known {
+			d.fields.$(field.name) = raw
+			return
+		}
 	}
 	if mut unknown := d.unknown {
 		if key in unknown { return error('duplicate message field') }
 		unknown[key] = true
 	} else {
-		d.unknown = { key: true }
-	}
-}
-
-@[direct_array_access; inline]
-fn (d &Document) string_marker(start int) int {
-	mut i := start
-	for i <= d.text.len - 8 {
-		mut word := u64(0)
-		for shift in 0 .. 8 {
-			word |= u64(d.text[i + shift]) << (shift * 8)
+		d.unknown = {
+			key: true
 		}
-		ones := u64(0x0101010101010101)
-		quotes := word ^ (ones * u64(`"`))
-		slashes := word ^ (ones * u64(`\\`))
-		marks := (quotes - ones) & ~quotes | (slashes - ones) & ~slashes
-		controls := (word - ones * 32) & ~word
-		found := (marks | controls | word) & (ones * 128)
-		if found != 0 {
-			return i + bits.trailing_zeros_64(found) / 8
-		}
-		i += 8
 	}
-	return i
 }
 
 @[direct_array_access]
 fn (mut d Document) string() !int {
 	d.expect(`"`)!
 	start := d.position - 1
-	mut pos := d.position
-	for pos < d.text.len {
-		pos = d.string_marker(pos)
-		if pos == d.text.len { break }
-		ch := d.text[pos]
-		pos++
+	for d.position < d.text.len {
+		at := json2.next_string_escape(d.text, d.position, true)
+		if at == d.text.len { break }
+		ch := d.text[at]
 		if ch >= 0x80 {
-			pos = d.utf8_end(pos - 1)!
+			d.position = d.utf8_end(at)!
 			continue
 		}
-		if ch < 32 { break }
-		if ch == `"` {
-			d.position = pos
-			return start
-		}
-		if ch != `\\` { continue }
-		if pos >= d.text.len { break }
-		escape := d.text[pos]
-		pos++
-		if escape == `u` {
-			d.position = pos
-			d.unicode_escape()!
-			pos = d.position
-			continue
-		}
-		if !json_escapes[escape] {
-			return error('invalid JSON escape')
+		d.position = at + 1
+		if ch == `"` { return start }
+		if ch != `\\` { break }
+		escape := d.peek()
+		d.position++
+		match escape {
+			`u` { d.unicode_escape()! }
+			`"`, `\\`, `/`, `b`, `f`, `n`, `r`, `t` {}
+			else { return error('invalid JSON escape') }
 		}
 	}
 	return error('unterminated JSON string')

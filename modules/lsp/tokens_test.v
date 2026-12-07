@@ -58,6 +58,16 @@ fn test_semantic_encoder_splits_multiline_and_uses_negotiated_coordinates() {
 	}
 }
 
+fn test_token_segments_skip_partial_crlf_and_empty_lines() {
+	snapshot := Snapshot.new('a\r\n\r\nX')!
+	options := token_options()
+	for start in 1 .. 6 {
+		tail := Highlight{ range: Span{start, 6}, kind: .variable }
+		inferred := tokens.encode(options, [tail], snapshot, .utf16)!
+		assert inferred == [u32(2), 0, 1, 6, 0]
+	}
+}
+
 fn test_semantic_delta_reconstructs_insert_delete_change_and_identity() {
 	cases := [
 		[]u32{},

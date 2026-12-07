@@ -44,10 +44,11 @@ fn BodyFrame.region(node Element, scope ScopeId) BodyFrame {
 pub struct BodyLowering {
 	BodyDetails
 	check_types bool
+pub:
+	control Control
 pub mut:
 	checks []TypeCheck
 mut:
-	control         Control
 	names           NamePool
 	required        InputSet
 	functions       []NestedFunction
@@ -62,12 +63,6 @@ mut:
 
 pub fn BodyLowering.checking(control Control) BodyLowering {
 	return BodyLowering{ check_types: true, control: control }
-}
-
-fn BodyLowering.snapshot[T](rows []T) []T {
-	mut owned := []T{cap: rows.len}
-	owned << rows
-	return owned
 }
 
 fn (mut w BodyLowering) reverse_frames(first int) {

@@ -237,8 +237,9 @@ fn (file FileScope) lookup(name string) Resolution {
 	if surface.module_name == name {
 		qualifier = ModuleName{name, file.module, false}
 	}
-	for edge in surface.imports {
-		if edge.alias != name { continue }
+	slots := surface.aliases[name] or { return qualifier }
+	for slot in slots {
+		edge := surface.imports[slot]
 		target := file.module_for(edge)
 		if target == qualifier { continue }
 		qualifier = qualifier.merge(target)

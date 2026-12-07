@@ -9,7 +9,7 @@ import modules.resolve { BindingSites, World }
 struct ReferenceMemo {
 	symbol  SymbolId
 	found   References
-	pending []FileId
+	pending map[FileId]bool
 }
 
 struct ReferenceSearch {

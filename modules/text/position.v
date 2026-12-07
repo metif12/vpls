@@ -77,3 +77,19 @@ pub fn (mut c PositionCursor) range_at(start int, end int) !Range {
 	if start < c.offset { return c.source.range(start, end, c.encoding) }
 	return c.range(start, end)
 }
+
+pub fn (mut c PositionCursor) segment(start int, end int) !(?Range, int) {
+	source := c.source
+	if start < 0 || end < start || end > source.content.len {
+		return error('invalid source range')
+	}
+	if start == end { return none, end }
+	mut cursor := c
+	first := cursor.advance(start + int(source.inside_crlf(start)))!
+	stop := int_min(end, cursor.line_end)
+	last := cursor.advance(stop)!
+	c = cursor
+	next := if stop == end { end } else { source.line(first.line + 1) }
+	if first == last { return none, next }
+	return Range{first, last}, next
+}

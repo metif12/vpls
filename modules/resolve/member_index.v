@@ -350,27 +350,21 @@ fn (w &World) embedding_group(scope MemberScope) ?&Embedding {
 }
 
 fn (world &World) embedding(owner ItemId, parent NominalKind) ?EmbeddedScope {
-	mut typ := world.value_type(owner, none)?
-	mut nominal := typ.nominal()?
-	source := world.register_scope(nominal.owner)?
-	direct_interface := nominal.kind == .interface_type
+	typ := world.value_type(owner, none)?
+	direct := typ.nominal()?
+	source := world.register_scope(direct.owner)?
 	if parent == .interface_type {
-		valid := direct_interface && typ.shape.head() == .nominal
-		return if valid { EmbeddedScope{source, source} } else { none }
+		if direct.kind != .interface_type || typ.shape.head() != .nominal {
+			return none
+		}
+		return EmbeddedScope{source, source}
 	}
-	if parent != .aggregate {
+	if parent != .aggregate { return none }
+	base := world.representation(typ, .receiver)?
+	if base.shape.head() != .nominal { return none }
+	target := base.nominal()?
+	if target.kind != .aggregate && direct.kind != .interface_type {
 		return none
 	}
-	mut shape := typ.shape.dereferenced()
-	for shape.head() == .nominal {
-		alias := nominal.alias_owner() or { break }
-		typ = world.alias_type(alias)?
-		nominal = typ.nominal()?
-		shape = typ.shape.dereferenced()
-	}
-	supported := nominal.kind == .aggregate || direct_interface
-	if !supported || shape.head() != .nominal {
-		return none
-	}
-	return EmbeddedScope{source, world.register_scope(nominal.owner)?}
+	return EmbeddedScope{source, world.register_scope(target.owner)?}
 }

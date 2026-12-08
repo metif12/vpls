@@ -3,6 +3,8 @@ module lsp
 import modules.project { LocalPath, PathRenames }
 
 pub struct FileOperations[T] {
+	did_create  T @[json: 'didCreate']
+	did_delete  T @[json: 'didDelete']
 	will_rename T @[json: 'willRename']
 	did_rename  T @[json: 'didRename']
 }
@@ -25,14 +27,21 @@ type FileProviders = FileOperations[?FileRegistration]
 
 const v_sources = FileFilter{ pattern: FilePattern{'**/*.v', 'file'} }
 const directories = FileFilter{ pattern: FilePattern{ matches: 'folder' } }
+const v_documents = FileFilter{
+	pattern: FilePattern{ glob: '**/{*.v,*.vv,*.vsh,v.mod,.v.mod.stop}' }
+}
+const entry_changes = FileRegistration{[v_documents, directories]}
 const module_moves = FileRegistration{[v_sources, directories]}
-const local_moves = FileRegistration{[FileFilter{}]}
+const local_entries = FileRegistration{[FileFilter{}]}
 
 fn (c FileOperations[bool]) provider() ?FileProviders {
-	if !c.will_rename && !c.did_rename { return none }
-	will := if c.will_rename { module_moves } else { none }
-	did := if c.did_rename { local_moves } else { none }
-	return FileProviders{will, did}
+	if c == FileOperations[bool]{} { return none }
+	return FileProviders{
+		did_create:  if c.did_create { entry_changes } else { none }
+		did_delete:  if c.did_delete { entry_changes } else { none }
+		will_rename: if c.will_rename { module_moves } else { none }
+		did_rename:  if c.did_rename { local_entries } else { none }
+	}
 }
 
 pub struct FileRename {
@@ -41,10 +50,13 @@ pub:
 	new_uri string @[json: 'newUri'; required]
 }
 
-pub struct RenameFilesParams {
+pub struct FileOperationParams[T] {
 pub:
-	files []FileRename @[required]
+	files []T @[required]
 }
+
+pub type EntryFilesParams = FileOperationParams[DocumentIdentifier]
+pub type RenameFilesParams = FileOperationParams[FileRename]
 
 pub fn (params RenameFilesParams) paths() !PathRenames {
 	mut moves := PathRenames{}

@@ -279,7 +279,7 @@ fn (mut c Capture) package(dir DirectoryListing) !Package {
 		return Package{ sources: layout }
 	}
 	path := os.join_path_single(dir.path, 'v.mod')
-	content := c.inputs.disk(Directory.uri(path)!) or { c.fs.read(path)! }
+	content := c.inputs.disk(LocalPath.uri(path)!) or { c.fs.read(path)! }
 	manifest := parse_manifest(content)!
 	base := c.listing(manifest.source_root(dir.path))!.path
 	mut subdirs := []string{}
@@ -416,7 +416,7 @@ fn (mut c Capture) include_file(uri string) ! {
 	}
 	entry := dir.entry(os.file_name(path))!
 	if entry.kind.has(.file) {
-		c.extras[dir.path] << Directory.uri(entry.resolve(c.fs)!)!
+		c.extras[dir.path] << LocalPath.uri(entry.resolve(c.fs)!)!
 	}
 }
 

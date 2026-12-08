@@ -150,15 +150,14 @@ fn test_log_notification_is_a_notification_on_the_wire() {
 }
 
 fn test_file_events_validate_protocol_change_types() {
-	for kind in ['0', '4', '-1', '1.5', '"changed"', 'null'] {
+	invalid := ['0', '4', '-1', '1.5', '2.0', '2e0', '"changed"', 'null']
+	for kind in invalid {
 		body := '{"changes":[{"uri":"file:///source.v","type":${kind}}]}'
-		params := decode[DidChangeWatchedFilesParams](body, strict: true) or {
-			continue
-		}
-		params.events() or { continue }
+		decode[DidChangeWatchedFilesParams](body, strict: true) or { continue }
 		assert false, kind
 	}
 	body := '{"changes":[{"uri":"file:///source.v","type":2}]}'
 	params := decode[DidChangeWatchedFilesParams](body, strict: true)!
-	assert params.events()![0].kind == .changed
+	assert params.changes[0].kind == .changed
+	assert json2.encode(params) == body
 }

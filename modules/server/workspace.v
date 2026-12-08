@@ -80,19 +80,18 @@ struct WorkspaceRead {
 	files CapturedSources = no_sources
 }
 
+fn (d &Documents) workspace_inputs(files []string) WorkspaceInputs {
+	dirs := d.folders.map(string(it.path))
+	return WorkspaceInputs{dirs, files, d.files.inputs()}
+}
+
 fn (mut d Documents) workspace() !WorkspaceRead {
 	if mut cached := d.graph {
 		if cached.validate(mut d)! { return WorkspaceRead{ graph: cached } }
 	}
-	sources := d.files.inputs()
-	entries := if d.folders.len > 0 {
-		dirs := d.folders.map(string(it.path))
-		WorkspaceInputs{ directories: dirs, sources: sources }
-	} else {
-		uris := d.store.open_files().map(d.store.uri(it)!)
-		WorkspaceInputs{ files: uris, sources: sources }
-	}
-	input := d.workspace_source.discover(entries)!
+	mut files := []string{}
+	if d.folders.len == 0 { files = d.store.open_uris() }
+	input := d.workspace_source.discover(d.workspace_inputs(files))!
 	graph := input.graph()!
 	d.files.poll(0)!
 	d.projects.structure++
@@ -120,8 +119,7 @@ fn (read &WorkspaceRead) focus(initial View, mut d Documents) !&Project {
 	}
 	view := d.project_view(initial.id)!
 	for id, _ in d.lost {
-		if id !in d.projects.modules().owners { continue }
-		d.synchronized(id)!
+		if id in d.projects.modules().owners { return lost_document }
 	}
 	return d.projects.project(view) or {
 		return Fault{.content_modified, err.msg()}
@@ -229,14 +227,14 @@ fn (mut d Documents) invalidate_paths[T](scope T) {
 	d.symbols.retain(scope)
 	d.projects.retain_open()
 	d.imports.scopes.clear()
-	d.imports.exports.retain(project.ExportPaths{}, scope)
+	d.imports.exports.retain(scope)
 	d.graph = none
 	d.projects.structure++
 }
 
 fn (mut d Documents) watched_files(payload Payload) ! {
 	params := payload.decode[lsp.DidChangeWatchedFilesParams]()!
-	d.refresh_workspace(params.events()!)!
+	d.refresh_workspace(params.changes)!
 }
 
 fn (mut d Documents) refresh_workspace(events []FileEvent) ! {
@@ -246,7 +244,8 @@ fn (mut d Documents) refresh_workspace(events []FileEvent) ! {
 		path := LocalPath.from_uri(event.uri)!
 		manifest := path.is_manifest()
 		if !manifest && !path.ends_with('.v') { continue }
-		uri := LocalPath.canonical(event.uri, d.workspace_source)!
+		resolved := d.workspace_source.resolve_path(path)!
+		uri := LocalPath.uri(resolved)!
 		touched[uri] = event.kind
 		topology = topology || manifest || event.kind != .changed
 	}

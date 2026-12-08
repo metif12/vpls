@@ -105,7 +105,7 @@ fn (mut r ModuleRelocation) include(path string) ! {
 	}
 	if target != module.target { module.target = fallback }
 	if !active { return }
-	uri := Directory.uri(path)!
+	uri := LocalPath.uri(path)!
 	inputs := r.before.inputs
 	content := inputs.overlay(uri) or {
 		inputs.disk(uri) or { r.before.fs.read(path)! }

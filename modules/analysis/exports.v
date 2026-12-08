@@ -4,7 +4,7 @@ import hash { sum64_string }
 import modules.ast { Children, DeclarationKind, ImportSummary, Name }
 import modules.hir { Modifiers }
 import modules.lexer { Identifier }
-import modules.project { ExportPaths }
+import modules.project { ExportPaths, SourceFiles }
 import modules.sequence { SortedStrings }
 import modules.syntax { Element }
 import modules.task { Control }
@@ -18,14 +18,15 @@ pub:
 
 pub struct ExportFile {
 pub:
+	uri     string @[required]
 	imports &ImportSummary = ast.no_imports
 	sites   []ExportSite
 	stamp   string
 }
 
-pub fn ExportFile.read(root Element) ExportFile {
+pub fn ExportFile.read(uri string, root Element) ExportFile {
 	header := ImportSummary.read(root)
-	private_file := ExportFile{ imports: header }
+	private_file := ExportFile{ uri: uri, imports: header }
 	if header.module_name == 'main' { return private_file }
 	mut sites := []ExportSite{}
 	for node in root.children() {
@@ -44,7 +45,7 @@ pub fn ExportFile.read(root Element) ExportFile {
 	}
 	if sites.len == 0 { return private_file }
 	stamp := sum64_string(root.tree.source, 0).hex()
-	return ExportFile{header, sites, stamp}
+	return ExportFile{uri, header, sites, stamp}
 }
 
 fn (f ExportFile) same_names(other ExportFile) bool {
@@ -77,8 +78,15 @@ pub fn (e Export) declaration(source Source) ?Declaration {
 	return decl
 }
 
+@[heap]
+struct IndexedExports {
+	ExportFile
+mut:
+	positions []int
+}
+
 struct ExportLocation {
-	uri  string
+	file &IndexedExports
 	slot int
 }
 
@@ -90,64 +98,74 @@ mut:
 
 pub struct Exports {
 mut:
-	files map[string]ExportFile
-	names map[string]ExportName
+	files SourceFiles[&IndexedExports]
+	names map[string]&ExportName
 	order SortedStrings
 }
 
 pub fn (x &Exports) header(uri string) ?&ImportSummary {
-	file := x.files[uri] or { return none }
+	file := x.files.get(uri) or { return none }
 	return file.imports
 }
 
-pub fn (mut x Exports) retain[T](current ExportPaths, catalog T) {
-	for uri in x.files.keys() {
-		if uri in current.files || catalog.includes(uri) { continue }
-		x.remove(uri)
-	}
+pub fn (mut x Exports) retain[T](scope T) {
+	for file in x.files.prune(scope) { x.unlink(file) }
 }
 
 pub fn (mut x Exports) remove(uri string) {
-	file := x.files[uri] or { return }
-	for site in file.sites {
-		mut group := x.names[site.name] or { continue }
-		group.sites = group.sites.filter(it.uri != uri)
-		if group.sites.len > 0 {
-			x.names[site.name] = group
-			continue
+	file := x.files.take(uri) or { return }
+	x.unlink(file)
+}
+
+fn (mut x Exports) unlink(file &IndexedExports) {
+	for i, site in file.sites {
+		mut group := x.names[site.name] or { panic('missing export name') }
+		position := file.positions[i]
+		last := group.sites.pop()
+		if position < group.sites.len {
+			group.sites[position] = last
+			mut owner := last.file
+			owner.positions[last.slot] = position
 		}
+		if group.sites.len > 0 { continue }
 		x.names.delete(site.name)
 		x.order.clear()
 	}
-	x.files.delete(uri)
 }
 
-pub fn (mut x Exports) include(uri string, file ExportFile) {
-	if prior := x.files[uri] {
+pub fn (mut x Exports) include(file ExportFile) {
+	if mut prior := x.files.get(file.uri) {
 		if prior.same_names(file) {
-			x.files[uri] = file
+			prior.ExportFile = file
 			return
 		}
-		x.remove(uri)
+		x.unlink(prior)
+	}
+	mut record := &IndexedExports{
+		ExportFile: file
+		positions:  []int{len: file.sites.len}
 	}
 	for slot, site in file.sites {
 		name := site.name
-		if name !in x.names {
-			lower := name.to_lower_ascii()
-			x.names[name] = ExportName{ lower: lower }
+		mut group := x.names[name] or {
+			entry := &ExportName{ lower: name.to_lower_ascii() }
+			x.names[name] = entry
 			x.order.clear()
+			entry
 		}
-		x.names[name].sites << ExportLocation{uri, slot}
+		record.positions[slot] = group.sites.len
+		group.sites << ExportLocation{record, slot}
 	}
-	x.files[uri] = file
+	x.files.put(record)
 }
 
 fn (x &Exports) named(name string, paths ExportPaths) []Export {
 	mut matches := []Export{}
-	for location in x.names[name].sites {
-		uri := location.uri
+	group := x.names[name] or { return matches }
+	for location in group.sites {
+		file := location.file
+		uri := file.uri
 		aliases := paths.files[uri] or { continue }
-		file := x.files[uri] or { continue }
 		site := file.sites[location.slot]
 		for path in aliases {
 			target := ImportTarget{path, uri}
@@ -209,7 +227,8 @@ pub fn (mut x Exports) search(p ExportPattern,
 fn (m ExportMatches) accepts(name string) bool {
 	p := m.pattern
 	if p.mode == .exact { return p.name == name }
-	value := if p.fold { m.index.names[name].lower } else { name }
+	group := m.index.names[name] or { return false }
+	value := if p.fold { group.lower } else { name }
 	if p.name.len < 3 { return value.starts_with(p.name) }
 	mut at := 0
 	for byte in value {

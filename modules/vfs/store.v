@@ -167,6 +167,10 @@ pub fn (s &Store) open_files() []FileId {
 	return s.opened.clone()
 }
 
+pub fn (s &Store) open_uris() []string {
+	return s.opened.map(s.files[int(it) - s.base].uri)
+}
+
 pub fn (s &Store) is_open(id FileId) bool {
 	entry := s.entry(id) or { return false }
 	return entry.overlay != none

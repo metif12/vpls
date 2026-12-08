@@ -10,11 +10,34 @@ type SourceRoot = string
 
 fn (root SourceRoot) contains(path string) bool {
 	if !path.starts_with(root) { return false }
-	if root.len == path.len || root.ends_with(os.path_separator) { return true }
-	return path[root.len] == os.path_separator[0]
+	if root.len == path.len { return true }
+	if root.len > 0 && os.is_path_separator(root[root.len - 1]) { return true }
+	return os.is_path_separator(path[root.len])
 }
 
 pub type LocalPath = string
+
+pub fn LocalPath.uri(path string) !string {
+	if !os.is_abs_path(path) || path.contains_u8(0) {
+		return error('expected an absolute filesystem path')
+	}
+	$if windows {
+		return error('Windows filesystem identities are not implemented')
+	}
+	url := urllib.URL{ path: path }
+	return 'file://' + url.escaped_path()
+}
+
+fn LocalPath.plain_path(path string) bool {
+	mut separator := false
+	for byte in path {
+		if separator && byte in [`/`, `.`] { return false }
+		separator = byte == `/`
+		if separator || byte.is_alnum() { continue }
+		if byte !in [`-`, `_`, `.`, `~`] { return false }
+	}
+	return !separator || path.len == 1
+}
 
 pub fn (path LocalPath) is_manifest() bool {
 	return os.file_name(path) in ['v.mod', '.v.mod.stop']
@@ -29,7 +52,7 @@ pub fn LocalPath.canonical(uri string, r PathResolver) !string {
 	if uri.len < scheme.len { return uri }
 	if !equal_fold(uri.substr_unsafe(0, scheme.len), scheme) { return uri }
 	path := LocalPath.from_uri(uri)!
-	return Directory.uri(r.resolve_path(path)!)
+	return LocalPath.uri(r.resolve_path(path)!)
 }
 
 pub fn (env Discovery) resolve_path(path string) !string {
@@ -53,18 +76,14 @@ pub fn (env Discovery) resolve_path(path string) !string {
 
 pub fn LocalPath.from_uri(uri string) !LocalPath {
 	direct := $if windows { false } $else { uri.starts_with('file:///') }
-	if direct && Directory.plain_path(uri.substr_unsafe(7, uri.len)) {
+	if direct && LocalPath.plain_path(uri.substr_unsafe(7, uri.len)) {
 		return LocalPath(uri[7..])
 	}
 	url := urllib.parse(uri)!
 	local := url.host == '' || equal_fold(url.host, 'localhost')
-	credentials := if user := url.user {
-		user.username != '' || user.password_set
-	} else {
-		false
-	}
+	user := url.user or { urllib.Userinfo{} }
 	plain := url.raw_query == '' && url.fragment == '' && !url.force_query
-	if credentials {
+	if user.username != '' || user.password_set {
 		return error('workspace URI cannot contain credentials')
 	}
 	if url.scheme != 'file' || !local || !plain {
@@ -84,7 +103,7 @@ pub:
 }
 
 pub fn (path LocalPath) workspace_root() !WorkspaceRoot {
-	prefix := Directory.uri(path.trim_right('/') + '/')!
+	prefix := LocalPath.uri(path.trim_right('/') + '/')!
 	return WorkspaceRoot{prefix, path}
 }
 
@@ -238,13 +257,13 @@ fn (mut i SourceInventory) collect(d DirectoryListing, recursive bool) ![]string
 	for entry in i.overlays[d.path] {
 		if d.entries.includes(entry.name) { continue }
 		selected.files << entry
-		i.unsaved[Directory.uri(entry.path)!] = true
+		i.unsaved[LocalPath.uri(entry.path)!] = true
 	}
 	i.config.select_defaults(mut selected.files)
 	i.uris.ensure_cap(i.uris.len + selected.files.len)
 	for entry in selected.files {
 		path := entry.resolve(d.fs) or { continue }
-		i.uris << Directory.uri(path)!
+		i.uris << LocalPath.uri(path)!
 		i.linked = i.linked || entry.kind.has(.link)
 	}
 	return selected.children

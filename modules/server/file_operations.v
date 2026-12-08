@@ -1,7 +1,7 @@
 module server
 
 import modules.lsp { RenameFilesParams, TextEdit, WorkspaceEdit }
-import modules.project { RenamePlan, RenameScope, WorkspaceInputs }
+import modules.project { EntryScope, RenamePlan }
 import modules.rpc { Fault, Payload }
 
 fn (mut s Session) will_rename_files(request Call) !Payload {
@@ -10,14 +10,9 @@ fn (mut s Session) will_rename_files(request Call) !Payload {
 	if !moves.affects_modules() { return Payload{} }
 	mut d := &s.documents
 	for id, _ in d.lost {
-		if d.store.uri(id)!.starts_with('file:') { d.synchronized(id)! }
+		if d.store.uri(id)!.starts_with('file:') { return lost_document }
 	}
-	sources := d.files.inputs()
-	input := WorkspaceInputs{
-		directories: d.folders.map(string(it.path))
-		files:       sources.overlays.keys()
-		sources:     sources
-	}
+	input := d.workspace_inputs(d.store.open_uris())
 	plan := d.workspace_source.rename_files(moves, input) or {
 		return Fault{.request_failed, err.msg()}
 	}
@@ -46,9 +41,13 @@ fn (mut d Documents) header_edit(plan RenamePlan, versioned bool) !Payload {
 	return Payload.from(edit)
 }
 
-fn (mut d Documents) did_rename_files(payload Payload) ! {
-	params := payload.decode[RenameFilesParams]()!
-	moves := params.paths()!
-	scope := moves.resolve[RenameScope](d.workspace_source)!
-	if scope.len > 0 { d.invalidate_paths(scope) }
+fn changed_files[T](mut d Documents, payload Payload) ! {
+	params := payload.decode[T]()!
+	scope := $if T is RenameFilesParams {
+		moves := params.paths()!
+		moves.resolve[EntryScope](d.workspace_source)!
+	} $else {
+		EntryScope.from(params.files, d.workspace_source)!
+	}
+	if scope != EntryScope{} { d.invalidate_paths(scope) }
 }

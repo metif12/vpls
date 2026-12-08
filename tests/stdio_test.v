@@ -2610,6 +2610,64 @@ fn test_stdio_file_rename_preserves_import_bindings_before_a_batch_move() {
 	reopened.shutdown()!
 }
 
+fn test_stdio_create_and_delete_refresh_directory_contents() {
+	root := os.join_path(os.temp_dir(), 'vpls entries #${os.getpid()}')
+	defer { os.rmdir_all(root) or {} }
+	app := FixtureFiles({
+		'v.mod':  'Module {}'
+		'main.v': 'module main\nimport pkg'
+	})
+	app.write(root)!
+	base := urllib.URL{ scheme: 'file', path: root }.str()
+	mut client := Client.start()
+	defer { client.close() }
+	ops := '"fileOperations":{"didCreate":true,"didDelete":true}'
+	caps := '{"workspace":{${ops}},"textDocument":{"diagnostic":{}}}'
+	client.initialize('{"rootUri":"${base}","capabilities":${caps}}')!
+	main_doc := RepositoryDocument{base + '/main.v', app['main.v'], 1}
+	main_doc.open(mut client)
+	assert client.symbols('EntryOnDisk')!.len == 0
+
+	pkg := FixtureFiles({
+		'pkg/item.v': 'module pkg\npub struct EntryOnDisk {}'
+		'pkg/open.v': 'module pkg\npub struct EntryBeforeOpen {}'
+	})
+	pkg.write(root)!
+	folder := lsp.DocumentIdentifier{base + '/pkg'}
+	batch := lsp.EntryFilesParams{[folder]}
+	client.notify('workspace/didCreateFiles', batch)
+	item := base + '/pkg/item.v'
+	assert client.symbols('EntryOnDisk')!.map(it.location.uri) == [item]
+	outline := '{"textDocument":{"uri":"${item}"}}'
+	name := 'documentSymbol'
+	loaded := client.document[[]SymbolInformation](name, outline)!
+	assert loaded.map(it.name) == ['EntryOnDisk']
+
+	uri := base + '/pkg/open.v'
+	content := 'module pkg\nstruct UnsavedEntry {}'
+	overlay := RepositoryDocument{uri, content, 7}
+	overlay.open(mut client)
+	os.rmdir_all(root + '/pkg')!
+	client.notify('workspace/didDeleteFiles', batch)
+	client.expect_fault('textDocument/' + name, outline, -32602)!
+	editor := '{"textDocument":{"uri":"${uri}"}}'
+	active := client.document[[]SymbolInformation](name, editor)!
+	assert active.map(it.name) == ['UnsavedEntry']
+	client.close_document(uri)
+	assert client.symbols('EntryOnDisk')!.len == 0
+
+	restored := FixtureFiles({
+		'pkg/item.v': 'module pkg\npub struct Recreated {}'
+	})
+	restored.write(root)!
+	file := lsp.DocumentIdentifier{item}
+	files := lsp.EntryFilesParams{[file, file]}
+	client.notify('workspace/didCreateFiles', files)
+	assert client.symbols('Recreated')!.map(it.location.uri) == [item]
+	assert client.symbols('EntryOnDisk')!.len == 0
+	client.shutdown()!
+}
+
 fn test_stdio_completed_renames_refresh_disk_and_preserve_open_documents() {
 	root := os.join_path(os.temp_dir(), 'vpls did move #${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }

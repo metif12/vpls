@@ -1,6 +1,5 @@
 module project
 
-import net.urllib
 import os
 
 pub interface FileSystem {
@@ -8,6 +7,12 @@ pub interface FileSystem {
 	entries(directory string) ![]string
 	kind(path string) !EntryKind
 	read(path string) !string
+}
+
+pub struct Directory {
+pub:
+	module_path string @[required]
+	path        string @[required]
 }
 
 @[flag]
@@ -53,35 +58,4 @@ pub fn (d Disk) read(path string) !string {
 		return error('expected a regular source file: ${path}')
 	}
 	return os.read_file(path)
-}
-
-pub struct Directory {
-pub:
-	module_path string @[required]
-	path        string @[required]
-}
-
-fn Directory.uri(path string) !string {
-	if !os.is_abs_path(path) || path.contains_u8(0) {
-		return error('expected an absolute filesystem path')
-	}
-	$if windows {
-		return error('Windows filesystem identities are not implemented')
-	}
-	if Directory.plain_path(path) { return 'file://' + path }
-	url := urllib.URL{ path: path }
-	return 'file://' + url.escaped_path()
-}
-
-fn Directory.plain_path(path string) bool {
-	mut separator := false
-	for byte in path {
-		if byte == `/` && separator { return false }
-		if byte == `.` && separator { return false }
-		separator = byte == `/`
-		if !separator && !byte.is_alnum() && byte !in [`-`, `_`, `.`, `~`] {
-			return false
-		}
-	}
-	return !separator || path.len == 1
 }

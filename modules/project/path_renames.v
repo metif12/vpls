@@ -6,28 +6,20 @@ type PathMapping = map[string]string
 
 fn (paths PathMapping) project(path string) string {
 	if paths.len == 0 { return path }
+	sep := os.path_separator
 	mut root := path
 	for root !in paths {
-		end := root.last_index_u8(os.path_separator[0])
-		if end <= 0 { return path }
-		root = root.substr_unsafe(0, end)
+		if root.len < 2 { return path }
+		cut := root.last_index_u8(sep[0])
+		if cut < 0 { return path }
+		root = root.substr_unsafe(0, int_max(1, cut))
 	}
 	dest := paths[root]
 	if root.len == path.len { return dest }
-	return dest + path.substr_unsafe(root.len, path.len)
-}
-
-type Parents = map[string]string
-
-fn (mut dirs Parents) entry(path string, r PathResolver) !LocalPath {
-	dir := os.dir(path)
-	parent := dirs[dir] or {
-		resolved := r.resolve_path(dir)!
-		dirs[dir] = resolved
-		resolved
-	}
-	if dir == parent { return LocalPath(path) }
-	return LocalPath(os.join_path_single(parent, os.file_name(path)))
+	mut end := root.len
+	if root.ends_with(sep) { end-- }
+	if dest.ends_with(sep) { end++ }
+	return dest + path.substr_unsafe(end, path.len)
 }
 
 pub struct PathRenames {
@@ -70,24 +62,6 @@ pub fn (p &PathRenames) affects_modules() bool {
 		if !old.ends_with('.v') || !new.ends_with('.v') { return true }
 	}
 	return false
-}
-
-pub type RenameScope = map[string]bool
-
-fn (mut scope RenameScope) add(old LocalPath, new LocalPath) ! {
-	if old == new { return }
-	scope[Directory.uri(old)!] = true
-	scope[Directory.uri(new)!] = true
-}
-
-pub fn (scope RenameScope) includes(uri string) bool {
-	mut end := uri.len
-	for end > 0 {
-		part := uri.substr_unsafe(0, end)
-		if part in scope { return false }
-		end = part.last_index_u8(`/`)
-	}
-	return true
 }
 
 struct ListingChanges {

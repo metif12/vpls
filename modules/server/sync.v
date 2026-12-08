@@ -1,7 +1,7 @@
 module server
 
 import modules.formatting { IndentCursor }
-import modules.lsp { DocumentVersion, FileAnchor }
+import modules.lsp { DocumentVersion, EntryFilesParams, FileAnchor }
 import modules.project { LocalPath, WorkspaceRoots }
 import modules.analysis { Files, Projects }
 import modules.rpc {
@@ -18,7 +18,9 @@ import modules.vfs { FileId, View }
 type SyncHandler = fn (mut Documents, Payload) !
 
 const sync_handlers = map[string]SyncHandler{
-	'workspace/didRenameFiles':            Documents.did_rename_files
+	'workspace/didCreateFiles':            changed_files[EntryFilesParams]
+	'workspace/didDeleteFiles':            changed_files[EntryFilesParams]
+	'workspace/didRenameFiles':            changed_files[lsp.RenameFilesParams]
 	'workspace/didChangeWatchedFiles':     Documents.watched_files
 	'workspace/didChangeWorkspaceFolders': Documents.change_folders
 	'textDocument/didOpen':                Documents.open
@@ -118,11 +120,13 @@ fn (mut d Documents) target(view View, backing DocumentTarget) !DocumentVersion 
 	return Fault{.content_modified, 'document differs from the saved file'}
 }
 
+const lost_document = Fault{
+	kind:    .content_modified
+	message: 'document needs full synchronization'
+}
+
 fn (d &Documents) synchronized(id FileId) ! {
-	if id !in d.lost {
-		return
-	}
-	return Fault{.content_modified, 'document needs full synchronization'}
+	if id in d.lost { return lost_document }
 }
 
 fn (mut d Documents) synchronize(note Notification) ! {

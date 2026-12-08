@@ -95,19 +95,20 @@ fn (mut d Documents) export_file(uri string,
 		view := d.project_view(id)!
 		if !view.text.content.contains('pub') {
 			header := d.files.imports(view)!
-			return ExportFile{ imports: header }
+			return ExportFile{ uri: uri, imports: header }
 		}
 		file := d.files.parse(view, .declarations)!
-		return ExportFile.read(file.syntax.tree.root())
+		return ExportFile.read(uri, file.syntax.tree.root())
 	}
 	content := d.workspace_source.read(uri)!
 	control := d.files.Control
 	if !content.contains('pub') {
 		header := buffer.imports(content, control)!
-		return ExportFile{ imports: ImportSummary.read(header.tree.root()) }
+		imports := ImportSummary.read(header.tree.root())
+		return ExportFile{ uri: uri, imports: imports }
 	}
 	file := buffer.source(content, .declarations, control)!
-	return ExportFile.read(file.tree.root())
+	return ExportFile.read(uri, file.tree.root())
 }
 
 fn (mut d Documents) update_exports(uri string, mut buffer ParseBuffer) ! {
@@ -120,7 +121,7 @@ fn (mut d Documents) update_exports(uri string, mut buffer ParseBuffer) ! {
 		return
 	}
 	previous := index.exports.header(uri)
-	index.exports.include(uri, file)
+	index.exports.include(file)
 	if header := previous {
 		if *header == *file.imports { return }
 	}
@@ -172,13 +173,18 @@ struct ExportRequest {
 	paths ExportPaths
 }
 
+fn (r &ExportRequest) includes(uri string) bool {
+	return uri in r.paths.files || r.documents.imports.includes(uri)
+}
+
 fn (mut d Documents) export_request(uri string) !ExportRequest {
 	mut request := d.import_request(uri)!
 	mut scope := request.scope
 	if paths := scope.index { return ExportRequest{request, paths} }
 	mut lookup := request.resolver()!
 	paths := lookup.exports(scope.names)!
-	d.imports.exports.retain(paths, &d.imports)
+	exports := ExportRequest{request, paths}
+	d.imports.exports.retain(exports)
 	mut buffer := ParseBuffer{}
 	for path, _ in paths.files {
 		d.files.poll(0)!
@@ -187,7 +193,7 @@ fn (mut d Documents) export_request(uri string) !ExportRequest {
 	}
 	d.files.poll(0)!
 	scope.index = paths
-	return ExportRequest{request, paths}
+	return exports
 }
 
 fn (mut r ImportRequest) resolve(path string) ?ImportModule {

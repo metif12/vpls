@@ -134,7 +134,7 @@ fn test_source_roots_preserve_identity_after_deletion_through_aliases() {
 	os.mkdir_all(root + '/actual dir')!
 	defer { os.rmdir_all(root) or { panic(err) } }
 	os.symlink(root + '/actual dir', root + '/alias')!
-	alias := Directory.uri(root + '/alias')!
+	alias := LocalPath.uri(root + '/alias')!
 	directory := DirectoryListing.read(Disk{}, LocalPath.from_uri(alias)!)!
 	scope := SourceRoot(directory.path)
 	config := BuildConfig.from_platform('linux', 'amd64')!
@@ -142,7 +142,7 @@ fn test_source_roots_preserve_identity_after_deletion_through_aliases() {
 	uri := alias + '/missing%20file.v'
 	canonical := LocalPath.canonical(uri, resolver)!
 	assert scope.contains(LocalPath.from_uri(canonical)!)
-	assert canonical == Directory.uri(root + '/actual dir/missing file.v')!
+	assert canonical == LocalPath.uri(root + '/actual dir/missing file.v')!
 	os.write_file(root + '/actual dir/missing file.v', 'struct Item {}')!
 	assert LocalPath.canonical(uri, resolver)! == canonical
 	os.rm(root + '/actual dir/missing file.v')!
@@ -156,9 +156,9 @@ fn test_missing_relative_path_keeps_its_first_component() {
 	name := 'vpls-missing-${os.getpid()}/file.v'
 	config := BuildConfig.from_platform('linux', 'amd64')!
 	env := Discovery.new(Disk{}, config, [])!
-	canonical := Directory.uri(env.resolve_path(name)!)!
+	canonical := LocalPath.uri(env.resolve_path(name)!)!
 	expected := os.join_path_single(os.real_path('.'), name)
-	assert canonical == Directory.uri(expected)!
+	assert canonical == LocalPath.uri(expected)!
 }
 
 fn test_directory_identity_distinguishes_files_links_and_directory_cycles() {
@@ -177,8 +177,8 @@ fn test_directory_identity_distinguishes_files_links_and_directory_cycles() {
 	fs := Disk{}
 	config := BuildConfig.from_platform('linux', 'amd64')!
 	listing := DirectoryListing.read(fs, root + '/alias')!
-	first := Directory.uri(root + '/src/first.v')!
-	second := Directory.uri(root + '/other/second.v')!
+	first := LocalPath.uri(root + '/src/first.v')!
+	second := LocalPath.uri(root + '/other/second.v')!
 	assert listing.sources(config)! == [first, second]
 	file_link := EntryKind.file | .link
 	directory_link := EntryKind.directory | .link

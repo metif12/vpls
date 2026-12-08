@@ -144,16 +144,53 @@ fn test_directory_move_evicts_every_cached_descendant() {
 	for i in 0 .. 128 { uris << '${old}/${i}.v' }
 	table := &SymbolTable[u8]{}
 	for uri in uris {
-		d.symbols.entries[uri] = CachedSymbols{table, 1}
+		d.symbols.entries.put(CachedSymbols{uri, table, 1})
 		d.symbols.bytes++
-		d.imports.exports.include(uri, ExportFile{})
+		d.imports.exports.include(ExportFile{ uri: uri })
 	}
 	move := lsp.FileRename{old, 'file:///moved'}
-	d.did_rename_files(Payload.from(RenameFilesParams{[move]}))!
-	assert d.symbols.entries.keys() == [other]
+	batch := Payload.from(RenameFilesParams{[move]})
+	reply := client.notify('workspace/didRenameFiles', batch.to_json())!
+	assert reply is Silent
+	assert d.symbols.entries.len() == 1
+	assert d.symbols.entries.get(other) != none
 	assert d.symbols.bytes == 1
 	assert d.imports.exports.header(other) != none
 	for uri in uris[1..] {
 		assert d.imports.exports.header(uri) == none
 	}
+}
+
+fn test_create_and_delete_validate_the_entire_batch_before_invalidation() {
+	mut client := protocol.Client.start('utf-16')!
+	mut store := client.store
+	uri := 'file:///pkg/item.v'
+	id := store.set_disk(uri, 'cached')!
+	item := '{"uri":"${uri}"}'
+	methods := ['workspace/didCreateFiles', 'workspace/didDeleteFiles']
+	before := client.session.documents.workspace_version()
+	mixed := '{"files":[${item},{"uri":"untitled:foreign"}]}'
+	for method in methods {
+		assert client.notify(method, '{"files":[]}')! is Silent
+		rejected := client.notify(method, mixed)! as Notification
+		assert rejected.method == 'window/logMessage'
+	}
+	invalid := ['{}', '{"files":null}', '{"files":[${item},{}]}']
+	for params in invalid {
+		reply := client.notify(methods[0], params)! as Notification
+		assert reply.method == 'window/logMessage'
+	}
+	assert client.session.documents.workspace_version() == before
+	assert store.disk(id)?.content == 'cached'
+}
+
+fn test_file_root_event_keeps_virtual_documents() {
+	mut client := protocol.Client.start('utf-16')!
+	mut store := client.store
+	local := store.set_disk('file:///deep/one.v', 'one')!
+	other := store.set_disk('untitled:two', 'two')!
+	event := '{"files":[{"uri":"file:///"}]}'
+	assert client.notify('workspace/didDeleteFiles', event)! is Silent
+	assert store.disk(local) == none
+	assert store.disk(other)?.content == 'two'
 }

@@ -67,11 +67,15 @@ fn test_nonnullable_capability_objects_reject_null_and_scalars() {
 	}
 }
 
-fn test_file_rename_registrations_follow_each_client_capability() {
+fn test_file_operations_register_only_the_requested_methods() {
 	sources := FilePattern{'**/*.v', 'file'}
 	folders := FilePattern{'**', 'folder'}
 	all := FilePattern{'**', none}
+	documents := FilePattern{'**/{*.v,*.vv,*.vsh,v.mod,.v.mod.stop}', none}
+	changes := [documents, folders]
 	cases := {
+		'didCreate':  changes
+		'didDelete':  changes
 		'willRename': [sources, folders]
 		'didRename':  [all]
 	}

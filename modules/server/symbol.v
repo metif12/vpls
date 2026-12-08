@@ -3,7 +3,7 @@ module server
 import strings
 import modules.vfs { FileId, View }
 import modules.lexer { Pattern }
-import modules.project { CapturedFile, CapturedSources }
+import modules.project { CapturedFile, CapturedSources, SourceFiles }
 import modules.analysis { Symbol }
 import modules.lsp { Location, SymbolDocument, SymbolInformation }
 import modules.rpc { ArrayOutput, Payload }
@@ -14,6 +14,7 @@ interface SearchableSymbols {
 }
 
 struct CachedSymbols {
+	uri  string
 	data SearchableSymbols
 	cost uint
 }
@@ -26,21 +27,18 @@ mut:
 
 struct SymbolCatalog {
 mut:
-	entries map[string]CachedSymbols
+	entries SourceFiles[CachedSymbols]
 	bytes   uint
 	budget  uint = 8 * 1024 * 1024
 }
 
 fn (mut c SymbolCatalog) remove(uri string) {
-	memo := c.entries[uri] or { return }
+	memo := c.entries.take(uri) or { return }
 	c.bytes -= memo.cost
-	c.entries.delete(uri)
 }
 
 fn (mut c SymbolCatalog) retain[T](sources T) {
-	for uri in c.entries.keys() {
-		if !sources.includes(uri) { c.remove(uri) }
-	}
+	for entry in c.entries.prune(sources) { c.bytes -= entry.cost }
 }
 
 struct SymbolRow[T] {
@@ -71,11 +69,6 @@ struct SymbolTable[T] {
 fn (t SymbolTable[T]) name(slot int) string {
 	start := if slot == 0 { 0 } else { int(t.rows[slot - 1].name_end) }
 	return t.names.substr_unsafe(start, int(t.rows[slot].name_end))
-}
-
-fn (t &SymbolTable[T]) cache_cost() uint {
-	rows := uint(t.rows.cap) * sizeof(SymbolRow[T])
-	return sizeof(SymbolTable[T]) + uint(t.names.len) + rows
 }
 
 fn (t &SymbolTable[T]) search(query &Pattern, mut items ArrayOutput) ! {
@@ -121,7 +114,9 @@ fn (mut s SymbolIndex) write(row Symbol) ! {
 fn (s &SymbolIndex) pack[T](uri string, names string) CachedSymbols {
 	rows := s.rows.map(it.pack[T]())
 	table := &SymbolTable[T]{uri, names, rows}
-	return CachedSymbols{table, table.cache_cost()}
+	storage := uint(rows.cap) * sizeof(SymbolRow[T])
+	cost := sizeof(SymbolTable[T]) + uint(names.len) + storage
+	return CachedSymbols{uri, table, cost}
 }
 
 fn (mut s SymbolIndex) file(uri string) !SearchableSymbols {
@@ -134,7 +129,7 @@ fn (mut s SymbolIndex) file(uri string) !SearchableSymbols {
 		return SymbolDocument{s.options, d.encoding, view, outline.items}
 	}
 	mut catalog := &d.symbols
-	if cached := catalog.entries[uri] { return cached.data }
+	if cached := catalog.entries.get(uri) { return cached.data }
 	file := s.captured[uri] or { CapturedFile{} }
 	source := d.disk_source(uri, id, file.disk) or { return &SymbolTable[u8]{} }
 	s.lines.reset(source)
@@ -155,7 +150,7 @@ fn (mut s SymbolIndex) file(uri string) !SearchableSymbols {
 	}
 	d.files.poll(0)!
 	if catalog.bytes + value.cost <= catalog.budget {
-		catalog.entries[uri] = value
+		catalog.entries.put(value)
 		catalog.bytes += value.cost
 	}
 	return value.data
@@ -212,7 +207,8 @@ fn (mut s Session) prime_workspace(imports ?View) ! {
 		d.files.poll(0)!
 		uri := cache.local[cache.warmed]
 		id := d.store.id(uri) or { FileId(-1) }
-		if id !in d.lost && uri !in d.symbols.entries { index.file(uri)! }
+		pending := id !in d.lost && d.symbols.entries.get(uri) == none
+		if pending { index.file(uri)! }
 		cache.warmed++
 	}
 	if view := imports { d.export_request(view.uri)! }

@@ -139,6 +139,7 @@ pub:
 	event WorkspaceFoldersChangeEvent @[required]
 }
 
+@[json_as_number]
 pub enum FileChangeType {
 	created = 1
 	changed
@@ -151,19 +152,15 @@ pub:
 	kind FileChangeType @[json: 'type'; required]
 }
 
-struct InputFileEvent {
-	uri  string @[required]
-	kind string @[json: 'type'; raw; required]
+pub fn (mut kind FileChangeType) from_json_number(raw string) ! {
+	value := Integer.parse(raw)!
+	kind = FileChangeType.from(int(value)) or {
+		return error('invalid file change type')
+	}
 }
 
-fn (e InputFileEvent) event() !FileEvent {
-	kind := match Integer.parse(e.kind)! {
-		1 { FileChangeType.created }
-		2 { FileChangeType.changed }
-		3 { FileChangeType.deleted }
-		else { return error('invalid file change type') }
-	}
-	return FileEvent{e.uri, kind}
+pub fn (mut kind FileChangeType) from_json_string(_ string) ! {
+	return error('expected an integer file change type')
 }
 
 pub struct FileSystemWatcher {
@@ -189,9 +186,6 @@ pub:
 }
 
 pub struct DidChangeWatchedFilesParams {
-	changes []InputFileEvent @[required]
-}
-
-pub fn (p DidChangeWatchedFilesParams) events() ![]FileEvent {
-	return p.changes.map(it.event()!)
+pub:
+	changes []FileEvent @[required]
 }

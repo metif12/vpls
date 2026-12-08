@@ -523,7 +523,7 @@ fn test_primed_graph_supplies_interactive_dependencies_after_detached_open() {
 	session.prime_workspace(none)!
 	graph := session.documents.graph?
 	assert graph.warmed == graph.local.len
-	assert fixture.uri in session.documents.symbols.entries
+	assert session.documents.symbols.entries.get(fixture.uri) != none
 
 	uri := 'file://' + fixture.root + '/other/item.v'
 	session.documents.store.open(uri, 1, 'fn detached_marker() {}')!
@@ -551,7 +551,7 @@ fn test_implicit_toolchain_dependency_resolves_without_explicit_import() {
 	selection := link.target.selection
 	name := target.view.text.content[selection.start..selection.end]
 	assert name == 'unbuffer_stdout'
-	assert documents.symbols.entries.len == 0
+	assert documents.symbols.entries.len() == 0
 }
 
 fn test_import_spelling_changes_keep_the_same_dependency_closure() {
@@ -1154,10 +1154,11 @@ fn test_bounded_workspace_symbol_search_reuses_resident_files() {
 	assert docs.store.loaded(uri)? == cached.id
 	other := protocol.symbols(mut session, '')!
 	assert other.map(it.name) == ['Other']
-	assert index.entries.keys() == [other[0].location.uri]
+	assert index.entries.len() == 1
+	assert index.entries.get(other[0].location.uri) != none
 	session.documents.symbols = SymbolCatalog{ budget: 0 }
 	assert protocol.symbols(mut session, '')! == other
-	assert index.entries.len == 0
+	assert index.entries.len() == 0
 }
 
 fn test_symbol_summaries_reuse_all_positions_across_queries() {
@@ -1172,7 +1173,7 @@ fn test_symbol_summaries_reuse_all_positions_across_queries() {
 	mut index := &session.documents.symbols
 	rejected := 'absent'
 	assert protocol.symbols(mut session, rejected)!.len == 0
-	summary := index.entries[fixture.uri] or { panic('missing summary') }
+	summary := index.entries.get(fixture.uri)?
 	table := summary.data as &SymbolTable[u8]
 	assert table.rows.len == 2
 	assert table.name(0) == 'Present'
@@ -1185,7 +1186,7 @@ fn test_symbol_summaries_reuse_all_positions_across_queries() {
 	assert found.len == 1
 	assert found[0].name == 'Present'
 	assert found[0].location.range.start.line == 1
-	complete := index.entries[fixture.uri] or { panic('missing summary') }
+	complete := index.entries.get(fixture.uri)?
 	assert voidptr(complete.data as &SymbolTable[u8]) == voidptr(table)
 	assert provider.reads.files.len == 0
 	assert session.documents.store.id(fixture.uri) == none

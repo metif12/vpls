@@ -13,7 +13,7 @@ import modules.rpc {
 	Response,
 }
 import modules.text { Encoding }
-import modules.vfs { FileId, View }
+import modules.vfs { FileId, UriAlias, View }
 
 type SyncHandler = fn (mut Documents, Payload) !
 
@@ -140,8 +140,8 @@ fn (mut d Documents) open(payload Payload) ! {
 	document := params.text_document
 	version := document.version()!
 	uri := d.uri(document.uri)!
-	id := d.store.open(uri, version, document.text)!
-	d.store.alias(document.uri, id)!
+	origin := UriAlias{uri, document.uri}
+	id := d.store.open(origin, version, document.text)!
 	d.tokens.remove(id)
 	d.lost.delete(id)
 }

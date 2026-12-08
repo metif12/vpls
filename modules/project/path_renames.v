@@ -28,14 +28,12 @@ mut:
 	reverse PathMapping
 }
 
-pub fn (p &PathRenames) resolve[T](resolver PathResolver) !T {
-	mut dirs := Parents{}
-	mut result := T{}
-	keep_identity := $if T is PathRenames { true } $else { false }
-	for old, new in p.forward {
-		if old == new && !keep_identity { continue }
-		from := dirs.entry(old, resolver)!
-		to := dirs.entry(new, resolver)!
+fn (moves &PathRenames) resolved(resolver PathResolver) !PathRenames {
+	mut paths := EntryPaths{ resolver: resolver }
+	mut result := PathRenames{}
+	for old, new in moves.forward {
+		from := paths.entry(old)!
+		to := paths.entry(new)!
 		result.add(from, to)!
 	}
 	return result

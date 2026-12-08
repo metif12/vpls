@@ -128,10 +128,14 @@ pub:
 	after WorkspaceRoots
 }
 
-pub fn (change &FolderChange) includes(uri string) bool {
-	if !uri.starts_with('file:') { return true }
-	was := change.before.any(uri.starts_with(it.prefix))
-	return was && change.after.any(uri.starts_with(it.prefix))
+pub fn (change &FolderChange) select_dirs(order SortedStrings) []string {
+	mut removed := []string{}
+	for dir in order.prefixed('file:') {
+		was := change.before.any(dir.starts_with(it.prefix))
+		if was && change.after.any(dir.starts_with(it.prefix)) { continue }
+		removed << dir
+	}
+	return removed
 }
 
 struct EntryPath {

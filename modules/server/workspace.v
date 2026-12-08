@@ -12,7 +12,7 @@ import modules.project {
 	ModuleSet,
 	WorkspaceGraph,
 }
-import modules.vfs { DiskChanges, FileId, View }
+import modules.vfs { ChangedUris, DiskChanges, FileId, View }
 
 struct WorkspaceVersion {
 	structure u64
@@ -219,10 +219,10 @@ fn (mut d Documents) change_folders(payload Payload) ! {
 	change := d.folders.update(added, removed)!
 	if change.after == d.folders { return }
 	d.folders = change.after
-	d.invalidate_paths(change)
+	d.invalidate_paths(ChangedUris{ directories: change })
 }
 
-fn (mut d Documents) invalidate_paths[T](scope T) {
+fn (mut d Documents) invalidate_paths(scope ChangedUris) {
 	d.store.retain_disk(scope)
 	d.symbols.retain(scope)
 	d.projects.retain_open()

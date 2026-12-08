@@ -194,3 +194,34 @@ fn test_file_root_event_keeps_virtual_documents() {
 	assert store.disk(local) == none
 	assert store.disk(other)?.content == 'two'
 }
+
+fn test_folder_retention_prunes_disk_symbols_and_exports_by_directory() {
+	mut client := protocol.Client.start('utf-16')!
+	mut d := &client.session.documents
+	parent := 'file:///pkg'
+	child := parent + '/sub'
+	d.folders = d.folders.update([parent], [])!.after
+	keep := [child + '/nested/a.v', 'untitled:scratch']
+	drop := [child, child + 'set/b.v', 'file:loose.v']
+	mut uris := keep.clone()
+	uris << drop
+	table := &SymbolTable[u8]{}
+	for uri in uris {
+		d.store.set_disk(uri, 'module sample')!
+		d.symbols.entries.put(CachedSymbols{uri, table, 1})
+		d.symbols.bytes++
+		d.imports.exports.include(ExportFile{ uri: uri })
+	}
+	added := lsp.WorkspaceFolder{child, 'sub'}
+	removed := lsp.WorkspaceFolder{parent, 'pkg'}
+	event := lsp.WorkspaceFoldersChangeEvent{[added], [removed]}
+	params := lsp.DidChangeWorkspaceFoldersParams{event}
+	d.change_folders(Payload.from(params))!
+	assert d.symbols.bytes == u32(keep.len)
+	for uri in uris {
+		live := uri in keep
+		assert (d.store.loaded(uri) != none) == live
+		assert (d.symbols.entries.get(uri) != none) == live
+		assert (d.imports.exports.header(uri) != none) == live
+	}
+}

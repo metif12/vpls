@@ -1,9 +1,9 @@
 module server
 
 import strings
-import modules.vfs { FileId, View }
+import modules.vfs { FileId, SourceFiles, View }
 import modules.lexer { Pattern }
-import modules.project { CapturedFile, CapturedSources, SourceFiles }
+import modules.project { CapturedFile, CapturedSources }
 import modules.analysis { Symbol }
 import modules.lsp { Location, SymbolDocument, SymbolInformation }
 import modules.rpc { ArrayOutput, Payload }

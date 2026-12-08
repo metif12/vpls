@@ -777,7 +777,7 @@ fn test_rename_resolves_each_parent_once_and_preserves_leaf_symlinks() {
 	for name in ['link.v', 'nested'] {
 		moves.add(LocalPath('/alias/' + name), LocalPath('/app/' + name))!
 	}
-	resolved := moves.resolve[PathRenames](env)!
+	resolved := moves.resolved(env)!
 	assert resolved.forward.project('/app/local/link.v') == '/app/link.v'
 	assert fs.reads.canonical == {
 		'/alias': 1
@@ -786,32 +786,19 @@ fn test_rename_resolves_each_parent_once_and_preserves_leaf_symlinks() {
 	fs.reads.canonical.clear()
 	identity := LocalPath('/missing/unchanged.v')
 	moves.add(identity, identity)!
-	scope := moves.resolve[EntryScope](env)!
+	mut after := EntryPaths{ resolver: env }
+	changed := after.renamed(moves)!
 	assert fs.reads.canonical == {
 		'/alias': 1
 		'/app':   1
 	}
-	assert !scope.includes('file:///app/local/link.v')
-	assert !scope.includes('file:///app/nested/child.v')
-	assert scope.includes('file:///lib/outside.v')
-}
-
-fn test_entry_scope_matches_components_in_overlapping_batches() {
-	child_first := ['/app/lib', '/other', '/app']
-	parent_first := ['/app', '/other', '/app/lib']
-	for order in [child_first, parent_first] {
-		mut scope := EntryScope{}
-		for path in order { scope.exclude(LocalPath(path))! }
-		assert !scope.includes('file:///app')
-		assert !scope.includes('file:///app/lib/item.v')
-		assert !scope.includes('file:///other/item.v')
-		assert scope.includes('file:///apple/item.v')
-		assert scope.includes('file:///otherwise/item.v')
-		scope.exclude(LocalPath('/'))!
-		assert !scope.includes('file:///')
-		assert !scope.includes('file:///third/item.v')
-		assert scope.includes('untitled:unsaved')
-	}
+	expected := [
+		'file:///app/link.v',
+		'file:///app/local/link.v',
+		'file:///app/local/nested',
+		'file:///app/nested',
+	]
+	assert changed.sorted() == expected
 }
 
 fn test_path_mapping_projects_the_nearest_root_and_preserves_the_suffix() {

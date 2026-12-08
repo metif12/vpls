@@ -2,59 +2,38 @@ module project
 
 import os
 
-type Parents = map[string]string
+pub struct EntryPaths {
+pub:
+	resolver PathResolver @[required]
+mut:
+	parents map[string]string
+}
 
-fn (mut dirs Parents) entry(path string, r PathResolver) !LocalPath {
+fn (mut paths EntryPaths) entry(path string) !LocalPath {
 	dir := os.dir(path)
-	parent := dirs[dir] or {
-		resolved := r.resolve_path(dir)!
-		dirs[dir] = resolved
+	parent := paths.parents[dir] or {
+		resolved := paths.resolver.resolve_path(dir)!
+		paths.parents[dir] = resolved
 		resolved
 	}
 	if dir == parent { return LocalPath(path) }
 	return LocalPath(os.join_path_single(parent, os.file_name(path)))
 }
 
-pub struct EntryScope {
-mut:
-	roots map[string]string
+pub fn (mut paths EntryPaths) resolve_uri(uri string) !string {
+	path := LocalPath.from_uri(uri)!
+	return LocalPath.uri(paths.entry(path)!)
 }
 
-pub fn EntryScope.from[T](files []T, resolver PathResolver) !EntryScope {
-	mut parents := Parents{}
-	mut scope := EntryScope{}
-	for file in files {
-		path := LocalPath.from_uri(file.uri)!
-		entry := parents.entry(path, resolver)!
-		scope.exclude(entry)!
+pub fn (mut paths EntryPaths) renamed(moves &PathRenames) ![]string {
+	mut uris := []string{cap: moves.forward.len * 2}
+	for old, new in moves.forward {
+		if old == new { continue }
+		from := paths.entry(old)!
+		to := paths.entry(new)!
+		if from == to { continue }
+		uris << LocalPath.uri(from)!
+		uris << LocalPath.uri(to)!
 	}
-	return scope
-}
-
-fn (mut scope EntryScope) exclude(path LocalPath) ! {
-	root := LocalPath.uri(path)!
-	key := if root.ends_with('/') { root[..root.len - 1] } else { root }
-	scope.roots[key] = root
-}
-
-fn (mut scope EntryScope) add(old LocalPath, new LocalPath) ! {
-	if old == new { return }
-	scope.exclude(old)!
-	scope.exclude(new)!
-}
-
-pub fn (scope &EntryScope) includes(uri string) bool {
-	if scope.roots.len == 1 {
-		for _, uri_root in scope.roots {
-			root := SourceRoot(uri_root)
-			return !root.contains(uri)
-		}
-	}
-	mut end := uri.len
-	for end > 0 {
-		part := uri.substr_unsafe(0, end)
-		if part in scope.roots { return false }
-		end = part.last_index_u8(`/`)
-	}
-	return true
+	return uris
 }

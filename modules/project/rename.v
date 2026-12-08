@@ -15,7 +15,7 @@ pub type RenamePlan = map[string]ChangedHeader
 
 pub fn (env Discovery) rename_files(moves PathRenames,
 	input WorkspaceInputs) !RenamePlan {
-	paths := moves.resolve[PathRenames](env)!
+	paths := moves.resolved(env)!
 	preview := paths.preview(env.fs)
 	mut before := Capture.open(env, input.sources)!
 	future := Discovery{ ...env, fs: preview }

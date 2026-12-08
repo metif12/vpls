@@ -6,8 +6,8 @@ fn test_open_alias_tracks_versions_and_is_removed_on_close() {
 	mut store := &Store{}
 	canonical := 'file:///canonical/item.v'
 	alias := 'file:///linked/item.v'
-	id := store.open(canonical, 1, 'fn before() {}')!
-	store.alias(alias, id)!
+	origin := UriAlias{canonical, alias}
+	id := store.open(origin, 1, 'fn before() {}')!
 	assert store.id(alias)? == id
 	assert store.uri(id)! == canonical
 	before := store.view(id)!
@@ -18,8 +18,8 @@ fn test_open_alias_tracks_versions_and_is_removed_on_close() {
 	store.close(canonical)!
 	assert store.id(alias) == none
 	assert store.id(canonical)? == id
-	other := store.open('file:///other.v', 1, '')!
-	store.alias(alias, other)!
+	next := UriAlias{'file:///other.v', alias}
+	other := store.open(next, 1, '')!
 	assert store.id(alias)? == other
 	store.close(alias)!
 	assert store.id(alias) == none
@@ -342,4 +342,83 @@ fn test_pending_overlay_survives_discovery_disk_updates_and_reopen() {
 	mut old := captured[uri] or { panic('missing captured input') }
 	assert old.snapshot().content == 'first\nsecond\n'
 	assert store.view(id)!.text.content == 'new overlay'
+}
+
+fn test_tree_eviction_preserves_aliases_snapshots_and_batch_revisions() {
+	mut store := &Store{}
+	keep := store.set_disk('file:///other.v', 'keep')!
+	folder := 'file:///lib'
+	canonical := folder + '/open.v'
+	alias := 'file:///redirect/open.v'
+	origin := UriAlias{canonical, alias}
+	opened := store.open(origin, 3, 'unsaved')!
+	store.set_disk(alias, 'disk')!
+	first := store.set_disk(folder + '/a.v', 'first')!
+	second := store.set_disk(folder + '/nested/b.v', 'second')!
+	redirect := ChangedUris.from(['file:///redirect', alias])
+	store.retain_disk(redirect)
+	assert store.disk(opened)?.content == 'disk'
+	prior := store.view(first)!
+	changed := ChangedUris.from([folder])
+	store.retain_disk(changed)
+	assert store.disk(opened) == none
+	assert store.view(opened)!.text.content == 'unsaved'
+	assert store.document_uri(opened)! == alias
+	assert store.version(opened)! == 3
+	after := store.view(keep)!.revision
+	assert after == prior.revision + 1
+	mut published := []FileId{}
+	for id in store.changes(prior.revision) { published << id }
+	assert published.sorted() == [first, second]
+	assert prior.text.content == 'first'
+	store.retain_disk(changed)
+	assert store.view(keep)!.revision == after
+	assert store.set_disk(alias, 'restored')! == opened
+	store.close(alias)!
+	closed := store.view(opened)!
+	assert closed.text.content == 'restored'
+	root := ChangedUris.from(['file:///'])
+	store.retain_disk(root)
+	released := store.changes(closed.revision)
+	assert !released.complete
+	assert released.revision == closed.revision + 1
+	assert store.id(canonical) == none
+	assert store.set_disk(canonical, 'new')! > second
+}
+
+fn test_alias_collision_cannot_partially_open_a_document() {
+	mut store := &Store{}
+	occupied := 'file:///existing.v'
+	id := store.set_disk(occupied, 'existing')!
+	before := store.view(id)!
+	origin := UriAlias{'file:///new.v', occupied}
+	if _ := store.open(origin, 1, 'new') {
+		assert false
+	}
+	assert store.view(id)! == before
+	assert store.open_count() == 0
+	assert store.id(origin.canonical) == none
+}
+
+fn test_disk_index_retires_and_reloads_stable_ids() {
+	mut store := &Store{}
+	store.open('untitled:keep', 1, '')!
+	folder := 'file:///pkg'
+	uri := folder + '/nested/a.v'
+	id := store.set_disk(uri, 'first')!
+	store.remove_disk(uri)
+	assert store.set_disk(uri, 'second')! == id
+	key := folder + '/nested/'
+	dir := store.directories.dirs[key] or { panic('missing directory') }
+	assert dir.files == [int(id)]
+	change := ChangedUris.from([folder])
+	store.retain_disk(change)
+	assert store.directories.dirs.len == 0
+	after := store.visible_revision()
+	store.retain_disk(change)
+	assert store.visible_revision() == after
+	assert store.set_disk(uri, 'third')! == id
+	assert store.disk(id)?.content == 'third'
+	store.retain_disk(change)
+	assert store.disk(id) == none
 }

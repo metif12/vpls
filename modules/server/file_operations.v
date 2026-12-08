@@ -1,7 +1,8 @@
 module server
 
 import modules.lsp { RenameFilesParams, TextEdit, WorkspaceEdit }
-import modules.project { EntryScope, RenamePlan }
+import modules.project { EntryPaths, RenamePlan }
+import modules.vfs { ChangedUris }
 import modules.rpc { Fault, Payload }
 
 fn (mut s Session) will_rename_files(request Call) !Payload {
@@ -43,11 +44,12 @@ fn (mut d Documents) header_edit(plan RenamePlan, versioned bool) !Payload {
 
 fn changed_files[T](mut d Documents, payload Payload) ! {
 	params := payload.decode[T]()!
-	scope := $if T is RenameFilesParams {
+	mut entries := EntryPaths{ resolver: d.workspace_source }
+	uris := $if T is RenameFilesParams {
 		moves := params.paths()!
-		moves.resolve[EntryScope](d.workspace_source)!
+		entries.renamed(moves)!
 	} $else {
-		EntryScope.from(params.files, d.workspace_source)!
+		params.files.map(entries.resolve_uri(it.uri)!)
 	}
-	if scope != EntryScope{} { d.invalidate_paths(scope) }
+	if uris.len > 0 { d.invalidate_paths(ChangedUris.from(uris)) }
 }

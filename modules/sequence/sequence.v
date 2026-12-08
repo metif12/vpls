@@ -59,19 +59,19 @@ pub fn (mut keys SortedStrings) load_keys[V](entries map[string]V) {
 	keys.sort()
 }
 
-pub fn (values SortedStrings) lower_bound(value string) int {
-	return partition_point(values, value,
-		fn (a string, b string) bool { return a < b })
+pub fn lower_bound[T](values []T, value T) int {
+	if values.len == 0 || values.last() < value { return values.len }
+	return partition_point(values, value, fn (a T, b T) bool { return a < b })
 }
 
 pub fn (values SortedStrings) includes(value string) bool {
-	slot := values.lower_bound(value)
+	slot := lower_bound(values, value)
 	return slot < values.len && values[slot] == value
 }
 
 pub fn (values SortedStrings) prefixed(prefix string) []string {
 	if prefix == '' { return values }
-	tail := values[values.lower_bound(prefix)..]
+	tail := values[lower_bound(values, prefix)..]
 	end := partition_point(tail, prefix,
 		fn (name string, key string) bool { return name.starts_with(key) })
 	return tail[..end]

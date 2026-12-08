@@ -4,7 +4,8 @@ import hash { sum64_string }
 import modules.ast { Children, DeclarationKind, ImportSummary, Name }
 import modules.hir { Modifiers }
 import modules.lexer { Identifier }
-import modules.project { ExportPaths, SourceFiles }
+import modules.project { ExportPaths }
+import modules.vfs { SourceFiles }
 import modules.sequence { SortedStrings }
 import modules.syntax { Element }
 import modules.task { Control }

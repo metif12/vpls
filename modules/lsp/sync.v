@@ -1,7 +1,7 @@
 module lsp
 
 import json2
-import modules.rpc { Integer, Fault }
+import modules.rpc { Integer, Fault, JsonValue }
 import modules.hir { Span }
 import modules.vfs { FileId }
 import modules.text { Edit, Encoding, Snapshot }
@@ -88,6 +88,12 @@ pub:
 pub struct DocumentParams {
 pub:
 	text_document DocumentIdentifier @[json: 'textDocument'; required]
+}
+
+pub struct DidSaveParams {
+	DocumentParams
+pub:
+	text ?JsonValue @[raw]
 }
 
 pub struct DocumentRangeParams {

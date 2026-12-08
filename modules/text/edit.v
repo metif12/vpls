@@ -49,11 +49,8 @@ pub fn Replacement.between(old string, new string, base int) !Replacement {
 	for s.splits_position(start) { start-- }
 	for s.splits_position(end) { end++ }
 	after := change.after + (end - change.before)
-	inserted := new.substr_unsafe(start, after)
-	if !Source.valid_utf8(inserted) {
-		return error('text must be valid UTF-8')
-	}
-	return Replacement{base + start, base + end, inserted}
+	text := Source.new(new.substr_unsafe(start, after))!
+	return Replacement{base + start, base + end, text.content}
 }
 
 pub fn (e Replacement) changes_lines(source string) bool {
@@ -73,7 +70,7 @@ fn (e Replacement) validate(source Source, from int) ! {
 	if source.splits_position(e.start) || source.splits_position(e.end) {
 		return error('replacement splits a character or line ending')
 	}
-	if !Source.valid_utf8(e.text) { return error('text must be valid UTF-8') }
+	Source.new(e.text)!
 }
 
 pub type Replacements = []Replacement

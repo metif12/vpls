@@ -161,3 +161,13 @@ fn test_file_events_validate_protocol_change_types() {
 	assert params.changes[0].kind == .changed
 	assert json2.encode(params) == body
 }
+
+fn test_save_capability_requires_client_support() {
+	assert !ClientCapabilities{}.negotiate().text_document_sync.save
+	for enabled in [false, true] {
+		options := '{"synchronization":{"didSave":${enabled}}}'
+		body := '{"textDocument":${options}}'
+		client := decode[ClientCapabilities](body, strict: true)!
+		assert client.negotiate().text_document_sync.save == enabled
+	}
+}

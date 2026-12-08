@@ -129,7 +129,7 @@ fn test_reindex_handles_crlf_forming_and_splitting_at_edit_edges() {
 fn test_source_validation_preserves_utf8_at_chunk_boundaries() {
 	for value in 0 .. 65536 {
 		content := [u8(value >> 8), u8(value)].bytestr()
-		assert Source.valid_utf8(content) == utf8.validate_str(content)
+		check_utf8(content, utf8.validate_str(content))
 	}
 	cases := {
 		'':                 true
@@ -145,12 +145,20 @@ fn test_source_validation_preserves_utf8_at_chunk_boundaries() {
 		'\xff':             false
 	}
 	for content, expected in cases {
-		assert Source.valid_utf8('a'.repeat(4093) + content) == expected
-		assert Source.valid_utf8('a'.repeat(4094) + content) == expected
-		assert Source.valid_utf8('a'.repeat(4095) + content) == expected
-		assert Source.valid_utf8('a'.repeat(4096) + content) == expected
-		assert Source.valid_utf8(content + 'a'.repeat(8192)) == expected
+		for size in 4093 .. 4097 {
+			check_utf8('a'.repeat(size) + content, expected)
+		}
+		check_utf8(content + 'a'.repeat(8192), expected)
 	}
+}
+
+fn check_utf8(content string, valid bool) {
+	source := Source.new(content) or {
+		assert !valid
+		return
+	}
+	assert valid
+	assert source.content == content
 }
 
 fn (s &Snapshot) check_line_edge_edits() ! {

@@ -33,7 +33,7 @@ pub fn (s Source) index() &Index {
 }
 
 fn (s Source) revise(content string, control Control) !Source {
-	view := s.view.with_text(text.Snapshot.new(content)!)
+	view := s.view.with_content(content)!
 	mut buffer := s.queries.parsing
 	base := s.queries.syntax
 	parsed := buffer.revise(base, content, control)!

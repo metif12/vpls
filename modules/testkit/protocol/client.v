@@ -8,6 +8,8 @@ import modules.text { Position }
 import modules.vfs { Store }
 import modules.project { RenamePlan, PathRenames, WorkspaceInputs }
 
+pub const save_caps = '{"textDocument":{"synchronization":{"didSave":true}}}'
+
 pub struct DocumentMethod {
 pub:
 	name    string @[required]
@@ -39,7 +41,7 @@ pub fn Client.workspace(root ?string) !&Client {
 	provider := Toolchain.system()!.workspace
 	mut client := &Client{ store: store, session: Session.new(store, provider) }
 	uri := json2.encode(root)
-	params := '{"rootUri":${uri},"capabilities":{}}'
+	params := '{"rootUri":${uri},"capabilities":${save_caps}}'
 	return client.handshake(params)
 }
 

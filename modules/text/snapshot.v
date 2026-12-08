@@ -35,16 +35,8 @@ fn (s Source) lines(mut rows []int) {
 	}
 }
 
-@[inline]
-pub fn Source.new(content string) !Source {
-	if !Source.valid_utf8(content) {
-		return error('text must be valid UTF-8')
-	}
-	return Source{content}
-}
-
 @[direct_array_access]
-fn Source.valid_utf8(content string) bool {
+pub fn Source.new(content string) !Source {
 	mut start := 0
 	for start < content.len {
 		size := int_min(4096, content.len - start)
@@ -53,15 +45,14 @@ fn Source.valid_utf8(content string) bool {
 			if content[end] & 0xc0 != 0x80 { break }
 			end++
 		}
-		mut high := u8(0)
-		for offset in start .. end { high |= content[offset] }
-		if high >= 0x80 {
-			part := content.substr_unsafe(start, end)
-			if !utf8.validate_str(part) { return false }
-		}
+		part := content.substr_unsafe(start, end)
 		start = end
+		mut high := u8(0)
+		for byte in part { high |= byte }
+		if high < 0x80 || utf8.validate_str(part) { continue }
+		return error('text must be valid UTF-8')
 	}
-	return true
+	return Source{content}
 }
 
 fn Source.boundary(content string, offset int) ! {
@@ -120,7 +111,7 @@ pub fn Snapshot.new(content string) !&Snapshot {
 	return Source.new(content)!.indexed()
 }
 
-fn (s &Snapshot) replaced(content string) !&Snapshot {
+pub fn (s &Snapshot) replaced(content string) !&Snapshot {
 	edit := Replacement.between(s.content, content, 0)!
 	at, before := edit.start, edit.end
 	delta := content.len - s.content.len
@@ -132,6 +123,7 @@ fn (s &Snapshot) replaced(content string) !&Snapshot {
 	last := s.line_at(before) + 1
 	start := s.line(first)
 	end := s.line(last)
+	if start == 0 && end == s.content.len { return source.indexed() }
 	piece := content.substr_unsafe(start, end + delta)
 	mut middle := []int{}
 	Source{piece}.lines(mut middle)

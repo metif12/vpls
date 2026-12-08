@@ -3,6 +3,7 @@ module server
 import modules.analysis { Project, Projects }
 import modules.lsp { FileEvent }
 import modules.rpc { Fault, Payload }
+import modules.sequence { lower_bound }
 import modules.project {
 	CapturedSources,
 	WorkspaceInputs,
@@ -226,9 +227,13 @@ fn (mut d Documents) invalidate_paths(scope ChangedUris) {
 	d.store.retain_disk(scope)
 	d.symbols.retain(scope)
 	d.projects.retain_open()
-	d.imports.scopes.clear()
 	d.imports.exports.retain(scope)
 	d.graph = none
+	d.invalidate_structure()
+}
+
+fn (mut d Documents) invalidate_structure() {
+	d.imports.scopes.clear()
 	d.projects.structure++
 }
 
@@ -238,44 +243,38 @@ fn (mut d Documents) watched_files(payload Payload) ! {
 }
 
 fn (mut d Documents) refresh_workspace(events []FileEvent) ! {
-	mut touched := map[string]lsp.FileChangeType{}
+	mut changes := DiskChanges{}
 	mut topology := false
-	for event in events {
+	for i := events.len - 1; i >= 0; i-- {
+		event := events[i]
 		path := LocalPath.from_uri(event.uri)!
-		manifest := path.is_manifest()
-		if !manifest && !path.ends_with('.v') { continue }
+		discover := path.affects_discovery(event.kind != .changed)
+		if !discover && !path.ends_with('.v') { continue }
 		resolved := d.workspace_source.resolve_path(path)!
 		uri := LocalPath.uri(resolved)!
-		touched[uri] = event.kind
-		topology = topology || manifest || event.kind != .changed
-	}
-	mut changes := DiskChanges{}
-	for uri, kind in touched {
-		if kind == .deleted {
-			changes[uri] = none
-		} else if d.store.loaded(uri) != none {
+		topology = topology || discover
+		if uri in changes { continue }
+		changes[uri] = none
+		if event.kind == .deleted { continue }
+		if d.store.loaded(uri) != none {
 			changes[uri] = d.workspace_source.read(uri)!
 		} else if graph := d.graph {
 			topology = topology || uri in graph.files
 		}
 	}
 	d.store.update_disk(changes)!
-	for uri, _ in touched {
+	if topology { d.invalidate_structure() }
+	for uri, _ in changes {
 		d.symbols.remove(uri)
-		if d.imports.revision == 0 { continue }
-		if uri.ends_with('.v') { d.imports.dirty[uri] = true }
-	}
-	if topology {
-		d.imports.scopes.clear()
-		d.projects.structure++
-		return
-	}
-	mut graph := d.graph or { return }
-	for uri, _ in touched {
-		if !graph.local.includes(uri) { continue }
+		if d.imports.revision > 0 && uri.ends_with('.v') {
+			d.imports.dirty[uri] = true
+		}
+		if topology { continue }
+		mut graph := d.graph or { continue }
 		id := d.store.id(uri) or { FileId(-1) }
 		if d.store.is_open(id) { continue }
-		graph.warmed = 0
-		return
+		slot := lower_bound(graph.local[..graph.warmed], uri)
+		if slot >= graph.warmed { continue }
+		if graph.local[slot] == uri { graph.warmed = slot }
 	}
 }

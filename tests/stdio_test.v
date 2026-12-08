@@ -2802,3 +2802,35 @@ fn test_stdio_file_move_rejects_conflicting_build_contexts() {
 	client.expect_fault(will_rename, FileMoves(base).params(move), -32803)!
 	client.shutdown()!
 }
+
+fn test_stdio_manifest_save_switches_workspace_members_without_a_watcher() {
+	root := os.join_path(os.temp_dir(), 'vpls-save-${os.getpid()}')
+	defer { os.rmdir_all(root) or {} }
+	before := "Module { workspaces: ['one'] }"
+	after := "Module { workspaces: ['two'] }"
+	files := FixtureFiles({
+		'v.mod':      before
+		'one/v.mod':  'Module {}'
+		'one/item.v': 'module one\nstruct FirstMember {}'
+		'two/v.mod':  'Module {}'
+		'two/item.v': 'module two\nstruct SecondMember {}'
+	})
+	files.write(root)!
+	base := urllib.URL{ scheme: 'file', path: root }.str()
+	mut client := Client.start()
+	defer { client.close() }
+	options := '{"textDocument":{"synchronization":{"didSave":true}}}'
+	params := '{"rootUri":"${base}","capabilities":${options}}'
+	caps := client.initialize(params)!
+	sync := caps['textDocumentSync']! as map[string]json2.Any
+	assert sync['save']! as bool
+	mut doc := RepositoryDocument{base + '/v.mod', after, 1}
+	doc.open(mut client)
+	assert client.symbols('Member')!.map(it.name) == ['FirstMember']
+	os.write_file(root + '/v.mod', after)!
+	doc.change([Edit{ text: before }], mut client)!
+	saved := lsp.DocumentParams{lsp.DocumentIdentifier{doc.uri}}
+	client.notify('textDocument/didSave', saved)
+	assert client.symbols('Member')!.map(it.name) == ['SecondMember']
+	client.shutdown()!
+}

@@ -422,3 +422,23 @@ fn test_disk_index_retires_and_reloads_stable_ids() {
 	store.retain_disk(change)
 	assert store.disk(id) == none
 }
+
+fn test_disk_replacement_keeps_line_positions_and_noop_snapshot_identity() {
+	mut store := &Store{}
+	uri := 'file:///changed.v'
+	id := store.set_disk(uri, 'a\r中\nx')!
+	old := store.disk(id)?
+	content := 'a\r\n😀\nx'
+	store.set_disk(uri, content)!
+	assert old.position(2, .utf16)! == Position{1, 0}
+	disk := store.disk(id)?
+	assert disk.position(7, .utf16)! == Position{1, 2}
+	assert disk.position(8, .utf16)! == Position{2, 0}
+	store.open(uri, 1, 'other')!
+	store.change(uri, 2, [Edit{ text: content }], .utf16)!
+	editor := store.view(id)!
+	assert voidptr(editor.text) != voidptr(disk)
+	store.set_disk(uri, content)!
+	assert voidptr(store.disk(id)?) == voidptr(disk)
+	assert store.view(id)!.revision == editor.revision
+}

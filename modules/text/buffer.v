@@ -81,35 +81,34 @@ fn (t PieceText) prefix(start EditPoint) EditPoint {
 	return EditPoint{slot, row - 1, end}
 }
 
-fn (t PieceText) replace(from EditPoint, end EditPoint, content string) EditBuffer {
+fn (t PieceText) splice(from EditPoint, to EditPoint, text Source) EditBuffer {
 	start := t.prefix(from)
-	left, right := t[start.slot], t[end.slot]
+	left, right := t[start.slot], t[to.slot]
 	line := left.source.line(start.row)
 	prefix := left.source.content.substr_unsafe(line, start.byte)
-	after := right.source.line(end.row + 1)
-	suffix := right.source.content.substr_unsafe(end.byte, after)
-	joined := if prefix.len + suffix.len == 0 {
-		content
-	} else {
-		prefix + content + suffix
+	after := right.source.line(to.row + 1)
+	suffix := right.source.content.substr_unsafe(to.byte, after)
+	mut joined := text
+	if prefix.len + suffix.len > 0 {
+		joined = Source{prefix + text.content + suffix}
 	}
-	text := Source{joined}.indexed()
-	tail := end.row + 1 < right.last || end.slot + 1 < t.len
-	count := text.line_count() - int(tail)
+	snapshot := joined.indexed()
+	tail := to.row + 1 < right.last || to.slot + 1 < t.len
+	count := snapshot.line_count() - int(tail)
 	mut parts := PieceText{ cap: t.len + 2 }
 	parts << t[..start.slot]
 	if left.first < start.row {
 		parts << Piece{left.source, left.first, start.row}
 	}
 	if count > 0 {
-		piece := Piece{text, 0, count}
+		piece := Piece{snapshot, 0, count}
 		parts << coalesce(mut parts, piece, Piece.join)
 	}
-	if end.row + 1 < right.last {
-		piece := Piece{right.source, end.row + 1, right.last}
+	if to.row + 1 < right.last {
+		piece := Piece{right.source, to.row + 1, right.last}
 		parts << coalesce(mut parts, piece, Piece.join)
 	}
-	for part in t[end.slot + 1..] {
+	for part in t[to.slot + 1..] {
 		parts << coalesce(mut parts, part, Piece.join)
 	}
 	return parts.bounded()
@@ -181,17 +180,15 @@ fn (b EditBuffer) edit(edit Edit, encoding Encoding) !EditBuffer {
 	if range.end < range.start {
 		return error('reversed edit range')
 	}
-	if !Source.valid_utf8(edit.text) {
-		return error('replacement must be valid UTF-8')
-	}
+	inserted := Source.new(edit.text)!
 	parts := match b {
 		PieceText { b }
 		&Snapshot { PieceText([Piece{b, 0, b.line_count()}]) }
 	}
 	start := parts.point(range.start, encoding)!
 	end := parts.point(range.end, encoding)!
-	if parts.matches(edit.text, start, end) { return b }
-	return parts.replace(start, end, edit.text)
+	if parts.matches(inserted.content, start, end) { return b }
+	return parts.splice(start, end, inserted)
 }
 
 fn (b EditBuffer) replace(content string) !EditBuffer {

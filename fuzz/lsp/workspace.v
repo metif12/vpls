@@ -119,7 +119,10 @@ fn (mut s WorkspaceSequence) save() ! {
 	os.write_file(path, content)!
 	kind := if s.disk == none { 1 } else { 2 }
 	s.disk = content
-	s.watch(kind)!
+	if rand.intn(2)! == 0 { return s.watch(kind) }
+	document := lsp.DocumentIdentifier{s.uri}
+	params := json2.encode(lsp.DocumentParams{document})
+	assert s.client.notify('textDocument/didSave', params)! is Silent
 }
 
 fn (mut s WorkspaceSequence) close() ! {

@@ -3,9 +3,9 @@ module rpc
 import json2
 import encoding.utf8
 
-type JsonValue = string
+pub type JsonValue = string
 
-fn (v JsonValue) decode_string() !string {
+pub fn (v JsonValue) decode_string() !string {
 	if v.len < 2 || v[0] != `"` {
 		return error('expected a JSON string')
 	}

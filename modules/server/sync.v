@@ -25,6 +25,7 @@ const sync_handlers = map[string]SyncHandler{
 	'workspace/didChangeWorkspaceFolders': Documents.change_folders
 	'textDocument/didOpen':                Documents.open
 	'textDocument/didChange':              Documents.change
+	'textDocument/didSave':                Documents.save
 	'textDocument/didClose':               Documents.close
 }
 
@@ -105,13 +106,12 @@ enum DocumentTarget {
 
 fn (mut d Documents) target(view View, backing DocumentTarget) !DocumentVersion {
 	uri := d.store.document_uri(view.id)!
-	stale := Fault{.content_modified, 'document target has changed'}
 	source := d.workspace_source
-	canonical := LocalPath.canonical(uri, source) or { return stale }
-	if canonical != view.uri { return stale }
+	canonical := LocalPath.canonical(uri, source) or { return stale_target }
+	if canonical != view.uri { return stale_target }
 	document := DocumentVersion{uri, view.version}
 	if backing == .editor && view.version != none { return document }
-	content := source.read(canonical) or { return stale }
+	content := source.read(canonical) or { return stale_target }
 	if content == view.text.content { return document }
 	if view.version == none {
 		d.symbols.remove(canonical)
@@ -119,6 +119,8 @@ fn (mut d Documents) target(view View, backing DocumentTarget) !DocumentVersion 
 	}
 	return Fault{.content_modified, 'document differs from the saved file'}
 }
+
+const stale_target = Fault{.content_modified, 'document target has changed'}
 
 const lost_document = Fault{
 	kind:    .content_modified
@@ -144,6 +146,30 @@ fn (mut d Documents) open(payload Payload) ! {
 	id := d.store.open(origin, version, document.text)!
 	d.tokens.remove(id)
 	d.lost.delete(id)
+}
+
+fn (mut d Documents) save(payload Payload) ! {
+	params := payload.decode[lsp.DidSaveParams]()!
+	requested := params.text_document.uri
+	if !LocalPath.has_scheme(requested) { return }
+	path := LocalPath.from_uri(requested)!
+	target := LocalPath(d.workspace_source.resolve_path(path)!)
+	uri := LocalPath.uri(target)!
+	id := d.store.id(requested) or { d.store.id(uri) or { FileId(-1) } }
+	if !d.store.is_open(id) { return error('document is not open') }
+	if d.store.uri(id)! != uri { return stale_target }
+	content := if text := params.text {
+		text.decode_string()!
+	} else {
+		d.workspace_source.read(uri)!
+	}
+	first := d.store.disk(id) == none
+	before := d.store.changes(0).revision
+	d.store.set_disk(uri, content)!
+	if d.store.changes(0).revision == before { return }
+	if path.affects_discovery(first) || target.affects_discovery(first) {
+		d.invalidate_structure()
+	}
 }
 
 fn (mut d Documents) suspend(id FileId) {

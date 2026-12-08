@@ -80,6 +80,7 @@ pub:
 
 pub struct TextDocumentCapabilities {
 pub:
+	synchronization SyncCapabilities
 	inlay_hint      ?InlayCapabilities @[json: 'inlayHint']
 	rename          RenameCapabilities
 	code_action     CodeActionCapabilities @[json: 'codeAction']
@@ -184,6 +185,11 @@ pub struct SyncOptions {
 pub:
 	open_close bool = true @[json: 'openClose']
 	change     i32  = 2
+	save       bool
+}
+
+pub struct SyncCapabilities {
+	did_save bool @[json: 'didSave']
 }
 
 pub fn (c ClientCapabilities) negotiate() ServerCapabilities {
@@ -198,8 +204,10 @@ pub fn (c ClientCapabilities) negotiate() ServerCapabilities {
 		workspace_folders: folders
 		file_operations:   c.workspace.file_operations.provider()
 	}
+	sync := SyncOptions{ save: c.text_document.synchronization.did_save }
 	return ServerCapabilities{
 		workspace:           workspace
+		text_document_sync:  sync
 		position_encoding:   name
 		diagnostic_provider: DiagnosticOptions.negotiate(c)
 		rename:              RenameOptions{c.text_document.rename.prepare_support}

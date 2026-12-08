@@ -39,7 +39,8 @@ fn LocalPath.plain_path(path string) bool {
 	return !separator || path.len == 1
 }
 
-pub fn (path LocalPath) is_manifest() bool {
+pub fn (path LocalPath) affects_discovery(entry_changed bool) bool {
+	if path.ends_with('.v') { return entry_changed }
 	return os.file_name(path) in ['v.mod', '.v.mod.stop']
 }
 
@@ -47,10 +48,14 @@ pub interface PathResolver {
 	resolve_path(path string) !string
 }
 
-pub fn LocalPath.canonical(uri string, r PathResolver) !string {
+pub fn LocalPath.has_scheme(uri string) bool {
 	scheme := 'file:'
-	if uri.len < scheme.len { return uri }
-	if !equal_fold(uri.substr_unsafe(0, scheme.len), scheme) { return uri }
+	if uri.len < scheme.len { return false }
+	return equal_fold(uri.substr_unsafe(0, scheme.len), scheme)
+}
+
+pub fn LocalPath.canonical(uri string, r PathResolver) !string {
+	if !LocalPath.has_scheme(uri) { return uri }
 	path := LocalPath.from_uri(uri)!
 	return LocalPath.uri(r.resolve_path(path)!)
 }

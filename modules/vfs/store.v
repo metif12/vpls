@@ -33,18 +33,18 @@ mut:
 	next     int = -1
 }
 
-fn (entry &Entry) matching_disk(content string) ?&Snapshot {
-	disk := entry.disk?
-	return if disk.content == content { disk } else { none }
-}
-
-fn (entry &Entry) overlay_snapshot(content string) !&Snapshot {
-	overlay := entry.overlay or { return Snapshot.new(content) }
-	buffer := overlay.buffer
-	if buffer is &Snapshot && buffer.content == content {
-		return buffer
+fn (entry &Entry) snapshot(content string) !(&Snapshot, bool) {
+	if disk := entry.disk {
+		if disk.content == content { return disk, false }
 	}
-	return Snapshot.new(content)
+	if doc := entry.overlay {
+		buffer := doc.buffer
+		if buffer is &Snapshot && buffer.content == content {
+			return buffer, true
+		}
+	}
+	if disk := entry.disk { return disk.replaced(content)!, true }
+	return Snapshot.new(content)!, true
 }
 
 @[noinit]
@@ -57,8 +57,8 @@ pub:
 	text     &Snapshot @[required]
 }
 
-pub fn (v View) with_text(snapshot &Snapshot) View {
-	return View{ ...v, text: snapshot }
+pub fn (v View) with_content(content string) !View {
+	return View{ ...v, text: v.text.replaced(content)! }
 }
 
 pub fn (v View) at_revision(revision u64) View {
@@ -202,7 +202,7 @@ pub fn (mut s Store) open(path OpenUri, version i32, content string) !FileId {
 	if aliased && origin.editor in s.ids {
 		return error('document alias belongs to another input')
 	}
-	snapshot := input.matching_disk(content) or { Snapshot.new(content)! }
+	snapshot, _ := input.snapshot(content)!
 	slot := s.intern(uri, prior)
 	id := FileId(s.base + slot)
 	mut entry := &s.files[slot]
@@ -262,10 +262,9 @@ fn (mut s Store) replace_disk(slot int, snapshot ?&Snapshot, revision u64) {
 pub fn (mut s Store) set_disk(uri string, content string) !FileId {
 	if uri == '' { return error('empty document URI') }
 	prior, entry := s.input(uri)
-	if entry.matching_disk(content) != none { return FileId(s.base + prior) }
-	snapshot := entry.overlay_snapshot(content)!
+	snapshot, changed := entry.snapshot(content)!
 	slot := s.intern(uri, prior)
-	s.replace_disk(slot, snapshot, s.revision + 1)
+	if changed { s.replace_disk(slot, snapshot, s.revision + 1) }
 	return FileId(s.base + slot)
 }
 
@@ -336,8 +335,8 @@ pub fn (mut s Store) update_disk(changes DiskChanges) ! {
 			updates << DiskUpdate{slot, uri, none}
 		}
 		content := change or { continue }
-		if entry.matching_disk(content) != none { continue }
-		updates << DiskUpdate{slot, uri, entry.overlay_snapshot(content)!}
+		snapshot, changed := entry.snapshot(content)!
+		if changed { updates << DiskUpdate{slot, uri, snapshot} }
 	}
 	revision := s.revision + 1
 	for update in updates {

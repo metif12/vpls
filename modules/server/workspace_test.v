@@ -3,7 +3,7 @@ module server
 import modules.analysis { ExportFile }
 import modules.project { BuildConfig, Discovery }
 import modules.testkit.io { Memory }
-import modules.testkit.protocol
+import modules.testkit.protocol { Client }
 import modules.vfs { Store }
 import modules.lsp { FileEvent, RenameFilesParams }
 import modules.rpc { Notification, Payload }
@@ -103,7 +103,7 @@ fn test_failed_dependency_notification_preserves_inputs_and_queries() {
 }
 
 fn test_rename_batches_invalidate_both_trees_atomically() {
-	mut client := protocol.Client.start('utf-16')!
+	mut client := Client.start('utf-16')!
 	mut store := client.store
 	old := 'file:///old'
 	new := 'file:///new'
@@ -136,7 +136,7 @@ fn test_rename_batches_invalidate_both_trees_atomically() {
 }
 
 fn test_directory_move_evicts_every_cached_descendant() {
-	mut client := protocol.Client.start('utf-16')!
+	mut client := Client.start('utf-16')!
 	mut d := &client.session.documents
 	old := 'file:///pkg'
 	other := old + '_extra/a.v'
@@ -162,7 +162,7 @@ fn test_directory_move_evicts_every_cached_descendant() {
 }
 
 fn test_create_and_delete_validate_the_entire_batch_before_invalidation() {
-	mut client := protocol.Client.start('utf-16')!
+	mut client := Client.start('utf-16')!
 	mut store := client.store
 	uri := 'file:///pkg/item.v'
 	id := store.set_disk(uri, 'cached')!
@@ -185,7 +185,7 @@ fn test_create_and_delete_validate_the_entire_batch_before_invalidation() {
 }
 
 fn test_file_root_event_keeps_virtual_documents() {
-	mut client := protocol.Client.start('utf-16')!
+	mut client := Client.start('utf-16')!
 	mut store := client.store
 	local := store.set_disk('file:///deep/one.v', 'one')!
 	other := store.set_disk('untitled:two', 'two')!
@@ -196,7 +196,7 @@ fn test_file_root_event_keeps_virtual_documents() {
 }
 
 fn test_folder_retention_prunes_disk_symbols_and_exports_by_directory() {
-	mut client := protocol.Client.start('utf-16')!
+	mut client := Client.start('utf-16')!
 	mut d := &client.session.documents
 	parent := 'file:///pkg'
 	child := parent + '/sub'
@@ -223,5 +223,112 @@ fn test_folder_retention_prunes_disk_symbols_and_exports_by_directory() {
 		assert (d.store.loaded(uri) != none) == live
 		assert (d.symbols.entries.get(uri) != none) == live
 		assert (d.imports.exports.header(uri) != none) == live
+	}
+}
+
+const did_save = 'textDocument/didSave'
+
+fn test_save_updates_only_the_open_files_disk_snapshot() {
+	mut client := Client.initialize(protocol.save_caps)!
+	mut store := client.store
+	uri := 'file:///pkg/item.v'
+	id := store.set_disk(uri, 'old')!
+	original := store.disk(id)?
+	doc := '{"textDocument":{"uri":"${uri}"}'
+	assert client.notify(did_save, doc + '}')! is Notification
+	client.open(uri, 4, 'saved')!
+	view := store.view(id)!
+	assert client.notify(did_save, doc + '}')! is Silent
+	assert voidptr(store.disk(id)?) == voidptr(view.text)
+	assert original.content == 'old'
+	committed := store.changes(0).revision
+	assert client.notify(did_save, doc + '}')! is Silent
+	assert store.changes(0).revision == committed
+	change := '{"textDocument":{"uri":"${uri}","version":5},' +
+		'"contentChanges":[{"text":"next"}]}'
+	client.notify('textDocument/didChange', change)!
+	assert store.disk(id)?.content == 'saved'
+	visible := store.visible_revision()
+	assert client.notify(did_save, doc + ',"text":""}')! is Silent
+	assert store.disk(id)?.content == ''
+	assert store.view(id)!.text.content == 'next'
+	assert store.version(id)! == 5
+	assert store.visible_revision() == visible
+	for invalid in ['{}', doc + ',"text":42}', doc + ',"text":null}'] {
+		assert client.notify(did_save, invalid)! is Notification
+	}
+	assert store.disk(id)?.content == ''
+}
+
+fn test_save_cannot_publish_a_lost_overlay_or_follow_a_retargeted_alias() {
+	mut fs := workspace_files()
+	path := '/lib/item.v'
+	alias := 'file:///edit.v'
+	fs.aliases['/edit.v'] = path
+	config := BuildConfig.from_platform('linux', 'amd64')!
+	source := Discovery.new(&fs, config, [])!
+	mut client := Client.initialize(protocol.save_caps, source: source)!
+	client.open(alias, 1, 'overlay')!
+	id := client.store.id(alias)?
+	doc := '{"textDocument":{"uri":"${alias}"}'
+	assert client.notify(did_save, doc + '}')! is Silent
+	assert client.store.disk(id)?.content == fs.contents[path]
+	assert client.store.view(id)!.text.content == 'overlay'
+	invalid := '{"textDocument":{"uri":"${alias}","version":2}}'
+	assert client.notify('textDocument/didChange', invalid)! is Notification
+	fs.contents[path] = 'persisted'
+	assert client.notify(did_save, doc + '}')! is Silent
+	assert client.store.disk(id)?.content == 'persisted'
+	fs.failures[path] = true
+	assert client.notify(did_save, doc + '}')! is Notification
+	assert client.store.disk(id)?.content == 'persisted'
+	assert client.notify(did_save, doc + ',"text":"saved\\n中"}')! is Silent
+	assert client.store.disk(id)?.content == 'saved\n中'
+	assert client.session.documents.lost[id] == 2
+	fs.aliases['/edit.v'] = '/app/main.v'
+	assert client.notify(did_save, doc + ',"text":"wrong"}')! is Notification
+	assert client.store.disk(id)?.content == 'saved\n中'
+	assert client.store.id('file:///app/main.v') == none
+}
+
+fn test_watched_changes_rewind_only_the_affected_warmed_files() {
+	mut client := Client.start('utf-16')!
+	mut d := &client.session.documents
+	uris := ['file:///a.v', 'file:///b.v', 'file:///c.v', 'file:///d.v']
+	files := uris.map(d.store.set_disk(it, 'module app')!)
+	client.modules([project.Module[vfs.FileId]{'app', files}])
+	client.open(uris[0], 1, 'module app')!
+	client.session.prime_workspace(none)!
+	graph := d.graph?
+	assert graph.warmed == uris.len
+	events := [uris[3], uris[0], uris[2], 'file:///bb.v']
+	d.refresh_workspace(events.map(FileEvent{it, .changed}))!
+	assert graph.warmed == 2
+	assert d.symbols.entries.get(uris[1]) != none
+	assert d.symbols.entries.get(uris[2]) == none
+	client.session.prime_workspace(none)!
+	assert graph.warmed == uris.len
+	assert d.symbols.entries.get(uris[2]) != none
+}
+
+fn test_save_invalidates_discovery_only_for_relevant_disk_changes() {
+	mut client := Client.initialize(protocol.save_caps)!
+	cases := {
+		'v.mod':    [1, 1, 2]
+		'item.v':   [1, 1, 1]
+		'data.txt': [0, 0, 0]
+	}
+	for name, expected in cases {
+		uri := 'file:///pkg/' + name
+		client.open(uri, 1, 'editor')!
+		alias := 'FILE://localhost/%70kg/' + name
+		doc := '{"textDocument":{"uri":"${alias}"}'
+		before := client.session.documents.projects.structure
+		for i, content in ['one', 'one', 'two'] {
+			body := doc + ',"text":"${content}"}'
+			assert client.notify(did_save, body)! is Silent
+			actual := client.session.documents.projects.structure - before
+			assert actual == u64(expected[i])
+		}
 	}
 }

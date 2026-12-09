@@ -232,7 +232,7 @@ fn (mut client Client) navigation_transcript(method string) ! {
 	content := 'struct Item {}\nfn f(x Item) { use(x) }'
 	mut doc := RepositoryDocument{ uri: 'untitled:x', content: content }
 	doc.open(mut client)
-	character := if method == 'definition' { 7 } else { 19 }
+	character := if method == 'typeDefinition' { 19 } else { 7 }
 	query := '{"jsonrpc":"2.0","id":"中😀","method":' +
 		'"textDocument/${method}","params":{"textDocument":' +
 		'{"uri":"untitled:x"},"position":{"line":1,"character":${character}}}}'
@@ -1164,7 +1164,7 @@ fn test_stdio_folding_ranges_follow_incremental_edits() {
 }
 
 fn test_stdio_navigation_links_follow_edits_and_close() {
-	for method in ['definition', 'typeDefinition'] {
+	for method in ['declaration', 'definition', 'typeDefinition'] {
 		mut client := Client.start()
 		defer { client.close() }
 		client.navigation_transcript(method)!

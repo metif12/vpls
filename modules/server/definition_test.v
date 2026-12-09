@@ -2,10 +2,14 @@ module server
 
 import modules.testkit.protocol { DocumentMethod }
 import modules.project { Module }
-import modules.lsp { LocationLink }
+import modules.lsp { LinkSupport, LocationLink, NavigationCapabilities }
 import modules.rpc { Codec, Payload, RemoteError, Response }
 import modules.text { Encoding, Position }
 import modules.vfs { FileId, Store, View }
+
+const definition_links = NavigationCapabilities{
+	definition: LinkSupport{ link_support: true }
+}
 
 const definition_request = DocumentMethod{ name: 'definition', id: '中😀' }
 
@@ -18,7 +22,7 @@ fn test_definition_projects_cross_file_ranges_in_all_encodings() {
 	mut session_workspace := &protocol.Workspace{ store: store }
 	mut session := Session.new(store, session_workspace)
 	session.state = .running
-	session.definition_links = true
+	session.navigation = definition_links
 	inputs := [Module[FileId]{'lib', [lib]}, Module[FileId]{'app', [app]}]
 	session_workspace.groups = [inputs]
 	session.documents.projects.structure++
@@ -44,7 +48,7 @@ fn test_definition_projects_cross_file_ranges_in_all_encodings() {
 	assert voidptr(current.syntax) == voidptr(analyzed.syntax)
 	snapshot := session.documents.project(view)!
 	assert voidptr(session.documents.project(view)!) == voidptr(snapshot)
-	session.definition_links = false
+	session.navigation = NavigationCapabilities{}
 	point := view.text.position(app_content.index('Item')?, .utf32)!
 	response := definition_request.at(mut session, view.uri, point)
 	locations := (response.outcome as Payload).decode[[]lsp.Location]()!
@@ -61,7 +65,7 @@ fn test_definition_rebuilds_visibility_and_retains_old_project_results() {
 	mut session_workspace := &protocol.Workspace{ store: store }
 	mut session := Session.new(store, session_workspace)
 	session.state = .running
-	session.definition_links = true
+	session.navigation = definition_links
 	inputs := [Module[FileId]{'app', [app]}, Module[FileId]{'lib', [lib]}]
 	session_workspace.groups = [inputs]
 	session.documents.projects.structure++
@@ -287,7 +291,7 @@ fn test_definition_reports_local_names_in_both_lsp_location_forms() {
 	view := store.view(id)!
 	for encoding in [Encoding.utf8, .utf16, .utf32] {
 		session.documents.encoding = encoding
-		session.definition_links = true
+		session.navigation = definition_links
 		point := view.text.position(content.index('use(y)')? + 4, encoding)!
 		target := view.text.position(content.index('y :=')?, encoding)!
 		response := definition_request.at(mut session, view.uri, point)
@@ -296,7 +300,7 @@ fn test_definition_reports_local_names_in_both_lsp_location_forms() {
 		assert links[0].origin_selection_range.start == point
 		assert links[0].target_uri == view.uri
 		assert links[0].target_selection_range.start == target
-		session.definition_links = false
+		session.navigation = NavigationCapabilities{}
 		plain := definition_request.at(mut session, view.uri, point)
 		locations := (plain.outcome as Payload).decode[[]lsp.Location]()!
 		assert locations.len == 1
@@ -313,7 +317,7 @@ fn test_definition_capture_targets_use_snapshot_protocol_coordinates() {
 	mut session_workspace := &protocol.Workspace{ store: store }
 	mut session := Session.new(store, session_workspace)
 	session.state = .running
-	session.definition_links = true
+	session.navigation = definition_links
 	view := store.view(id)!
 	for encoding in [Encoding.utf8, .utf16, .utf32] {
 		session.documents.encoding = encoding
@@ -341,7 +345,7 @@ fn test_body_module_and_closure_type_links_use_negotiated_coordinates() {
 	mut session_workspace := &protocol.Workspace{ store: store }
 	mut session := Session.new(store, session_workspace)
 	session.state = .running
-	session.definition_links = true
+	session.navigation = definition_links
 	inputs := [Module[FileId]{'lib', [lib]}, Module[FileId]{'app', [app]}]
 	session_workspace.groups = [inputs]
 	session.documents.projects.structure++
@@ -374,7 +378,7 @@ fn (cases DefinitionCases) check(content string) ! {
 	id := store.open('untitled:links', 1, content)!
 	mut session := Session.new(store, protocol.Workspace{ store: store })
 	session.state = .running
-	session.definition_links = true
+	session.navigation = definition_links
 	view := store.view(id)!
 	for encoding in [Encoding.utf8, .utf16, .utf32] {
 		session.documents.encoding = encoding

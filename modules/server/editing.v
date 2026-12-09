@@ -31,7 +31,7 @@ fn (p DocumentPosition) rename_target(mut d Documents) !RenameBinding {
 	}
 	query := p.resolve(mut d)!
 	missing := Fault{.request_failed, 'no declaration at rename position'}
-	target := query.target(query.site(false)) or { return missing }
+	target := query.target(query.site(.symbol)) or { return missing }
 	if target.member == none { return target }
 	decls := target.declarations(mut d)!
 	if decls.len == 0 { return missing }
@@ -42,8 +42,7 @@ fn (p DocumentPosition) rename_target(mut d Documents) !RenameBinding {
 }
 
 fn (mut s Session) prepare_rename(request Call) !Payload {
-	params := request.arguments[PositionParams]()!
-	point := s.position(params)!
+	point := s.position(request.arguments[PositionParams]()!)!
 	selected := point.rename_target(mut s.documents)!
 	if selected is WorkspaceDeclaration {
 		selected.check_rename() or { return Fault{.request_failed, err.msg()} }

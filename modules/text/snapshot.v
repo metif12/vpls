@@ -208,30 +208,36 @@ fn (s &Snapshot) line_end(row int) int {
 	return end
 }
 
+@[direct_array_access]
 pub fn (s &Snapshot) offset(position Position, encoding Encoding) !int {
 	if position.line < 0 || position.character < 0 {
 		return error('negative text position')
 	}
 	if position.line >= s.line_count() { return s.content.len }
-	content := s.content
-	line := s.line(position.line)
+	start := s.line(position.line)
 	end := s.line_end(position.line)
+	column := position.character
+	if column >= end - start { return end }
 	if encoding == .utf8 {
-		offset := line + int_min(position.character, end - line)
-		Source.boundary(content, offset)!
+		offset := start + column
+		Source.boundary(s.content, offset)!
 		return offset
 	}
-	mut units := 0
-	mut offset := line
-	for offset < end && units < position.character {
-		byte := content[offset]
-		offset += 1 + int(byte >= 0xc0) + int(byte >= 0xe0) + int(byte >= 0xf0)
-		units += 1 + int(encoding == .utf16 && byte >= 0xf0)
+	mut at, mut units := start, 0
+	for at < end && units < column {
+		byte := s.content[at]
+		units++
+		if byte < 0x80 {
+			at++
+			continue
+		}
+		at += 2 + int(byte >= 0xe0) + int(byte >= 0xf0)
+		units += int(encoding == .utf16 && byte >= 0xf0)
 	}
-	if units > position.character {
+	if units > column {
 		return error('position splits a Unicode scalar')
 	}
-	return offset
+	return at
 }
 
 pub fn (s &Snapshot) position(offset int, encoding Encoding) !Position {

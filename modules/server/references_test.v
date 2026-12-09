@@ -3,7 +3,7 @@ module server
 import modules.testkit.protocol { DocumentMethod }
 import os
 import modules.host { Toolchain }
-import modules.lsp
+import modules.lsp { LinkSupport, NavigationCapabilities }
 import modules.project { LocalPath, Module }
 import modules.rpc { Payload, RemoteError }
 import modules.text { Encoding, Position }
@@ -264,7 +264,9 @@ fn test_generic_member_navigation_collects_workspace_instantiations() {
 	locations := (reply.outcome as Payload).decode[[]lsp.Location]()!
 	expected := ['untitled:alpha', 'untitled:bravo']
 	assert locations.map(it.uri) == expected
-	session.definition_links = true
+	session.navigation = NavigationCapabilities{
+		definition: LinkSupport{ link_support: true }
+	}
 	linked := method.at(mut session, uri, point)
 	links := (linked.outcome as Payload).decode[[]lsp.LocationLink]()!
 	assert links.map(it.target_uri) == expected

@@ -13,7 +13,6 @@ import modules.hir {
 	Occurrences,
 	Span,
 }
-import modules.ast { Imports }
 
 @[heap; noinit]
 pub struct Project {
@@ -40,24 +39,9 @@ pub fn (p &Project) source(file FileId) ?Source {
 	return Source{ ...source, view: view }
 }
 
-pub struct ImportLink {
-pub:
-	range  Span
-	target string
-}
-
-pub fn (p &Project) import_links(file FileId) ![]ImportLink {
-	source := p.source(file) or { return error('missing source') }
-	root := source.queries.syntax.tree.root()
-	mut links := []ImportLink{}
-	for path in Imports.from(root) {
-		p.world.control.poll(0)!
-		id := p.world.import_file(file, path.name) or { continue }
-		target := p.source(id) or { continue }
-		range := Span{path.start, path.end}
-		links << ImportLink{range, target.view.uri}
-	}
-	return links
+pub fn (p &Project) import_uri(file FileId, path string) ?string {
+	id := p.world.import_file(file, path)?
+	return p.world.input[Source](id)?.view.uri
 }
 
 fn (p &Project) source_bytes() uint {

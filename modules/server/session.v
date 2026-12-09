@@ -1,7 +1,7 @@
 module server
 
 import modules.formatting { DocumentFormatter }
-import modules.lsp { ServerCapabilities }
+import modules.lsp { NavigationCapabilities, ServerCapabilities }
 import modules.rpc {
 	Fault,
 	Message,
@@ -101,24 +101,22 @@ fn (mut q RefreshQueue) dispatch() Action {
 pub struct Session {
 	formatter ?DocumentFormatter
 mut:
-	state                 State
-	documents             Documents
-	symbols               SymbolOptions
-	fold_options          lsp.FoldingOptions
-	definition_links      bool
-	type_definition_links bool
-	implementation_links  bool
-	hover_format          lsp.MarkupKind
-	token_options         lsp.TokenOptions
-	refresh               RefreshQueue
-	signature_options     lsp.SignatureOptions
-	inlay_fields          lsp.HintFields
-	format_on_save        bool
-	watch_files           bool
-	versioned_edits       bool
-	action_options        lsp.CodeActionOptions
-	lenses                lsp.LensOptions
-	completion_options    lsp.CompletionOptions
+	state              State
+	documents          Documents
+	symbols            SymbolOptions
+	fold_options       lsp.FoldingOptions
+	navigation         NavigationCapabilities
+	hover_format       lsp.MarkupKind
+	token_options      lsp.TokenOptions
+	refresh            RefreshQueue
+	signature_options  lsp.SignatureOptions
+	inlay_fields       lsp.HintFields
+	format_on_save     bool
+	watch_files        bool
+	versioned_edits    bool
+	action_options     lsp.CodeActionOptions
+	lenses             lsp.LensOptions
+	completion_options lsp.CompletionOptions
 }
 
 pub fn Session.new(store &vfs.Store, source WorkspaceSource,
@@ -196,9 +194,10 @@ const request_handlers = map[string]RequestHandler{
 	'textDocument/documentLink':         Session.document_links
 	'textDocument/inlayHint':            Session.inlay_hints
 	'inlayHint/resolve':                 Session.resolve_inlay
-	'textDocument/definition':           Session.definition
-	'textDocument/typeDefinition':       Session.definition
-	'textDocument/implementation':       Session.implementations
+	goto_declaration:                    Session.navigate
+	'textDocument/definition':           Session.navigate
+	goto_type:                           Session.navigate
+	goto_impl:                           Session.navigate
 	prepare_calls_method:                Session.prepare_hierarchy
 	'textDocument/prepareTypeHierarchy': Session.prepare_hierarchy
 	incoming_calls_method:               Session.related_calls
@@ -274,9 +273,7 @@ fn (mut s Session) configure(params lsp.InitializeParams) !ServerCapabilities {
 	s.fold_options = folding
 	s.symbols.document = document.document_symbol.options()
 	s.symbols.workspace = client.workspace.symbol.options()
-	s.definition_links = document.definition.link_support
-	s.type_definition_links = document.type_definition.link_support
-	s.implementation_links = document.implementation.link_support
+	s.navigation = document.NavigationCapabilities
 	s.hover_format = lsp.MarkupKind.preferred(document.hover.content_format)
 	s.signature_options = document.signature_help.options()
 	s.inlay_fields = lsp.HintFields.negotiate(document.inlay_hint)

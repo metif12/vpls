@@ -81,6 +81,7 @@ pub:
 }
 
 pub struct TextDocumentCapabilities {
+	NavigationCapabilities
 pub:
 	synchronization SyncCapabilities
 	inlay_hint      ?InlayCapabilities @[json: 'inlayHint']
@@ -89,9 +90,6 @@ pub:
 	diagnostic      ?DynamicRegistration
 	diagnostic_push PublishDiagnosticsCapabilities @[json: 'publishDiagnostics']
 	completion      CompletionCapabilities
-	definition      DefinitionCapabilities
-	type_definition DefinitionCapabilities @[json: 'typeDefinition']
-	implementation  DefinitionCapabilities
 	hover           HoverCapabilities
 	signature_help  SignatureCapabilities @[json: 'signatureHelp']
 	semantic_tokens ?SemanticCapabilities @[json: 'semanticTokens']
@@ -156,6 +154,7 @@ pub:
 	on_type          OnTypeOptions @[json: 'documentOnTypeFormattingProvider']
 
 	hover               bool = true     @[json: 'hoverProvider']
+	declaration         bool = true     @[json: 'declarationProvider']
 	definition          bool = true     @[json: 'definitionProvider']
 	type_definition     bool = true     @[json: 'typeDefinitionProvider']
 	implementation      bool = true     @[json: 'implementationProvider']

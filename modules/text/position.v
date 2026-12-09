@@ -6,10 +6,9 @@ pub enum Encoding {
 	utf32  @[json: 'utf-32']
 }
 
+@[direct_array_access]
 pub fn (e Encoding) count(content string) int {
-	if e == .utf8 {
-		return content.len
-	}
+	if e == .utf8 || content.is_pure_ascii() { return content.len }
 	mut units := 0
 	for byte in content {
 		units += int(byte & 0xc0 != 0x80)

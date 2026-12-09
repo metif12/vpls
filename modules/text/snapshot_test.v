@@ -17,6 +17,24 @@ fn test_unicode_positions_in_all_encodings() {
 	assert snapshot.position(17, .utf16)! == Position{1, 1}
 }
 
+fn test_offsets_after_ascii_and_multibyte_runs() {
+	padding := '\t'.repeat(8192)
+	header := 'x\r\n'
+	line := '中' + padding + '😀'
+	file := Snapshot.new(header + line + '\r')!
+	end := header.len + line.len
+	start := padding.len + 1
+	emoji := Position{1, start}
+	assert file.offset(emoji, .utf16)! == end - '😀'.len
+	assert file.offset(emoji, .utf32)! == end - '😀'.len
+	last := Position{1, start + 1}
+	if _ := file.offset(last, .utf16) {
+		assert false
+	}
+	assert file.offset(last, .utf32)! == end
+	assert file.offset(Position{1, max_int}, .utf16)! == end
+}
+
 fn test_line_index_shares_unchanged_prefix_and_shifted_suffix() {
 	content := 'line\n'.repeat(6000) + 'last'
 	before := Snapshot.new(content)!

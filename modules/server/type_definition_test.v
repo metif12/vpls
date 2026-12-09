@@ -23,14 +23,17 @@ fn test_type_navigation_negotiates_independent_links_and_unicode() {
 		'"typeDefinition":{"linkSupport":true}}}}}'
 	response := session.handle(Codec{}.decode(packet)!) as Response
 	assert response.encode().contains('"typeDefinitionProvider":true')
-	assert !session.definition_links
-	assert session.type_definition_links
+	assert !session.navigation.definition.link_support
+	assert session.navigation.type_definition.link_support
 	session.state = .running
 	modules := [Module[FileId]{'lib', [lib]}, Module[FileId]{'app', [app]}]
 	session_workspace.groups = [modules]
 	session.documents.projects.structure++
 	view := store.view(app)!
 	target := store.view(lib)!
+	declaration := DocumentMethod{ name: 'declaration' }
+	field := library.index('row Row')?
+	end := field + 'row'.len
 	for encoding in [Encoding.utf8, .utf16, .utf32] {
 		session.documents.encoding = encoding
 		point := view.text.position(content.last_index('row')?, encoding)!
@@ -41,8 +44,12 @@ fn test_type_navigation_negotiates_independent_links_and_unicode() {
 		assert links[0].target_uri == target.uri
 		expected := target.text.position(library.index('Row')?, encoding)!
 		assert links[0].target_selection_range.start == expected
+		reply := declaration.at(mut session, view.uri, point)
+		hits := (reply.outcome as Payload).decode[[]Location]()!
+		range := target.text.range(field, end, encoding)!
+		assert hits == [Location{target.uri, range}]
 	}
-	session.type_definition_links = false
+	session.navigation = lsp.NavigationCapabilities{}
 	point := view.text.position(content.last_index('row')?, .utf32)!
 	plain := type_definition_request.at(mut session, view.uri, point)
 	locations := (plain.outcome as Payload).decode[[]Location]()!

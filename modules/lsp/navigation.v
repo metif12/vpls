@@ -1,6 +1,6 @@
 module lsp
 
-import modules.analysis { CallGroup, Declaration, Destination }
+import modules.analysis { CallGroup, Declaration }
 import modules.rpc { ArrayOutput, Payload }
 import modules.task { Control }
 import modules.text { Encoding, Range }
@@ -12,7 +12,15 @@ pub:
 	position      InputPosition      @[required]
 }
 
-pub struct DefinitionCapabilities {
+pub struct NavigationCapabilities {
+pub:
+	declaration     LinkSupport
+	definition      LinkSupport
+	type_definition LinkSupport @[json: 'typeDefinition']
+	implementation  LinkSupport
+}
+
+pub struct LinkSupport {
 pub:
 	link_support bool @[json: 'linkSupport']
 }
@@ -29,18 +37,6 @@ pub fn (a Location) < (b Location) bool {
 	return a.range.end < b.range.end
 }
 
-pub struct NavigationTarget {
-	Destination
-pub:
-	encoding Encoding
-	origin   Range
-}
-
-pub fn Location.at(hit NavigationTarget) !Location {
-	selection := hit.source.range(hit.selection, hit.encoding)!
-	return Location{hit.source.view.uri, selection}
-}
-
 pub struct LocationLink {
 pub:
 	origin_selection_range Range  @[json: 'originSelectionRange']
@@ -53,12 +49,6 @@ pub fn (a LocationLink) < (b LocationLink) bool {
 	left := Location{a.target_uri, a.target_selection_range}
 	right := Location{b.target_uri, b.target_selection_range}
 	return left < right
-}
-
-pub fn LocationLink.at(hit NavigationTarget) !LocationLink {
-	selected := Location.at(hit)!
-	range := hit.source.range(hit.range, hit.encoding)!
-	return LocationLink{hit.origin, selected.uri, range, selected.range}
 }
 
 pub struct HierarchySymbol {

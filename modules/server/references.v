@@ -29,7 +29,7 @@ fn (p DocumentPosition) occurrences(mut d Documents,
 	}
 	at := p.resolve(mut d)!
 	if file != none && p.index().surface.templates.len == 0 {
-		site := at.site(false) or { return hir.no_occurrences }
+		site := at.site(.symbol) or { return hir.no_occurrences }
 		return at.project.references_at(at.file, site, file)
 	}
 	return at.occurrences(mut d, file)
@@ -57,7 +57,7 @@ fn (mut d Documents) locations(found Occurrences, include bool) ![]Location {
 fn (q ProjectPosition) occurrences(mut d Documents,
 	file ?FileId) !Occurrences {
 	base := q.project
-	site := q.site(false) or { return hir.no_occurrences }
+	site := q.site(.symbol) or { return hir.no_occurrences }
 	mut items := []Occurrence{}
 	target := q.target(site) or {
 		return base.references_at(q.file, site, file)
@@ -75,8 +75,7 @@ fn (q ProjectPosition) occurrences(mut d Documents,
 }
 
 fn (mut s Session) document_highlights(request Call) !Payload {
-	params := request.arguments[PositionParams]()!
-	point := s.position(params)!
+	point := s.position(request.arguments[PositionParams]()!)!
 	found := point.occurrences(mut s.documents, point.view.id)!
 	items := found.items
 	mut highlights := []DocumentHighlight{cap: items.len}

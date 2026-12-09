@@ -65,6 +65,20 @@ fn (f DemandFixture) query(mut session Session) !ProjectPosition {
 	return positioned.resolve(mut session.documents)
 }
 
+fn test_document_links_without_imports_skip_project_discovery() {
+	mut store := &Store{}
+	provider := ObservedWorkspace.system()!
+	mut session := Session.new(store, provider)
+	session.state = .running
+	uri := 'untitled:links'
+	id := store.open(uri, 1, 'module main\nfn main() {}')!
+	method := protocol.DocumentMethod{ name: 'documentLink' }
+	reply := method.at(mut session, uri, text.Position{})
+	assert (reply.outcome as Payload).to_json() == '[]'
+	assert provider.reads.resolved.len == 0
+	assert session.documents.projects.cached(id) == none
+}
+
 fn test_implementation_of_concrete_type_skips_unimported_modules() {
 	fixture := DemandFixture.new()!
 	defer { os.rmdir_all(fixture.root) or { panic(err) } }
@@ -755,7 +769,8 @@ fn test_local_queries_do_not_load_dependencies_and_semantic_queries_upgrade() {
 	assert query.site.occurrences(documents.files.Control)!.items.len == 2
 	completion := source.completions(point + 1, 128, documents.files.Control)!
 	assert completion.candidates.len == 1
-	imported := DocumentPosition{source, fixture.main.index('Item')?, .utf16}
+	item := fixture.main.index('Item')?
+	imported := DocumentPosition{source, item, .utf16}
 	resolved := imported.resolve(mut documents)!
 	assert resolved.project.definition(id, imported.offset) != none
 	assert provider.reads.resolved == [[fixture.uri]]

@@ -18,8 +18,11 @@ fn test_lifecycle_and_id_preservation() {
 	store := &Store{}
 	mut session_workspace := &protocol.Workspace{ store: store }
 	mut session := Session.new(store, session_workspace)
+	sync := '"synchronization":{"willSaveWaitUntil":true}'
+	caps := '"capabilities":{"textDocument":{${sync}}}'
+	settings := '"initializationOptions":{"formatOnSave":true}'
 	init := '{"jsonrpc":"2.0","id":"","method":"initialize",' +
-		'"params":{"capabilities":{},"future":true}}'
+		'"params":{${caps},${settings},"future":true}}'
 	response := session.handle(codec.decode(init)!) as Response
 	assert response.id? == Id('')
 	assert response.outcome is Payload
@@ -27,6 +30,7 @@ fn test_lifecycle_and_id_preservation() {
 	initialized := result.decode[InitializeResult]()!
 	assert initialized.server_info.name == 'vpls'
 	assert !initialized.capabilities.formatting
+	assert !initialized.capabilities.text_document_sync.save_edits
 	assert initialized.capabilities.range_formatting == none
 	assert session.state == .initializing
 	note := '{"jsonrpc":"2.0","method":"initialized","params":{}}'

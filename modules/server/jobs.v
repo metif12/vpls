@@ -1,36 +1,21 @@
 module server
 
-import modules.lsp { FileAnchor }
-import modules.rpc { Id, Payload, Response }
-import modules.task { Control }
+import modules.formatting { DocumentFormatter }
+import modules.lsp { FileAnchor, InputRange }
+import modules.rpc { Id, Response }
 import modules.text { Encoding }
 import modules.vfs { View }
-
-interface DocumentOperation {
-	execute(view View, encoding Encoding, control Control) !Payload
-}
 
 struct DocumentJob {
 	Registration
 	id        Id
 	anchor    FileAnchor
-	operation DocumentOperation
-}
-
-fn (mut d Documents) execute(call Call, uri string,
-	operation DocumentOperation) !Action {
-	id := d.file(uri)!
-	if ticket := call.background {
-		anchor := FileAnchor{id, d.store.visible_revision()}
-		return DocumentJob{ticket, call.id, anchor, operation}
-	}
-	view := d.store.view(id)!
-	payload := operation.execute(view, d.encoding, call.Control)!
-	return Response{call.id, payload}
+	formatter DocumentFormatter
+	ranges    ?[]InputRange
 }
 
 fn (job DocumentJob) run(view View, encoding Encoding, mut inbox Mailbox) {
-	response := if data := job.operation.execute(view, encoding, job.Control) {
+	response := if data := job.execute(view, encoding) {
 		Response{job.id, data}
 	} else {
 		Response.failure(job.id, err)

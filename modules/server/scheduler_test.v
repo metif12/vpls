@@ -258,6 +258,7 @@ fn check_outdated_formatting(method string) ! {
 	formatter := PausedFormatter{chan bool{cap: 1}}
 	mut session := Session.new(store, source, DocumentFormatter(formatter))
 	session.state = .running
+	session.format_on_save = true
 	wire := &BlockingWire{}
 	mut app := Server.new(wire, Codec{}, session)
 	mut inbox := &Mailbox{ limit: 4096 }
@@ -267,6 +268,7 @@ fn check_outdated_formatting(method string) ! {
 	range := positions.Range{ end: positions.Position{0, 3} }
 	encoded := json2.encode(range)
 	end := match method {
+		before_save_method { ',"reason":1}' }
 		'textDocument/rangeFormatting' { ',"range":${encoded}}' }
 		'textDocument/rangesFormatting' { ',"ranges":[${encoded}]}' }
 		else { '}' }

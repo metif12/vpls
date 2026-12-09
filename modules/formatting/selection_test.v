@@ -48,6 +48,25 @@ fn test_range_projection_tracks_inserted_and_deleted_separators() {
 	assert Replacements(edits).apply(source)! == expected
 }
 
+fn test_projection_resynchronizes_after_an_interpolated_string() {
+	header := 'fn f(n int) {\n'
+	first := " s:='n=\${n}'; x:=1\n"
+	last := ' y:=2\n}\n'
+	source := header + first + last
+	formatted := "\ts := 'n=\${n}'\n\tx := 1\n"
+	target := header + formatted + '\ty := 2\n}\n'
+	wanted := header + formatted + last
+	driver := FormatterFixture({
+		source: target
+		wanted: target
+	})
+	file := Snapshot.new(source)!
+	mut spans := [Span{header.len, header.len + first.len}]
+	selected := Selection.within(file, mut spans)
+	edits := selected.format('untitled:interpolation', driver, Control{})!
+	assert Replacements(edits).apply(source)! == wanted
+}
+
 fn test_contained_rewrite_with_only_spacing_changes_outside() {
 	source := 'module   main\n\nfn f() {\n\tx := "v"\n}\n'
 	expected := source.replace('"v"', "'v'")

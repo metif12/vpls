@@ -90,6 +90,30 @@ pub:
 	text_document DocumentIdentifier @[json: 'textDocument'; required]
 }
 
+@[json_as_number]
+pub enum SaveReason {
+	manual = 1
+	after_delay
+	focus_out
+}
+
+pub fn (mut reason SaveReason) from_json_number(raw string) ! {
+	value := Integer.parse(raw)!
+	reason = SaveReason.from(int(value)) or {
+		return error('invalid save reason')
+	}
+}
+
+pub fn (mut reason SaveReason) from_json_string(_ string) ! {
+	return error('expected an integer save reason')
+}
+
+pub struct WillSaveParams {
+	DocumentParams
+pub:
+	reason SaveReason @[required]
+}
+
 pub struct DidSaveParams {
 	DocumentParams
 pub:

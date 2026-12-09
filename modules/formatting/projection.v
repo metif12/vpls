@@ -1,33 +1,49 @@
 module formatting
 
 import modules.hir { Span }
-import modules.lexer { Kind, Lexed, Token }
+import modules.lexer { Kind, Lexed, Scanner, Token }
 import modules.task { Control }
 import modules.text { LineEndings, Replacement, Replacements }
 
 struct TokenStream {
-	Lexed
+	Scanner
+	control Control
 mut:
+	index ?&Lexed
 	at    int
 	end   int
 	ahead [256]int
 }
 
 fn (mut s TokenStream) word() Token {
-	for s.kinds[s.at] == .whitespace { s.at++ }
-	return s.token(s.at)
+	if index := s.index {
+		for index.kinds[s.at] == .whitespace { s.at++ }
+		return index.token(s.at)
+	}
+	for {
+		word := s.next() or { break }
+		if word.kind != .whitespace { return word }
+		s.at++
+	}
+	return Token{.eof, s.source.len, s.source.len}
 }
 
 fn (mut s TokenStream) distance(kind Kind) !int {
+	index := s.index or {
+		input := Lexed.new(s.source, s.control)
+		s.control.poll(0)!
+		s.index = input
+		input
+	}
 	slot := int(kind)
 	mut i := int_max(s.ahead[slot], s.at)
-	for i < s.kinds.len {
+	for i < index.kinds.len {
 		s.control.poll(i)!
-		if s.kinds[i] == kind { break }
+		if index.kinds[i] == kind { break }
 		i++
 	}
 	s.ahead[slot] = i
-	return if i == s.kinds.len { max_int } else { i - s.at }
+	return if i == index.kinds.len { max_int } else { i - s.at }
 }
 
 fn (mut s TokenStream) accept(word Token) (Span, Span) {

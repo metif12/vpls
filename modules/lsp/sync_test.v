@@ -66,7 +66,7 @@ fn test_encoding_negotiation_honors_supported_client_order() {
 		note := Codec{}.decode(request)! as Notification
 		params := note.params?.decode[InitializeParams]()!
 		result := params.capabilities.negotiate()
-		assert result.position_encoding == expected
+		assert json2.encode(result.position_encoding) == '"${expected}"'
 		assert result.text_document_sync.open_close
 		assert result.text_document_sync.change == 2
 	}
@@ -169,5 +169,44 @@ fn test_save_capability_requires_client_support() {
 		body := '{"textDocument":${options}}'
 		client := decode[ClientCapabilities](body, strict: true)!
 		assert client.negotiate().text_document_sync.save == enabled
+	}
+}
+
+fn test_will_save_requires_a_standard_integer_reason() {
+	document := '{"textDocument":{"uri":"untitled:x"}'
+	input := document + ',"reason":'
+	invalid := ['null', '0', '4', '-1', '1.5', '2e0', '"manual"', '"2"']
+	mut packets := [document + '}']
+	for value in invalid { packets << input + value + '}' }
+	for body in packets {
+		decode[WillSaveParams](body, strict: true) or { continue }
+		assert false, body
+	}
+	reasons := [SaveReason.manual, .after_delay, .focus_out]
+	for i, expected in reasons {
+		body := input + '${i + 1}}'
+		params := decode[WillSaveParams](body, strict: true)!
+		assert params.reason == expected
+		assert json2.encode(params) == body
+	}
+}
+
+fn test_save_edits_negotiate_independently_of_code_lens_settings() {
+	sync := '"synchronization":{"willSaveWaitUntil":true}'
+	caps := '{"textDocument":{${sync}}}'
+	for option in ['true', 'false', 'null', '"true"', '{}'] {
+		settings := '{"runnableCommand":"run","formatOnSave":${option}}'
+		body := '{"capabilities":${caps},"initializationOptions":${settings}}'
+		params := decode[InitializeParams](body, strict: true)!
+		assert params.lenses().runnables()
+		advertised := params.capabilities.negotiate(params.formatting(true))
+		assert advertised.text_document_sync.save_edits == (option == 'true')
+	}
+	options := '"initializationOptions":{"formatOnSave":true}'
+	missing := '{"capabilities":{},${options}}'
+	for body in [missing, '{"capabilities":${caps}}'] {
+		params := decode[InitializeParams](body, strict: true)!
+		server := params.capabilities.negotiate(params.formatting(true))
+		assert !server.text_document_sync.save_edits
 	}
 }

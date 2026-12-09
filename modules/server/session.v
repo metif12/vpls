@@ -113,6 +113,7 @@ mut:
 	refresh               RefreshQueue
 	signature_options     lsp.SignatureOptions
 	inlay_fields          lsp.HintFields
+	format_on_save        bool
 	watch_files           bool
 	versioned_edits       bool
 	action_options        lsp.CodeActionOptions
@@ -279,7 +280,6 @@ fn (mut s Session) configure(params lsp.InitializeParams) !ServerCapabilities {
 	s.hover_format = lsp.MarkupKind.preferred(document.hover.content_format)
 	s.signature_options = document.signature_help.options()
 	s.inlay_fields = lsp.HintFields.negotiate(document.inlay_hint)
-	s.documents.encoding = client.encoding()
 	s.token_options = tokens
 	refresh := client.workspace.semantic_tokens.refresh_support
 	if refresh && tokens.provider != none {
@@ -296,20 +296,23 @@ fn (mut s Session) configure(params lsp.InitializeParams) !ServerCapabilities {
 	}
 	s.lenses = params.lenses()
 	lenses := s.lenses.provider()
-	run := s.lenses.runnables()
+	commands := if s.lenses.runnables() {
+		lsp.ExecuteCommandOptions{}
+	} else {
+		none
+	}
 	if lenses != none && client.workspace.code_lens.refresh_support {
 		s.refresh[lens_refresh] = Subscription{}
 	}
-	can_format := s.formatter != none
-	ranges := if can_format { document.range_format } else { none }
+	base := client.negotiate(params.formatting(s.formatter != none))
+	s.documents.encoding = base.position_encoding
+	s.format_on_save = base.text_document_sync.save_edits
 	return ServerCapabilities{
-		...client.negotiate()
-		formatting:       can_format
-		range_formatting: ranges
-		inlay_hints:      lsp.ResolveProvider{s.inlay_fields.deferred()}
-		code_lens:        lenses
-		execute_command:  if run { lsp.ExecuteCommandOptions{} } else { none }
-		semantic_tokens:  tokens.provider
+		...base
+		inlay_hints:     lsp.ResolveProvider{s.inlay_fields.deferred()}
+		code_lens:       lenses
+		execute_command: commands
+		semantic_tokens: tokens.provider
 	}
 }
 

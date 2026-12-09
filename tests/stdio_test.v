@@ -590,6 +590,8 @@ fn test_stdio_interactive_lifecycle() {
 	assert sync['openClose']!.bool()
 	assert sync['change']!.int() == 2
 	client.send('{"jsonrpc":"2.0","method":"initialized","params":{}}')
+	document := '{"textDocument":{"uri":"untitled:save"},"reason":1}'
+	client.expect_fault('textDocument/willSaveWaitUntil', document, -32601)!
 	client.send('{"jsonrpc":"2.0","method":"unknown"}')
 	client.send('{"jsonrpc":"2.0","id":"","method":"shutdown"}')
 	shutdown := client.response()!
@@ -604,7 +606,12 @@ fn test_stdio_interactive_lifecycle() {
 fn test_stdio_formats_the_open_snapshot_and_returns_applicable_edits() {
 	mut client := Client.start()
 	defer { client.close() }
-	caps := client.initialize('{"capabilities":{}}')!
+	support := '"synchronization":{"willSaveWaitUntil":true}'
+	options := '"initializationOptions":{"formatOnSave":true}'
+	params := '{"capabilities":{"textDocument":{${support}}},${options}}'
+	caps := client.initialize(params)!
+	sync := caps['textDocumentSync']!.as_map()
+	assert sync['willSaveWaitUntil']!.bool()
 	assert caps['documentFormattingProvider']!.bool()
 	provider := caps['documentRangeFormattingProvider']!.as_map()
 	assert !provider['rangesSupport']!.bool()
@@ -617,18 +624,29 @@ fn test_stdio_formats_the_open_snapshot_and_returns_applicable_edits() {
 	uri := urllib.URL{ scheme: 'file', path: path }.str()
 	content := "module main\r\n\r\nconst greeting = '🌍'  + 'V'\r\n"
 	mut doc := RepositoryDocument{ uri: uri, content: content }
-	doc.open(mut client)
 	document := json2.encode(lsp.DocumentIdentifier{uri})
-	params := '{"textDocument":${document},' +
+	save := '{"textDocument":${document},"reason":1}'
+	method := 'textDocument/willSaveWaitUntil'
+	client.expect_fault(method, save, -32602)!
+	doc.open(mut client)
+	format := '{"textDocument":${document},' +
 		'"options":{"tabSize":4,"insertSpaces":false}}'
-	edits := client.document[[]lsp.TextEdit]('formatting', params)!
+	edits := client.document[[]lsp.TextEdit]('formatting', format)!
 	range := Range{Position{2, 22}, Position{2, 23}}
-	assert edits == [lsp.TextEdit{range, ''}]
+	expected := [lsp.TextEdit{range, ''}]
+	assert edits == expected
+	for reason in [1, 2, 3] {
+		body := '{"textDocument":${document},"reason":${reason}}'
+		response := client.call(method, body)!
+		assert json2.decode[[]lsp.TextEdit](response.json_str())! == expected
+	}
 	doc.change([Edit{edits[0].range, edits[0].new_text}], mut client)!
-	empty := client.call('textDocument/formatting', params)!
+	empty := client.call('textDocument/formatting', format)!
 	assert empty.json_str() == '[]'
+	assert client.call(method, save)!.json_str() == '[]'
 	doc.change([Edit{ text: 'fn broken( }' }], mut client)!
-	client.expect_fault('textDocument/formatting', params, -32803)!
+	client.expect_fault('textDocument/formatting', format, -32803)!
+	client.expect_fault(method, save, -32803)!
 	assert os.read_file(path)! == disk
 	client.shutdown()!
 }

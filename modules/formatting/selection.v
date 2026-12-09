@@ -1,7 +1,7 @@
 module formatting
 
 import modules.hir { Span }
-import modules.lexer { Lexed }
+import modules.lexer { Scanner }
 import modules.project { LocalPath }
 import modules.task { Control }
 import modules.text { Replacement, Snapshot }
@@ -75,13 +75,13 @@ pub fn (s Selection) format(uri string, driver DocumentFormatter,
 	area := Span{edit.start, edit.end}
 	overlap := pending.intersection(area) or { return [] }
 	if overlap == area { return [edit] }
-	before := TokenStream{ Lexed: Lexed.new(s.source.content, control) }
-	after := TokenStream{ Lexed: Lexed.new(output, control) }
+	before := Scanner{ source: s.source.content }
+	after := Scanner{ source: output }
 	mut plan := Projection{
 		selection: pending
 		endings:   change.endings
-		before:    before
-		after:     after
+		before:    TokenStream{ Scanner: before, control: control }
+		after:     TokenStream{ Scanner: after, control: control }
 	}
 	plan.align(control)!
 	return plan.verify(uri, driver)

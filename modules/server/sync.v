@@ -60,23 +60,24 @@ fn (d &Documents) uri(requested string) !string {
 	if id := d.store.id(requested) {
 		return d.store.uri(id)
 	}
+	return d.canonical(requested)
+}
+
+fn (d &Documents) canonical(requested string) !string {
 	return LocalPath.canonical(requested, d.workspace_source) or {
 		return Fault{.invalid_params, err.msg()}
 	}
 }
 
 fn (mut d Documents) file(requested string) !FileId {
+	if id := d.store.loaded(requested) { return id }
 	uri := d.uri(requested)!
-	if id := d.store.loaded(uri) {
-		d.synchronized(id)!
-		return id
-	}
+	if id := d.store.loaded(uri) { return id }
 	return d.load_disk(uri) or { return Fault{.invalid_params, err.msg()} }
 }
 
 fn (mut d Documents) view(requested string) !View {
-	id := d.file(requested)!
-	return d.store.view(id)
+	return d.project_view(d.file(requested)!)
 }
 
 fn (mut d Documents) load_disk(uri string) !FileId {
@@ -148,6 +149,16 @@ fn (mut d Documents) open(payload Payload) ! {
 	d.lost.delete(id)
 }
 
+fn (d &Documents) open_target(requested string, resolved ?string) !FileId {
+	uri := resolved or { d.canonical(requested)! }
+	id := d.store.id(requested) or { d.store.id(uri) or { FileId(-1) } }
+	if !d.store.is_open(id) {
+		return Fault{.invalid_params, 'document is not open'}
+	}
+	if d.store.uri(id)! != uri { return stale_target }
+	return id
+}
+
 fn (mut d Documents) save(payload Payload) ! {
 	params := payload.decode[lsp.DidSaveParams]()!
 	requested := params.text_document.uri
@@ -155,9 +166,7 @@ fn (mut d Documents) save(payload Payload) ! {
 	path := LocalPath.from_uri(requested)!
 	target := LocalPath(d.workspace_source.resolve_path(path)!)
 	uri := LocalPath.uri(target)!
-	id := d.store.id(requested) or { d.store.id(uri) or { FileId(-1) } }
-	if !d.store.is_open(id) { return error('document is not open') }
-	if d.store.uri(id)! != uri { return stale_target }
+	id := d.open_target(requested, uri)!
 	content := if text := params.text {
 		text.decode_string()!
 	} else {

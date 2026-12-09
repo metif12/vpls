@@ -1,24 +1,28 @@
 module server
 
-import modules.formatting { DocumentFormatter, Selection, TypedLine }
+import modules.formatting { Selection, TypedLine }
 import modules.hir { Span }
 import modules.lsp {
 	FormattingParams,
 	InputRange,
 	RangeFormattingParams,
 	RangesFormattingParams,
+	WillSaveParams,
 }
-import modules.rpc { Fault, Payload }
-import modules.task { Control }
+import modules.rpc { Fault, Payload, Response }
 import modules.text { Encoding }
 import modules.vfs { View }
 
 type FormatHandler = fn (mut Session, Call) !Action
 
+const before_save_method = 'textDocument/willSaveWaitUntil'
+const save_disabled = Fault{.method_not_found, 'save formatting is disabled'}
+
 const external_formats = map[string]FormatHandler{
-	'textDocument/formatting':       format_document[FormattingParams]
-	'textDocument/rangeFormatting':  format_document[RangeFormattingParams]
-	'textDocument/rangesFormatting': format_document[RangesFormattingParams]
+	'textDocument/formatting':       DocumentJob.request[FormattingParams]
+	'textDocument/rangeFormatting':  DocumentJob.request[RangeFormattingParams]
+	'textDocument/rangesFormatting': DocumentJob.request[RangesFormattingParams]
+	before_save_method:              DocumentJob.request[WillSaveParams]
 }
 
 fn (mut s Session) on_type_formatting(request Call) !Payload {
@@ -39,38 +43,50 @@ fn (mut s Session) on_type_formatting(request Call) !Payload {
 	return Payload.from([lsp.TextEdit{range, edit.text}]!)
 }
 
-struct FormatDocument {
-	formatter DocumentFormatter
-	ranges    ?[]InputRange
-}
-
-fn format_document[T](mut s Session, request Call) !Action {
+fn DocumentJob.request[T](mut s Session, call Call) !Action {
 	formatter := s.formatter or {
 		return Fault{.method_not_found, 'formatting is unavailable'}
 	}
-	params := request.arguments[T]()!
+	$if T is lsp.WillSaveParams {
+		if !s.format_on_save { return save_disabled }
+	}
+	params := call.arguments[T]()!
 	mut ranges := ?[]InputRange(none)
 	$if T is lsp.RangeFormattingParams {
 		ranges = [params.range]
 	} $else $if T is lsp.RangesFormattingParams {
 		ranges = params.ranges
 	}
-	operation := FormatDocument{formatter, ranges}
-	return s.documents.execute(request, params.text_document.uri, operation)
+	mut d := &s.documents
+	uri := params.text_document.uri
+	id := $if T is lsp.WillSaveParams {
+		d.open_target(uri, none)!
+	} $else {
+		d.file(uri)!
+	}
+	d.synchronized(id)!
+	revision := d.store.visible_revision()
+	anchor := lsp.FileAnchor{id, revision}
+	registration := call.background or {
+		Registration{ Control: call.Control }
+	}
+	job := DocumentJob{registration, call.id, anchor, formatter, ranges}
+	if call.background != none { return job }
+	view := d.store.view(id)!
+	return Response{call.id, job.execute(view, d.encoding)!}
 }
 
-fn (op FormatDocument) execute(view View, encoding Encoding,
-	control Control) !Payload {
+fn (op DocumentJob) execute(view View, encoding Encoding) !Payload {
 	source := view.text
 	ranges := op.ranges or { []InputRange{} }
 	mut spans := []Span{cap: ranges.len}
 	for i, range in ranges {
-		control.poll(i)!
+		op.poll(i)!
 		spans << range.span(source, encoding)!
 	}
 	if op.ranges == none { spans << Span{0, source.content.len} }
 	selection := Selection.within(source, mut spans)
-	changes := selection.format(view.uri, op.formatter, control) or {
+	changes := selection.format(view.uri, op.formatter, op.Control) or {
 		return Fault{.request_failed, err.msg()}
 	}
 	edits := lsp.TextEdit.replacements(source, changes, encoding)!

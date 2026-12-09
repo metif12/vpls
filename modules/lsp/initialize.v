@@ -1,6 +1,6 @@
 module lsp
 
-import json2
+import json2 { decode_standard }
 import modules.text { Encoding }
 
 pub struct InitializeParams {
@@ -12,7 +12,9 @@ pub:
 }
 
 pub fn (p InitializeParams) lenses() LensOptions {
-	options := json2.decode[LensOptions](p.options) or { return LensOptions{} }
+	options := decode_standard[LensOptions](p.options) or {
+		return LensOptions{}
+	}
 	display := options.display
 	if display.implementations { return options }
 	if display.references {
@@ -43,14 +45,14 @@ pub:
 
 pub fn (c ClientCapabilities) encoding() Encoding {
 	general := c.general or { return .utf16 }
-	encodings := general.position_encodings or { return .utf16 }
-	position_encodings := {
-		'utf-8':  Encoding.utf8
-		'utf-16': Encoding.utf16
-		'utf-32': Encoding.utf32
-	}
-	for encoding in encodings {
-		return position_encodings[encoding] or { continue }
+	names := general.position_encodings or { return .utf16 }
+	for name in names {
+		match name {
+			'utf-8' { return .utf8 }
+			'utf-16' { return .utf16 }
+			'utf-32' { return .utf32 }
+			else {}
+		}
 	}
 	return .utf16
 }
@@ -138,7 +140,7 @@ pub:
 pub struct ServerCapabilities {
 pub:
 	workspace           ?WorkspaceServerCapabilities
-	position_encoding   string                 @[json: 'positionEncoding']
+	position_encoding   Encoding               @[json: 'positionEncoding']
 	text_document_sync  SyncOptions            @[json: 'textDocumentSync']
 	semantic_tokens     ?SemanticProvider      @[json: 'semanticTokensProvider']
 	diagnostic_provider ?DiagnosticOptions     @[json: 'diagnosticProvider']
@@ -186,29 +188,46 @@ pub:
 	open_close bool = true @[json: 'openClose']
 	change     i32  = 2
 	save       bool
+	save_edits bool @[json: 'willSaveWaitUntil']
 }
 
 pub struct SyncCapabilities {
-	did_save bool @[json: 'didSave']
+	did_save   bool @[json: 'didSave']
+	save_edits bool @[json: 'willSaveWaitUntil']
 }
 
-pub fn (c ClientCapabilities) negotiate() ServerCapabilities {
-	name := match c.encoding() {
-		.utf8 { 'utf-8' }
-		.utf16 { 'utf-16' }
-		.utf32 { 'utf-32' }
+pub struct SaveFormat {
+	enabled bool @[json: 'formatOnSave']
+}
+
+pub fn (p InitializeParams) formatting(available bool) ?SaveFormat {
+	if !available { return none }
+	return decode_standard[SaveFormat](p.options, strict: true) or {
+		SaveFormat{}
 	}
+}
+
+pub fn (c ClientCapabilities) negotiate(tool ?SaveFormat) ServerCapabilities {
 	actions := CodeActionOptions.negotiate(c)
 	folders := WorkspaceFolderSupport{true, c.workspace.folders}
 	workspace := WorkspaceServerCapabilities{
 		workspace_folders: folders
 		file_operations:   c.workspace.file_operations.provider()
 	}
-	sync := SyncOptions{ save: c.text_document.synchronization.did_save }
+	document := c.text_document
+	client := document.synchronization
+	requested := tool or { SaveFormat{} }
+	sync := SyncOptions{
+		save:       client.did_save
+		save_edits: client.save_edits && requested.enabled
+	}
+	ranges := if tool != none { document.range_format } else { none }
 	return ServerCapabilities{
 		workspace:           workspace
+		formatting:          tool != none
+		range_formatting:    ranges
 		text_document_sync:  sync
-		position_encoding:   name
+		position_encoding:   c.encoding()
 		diagnostic_provider: DiagnosticOptions.negotiate(c)
 		rename:              RenameOptions{c.text_document.rename.prepare_support}
 		code_actions:        actions

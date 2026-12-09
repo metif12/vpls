@@ -1,9 +1,9 @@
 module text
 
 pub enum Encoding {
-	utf8
-	utf16
-	utf32
+	utf8   @[json: 'utf-8']
+	utf16  @[json: 'utf-16']
+	utf32  @[json: 'utf-32']
 }
 
 pub fn (e Encoding) count(content string) int {

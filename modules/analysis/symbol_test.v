@@ -261,7 +261,7 @@ fn test_readonly_source_queries_do_not_publish_unaccounted_file_values() {
 	outline := read_outline(mut files, uri, view.text.Source)!.items
 	imports := files.cached_imports(uri, content)?
 	assert outline.map(it.name) == ['main']
-	assert imports.paths == ['os']
+	assert imports.paths.map(it.path) == ['os']
 	assert memo.value.outline == none
 	assert memo.value.imports == none
 

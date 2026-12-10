@@ -92,7 +92,8 @@ fn (mut r ModuleRelocation) index(input WorkspaceInputs) ! {
 fn (mut r ModuleRelocation) include(path string) ! {
 	r.before.inputs.control.poll(0)!
 	source := r.before.site(os.dir(path))!
-	base := source.loader.schedule(source.layout)
+	base := source.layout.base
+	source.loader.schedule(source.layout)
 	new := r.paths.forward.project(path)
 	active := new.ends_with('.v')
 	dest := if active { r.after.site(os.dir(new))! } else { source }
@@ -183,14 +184,14 @@ fn (t &ModuleTransfer) spelling(name string) !string {
 	t.relocation.before.inputs.control.poll(0)!
 	old := t.source.loader.resolve(t.source.layout.base, name)!
 	if old.base == '' { return name }
-	base := t.source.loader.schedule(old)
-	target := if moved := t.relocation.modules[base] {
+	t.source.loader.schedule(old)
+	target := if moved := t.relocation.modules[old.base] {
 		moved.target
 	} else {
-		t.relocation.paths.forward.project(base)
+		t.relocation.paths.forward.project(old.base)
 	}
 	caller := t.dest.layout.base
-	if target == caller && base != t.source.layout.base {
+	if target == caller && old.base != t.source.layout.base {
 		return error('move would introduce a self-import in ${caller}')
 	}
 	loader := t.dest.loader

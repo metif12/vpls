@@ -71,7 +71,7 @@ fn (mut graph WorkspaceCache) validate(mut documents Documents) !bool {
 			continue
 		}
 		imports := documents.files.imports(view)!
-		if imports.paths != previous.imports.paths { return false }
+		if *imports != *previous.imports { return false }
 	}
 	graph.version = current
 	return true

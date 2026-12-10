@@ -26,6 +26,7 @@ pub enum DiagnosticCode {
 	unknown_module
 	argument_count
 	not_callable
+	shadowed_global
 }
 
 pub struct SemanticDiagnostic {
@@ -78,8 +79,26 @@ fn (mut d DiagnosticQuery) visit(header DeclarationHeader, owner ItemId) !Span {
 	if context != none { d.header(header, context) }
 	body := d.bodies.body(node, owner) or { return Span{} }
 	binder := d.bindings.binder(d.FileScope, body, context)
+	d.check_global_shadows(body)!
 	d.check(binder)!
 	return body.range
+}
+
+fn (mut d DiagnosticQuery) check_global_shadows(body &hir.Body) ! {
+	if body.local_sites.ordered.len == 0 { return }
+	control := d.world.control
+	globals := d.world.globals(d.module) or { return control.poll(0) }
+	if globals.entries.len == 0 { return }
+	for slot, site in body.local_sites.ordered {
+		control.poll(slot)!
+		local := body.local(site.id)
+		if local.kind in [.capture, .contextual, .implicit] { continue }
+		if local.kind in [.type_name, .type_parameter] { continue }
+		if globals.resolve(local.name, false) !is Definition { continue }
+		message := 'variable `${local.name}` shadows a global variable'
+		range := site.selection
+		d.issues << SemanticDiagnostic{range, .shadowed_global, message}
+	}
 }
 
 fn (mut d DiagnosticQuery) header(header DeclarationHeader,
@@ -97,7 +116,7 @@ fn (mut d DiagnosticQuery) header(header DeclarationHeader,
 fn (d &DiagnosticQuery) missing_module(node Element,
 	item &hir.Item) ?SemanticDiagnostic {
 	edge := item.imported?
-	if edge.conditional || !edge.complete { return none }
+	if edge.guard != '' || !edge.complete { return none }
 	module_id := d.module
 	if edge.path in d.world.imports.bindings[module_id] { return none }
 	if d.world.modules[module_id].path !is ResolvedModule { return none }

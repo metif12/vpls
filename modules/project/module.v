@@ -9,6 +9,13 @@ pub:
 	files []T
 }
 
+fn (group Module[T]) linked(active bool) Module[T] {
+	path := group.path as ResolvedModule
+	if active || !path.globals { return group }
+	hidden := ResolvedModule{ ...path, globals: false }
+	return Module[T]{hidden, group.files}
+}
+
 struct ModuleLayout {
 	base string
 pub:
@@ -28,6 +35,8 @@ pub struct ResolvedModule {
 pub:
 	targets     []Directory
 	import_path string
+	conditions  BuildConditions
+	globals     bool
 }
 
 pub type ModulePath = ResolvedModule | string
@@ -50,78 +59,114 @@ fn (p ResolvedModule) bindings(modules map[string]int) !map[string]int {
 	return bindings
 }
 
+type ModuleEdges = [][]int
+
 pub struct ModuleImports {
+mut:
+	imports  ModuleEdges
+	callers  ModuleEdges
+	symbolic []int
 pub:
 	bindings []map[string]int
-mut:
-	imports [][]int
-	callers [][]int
+pub mut:
+	providers []int
+}
+
+pub fn ModuleImports.new(size int) ModuleImports {
+	return ModuleImports{
+		imports: ModuleEdges{ len: size }
+		callers: ModuleEdges{ len: size }
+	}
+}
+
+pub fn (g &ModuleImports) linked(slot int) []int {
+	if g.providers.len == 0 { return [] }
+	mut modules := [slot]
+	g.callers.visit(mut modules)
+	active := g.imports.visit(mut modules)
+	return g.providers.filter(active[it])
 }
 
 pub fn ModuleImports.from[T](modules []Module[T]) !ModuleImports {
+	mut graph := ModuleImports.new(modules.len)
+	graph.bindings = []map[string]int{cap: modules.len}
 	mut paths := map[string]int{}
 	for slot, group in modules {
-		path := group.path.identity()
-		if path == '' || path in paths {
+		name := group.path.identity()
+		if name == '' || name in paths {
 			return error('module paths must be nonempty and unique')
 		}
-		paths[path] = slot
+		paths[name] = slot
 	}
-	global_scope := modules.len
-	mut graph := ModuleImports{
-		bindings: []map[string]int{cap: modules.len}
-		imports:  [][]int{len: modules.len + 1}
-		callers:  [][]int{len: modules.len + 1}
-	}
-	for from, group in modules {
+	for slot, group in modules {
 		path := group.path
 		if path is string {
+			graph.symbolic << slot
 			graph.bindings << paths
-			graph.connect(from, global_scope)
 			continue
 		}
-		names := (path as ResolvedModule).bindings(paths)!
+		resolved := path as ResolvedModule
+		if resolved.globals { graph.providers << slot }
+		names := resolved.bindings(paths)!
 		graph.bindings << names
-		for _, to in names { graph.connect(from, to) }
-	}
-	if graph.callers[global_scope].len > 0 {
-		for slot in 0 .. modules.len { graph.connect(global_scope, slot) }
+		for _, target in names { graph.connect(slot, target) }
 	}
 	return graph
 }
 
-fn (mut g ModuleImports) connect(from int, to int) {
+pub fn (mut g ModuleImports) connect(from int, to int) {
 	g.imports[from] << to
 	g.callers[to] << from
 }
 
-pub fn (g &ModuleImports) extend(mut queue []int, scope Reachability) {
-	edges := if scope == .consumers { g.callers } else { g.imports }
-	mut reached := []bool{len: edges.len}
-	for root in queue { reached[root] = true }
-	for cursor := 0; cursor < queue.len; cursor++ {
-		neighbors := edges[queue[cursor]]
-		for next in neighbors {
-			if reached[next] { continue }
-			reached[next] = true
-			queue << next
-		}
+type ModuleMask = []bool
+
+fn (mut seen ModuleMask) enqueue(slots []int, mut queue []int) {
+	for slot in slots {
+		if seen[slot] { continue }
+		seen[slot] = true
+		queue << slot
 	}
-	global_scope := g.bindings.len
-	if reached[global_scope] { queue.delete(queue.index(global_scope)) }
+}
+
+fn (edges ModuleEdges) visit(mut queue []int, extra ...int) ModuleMask {
+	mut seen := ModuleMask{ len: edges.len }
+	for root in queue { seen[root] = true }
+	seen.enqueue(extra, mut queue)
+	for cursor := 0; cursor < queue.len; cursor++ {
+		seen.enqueue(edges[queue[cursor]], mut queue)
+	}
+	return seen
+}
+
+pub fn (g &ModuleImports) extend(mut queue []int, scope Reachability) {
+	if queue.len == 0 { return }
+	edges, seeds, all := if scope == .consumers {
+		g.callers, g.symbolic, g.providers
+	} else {
+		g.imports, g.providers, g.symbolic
+	}
+	seen := edges.visit(mut queue, ...seeds)
+	if all.any(seen[it]) { queue = []int{len: edges.len, init: index} }
 }
 
 pub type ModuleSet = []Module[string]
 
 fn ModuleSet.coalesce(groups []ModuleSet) []ModuleSet {
 	if groups.len < 2 { return groups }
+	mut providers := map[string]int{}
 	mut modules := map[string]Module[string]{}
 	for group in groups {
 		for input in group {
-			path := input.path.identity()
-			if path in modules && modules[path] != input { return groups }
-			modules[path] = input
+			path := input.path
+			name := path.identity()
+			if name in modules && modules[name] != input { return groups }
+			if path is ResolvedModule && path.globals { providers[name]++ }
+			modules[name] = input
 		}
+	}
+	for _, count in providers {
+		if count != groups.len { return groups }
 	}
 	return [ModuleSet(modules.values())]
 }
@@ -158,6 +203,7 @@ pub fn (g &ModuleGraph) reachable(uri string, scope ?Reachability) ?ModuleSet {
 	direction := scope or { return g.modules }
 	mut required := [slot]
 	if direction == .consumers { g.imports.extend(mut required, direction) }
+	if required.len == g.modules.len { return g.modules }
 	g.imports.extend(mut required, .dependencies)
 	required.sort()
 	return required.map(g.modules[it])

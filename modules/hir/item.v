@@ -1,6 +1,7 @@
 module hir
 
 import modules.ast {
+	BuildImport,
 	DeclarationKind,
 	Children,
 	GenericParameter,
@@ -186,6 +187,7 @@ fn (i &Item) receiver_passing() Passing {
 }
 
 pub fn (i &Item) module_local() bool {
+	if i.kind == .global_binding { return false }
 	return i.parent < 0 && !i.modifiers.has(.exported)
 }
 
@@ -202,9 +204,12 @@ pub:
 	parameters ?&TypeParameters = ?&TypeParameters(empty_parameters)
 }
 
-fn ItemFacts.from(node Element, flags Modifiers, direct ?StaticMethod,
-	params DeclarationParameters) &ItemFacts {
-	imported := Import.lower(node, flags)
+fn (mut l Lowering) facts(node Element, flags Modifiers,
+	direct ?StaticMethod, params DeclarationParameters) &ItemFacts {
+	if node.kind == .import_declaration {
+		edge := l.imported(node, flags) or { return empty_facts }
+		return &ItemFacts{ imported: edge }
+	}
 	method := if flags.has(.method) {
 		MethodHint.lower(node, direct)
 	} else {
@@ -212,13 +217,13 @@ fn ItemFacts.from(node Element, flags Modifiers, direct ?StaticMethod,
 	}
 	choices := TypeArguments.alternatives(node)
 	contract := method != none || node.kind == .interface_method
-	plain := imported == none && !contract && choices == none
+	plain := !contract && choices == none
 	generics := params.generics
 	formals := params.formals
 	generic := generics != ?&TypeParameters(empty_parameters)
 	if plain && !generic && formals.len == 0 { return empty_facts }
 	returns := if contract { ReturnForm.from(node) } else { .unverified }
-	return &ItemFacts{imported, method, formals, returns, choices, generics}
+	return &ItemFacts{none, method, formals, returns, choices, generics}
 }
 
 pub struct Span {
@@ -317,22 +322,25 @@ pub:
 	imports_complete  bool = true
 	imports           []&Import
 	aliases           map[string][]int
-	selected          map[string]?&Import
+	selected          map[string][]int
 	templates         []int
+	globals           []int
 	container_methods []int
 }
 
 fn Declarations.from(name string, items []Item) SharedDeclarations {
 	mut imports := []&Import{}
-	mut selected := map[string]?&Import{}
+	mut selected := map[string][]int{}
 	mut aliases := map[string][]int{}
 	mut templates := []int{}
+	mut globals := []int{}
 	mut methods := []int{}
 	mut complete := true
 	mut names := 0
 	for slot, item in items {
 		flags := item.modifiers
 		if flags.has(.scoped) { continue }
+		if item.kind == .global_binding { globals << slot }
 		if item.is_template() { templates << slot }
 		if flags.has(.method) {
 			if item.nominal_receiver() == none { methods << slot }
@@ -342,12 +350,10 @@ fn Declarations.from(name string, items []Item) SharedDeclarations {
 		if item.kind != .import_declaration { continue }
 		if item.imported == none { complete = false }
 		imported := item.imported or { continue }
-		aliases[imported.alias] << imports.len
+		slot_id := imports.len
 		imports << imported
-		for symbol in imported.symbols {
-			unique := symbol !in selected
-			selected[symbol] = if unique { ?&Import(imported) } else { none }
-		}
+		aliases[imported.alias] << slot_id
+		for symbol in imported.symbols { selected[symbol] << slot_id }
 		complete = complete && imported.complete
 	}
 	return &Declarations{
@@ -359,6 +365,7 @@ fn Declarations.from(name string, items []Item) SharedDeclarations {
 		selected:          selected
 		aliases:           aliases
 		templates:         templates
+		globals:           globals
 		container_methods: methods
 	}
 }
@@ -462,38 +469,29 @@ fn (mut t TypeTemplates) parameters(node Element, mut origins []Span) ?&TypePara
 const empty_parameters = &TypeParameters{}
 
 pub struct Import {
+	BuildImport
 pub:
-	path        string
-	alias       string
-	symbols     SortedStrings
-	complete    bool = true
-	conditional bool
+	alias    string
+	symbols  SortedStrings
+	complete bool = true
 }
 
-fn Import.lower(node Element, flags Modifiers) ?&Import {
-	if node.kind != .import_declaration || flags.has(.scoped) {
-		return none
-	}
-	if node.lookup(.missing) != none {
-		return none
-	}
+fn (mut l Lowering) imported(node Element, flags Modifiers) ?&Import {
+	if flags.has(.scoped) || node.lookup(.missing) != none { return none }
 	spec := node.lookup(.import_spec)?
 	path := ImportPath.read(spec)?
-	text := path.text()
+	binding := l.branches.bind(path, flags.has(.conditional))
 	alias := if named := spec.lookup(.import_alias) {
 		mut tokens := named.after(.kw_as)?
 		name := tokens.token()?
 		if name.token != .identifier { return none }
 		Identifier.unescape(name.text())
 	} else {
-		text.all_after_last('.')
+		binding.path.all_after_last('.')
 	}
-	plain := Import{
-		path:        text
-		alias:       alias
-		conditional: flags.has(.conditional)
+	list := spec.lookup(.import_symbols) or {
+		return &Import{ BuildImport: binding, alias: alias }
 	}
-	list := spec.lookup(.import_symbols) or { return &Import{ ...plain } }
 	mut symbols := SortedStrings{}
 	mut complete := true
 	for child in list.children() {
@@ -505,5 +503,5 @@ fn Import.lower(node Element, flags Modifiers) ?&Import {
 		symbols << Identifier.unescape(child.text())
 	}
 	symbols.sort()
-	return &Import{ ...plain, symbols: symbols, complete: complete }
+	return &Import{binding, alias, symbols, complete}
 }

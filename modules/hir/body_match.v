@@ -49,7 +49,7 @@ fn (mut l BodyLowering) match_arm(node Element, scope ScopeId,
 		return
 	}
 	owner := l.nominal(arm.owner, scope)
-	variant := l.direct_member(owner, .callee)
+	variant := l.direct_member(owner, .callee, .reference)
 	id := l.path_part(arm.name, scope, variant)
 	use := patterns.use
 	if use.source != .none { l.patterns.append(id, use) }

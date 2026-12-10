@@ -49,6 +49,20 @@ fn test_declaration_reference_selection_does_not_reuse_a_local_cache_entry() {
 	assert snapshot.declaration_references(local).items.len == 0
 }
 
+fn test_global_references_follow_reads_and_writes_across_modules() {
+	body := 'import lib as _\nfn update() { counter = counter + 1 }'
+	library := '__global counter int'
+	editor, project := semantic.ProjectEditor.open(body, library)!
+	file := editor.library()!
+	at := library.index('counter')?
+	found := project.references(file, at)
+	uses := found.in_file(editor.app).items
+	starts := [body.index('counter =')?, body.index('counter +')?]
+	assert uses.map(it.range.start) == starts
+	assert uses[0].kind == .modification
+	assert uses[1].kind == .reference
+}
+
 fn test_reference_candidates_keep_conditional_and_global_regions_local() {
 	content := 'fn target() int { return 1 }\n' +
 		'$if linux { fn use() int { return target() } }\n' +

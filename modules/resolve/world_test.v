@@ -146,6 +146,48 @@ fn test_invalid_module_inputs_are_rejected() {
 	}
 }
 
+fn test_global_scope_follows_module_dependencies_and_refreshes() {
+	first := indexed(1, 'module lib\n__global worker int')
+	bridge := indexed(2, 'import lib as _')
+	client := indexed(3, 'import bridge as _')
+	sibling := indexed(4, 'module app')
+	other := indexed(5, 'module separate\n__global worker string')
+	lib := Module[&Index]{'lib', [first]}
+	via := Module[&Index]{'bridge', [bridge]}
+	app := Module[&Index]{'app', [client, sibling]}
+	isolated := Module[&Index]{'separate', [other]}
+	world := World.new([app, via, isolated, lib], none)!
+	target := world.lookup(first.file, 'worker')
+	assert target is Definition
+	for file in [bridge.file, client.file, sibling.file] {
+		assert world.lookup(file, 'worker') == Resolution(target)
+	}
+	assert world.lookup(other.file, 'worker') != Resolution(target)
+	mut registry := Registry{ file: bridge.file }
+	parsed := EntryPoint.file.source('module bridge')!
+	replaced := registry.revise(parsed.tree)
+	after := world.refresh([replaced])!
+	assert after.lookup(client.file, 'worker') == missing_name
+	assert world.lookup(client.file, 'worker') == Resolution(target)
+}
+
+fn test_symbolic_module_inputs_link_sibling_globals_in_the_same_program() {
+	provider := indexed(1, '__global clock int')
+	consumer := indexed(2, 'pub fn read() int { return clock }')
+	root := indexed(3, 'import provider as _\nimport consumer')
+	dead := indexed(4, '__global clock string')
+	modules := [
+		Module[&Index]{'provider', [provider]},
+		Module[&Index]{'consumer', [consumer]},
+		Module[&Index]{'main', [root]},
+		Module[&Index]{'unlinked', [dead]},
+	]
+	world := World.new(modules, none)!
+	expected := world.lookup(provider.file, 'clock')
+	assert expected is Definition
+	assert world.lookup(consumer.file, 'clock') == Resolution(expected)
+}
+
 fn test_duplicate_file_inputs_are_rejected() {
 	file := indexed(1, 'fn f() {}')
 	input := Module[&hir.Index]{'app', [file]}

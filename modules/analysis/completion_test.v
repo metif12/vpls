@@ -1,7 +1,7 @@
 module analysis
 
 import modules.hir { Span }
-import modules.testkit.semantic { LocalModel }
+import modules.testkit.semantic { LocalModel, ProjectEditor }
 import modules.task { Cancellation }
 
 fn test_module_paths_edit_only_the_active_segment() {
@@ -44,6 +44,32 @@ fn project_completions(marked string, limit int) !Completions {
 	source := model.project.source(model.id) or { return error(marked) }
 	query := CompletionQuery.at(source, at) or { return error(marked) }
 	return query.complete(model.project, limit)
+}
+
+fn test_global_and_module_completions_share_the_selector_budget() {
+	library := [
+		'__global ( lib Worker; worker Worker )',
+		'pub struct Worker { pub: number int }',
+		'pub fn (w Worker) ping() {}',
+		'pub fn (w Worker) touch() {}',
+		'pub fn touch() {}',
+	].join('\n')
+	content := 'import lib\nfn main() { lib.touch()\n _ = worker }'
+	editor, snapshot := ProjectEditor.open(content, library)!
+	at := content.index('touch()')?
+	source := snapshot.source(editor.app)?
+	query := CompletionQuery.at(source, at)?
+	all := query.complete(snapshot, 8)!
+	names := ['Worker', 'number', 'ping', 'touch']
+	assert all.candidates.map(it.name) == names
+	assert all.candidates.last().kind == .function
+	assert !all.incomplete
+	some := query.complete(snapshot, 2)!
+	assert some.candidates.map(it.name) == names[..2]
+	assert some.incomplete
+	prefix := content.index('worker')? + 3
+	bare := CompletionQuery.at(source, prefix)?
+	assert bare.complete(snapshot, 1)!.candidates.map(it.name) == ['worker']
 }
 
 fn test_iterator_comparison_uses_the_next_method_result() {

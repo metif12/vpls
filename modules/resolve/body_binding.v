@@ -277,6 +277,9 @@ fn (b &BodyBinder) module_target(id ReferenceId,
 		return none
 	}
 	found := b.FileScope.unqualified(name)
+	if found is Definition && found.kind == .global {
+		if b.qualifies_module(id) { return none }
+	}
 	if found != missing_name { return b.declaration(id, found, kind) }
 	if builtin || kind == .signature_type { return none }
 	if name[0].is_capital() && kind != .type_name { return none }
@@ -286,6 +289,14 @@ fn (b &BodyBinder) module_target(id ReferenceId,
 		.callee { MissingName.function }
 		else { MissingName.value }
 	}
+}
+
+fn (b &BodyBinder) qualifies_module(root ReferenceId) bool {
+	member := b.body.references[root.index + 1] or { return false }
+	qualifier := member.qualifier(b.body) or { return false }
+	if qualifier != root { return false }
+	target := b.namespace(member) or { return false }
+	return target.member(b.world, member.identifier()) != missing_name
 }
 
 fn (b &BodyBinder) declaration(id ReferenceId, found Resolution,

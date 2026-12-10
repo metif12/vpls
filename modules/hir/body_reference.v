@@ -16,6 +16,7 @@ pub fn (a ReferenceId) < (other ReferenceId) bool {
 enum OperandKind as u8 {
 	none
 	reference
+	path
 	stored
 }
 
@@ -70,7 +71,7 @@ pub fn (r Reference) unqualified() bool {
 pub fn (r ReferenceUse) operand(body &Body) ?ExpectedType {
 	return match r.source {
 		.none { none }
-		.reference {
+		.reference, .path {
 			origin := ValueOrigin{ root: ReferenceId{r.slot} }
 			ExpectedType{ source: origin }
 		}
@@ -79,9 +80,7 @@ pub fn (r ReferenceUse) operand(body &Body) ?ExpectedType {
 }
 
 pub fn (r Reference) qualifier(body &Body) ?ReferenceId {
-	if r.source != .reference { return none }
-	if r.kind.enum_shorthand() { return none }
-	if r.kind in [.field, .layout_field] { return none }
+	if r.source != .path { return none }
 	id := ReferenceId{r.slot}
 	return if body.reference(id).unqualified() { id } else { none }
 }

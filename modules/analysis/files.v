@@ -259,7 +259,7 @@ fn (mut d Files) imports_unchanged(previous Source, view View) !bool {
 	if voidptr(view.text) == voidptr(previous.view.text) { return true }
 	current := d.imports(view)!
 	observed := ImportSummary.read(previous.queries.syntax.tree.root())
-	return current.paths == observed.paths
+	return *current == *observed
 }
 
 pub fn (d &Files) inputs() SourceInputs {

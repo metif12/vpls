@@ -375,11 +375,13 @@ fn (w &World) header_binding(context TypeContext,
 	item := context.item()
 	if item.kind == .import_declaration {
 		edge := item.imported?
-		module_id := w.slots[context.index.file].module
+		file := w.scope(context.index.file)?
+		target := file.module_for(edge)
+		if target !is ModuleName { return none }
 		name := Identifier.unescape(spelling)
-		found := w.imported(module_id, edge.path, name)
+		found := target.member(w, name)
 		if found is Definition && found.importable() { return found.id }
-		if !edge.complete || edge.conditional { return none }
+		if !edge.complete { return none }
 		if found is Definition { return InvalidImport(edge.alias) }
 		if found == missing_name {
 			return MissingExport{edge.path}

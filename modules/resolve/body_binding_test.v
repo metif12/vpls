@@ -79,6 +79,29 @@ fn test_body_module_fallback_stops_at_local_and_capture_barriers() {
 	assert last.target.selection.start == content.index('value := 4')?
 }
 
+fn test_global_receivers_and_module_qualifiers_share_a_spelling() {
+	library := [
+		'__global ( «=»lib Worker; «=»worker = Worker{}; «=»count int )',
+		'pub struct Worker { pub: «=»number int }',
+		'pub fn (w Worker) «=»ping() {}',
+		'pub fn (w Worker) «=method»touch() {}',
+		'pub fn «=»touch() {}',
+	].join('\n')
+	body := [
+		'«»count = «»worker.«»number',
+		'«»lib.«»ping()',
+		'«»worker.«»ping()',
+	].join('\n')
+	imports := ['lib', 'lib as _', 'lib as api', 'lib { touch }']
+	for path in imports {
+		verified_bindings('import ${path}\nfn f() { ${body} }', library)!
+	}
+	calls := '«?»lib.«»touch()\n«»lib.«»ping()\n(«»lib).«method»touch()'
+	verified_bindings('import lib\nfn f() { ${calls} }', library)!
+	hidden := 'import lib as api\nfn f() { api.«?»worker.«?»ping() }'
+	verified_bindings(hidden, library)!
+}
+
 fn test_body_module_qualifiers_are_blocked_by_any_lexical_candidate() {
 	library := 'pub fn run() {}'
 	content := 'import lib as api\nfn f(api int) { api.run()\n' +

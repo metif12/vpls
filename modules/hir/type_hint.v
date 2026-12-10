@@ -105,11 +105,15 @@ fn (mut t TypeTemplates) declaration(node Element) ?DeclarationType {
 		return DeclarationType(ConstantType.read(node)?)
 	}
 	match node.kind {
+		.global_binding {}
 		.field_declaration, .function_declaration, .sum_variant {}
 		.interface_method, .type_declaration, .embedded_type {}
 		else { return none }
 	}
-	inner := Children.new[ast.TypeRef](node).only()?
+	inner := Children.new[ast.TypeRef](node).only() or {
+		if node.kind != .global_binding { return none }
+		return DeclarationType(ConstantType.read(node)?)
+	}
 	if node.kind in [.function_declaration, .interface_method] {
 		return t.returns(inner)
 	}

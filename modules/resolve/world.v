@@ -40,6 +40,8 @@ struct WorldFacts {
 	declarations &DeclarationKey = &DeclarationKey{}
 mut:
 	names           []?&Scope
+	globals         map[int]&Scope
+	indexed_links   ?&project.ModuleImports
 	checking_bounds []hir.ItemId
 	catalog         ?&TypeCatalog
 	types           map[&hir.Item]&TypeFact
@@ -79,7 +81,7 @@ pub fn (w &World) lookup(file FileId, name string, via ?string) Resolution {
 	key := Identifier.unescape(name)
 	module_name := via or { '' }
 	if module_name == '' { return scope.lookup(key) }
-	base := scope.lookup(Identifier.unescape(module_name))
+	base := scope.binding(Identifier.unescape(module_name))
 	if base is Unresolved { return base }
 	if base !is ModuleName { return incomplete_scope }
 	return base.member(w, key)

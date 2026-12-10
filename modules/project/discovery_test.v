@@ -817,3 +817,26 @@ fn test_path_mapping_projects_the_nearest_root_and_preserves_the_suffix() {
 	assert reverse.project('/child.v') == '/a/child.v'
 	assert reverse.project('/literal\\name.v') == '/a/literal\\name.v'
 }
+
+fn test_conditional_sibling_globals_stay_with_their_compiled_program() {
+	mut memory := discovery_files()
+	memory.contents['/app/local/a.v'] = 'module local'
+	memory.contents['/app/dep/local.v'] = 'module dep\n__global clock int'
+	source := 'import local\n$if !(amd64) && linux { import dep as _ }'
+	memory.contents['/app/main.v'] = source
+	caller := 'file:///app/local/a.v'
+	leaf := '/app/dep'
+	for arch in ['arm64', 'amd64'] {
+		config := BuildConfig.from_platform('linux', arch)!
+		env := Discovery.new(&memory, config, [])!
+		folder := env.discover(directories: ['/app'])!.graph()!
+		single := env.discover(files: [caller])!.graph()!
+		modules := folder.dependencies(caller)?
+		paths := modules.map(it.path.identity())
+		detached := single.dependencies(caller)?
+		single_paths := detached.map(it.path.identity())
+		assert single_paths.len == paths.len
+		assert paths.all(it in single_paths)
+		assert (leaf in paths) == (arch == 'arm64')
+	}
+}

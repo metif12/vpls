@@ -78,9 +78,10 @@ fn (d &ColorBindings) promotion(call &ColorConstructor, target SymbolId,
 	scope NameScope) ?string {
 	method := call.form.alpha
 	mut aliases := [call.alias]
-	selected := d.index().surface.selected
-	if edge := selected[call.name.borrowed_text()] {
-		if call.alias == '' { aliases << edge.alias }
+	if call.alias == '' {
+		surface := d.index().surface
+		selected := surface.selected[call.name.borrowed_text()]
+		for slot in selected { aliases << surface.imports[slot].alias }
 	}
 	for alias in aliases {
 		binding := if alias == '' { method } else { alias }

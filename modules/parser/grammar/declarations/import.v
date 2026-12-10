@@ -28,7 +28,8 @@ fn import_token(kind Kind) bool {
 pub fn (mut b ParseBuffer) imports(source string, control Control) !&Parse {
 	end := Lexed.leading(source, import_token, control)!
 	if end == source.len { return b.source(source, .declarations, control) }
-	if !Lexed.has_keyword(source, 'import', end, control)! {
+	late := Lexed.has_keyword(source, 'import', end, control)!
+	if !late && !Lexed.has_keyword(source, '__global', end, control)! {
 		prefix := source.substr_unsafe(0, end)
 		header := b.source(prefix, .declarations, control)!
 		if header.is_import_section(source, end, control)! { return header }

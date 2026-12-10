@@ -1323,3 +1323,44 @@ fn test_method_visibility_limits_reference_search_to_eligible_modules() {
 	public := target.references(true)!
 	assert public.map(it.uri) == [caller, uri, peer, peer]
 }
+
+fn test_global_receiver_follows_the_active_program_after_entry_edits() {
+	fixture := DemandFixture.new()!
+	defer { os.rmdir_all(fixture.root) or { panic(err) } }
+	dep := 'module dep\npub fn read() int { return clock.tick() }'
+	provider := [
+		'module other',
+		'import dep',
+		'__global clock Clock',
+		'struct Clock {}',
+		'pub fn (value Clock) tick() int { return 7 }',
+	].join('\n')
+	main := 'module main\nimport dep\n'
+	os.write_file(fixture.root + '/dep/item.v', dep)!
+	os.write_file(fixture.root + '/other/item.v', provider)!
+	os.write_file(fixture.root + '/main.v', main)!
+	config := project.BuildConfig.from_platform('linux', 'amd64')!
+	discovery := Discovery.new(project.Disk{}, config, [])!
+	mut session := Session.new(&Store{}, discovery)
+	mut documents := &session.documents
+	documents.folders = fixture.folders()!
+	documents.store.open(fixture.uri, 1, main)!
+	uri := LocalPath.uri(fixture.root + '/dep/item.v')!
+	at := dep.index('tick()')?
+	cases := ['amd64', 'arm64', 'linux && !arm64', '!(linux || amd64)']
+	for index, flag in cases {
+		header := main + '$if ' + flag + ' { import other as _ }'
+		edits := [Edit{ text: header }]
+		documents.store.change(fixture.uri, index + 2, edits, .utf16)!
+		view := documents.view(uri)!
+		snapshot := documents.project(view)!
+		found := snapshot.definition(view.id, at)
+		active := index % 2 == 0
+		assert (found != none) == active, flag
+		if !active { continue }
+		target := found?.target
+		assert target.selection.start == provider.index('tick()')?
+		uses := snapshot.references(view.id, at)
+		assert uses.in_file(view.id).items.len == 1
+	}
+}

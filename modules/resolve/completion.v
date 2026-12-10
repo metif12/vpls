@@ -2,7 +2,14 @@ module resolve
 
 import arrays
 import modules.ast
-import modules.hir { Candidate, Candidates, Import, NameScope, TypeHint }
+import modules.hir {
+	Candidate,
+	Candidates,
+	Import,
+	NameScope,
+	Reference,
+	TypeHint,
+}
 import modules.sequence { SortedStrings, sort_unique }
 import modules.vfs { FileId }
 
@@ -70,7 +77,7 @@ fn (s ImportSelection) accepts(file FileScope, name string,
 	selected := file.index.surface.selected
 	if name !in selected { return true }
 	if name != s.editing { return false }
-	if selected[name] == none { return false }
+	if file.binding(name) != Resolution(found) { return false }
 	return s.source.symbols.includes(name)
 }
 
@@ -200,24 +207,40 @@ pub fn (w &World) completions(file FileId, scope CompletionScope,
 		return names.candidates(filter)
 	}
 	binder := site.binder(w)?
-	if lookup := binder.member(ref) {
-		return lookup.candidates(filter)
+	return binder.selector_names(ref, filter)
+}
+
+fn (b &BodyBinder) selector_names(ref Reference,
+	filter CompletionFilter) ?Candidates {
+	target := b.namespace(ref) or {
+		return b.member(ref)?.candidates(filter)
 	}
-	target := binder.namespace(ref)?
-	return filter.members(caller, target, none)
+	exports := filter.members(b.FileScope, target, none)?
+	globals := b.world.globals(b.module)?
+	global := globals.resolve(target.name, false)
+	if global !is Definition || global.kind != .global { return exports }
+	typ := b.world.value_type(global.id.owner, none) or { return exports }
+	members := b.members(typ, ref.kind) or { return exports }
+	names := SortedStrings(exports.candidates.map(it.name))
+	unique := CompletionFilter{ ...filter, excluded: names }
+	return filter.merge(exports, members.candidates(unique)?)
 }
 
 fn (s VisibleNames) keys(prefix string) []string {
 	mut home := s.world.symbols(s.module) or { return [] }
 	mut keys := []string{}
-	if types := s.types { types.parameter_names(prefix, mut keys) }
 	builtin := s.world.imports.bindings[s.module]['builtin'] or { -1 }
+	if types := s.types {
+		types.parameter_names(prefix, mut keys)
+	} else {
+		keys << s.global_names(prefix, builtin)
+	}
 	if prefix != '' && builtin >= 0 {
 		mut exports := s.world.symbols(builtin) or { return [] }
 		keys << exports.matching(prefix)
 	}
 	for edge in s.index.surface.imports {
-		if edge.conditional { continue }
+		if s.module_for(edge) !is ModuleName { continue }
 		if edge.alias.starts_with(prefix) { keys << edge.alias }
 		keys << edge.symbols.prefixed(prefix)
 	}
@@ -228,6 +251,19 @@ fn (s VisibleNames) keys(prefix string) []string {
 	return keys
 }
 
+fn (s VisibleNames) global_names(prefix string, builtin int) []string {
+	mut visible := s.world.globals(s.module) or { return [] }
+	names := visible.matching(prefix)
+	if prefix != '' || builtin < 0 { return names }
+	mut explicit := []string{}
+	for name in names {
+		item := visible.entries[name] or { continue }
+		file := item.id.owner.file
+		if s.world.slots[file].module != builtin { explicit << name }
+	}
+	return explicit
+}
+
 fn (s VisibleNames) candidate(name string) ?Candidate {
 	if site := s.local {
 		if site.visible(name) != none { return none }
@@ -235,6 +271,9 @@ fn (s VisibleNames) candidate(name string) ?Candidate {
 	if types := s.types {
 		if id := types.parameter(name) {
 			return Candidate{name, .type_parameter, id}
+		}
+		if s.namespace(name, types) != none {
+			return Candidate{ name: name, kind: .module_name }
 		}
 	}
 	found := s.unqualified(name)
@@ -258,11 +297,17 @@ fn (s VisibleNames) candidates(filter CompletionFilter) Candidates {
 	}
 	ambient := filter.prefix == ''
 	deferred := ambient && 'builtin' in s.world.imports.bindings[s.module]
-	more := deferred || names.incomplete || local.incomplete
-	if local.candidates.len == 0 { return Candidates{names.candidates, more} }
-	if names.candidates.len == 0 { return Candidates{local.candidates, more} }
-	items := arrays.merge(local.candidates, names.candidates)
-	end := int_min(items.len, filter.limit)
+	result := filter.merge(names, local)
+	return Candidates{result.candidates, deferred || result.incomplete}
+}
+
+fn (f CompletionFilter) merge(top Candidates, rest Candidates) Candidates {
+	first, second := top.candidates, rest.candidates
+	more := top.incomplete || rest.incomplete
+	if first.len == 0 { return Candidates{second, more} }
+	if second.len == 0 { return Candidates{first, more} }
+	items := arrays.merge(first, second)
+	end := int_min(items.len, f.limit)
 	return Candidates{items[..end], more || end < items.len}
 }
 
@@ -345,9 +390,9 @@ pub fn (s ImportSearch) binding(path string, name string,
 	for edge in s.index.surface.imports {
 		if edge.path != path { continue }
 		if qualified { return none }
-		if edge.conditional || edge.alias == '_' { return none }
+		if edge.guard != '' || edge.alias == '_' { return none }
 		if s.shadows(edge.alias) { return none }
-		module_name := s.lookup(edge.alias)
+		module_name := s.FileScope.binding(edge.alias)
 		if module_name !is ModuleName { return none }
 		return ImportBinding{module_name.name, selectable}
 	}

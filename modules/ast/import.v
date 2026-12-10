@@ -5,35 +5,52 @@ import modules.text { Replacement }
 import modules.syntax { Element, Tree, Walk }
 import modules.sequence { sort_unique }
 
+pub struct BuildImport {
+pub:
+	path  string
+	guard BuildGuard
+}
+
+pub fn (left BuildImport) < (right BuildImport) bool {
+	if left.path == right.path { return left.guard < right.guard }
+	return left.path < right.path
+}
+
 @[heap; noinit]
 pub struct ImportSummary {
 pub:
 	module_name string
-	paths       []string
+	paths       []BuildImport
+	globals     bool
 }
 
 pub fn ImportSummary.read(root Element) &ImportSummary {
-	mut paths := []string{}
-	for path in Imports.from(root) {
-		paths << path.text()
+	mut paths := []BuildImport{}
+	mut branches := ImportBranches{}
+	mut header := Imports.from(root)
+	for {
+		path := header.next() or { break }
+		paths << branches.bind(path, path.start < header.branch_end)
 	}
 	name := root.module_name()
-	if name == '' && paths.len == 0 { return no_imports }
+	if name == '' && paths.len == 0 && !header.globals { return no_imports }
 	sort_unique(mut paths)
-	return &ImportSummary{name.clone(), paths}
+	return &ImportSummary{name.clone(), paths, header.globals}
 }
 
 pub fn ImportSummary.merge(files []&ImportSummary) &ImportSummary {
 	first := files[0] or { return no_imports }
 	if files.len == 1 { return first }
 	mut name := first.module_name
-	mut paths := []string{}
+	mut paths := []BuildImport{}
+	mut globals := false
 	for file in files {
 		if file.module_name != name { name = '' }
 		paths << file.paths
+		globals = globals || file.globals
 	}
 	sort_unique(mut paths)
-	return &ImportSummary{name, paths}
+	return &ImportSummary{name, paths, globals}
 }
 
 pub const no_imports = &ImportSummary{}
@@ -41,22 +58,28 @@ pub const no_imports = &ImportSummary{}
 @[noinit]
 pub struct Imports {
 mut:
-	walk Walk
+	walk       Walk
+	branch_end int
+	globals    bool
 }
 
 pub fn Imports.from(root Element) Imports {
-	return Imports{root.walk()}
+	return Imports{ walk: root.walk() }
 }
 
-pub fn (mut imports Imports) next() ?ImportPath {
+pub fn (mut h Imports) next() ?ImportPath {
 	for {
-		node := imports.walk.next()?
-		if node.kind in [.root, .comptime_if, .comptime_block] { continue }
-		imports.walk.skip_children(node)
+		node := h.walk.node()?
+		if node.kind == .comptime_if {
+			h.branch_end = int_max(h.branch_end, node.end)
+			continue
+		}
+		if node.kind in [.root, .comptime_block] { continue }
+		h.walk.skip_children(node)
+		if node.kind == .global_declaration { h.globals = true }
 		if node.kind != .import_declaration { continue }
 		spec := node.lookup(.import_spec) or { continue }
-		path := ImportPath.read(spec) or { continue }
-		return path
+		if path := ImportPath.read(spec) { return path }
 	}
 	return none
 }

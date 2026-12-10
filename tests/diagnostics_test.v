@@ -216,6 +216,31 @@ fn test_parallel_assignment_checks_each_destination() {
 	assert items.map(it.range.start.character) == [7, 16, 7, 7]
 }
 
+fn test_globals_report_shadowing_and_check_the_declared_type() {
+	mut client := Client.start('utf-16')!
+	library := '__global counter int'
+	lib := client.store.set_disk('untitled:lib', library)!
+	content := [
+		'import lib as _',
+		'fn update() {',
+		" counter = 'bad'",
+		' counter := 7',
+		'}',
+	].join('\n')
+	uri := 'untitled:globals'
+	file := client.store.open(uri, 1, content)!
+	dep := project.Module[FileId]{'lib', [lib]}
+	app := project.Module[FileId]{'app', [file]}
+	client.modules([dep, app])
+	params := '{"textDocument":{"uri":"${uri}"}}'
+	report := client.result[DiagnosticReport](protocol.pull_method, params)!
+	issues := report.items?
+	expected := ['semantic.type_mismatch', 'semantic.shadowed_global']
+	assert issues.map(it.code) == expected
+	assert issues[1].range.start == Position{3, 1}
+	assert issues[1].range.end == Position{3, 8}
+}
+
 fn test_conditional_enum_results_keep_their_declared_type() {
 	source := [
 		'enum Tone { red }',

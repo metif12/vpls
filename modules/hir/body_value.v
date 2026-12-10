@@ -563,8 +563,16 @@ fn (mut l BodyLowering) operand(input Operand, run &ValueRun) ValueInput {
 			hint := l.enum_context(run, 0) or { return unknown }
 			return hint.member(member.site, scope, mut l)
 		}
-		l.value_steps << MemberStep{member.site, current.role}
-		current = Operand{ node: parent }
+		if parent.kind != .name {
+			l.value_steps << MemberStep{member.site, current.role}
+			current = Operand{ node: parent }
+			continue
+		}
+		name := NamePath.cast(parent) or { return unknown }
+		root := l.path_part(name.root, scope, kind: .value)
+		use := l.direct_member(root, current.role, .path)
+		id := l.path_part(member.site, scope, use)
+		return ValueOrigin{ root: id }
 	}
 	node := current.node
 	role := current.role
@@ -620,7 +628,7 @@ fn (mut l BodyLowering) construction(node Element,
 	receiver := l.nominal(head, scope)
 	origin := ValueOrigin{ root: receiver }
 	if fields := node.lookup(.construction_body) {
-		use := l.direct_member(receiver, .field)
+		use := l.member(.field, source: origin)
 		l.frames << BodyFrame{use, scope, fields.children()}
 	}
 	return l.project(origin, .construct)

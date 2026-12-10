@@ -75,7 +75,7 @@ fn test_import_query_normalizes_dependencies_without_semantic_lowering() {
 	mut files := Files.new(store)
 	view := store.view(id)!
 	before := files.imports(view)!
-	assert before.paths == ['net.http', 'os', 'time']
+	assert before.paths.map(it.path) == ['net.http', 'os', 'time']
 	memo := files.files[id] or { panic('missing file cache') }
 	assert memo.value.queries == none
 	assert voidptr(before) == voidptr(files.imports(view)!)
@@ -83,7 +83,9 @@ fn test_import_query_normalizes_dependencies_without_semantic_lowering() {
 	changed := 'module newer\nimport time\nimport os\nimport net.http\n'
 	store.change(view.uri, 2, [Edit{ text: changed }], .utf16)!
 	after := files.imports(store.view(id)!)!
-	assert after.paths == before.paths
+	assert after.paths.map(it.path) == before.paths.map(it.path)
+	assert before.paths.last().guard != ''
+	assert after.paths.last().guard == ''
 	assert files.cached_imports(view.uri, changed)?.module_name == 'newer'
 	assert files.cached_imports(view.uri, content)?.module_name == 'old'
 }
@@ -105,7 +107,7 @@ fn test_import_tree_reuses_headers_and_reads_conditional_imports() {
 	store.change(view.uri, 2, [Edit{ text: content }], .utf16)!
 	changed := store.view(id)!
 	assert files.import_tree(changed)!.source == content
-	assert files.imports(changed)!.paths == ['net.http', 'os']
+	assert files.imports(changed)!.paths.map(it.path) == ['net.http', 'os']
 }
 
 fn test_old_analysis_survives_text_replacement() {

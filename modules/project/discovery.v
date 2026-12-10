@@ -99,7 +99,7 @@ pub fn (env Discovery) discover(input WorkspaceInputs) !Workspace {
 	mut local := []string{}
 	mut contexts := []ModuleSet{cap: capture.loaders.len}
 	for _, mut loader in capture.loaders {
-		contexts << loader.finish(folders, mut local)!
+		contexts << loader.load(folders, mut local)!
 	}
 	selection := SourceSelection{
 		config:      env.config
@@ -409,6 +409,9 @@ fn (mut c Capture) include_file(uri string) ! {
 	path := LocalPath.from_uri(uri)!
 	dir := c.listing(os.dir(path))!
 	site := c.site(dir.path)!
+	if site.layout.base != site.loader.layout.base {
+		site.loader.schedule(site.loader.layout)
+	}
 	site.loader.schedule(site.layout)
 	if uri in c.inputs.overlays {
 		c.extras[dir.path] << uri
@@ -427,55 +430,107 @@ struct Loader {
 	layout  ModuleLayout
 mut:
 	pending   []ModuleLayout
-	scheduled map[string]bool
+	scheduled map[string]int
 	bindings  map[string]ModuleLayout
 }
 
-fn (mut d Loader) finish(folders []SourceRoot, mut local []string) !ModuleSet {
+fn (mut d Loader) load(roots []SourceRoot, mut uris []string) ![]ModuleSet {
 	entries := d.pending.len
 	mut modules := ModuleSet{ cap: entries }
+	mut edges := ModuleEdges{}
 	for slot := 0; slot < d.pending.len; slot++ {
 		d.capture.inputs.control.poll(0)!
 		layout := d.pending[slot]
-		input := d.module(layout)!
+		input, active := d.module(layout)!
+		edges << active
 		modules << input
-		if slot < entries || folders.any(it.contains(layout.base)) {
-			local << input.files
+		if slot < entries || roots.any(it.contains(layout.base)) {
+			uris << input.files
 		}
 	}
-	return modules
+	return d.programs(modules, edges, entries)
 }
 
-fn (mut d Loader) schedule(layout ModuleLayout) string {
-	root := layout.base
-	if root !in d.scheduled {
-		d.scheduled[root] = true
-		d.pending << layout
+fn (d &Loader) programs(modules ModuleSet, edges ModuleEdges,
+	entries int) []ModuleSet {
+	if !modules.any((it.path as ResolvedModule).globals) { return [modules] }
+	mut potential := ModuleEdges{}
+	mut builds := map[int]ModuleSet{}
+	mut covered := []bool{len: entries}
+	for root in 0 .. entries {
+		if covered[root] { continue }
+		mut linked := [root]
+		active := edges.visit(mut linked)
+		if linked.len == modules.len { return [modules] }
+		if potential.len == 0 { potential = d.import_edges(modules) }
+		for slot in linked {
+			if slot >= entries { continue }
+			covered[slot] = true
+			builds.delete(slot)
+		}
+		mut included := [root]
+		potential.visit(mut included)
+		included.sort()
+		program := included.map(modules[it].linked(active[it]))
+		builds[root] = ModuleSet(program)
 	}
-	return root
+	return builds.values()
 }
 
-fn (mut d Loader) module(layout ModuleLayout) !Module[string] {
+fn (d &Loader) import_edges(modules ModuleSet) ModuleEdges {
+	mut edges := ModuleEdges{ cap: modules.len }
+	for group in modules {
+		path := group.path as ResolvedModule
+		edges << path.targets.map(d.scheduled[it.path])
+	}
+	return edges
+}
+
+fn (mut d Loader) schedule(layout ModuleLayout) int {
+	if slot := d.scheduled[layout.base] { return slot }
+	slot := d.pending.len
+	d.scheduled[layout.base] = slot
+	d.pending << layout
+	return slot
+}
+
+fn (mut d Loader) module(layout ModuleLayout) !(Module[string], []int) {
 	root := layout.base
 	mut source := d.capture.inventory(layout)!
-	imports := source.header(mut d.capture)!.paths
+	header := source.header(mut d.capture)!
+	mut enabled := map[string]bool{}
+	mut conditions := BuildConditions{}
+	platform := d.capture.config.target
+	for edge in header.paths {
+		active := conditions.evaluate(edge.guard, platform) or { false }
+		enabled[edge.path] = active || enabled[edge.path]
+	}
 	implicit := d.capture.implicit
-	capacity := imports.len + implicit.len
+	capacity := enabled.len + implicit.len
 	mut targets := []Directory{cap: capacity}
-	for path in imports {
+	mut links := []int{cap: capacity}
+	for path, active in enabled {
 		target := d.resolve(root, path)!
 		if target.base == '' { continue }
-		targets << Directory{path, d.schedule(target)}
+		slot := d.schedule(target)
+		targets << Directory{path, target.base}
+		if active { links << slot }
 	}
 	for directory in implicit {
 		if root == directory.path { continue }
 		layout_target := d.capture.import_layout(directory.path)!
 		if layout_target.base == root { continue }
-		location := d.schedule(layout_target)
-		targets << Directory{directory.module_path, location}
+		links << d.schedule(layout_target)
+		targets << Directory{directory.module_path, layout_target.base}
 	}
-	identity := ResolvedModule{layout, targets, d.module_path(root)}
-	return Module[string]{identity, source.files}
+	path := ResolvedModule{
+		ModuleLayout: layout
+		targets:      targets
+		import_path:  d.module_path(root)
+		conditions:   conditions
+		globals:      header.globals
+	}
+	return Module[string]{path, source.files}, links
 }
 
 fn (d &Loader) module_path(directory string) string {

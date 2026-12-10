@@ -898,3 +898,51 @@ fn test_world_registration_and_reuse_only_require_file_ids() {
 	reused := World.new(modules, world)!
 	assert reused.file_ids(id) == [id]
 }
+
+fn test_conditional_aliases_share_a_path_and_follow_entry_edits() {
+	selected := [
+		'import dep as plain { Pending }',
+		'$if x == 2 { import dep as unknown { Pending } }',
+	]
+	lines := [
+		'module main',
+		'$if linux {',
+		'$if amd64 { import dep as cpu { Item } }',
+		'$else { import dep as other { Item } }',
+		'import dep as tail',
+		'} $else $if windows { import dep as win }',
+		'$if custom ? { import dep as custom }',
+	]
+	main := lines.join('\n')
+	dirs := {
+		'/app':     ['v.mod', 'main.v', 'dep']
+		'/app/dep': ['item.v']
+	}
+	mut fs := Memory{ directories: dirs }
+	fs.contents['/app/v.mod'] = 'Module {}'
+	declarations := 'pub struct Item {}\npub struct Pending {}'
+	fs.contents['/app/dep/item.v'] = 'module dep\n' + declarations
+	config := BuildConfig.from_platform('linux', 'amd64')!
+	env := Discovery{ fs: &fs, config: config }
+	mut store := &Store{}
+	mut registries := map[FileId]Registry{}
+	active := ['cpu', 'other']
+	for step, arch in ['amd64', 'arm64'] {
+		imports := '\n${selected[step]}\n${selected[1 - step]}'
+		fs.contents['/app/main.v'] = main.replace('amd64', arch) + imports
+		sources := env.discover(directories: ['/app'])!
+		membership := Membership.load(mut store, sources)!
+		inputs := read_module_inputs(store, membership, mut registries)!
+		world := World.new(inputs, none)!
+		file := store.id('file:///app/main.v')?
+		item := world.lookup(file, 'Item', 'plain')
+		assert item is Definition
+		assert world.lookup(file, 'Item', 'tail') == Resolution(item)
+		assert world.lookup(file, 'Item', active[step]) == Resolution(item)
+		assert world.lookup(file, 'Item') == Resolution(item)
+		assert world.lookup(file, 'Pending') == incomplete_scope
+		inactive := [active[1 - step], 'win', 'custom']
+		assert inactive.all(world.lookup(file, 'Item', it) == missing_name)
+		assert world.lookup(file, 'Item', 'unknown') == incomplete_scope
+	}
+}

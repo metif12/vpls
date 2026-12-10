@@ -109,8 +109,8 @@ fn (mut search DirectoryImports) reaches_caller(dest ModuleLayout) !bool {
 		root := pending[i].base
 		mut source := loader.capture.inventory(pending[i])!
 		imports := source.header(mut loader.capture)!.paths
-		for path in imports {
-			target := loader.resolve(root, path)!
+		for edge in imports {
+			target := loader.resolve(root, edge.path)!
 			base := target.base
 			if base == search.layout.base { return true }
 			if base == '' || base in visited || base in search.safe { continue }

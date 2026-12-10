@@ -64,6 +64,7 @@ fn (mut s Scope) enter(node Element, role SurfaceNode, items []Item) ?Scope {
 struct Lowering {
 	start int
 mut:
+	branches  ast.ImportBranches
 	templates TypeTemplates
 	items     []Item
 	origins   []Origin
@@ -123,7 +124,7 @@ fn (mut l Lowering) declare(node Element, mut scope Scope) {
 		documentation: docs
 		formals:       params.sites
 	}
-	facts := ItemFacts.from(node, flags, method, params)
+	facts := l.facts(node, flags, method, params)
 	item := Item{
 		SharedItemFacts: facts
 		type_data:       l.templates.declaration(node)

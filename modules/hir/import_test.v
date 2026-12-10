@@ -1,5 +1,6 @@
 module hir
 
+import modules.ast { BuildImport }
 import modules.parser { EntryPoint }
 import modules.vfs { FileId }
 
@@ -13,7 +14,8 @@ fn test_imports_lower_paths_aliases_and_selected_names_without_trivia() {
 		'import os\nimport io as _\nimport foo as @match'
 	surface := import_surface(source)
 	assert surface.imports.len == 4
-	expected := Import{'net.http', 'web', ['Request', 'type'], true, false}
+	path := BuildImport{ path: 'net.http' }
+	expected := Import{path, 'web', ['Request', 'type'], true}
 	assert *surface.imports[0] == expected
 	assert *surface.imports[1] == Import{ path: 'os', alias: 'os' }
 	assert surface.imports[2].alias == '_'

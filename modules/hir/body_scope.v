@@ -266,7 +266,7 @@ fn (mut l BodyLowering) reference(node Element, scope ScopeId,
 	mut id := l.nominal(head, scope)
 	for token in children {
 		if !token.is_significant_token() || !token.token.is_word() { continue }
-		use := l.direct_member(id, kind)
+		use := l.direct_member(id, kind, .reference)
 		id = l.path_part(token, scope, use)
 	}
 }
@@ -275,16 +275,16 @@ fn (mut l BodyLowering) path(path NamePath, scope ScopeId,
 	kind ReferenceKind) ReferenceId {
 	mut receiver := l.path_part(path.root, scope, kind: kind)
 	for name in path.members {
-		use := l.direct_member(receiver, kind)
+		use := l.direct_member(receiver, kind, .path)
 		receiver = l.path_part(name, scope, use)
 	}
 	return receiver
 }
 
-fn (mut l BodyLowering) direct_member(id ReferenceId,
-	kind ReferenceKind) ReferenceUse {
+fn (mut l BodyLowering) direct_member(id ReferenceId, kind ReferenceKind,
+	source OperandKind) ReferenceUse {
 	l.required.include(id)
-	return ReferenceUse{id.index, .reference, kind}
+	return ReferenceUse{id.index, source, kind}
 }
 
 fn (mut l BodyLowering) member(kind ReferenceKind,
@@ -292,7 +292,7 @@ fn (mut l BodyLowering) member(kind ReferenceKind,
 	operand := expected.source
 	if expected.elements == 0 && operand is ValueOrigin {
 		if id := operand.direct_reference() {
-			return l.direct_member(id, kind)
+			return l.direct_member(id, kind, .reference)
 		}
 	}
 	if origin := operand.input() { l.required.include(origin.root) }
@@ -335,7 +335,7 @@ fn (mut l BodyLowering) builtin(node Element, scope ScopeId) {
 	name := tokens.token() or { return }
 	valid := name.token.is_word()
 	if valid && tokens.token() == none {
-		use := l.direct_member(receiver, .layout_field)
+		use := l.direct_member(receiver, .layout_field, .reference)
 		l.path_part(name, scope, use)
 	}
 }

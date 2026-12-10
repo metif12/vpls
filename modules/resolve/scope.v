@@ -1,5 +1,6 @@
 module resolve
 
+import modules.project
 import modules.ast { DeclarationKind }
 import modules.hir {
 	SymbolId,
@@ -29,18 +30,13 @@ fn (d Definition) importable() bool {
 
 fn Definition.collect[T](mut scope T, index &Index, slot int) {
 	item := index.surface.items[slot]
-	if item.kind == .comptime_for {
-		scope.complete = false
-	}
-	if item.modifiers.has(.method) {
-		return
-	}
+	if item.kind == .comptime_for { scope.complete = false }
+	if item.modifiers.has(.method) { return }
 	kind := DeclarationKind.from(item.kind) or { return }
+	owner := index.id(slot)
 	for ordinal, name in item.names {
-		if name == '_' || name.contains('.') {
-			continue
-		}
-		id := index.declaration(index.id(slot), ordinal) or { continue }
+		if name == '_' || name.contains('.') { continue }
+		id := SymbolId{.declaration, ordinal, owner}
 		definition := Definition{id, kind, item.modifiers}
 		scope.append(name, definition)
 	}
@@ -153,13 +149,6 @@ fn (mut s Scope) include(index &Index) {
 	}
 }
 
-fn (mut b ModuleBinding) include(definition Definition) {
-	found := definition.visible(false)
-	b.local = b.local.merge(found)
-	if !definition.modifiers.has(.exported) { return }
-	b.exported = b.exported.merge(found)
-}
-
 fn (d Definition) visible(external bool) Resolution {
 	if external && !d.modifiers.has(.exported) { return missing_name }
 	if d.modifiers.has(.conditional) { return incomplete_scope }
@@ -175,16 +164,15 @@ fn (mut s Scope) append(name string, definition Definition) {
 	mut binding := s.duplicates[key] or {
 		ModuleBinding{first.visible(false), first.visible(true)}
 	}
-	binding.include(definition)
+	binding.local = binding.local.merge(definition.visible(false))
+	binding.exported = binding.exported.merge(definition.visible(true))
 	s.duplicates[key] = binding
 }
 
 fn (s &Scope) resolve(name string, external bool) Resolution {
 	if !s.complete { return incomplete_scope }
-	if s.duplicates.len > 0 {
-		if binding := s.duplicates[name] {
-			return if external { binding.exported } else { binding.local }
-		}
+	if binding := s.duplicates[name] {
+		return if external { binding.exported } else { binding.local }
 	}
 	found := s.entries[name] or { return missing_name }
 	return found.visible(external)
@@ -221,41 +209,62 @@ struct FileScope {
 }
 
 fn (file FileScope) lookup(name string) Resolution {
+	binding := file.binding(name)
+	if binding != missing_name && binding !is ModuleName { return binding }
+	scope := file.world.globals(file.module) or { return incomplete_scope }
+	found := scope.resolve(name, false)
+	return if found == missing_name { binding } else { found }
+}
+
+fn (file FileScope) binding(name string) Resolution {
 	surface := file.index.surface
 	if !surface.imports_complete { return incomplete_scope }
-	mut imported := missing_name
-	if name in surface.selected {
-		edge := surface.selected[name] or { return ambiguous_name }
-		if edge.conditional { return incomplete_scope }
-		imported = file.world.imported(file.module, edge.path, name)
+	mut selected := missing_name
+	for slot in surface.selected[name] {
+		selected = selected.merge(file.module_for(surface.imports[slot]))
+	}
+	imported := if selected is ModuleName {
+		selected.member(file.world, name)
+	} else {
+		selected
 	}
 	found := file.select(name, imported)
-	if found != missing_name || name in ['', '_', 'C', 'JS'] { return found }
+	if name in ['', '_', 'C', 'JS'] { return found }
+	if found is Definition && found.kind != .global { return found }
+	if found is Unresolved && found != .missing { return found }
 	mut qualifier := missing_name
 	if surface.module_name == name {
 		qualifier = ModuleName{name, file.module, false}
 	}
-	slots := surface.aliases[name] or { return qualifier }
-	for slot in slots {
+	for slot in surface.aliases[name] {
 		edge := surface.imports[slot]
 		target := file.module_for(edge)
 		if target == qualifier { continue }
 		qualifier = qualifier.merge(target)
 	}
-	return qualifier
+	return if qualifier == missing_name { found } else { qualifier }
 }
 
 fn (file FileScope) namespace(name string, types ?TypeContext) ?ModuleName {
+	surface := file.index.surface
+	if name != surface.module_name && name !in surface.aliases {
+		return none
+	}
 	if context := types {
 		if context.parameter(name) != none { return none }
 	}
-	found := file.lookup(name)
+	found := file.binding(name)
 	if found is ModuleName { return found }
 	return none
 }
 
 fn (file FileScope) module_for(edge &hir.Import) Resolution {
-	if edge.conditional { return incomplete_scope }
+	if edge.guard != '' {
+		path := file.world.modules[file.module].path
+		if path !is project.ResolvedModule { return incomplete_scope }
+		active := path.conditions[edge.guard] or { return incomplete_scope }
+		if !active { return missing_name }
+	}
 	slot := file.world.imports.bindings[file.module][edge.path] or {
 		return incomplete_scope
 	}
@@ -278,4 +287,57 @@ fn (file FileScope) unqualified(name string) Resolution {
 	found := file.lookup(name)
 	if found != missing_name { return found }
 	return file.world.imported(file.module, 'builtin', name)
+}
+
+fn (w &World) globals(module_id int) ?&Scope {
+	resolved := w.modules[module_id].path is project.ResolvedModule
+	key := if resolved { w.modules.len } else { module_id }
+	mut facts := w.facts
+	if cached := facts.globals[key] { return cached }
+	providers := if resolved {
+		w.imports.providers
+	} else {
+		w.indexed_links()?.linked(module_id)
+	}
+	mut scope := &Scope{}
+	for slot in providers { w.modules[slot].collect_globals(w, mut scope)? }
+	facts.globals[key] = scope
+	return scope
+}
+
+fn (group ModuleScope) collect_globals(world &World, mut scope Scope) ? {
+	for input in group.start .. group.end {
+		if world.control.checkpoint(0) { return none }
+		index := world.inputs.index(input)
+		for slot in index.surface.globals {
+			Definition.collect(mut scope, index, slot)
+		}
+	}
+}
+
+fn (w &World) indexed_links() ?&project.ModuleImports {
+	mut facts := w.facts
+	if graph := facts.indexed_links { return graph }
+	mut graph := project.ModuleImports.new(w.modules.len)
+	for slot in 0 .. w.modules.len { w.link_sources(slot, mut graph)? }
+	facts.indexed_links = &graph
+	return &graph
+}
+
+fn (w &World) link_sources(slot int, mut graph project.ModuleImports) ? {
+	group := w.modules[slot]
+	targets := w.imports.bindings[slot]
+	if builtin := targets['builtin'] { graph.connect(slot, builtin) }
+	mut provider := false
+	for input in group.start .. group.end {
+		if w.control.checkpoint(input) { return none }
+		surface := w.inputs.index(input).surface
+		provider = provider || surface.globals.len > 0
+		for edge in surface.imports {
+			if edge.guard != '' { continue }
+			target := targets[edge.path] or { continue }
+			graph.connect(slot, target)
+		}
+	}
+	if provider { graph.providers << slot }
 }

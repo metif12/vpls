@@ -40,10 +40,10 @@ fn (mut q ProjectQuery) refresh(mut files Files) !&Project {
 }
 
 fn (q &ProjectQuery) retained_bytes(files &Files) uint {
-	mut bytes := uint(0)
+	mut bytes := uint(q.value.file_colors.items.cap) * sizeof(ColorLiteral)
 	changes := files.store.changes(q.verified_at)
 	if !changes.complete {
-		return q.value.source_bytes()
+		return bytes + q.value.source_bytes()
 	}
 	for id in changes {
 		source := q.value.source(id) or { continue }

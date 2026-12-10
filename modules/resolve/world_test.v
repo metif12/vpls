@@ -24,10 +24,10 @@ fn test_modules_share_private_declarations_but_imports_are_file_local() {
 	assert (world.lookup(FileId(3), 'local') as Definition).id.owner.file == 2
 	assert (world.lookup(FileId(2), 'visible') as Definition).id.owner.file == 1
 	assert world.lookup(FileId(3), 'visible') == missing_name
-	assert world.qualified(FileId(2), 'api', 'visible') is Definition
-	assert world.qualified(FileId(2), 'lib', 'visible') == missing_name
-	assert world.qualified(FileId(3), 'api', 'visible') == missing_name
-	assert world.qualified(FileId(2), 'api', 'hidden') == missing_name
+	assert world.lookup(FileId(2), 'visible', 'api') is Definition
+	assert world.lookup(FileId(2), 'visible', 'lib') == missing_name
+	assert world.lookup(FileId(3), 'visible', 'api') == missing_name
+	assert world.lookup(FileId(2), 'hidden', 'api') == missing_name
 	assert world.lookup(FileId(1), 'hidden') is Definition
 }
 
@@ -81,12 +81,12 @@ fn test_ambiguous_names_never_choose_a_declaration_or_depend_on_input_order() {
 	assert lib.files.map(it.file) == [FileId(2), 1]
 	assert world.lookup(FileId(1), 'same') == ambiguous_name
 	assert world.lookup(FileId(3), 'same') == ambiguous_name
-	exported := world.qualified(client.file, 'lib', 'same')
+	exported := world.lookup(client.file, 'same', 'lib')
 	assert exported is Definition && exported.id.owner.file == right.file
 	reordered := Module[&hir.Index]{'lib', [left, right]}
 	other := World.new([app, reordered], world)!
 	assert other.lookup(FileId(1), 'same') == world.lookup(FileId(1), 'same')
-	assert other.qualified(client.file, 'lib', 'same') == Resolution(exported)
+	assert other.lookup(client.file, 'same', 'lib') == Resolution(exported)
 }
 
 fn test_missing_modules_and_conditional_definitions_remain_unresolved() {
@@ -95,7 +95,7 @@ fn test_missing_modules_and_conditional_definitions_remain_unresolved() {
 	world := World.new([input], none)!
 	assert world.lookup(FileId(1), 'local') != incomplete_scope
 	assert world.lookup(FileId(1), 'requested') == incomplete_scope
-	assert world.qualified(FileId(1), 'absent', 'any') == incomplete_scope
+	assert world.lookup(FileId(1), 'any', 'absent') == incomplete_scope
 	assert world.lookup(FileId(99), 'local') == incomplete_scope
 	conditional := indexed(2, '\$if linux { pub fn f() {} }' +
 		' \$else { pub fn f() {} }')
@@ -113,8 +113,8 @@ fn test_import_cycles_do_not_reexport_selected_bindings_or_recurse() {
 	world := World.new([one, two], none)!
 	assert world.lookup(FileId(1), 'b') is Definition
 	assert world.lookup(FileId(2), 'a') is Definition
-	assert world.qualified(FileId(1), 'second', 'a') == missing_name
-	assert world.qualified(FileId(2), 'first', 'b') == missing_name
+	assert world.lookup(FileId(1), 'a', 'second') == missing_name
+	assert world.lookup(FileId(2), 'b', 'first') == missing_name
 }
 
 fn test_blank_aliases_escaped_names_and_conflicting_aliases() {
@@ -127,11 +127,11 @@ fn test_blank_aliases_escaped_names_and_conflicting_aliases() {
 	second := Module[&hir.Index]{'two', [two]}
 	app := Module[&hir.Index]{'app', [client]}
 	world := World.new([first, second, app], none)!
-	assert world.qualified(FileId(3), '_', 'match') == missing_name
+	assert world.lookup(FileId(3), 'match', '_') == missing_name
 	assert world.lookup(FileId(3), 'match') is Definition
-	result := world.qualified(FileId(3), 'api', 'match')
+	result := world.lookup(FileId(3), 'match', 'api')
 	assert result == ambiguous_name
-	assert world.qualified(client.file, 'api', 'OnlyOne') == ambiguous_name
+	assert world.lookup(client.file, 'OnlyOne', 'api') == ambiguous_name
 	assert world.lookup(client.file, 'OnlyOne') == ambiguous_name
 }
 
@@ -165,7 +165,7 @@ fn test_conditional_imports_and_attributes_propagate_uncertainty() {
 	world := World.new([lib, app], none)!
 	selected := world.lookup(FileId(2), 'f')
 	assert selected == incomplete_scope
-	assert world.qualified(FileId(2), 'lib', 'missing') == incomplete_scope
+	assert world.lookup(FileId(2), 'missing', 'lib') == incomplete_scope
 	assert world.lookup(FileId(1), 'gated') == incomplete_scope
 }
 

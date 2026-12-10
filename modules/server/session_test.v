@@ -28,6 +28,7 @@ fn test_lifecycle_and_id_preservation() {
 	assert response.outcome is Payload
 	result := response.outcome as Payload
 	initialized := result.decode[InitializeResult]()!
+	assert initialized.capabilities.colors
 	assert initialized.server_info.name == 'vpls'
 	assert !initialized.capabilities.formatting
 	assert !initialized.capabilities.text_document_sync.save_edits

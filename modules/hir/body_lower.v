@@ -35,7 +35,7 @@ mut:
 
 fn BodyFrame.region(node Element, scope ScopeId) BodyFrame {
 	walk := match node.kind {
-		.block { node.children() }
+		.root, .block { node.children() }
 		else { Walk.single(node) }
 	}
 	return BodyFrame{ scope: scope, walk: walk }

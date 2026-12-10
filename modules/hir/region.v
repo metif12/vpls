@@ -160,8 +160,15 @@ pub fn (index &Index) fragment_body(root Element, start int, at int,
 	return none
 }
 
+pub fn (index &Index) script(root Element, control Control) ?&Body {
+	mut lowering := BodyLowering{ control: control }
+	owner := ItemId{ Generation: index.Generation }
+	return lowering.body(root, owner)
+}
+
 pub fn (mut l BodyLowering) body(node Element, owner ItemId) ?&Body {
 	region := match node.kind {
+		.root { node }
 		.function_declaration, .function_expression, .interface_method,
 		.foreign_function {
 			node.lookup(.block)?

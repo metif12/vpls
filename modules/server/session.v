@@ -194,6 +194,8 @@ const request_handlers = map[string]RequestHandler{
 	'completionItem/resolve':            Session.resolve_completion
 	'textDocument/completion':           Session.completion
 	'textDocument/signatureHelp':        Session.signature_help
+	'textDocument/documentColor':        Session.document_colors
+	'textDocument/colorPresentation':    Session.color_presentation
 	'textDocument/documentLink':         Session.document_links
 	'documentLink/resolve':              Session.resolve_link
 	'textDocument/inlayHint':            Session.inlay_hints

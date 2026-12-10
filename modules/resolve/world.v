@@ -74,9 +74,15 @@ pub fn (w &World) input[T](file FileId) ?T {
 	return none
 }
 
-pub fn (w &World) lookup(file FileId, name string) Resolution {
+pub fn (w &World) lookup(file FileId, name string, via ?string) Resolution {
 	scope := w.scope(file) or { return incomplete_scope }
-	return scope.lookup(Identifier.unescape(name))
+	key := Identifier.unescape(name)
+	module_name := via or { '' }
+	if module_name == '' { return scope.lookup(key) }
+	base := scope.lookup(Identifier.unescape(module_name))
+	if base is Unresolved { return base }
+	if base !is ModuleName { return incomplete_scope }
+	return base.member(w, key)
 }
 
 pub fn (w &World) file_ids(module_file ?FileId) []FileId {
@@ -226,13 +232,6 @@ pub fn (w &World) import_file(file FileId, path string) ?FileId {
 	group := w.modules[target]
 	if group.start == group.end { return none }
 	return w.ids[group.start]
-}
-
-pub fn (w &World) qualified(file FileId, alias string, name string) Resolution {
-	base := w.lookup(file, alias)
-	if base is Unresolved { return base }
-	if base !is ModuleName { return incomplete_scope }
-	return base.member(w, Identifier.unescape(name))
 }
 
 fn (w &World) unqualified(file FileId, name string) Resolution {

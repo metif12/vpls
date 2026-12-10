@@ -36,7 +36,7 @@ fn Campaign.module_resolution() ! {
 	app := Module[&hir.Index]{'app', [client, sibling]}
 	world := World.new([lib, app], none)!
 	for slot, name in names {
-		qualified := world.qualified(FileId(2), 'api', name)
+		qualified := world.lookup(FileId(2), name, 'api')
 		selected := world.lookup(FileId(2), name)
 		assert qualified != resolve.incomplete_scope
 		assert selected != resolve.incomplete_scope

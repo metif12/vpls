@@ -250,14 +250,13 @@ fn (w &World) value_type(owner ItemId, env ?&Substitution) ?ValueType {
 }
 
 fn (w &World) type_name(context TypeContext, hint TypeName) Resolution {
-	file := context.index.file
+	file := w.scope(context.index.file) or { return incomplete_scope }
 	alias := hint.qualifier
 	if alias == '' {
 		if context.parameter(hint.name) != none { return incomplete_scope }
-		return w.unqualified(file, hint.name)
+		return file.unqualified(hint.name)
 	}
-	scope := w.scope(file) or { return incomplete_scope }
-	target := scope.namespace(alias, context) or { return incomplete_scope }
+	target := file.namespace(alias, context) or { return incomplete_scope }
 	return target.member(w, hint.name)
 }
 
@@ -278,7 +277,7 @@ fn (s &TypeLabels) spelling(owner ItemId, name string) ?string {
 	plain := s.unqualified(name)
 	if plain is Definition && plain.id.owner == owner { return name }
 	for edge in s.index.surface.imports {
-		found := w.qualified(file, edge.alias, name)
+		found := w.lookup(file, name, edge.alias)
 		if found !is Definition { continue }
 		target := found as Definition
 		if target.id.owner == owner { return edge.alias + '.' + name }

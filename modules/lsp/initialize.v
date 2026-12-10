@@ -161,6 +161,7 @@ pub:
 	call_hierarchy      bool = true     @[json: 'callHierarchyProvider']
 	type_hierarchy      bool = true     @[json: 'typeHierarchyProvider']
 	inlay_hints         ResolveProvider @[json: 'inlayHintProvider']
+	colors              bool = true     @[json: 'colorProvider']
 	document_links      ResolveProvider @[json: 'documentLinkProvider']
 	references          bool = true     @[json: 'referencesProvider']
 	document_highlights bool = true     @[json: 'documentHighlightProvider']

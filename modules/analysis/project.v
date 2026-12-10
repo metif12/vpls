@@ -19,6 +19,7 @@ pub struct Project {
 mut:
 	world       &World
 	occurrences ?ReferenceMemo
+	file_colors FileColors
 	instances   InstanceCache
 pub:
 	revision        u64
@@ -65,6 +66,7 @@ pub fn (p &Project) refresh(revision u64, sources []Source) !&Project {
 		revision:    revision
 		occurrences: p.reference_changes(sources)
 		instances:   InstanceCache{}
+		file_colors: FileColors{}
 	}
 }
 

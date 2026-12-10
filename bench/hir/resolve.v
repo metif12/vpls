@@ -35,7 +35,7 @@ fn (b Benchmark) run_resolve() ! {
 	for sampling.next() {
 		found := world.lookup(FileId(2), 'item1000')
 		checksum += int(found is resolve.Definition)
-		qualified := world.qualified(FileId(2), 'api', 'item1000')
+		qualified := world.lookup(FileId(2), 'item1000', 'api')
 		checksum += int(qualified is resolve.Definition)
 	}
 	sampling.report('resolve/selective+qualified')

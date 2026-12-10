@@ -81,11 +81,11 @@ fn test_shared_import_scopes_validate_namespace_changes() {
 	inputs := [app_module, lib_module]
 	world := World.new(inputs, none)!
 	reused := World.new(inputs, world)!
-	assert reused.qualified(FileId(1), 'lib', 'Item') is Definition
+	assert reused.lookup(FileId(1), 'Item', 'lib') is Definition
 	renamed := [inputs[0], Module[&hir.Index]{'other', [lib.index]}]
 	changed := World.new(renamed, reused)!
-	assert changed.qualified(FileId(1), 'lib', 'Item') == incomplete_scope
-	assert world.qualified(FileId(1), 'lib', 'Item') is Definition
+	assert changed.lookup(FileId(1), 'Item', 'lib') == incomplete_scope
+	assert world.lookup(FileId(1), 'Item', 'lib') is Definition
 }
 
 fn test_partial_revision_keeps_siblings_and_rejects_invalid_updates() {
@@ -234,7 +234,7 @@ fn test_resolved_import_retargeting_invalidates_module_inputs() {
 	world := World.new(inputs, none)!
 	app := store.id('file:///app/main.v')?
 	left := store.id('file:///app/left/item.v')?
-	original := world.qualified(app, 'dep', 'Item')
+	original := world.lookup(app, 'Item', 'dep')
 	assert (original as Definition).id.owner.file == left
 	types := world.type_snapshot(app)
 	assert types.len == 1
@@ -247,13 +247,13 @@ fn test_resolved_import_retargeting_invalidates_module_inputs() {
 	changed := read_module_inputs(store, installed, mut registries)!
 	revised := World.new(changed, world)!
 	cold := World.new(changed, none)!
-	expected := cold.qualified(app, 'dep', 'Item')
-	actual := revised.qualified(app, 'dep', 'Item')
+	expected := cold.lookup(app, 'Item', 'dep')
+	actual := revised.lookup(app, 'Item', 'dep')
 	assert actual == expected
 	assert (actual as Definition).id.owner.file == right
 	assert revised.type_snapshot(app) != types
 	assert revised.alias_type(owner)?.nominal()?.owner.file == right
-	assert world.qualified(app, 'dep', 'Item') == original
+	assert world.lookup(app, 'Item', 'dep') == original
 	reused := revised.refresh([]&hir.Index{})!
 	assert reused.modules.data == revised.modules.data
 }

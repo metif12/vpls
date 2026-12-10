@@ -67,7 +67,7 @@ fn test_unloaded_imports_can_be_resolved_without_retaining_a_negative_result() {
 	result := after.lookup(client_id, 'value')
 	assert result != resolve.incomplete_scope
 	assert result is resolve.Definition
-	qualified := after.qualified(client_id, 'api', 'value')
+	qualified := after.lookup(client_id, 'value', 'api')
 	assert resolve.Resolution(result) == qualified
 	assert before.lookup(client_id, 'value') == resolve.incomplete_scope
 }

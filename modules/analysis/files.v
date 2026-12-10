@@ -24,11 +24,16 @@ mut:
 	queries     ?&Regions
 	imports     ?&ImportSummary
 	outline     ?Outline
+	colors      ?ColorIndex
 	repairs     [2]&DelimiterPlan = [no_delimiters, no_delimiters]!
 }
 
 fn (m &FileMemo) cache_cost() uint {
 	mut bytes := uint(m.view.text.content.len) + 1
+	if index := m.colors {
+		bytes += uint(index.items.cap) * sizeof(ColorLiteral)
+		bytes += uint(index.constructors) * sizeof(ColorConstructor)
+	}
 	if header := m.header_tree { bytes += header.packed_bytes() }
 	for plan in m.repairs {
 		bytes += uint(plan.edits.cap) * sizeof(text.Replacement)

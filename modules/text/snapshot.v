@@ -1,12 +1,19 @@
 module text
 
 import encoding.utf8
+import hash { sum64_string }
 import modules.sequence { partition_point }
 
 @[noinit]
 pub struct Source {
 pub:
 	content string
+}
+
+pub type ContentStamp = string
+
+pub fn ContentStamp.new(content string) ContentStamp {
+	return ContentStamp(sum64_string(content, 0).hex())
 }
 
 fn (s Source) lines(mut rows []int) {
@@ -83,20 +90,6 @@ fn (s Source) advance(origin Position, start int, offset int,
 	}
 	span := s.content.substr_unsafe(start, offset)
 	return Position{origin.line, origin.character + encoding.count(span)}
-}
-
-pub struct LineIndex {
-mut:
-	file Snapshot = Snapshot{Source{''}, [0], []}
-}
-
-pub fn (mut l LineIndex) reset(source Source) {
-	source.lines(mut l.file.suffix)
-	l.file = Snapshot{source, l.file.suffix, []}
-}
-
-pub fn (l &LineIndex) range(start int, end int, encoding Encoding) !Range {
-	return l.file.range(start, end, encoding)
 }
 
 @[heap; noinit]

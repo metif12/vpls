@@ -43,12 +43,12 @@ fn (mut s Session) on_type_formatting(request Call) !Payload {
 	return Payload.from([lsp.TextEdit{range, edit.text}]!)
 }
 
-fn DocumentJob.request[T](mut s Session, call Call) !Action {
-	formatter := s.formatter or {
+fn DocumentJob.request[T](mut session Session, call Call) !Action {
+	formatter := session.formatter or {
 		return Fault{.method_not_found, 'formatting is unavailable'}
 	}
 	$if T is lsp.WillSaveParams {
-		if !s.format_on_save { return save_disabled }
+		if !session.format_on_save { return save_disabled }
 	}
 	params := call.arguments[T]()!
 	mut ranges := ?[]InputRange(none)
@@ -57,7 +57,7 @@ fn DocumentJob.request[T](mut s Session, call Call) !Action {
 	} $else $if T is lsp.RangesFormattingParams {
 		ranges = params.ranges
 	}
-	mut d := &s.documents
+	mut d := &session.documents
 	uri := params.text_document.uri
 	id := $if T is lsp.WillSaveParams {
 		d.open_target(uri, none)!

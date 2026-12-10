@@ -106,7 +106,7 @@ fn (l &BodyLowering) call_target(callee ValueOrigin) ?ReferenceId {
 	return if use in [.specialize, .application] { id } else { none }
 }
 
-fn (inputs &CallInputs) bind(callee ValueOrigin, mut l BodyLowering) {
+fn (mut l BodyLowering) bind_call(inputs &CallInputs, callee ValueOrigin) {
 	scope := inputs.scope
 	if id := l.call_target(callee) {
 		l.actuals.append(id, InputRange{scope, inputs.range})
@@ -124,8 +124,11 @@ fn (inputs &CallInputs) bind(callee ValueOrigin, mut l BodyLowering) {
 	for arg in args {
 		slot := ArgumentSlot{callee, arg.slot}
 		expected := ExpectedType{ source: slot }
-		if arg.value.kind == .field_initializer {
-			if owner.source == .none { owner = l.member(.field, expected) }
+		field_init := arg.value.kind == .field_initializer
+		if field_init && owner.source == .none {
+			owner = l.member(.field, expected)
+		}
+		if field_init {
 			field := Walk.single(arg.value)
 			l.frames << BodyFrame{owner, scope, field}
 			continue

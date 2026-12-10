@@ -23,11 +23,11 @@ fn (e NativeEntry) encode() (u64, bool) {
 }
 
 @[inline]
-fn NativeEntry.decode(e u64) NativeEntry {
-	kind := unsafe { Kind(u8(e)) }
-	token := unsafe { lexer.Kind(u8(e >> 8)) }
-	width := int((e >> 16) & u64(compact_limit))
-	return NativeEntry{kind, token, width, int(e >> 40)}
+fn NativeEntry.decode(packed u64) NativeEntry {
+	kind := unsafe { Kind(u8(packed)) }
+	token := unsafe { lexer.Kind(u8(packed >> 8)) }
+	width := int((packed >> 16) & u64(compact_limit))
+	return NativeEntry{kind, token, width, int(packed >> 40)}
 }
 
 struct Packed {

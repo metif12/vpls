@@ -95,10 +95,12 @@ pub:
 	entries []int
 }
 
+fn (row Symbol) before_selection(offset int) bool {
+	return row.selection.start < offset
+}
+
 pub fn (o Outline) at(offset int) ?Symbol {
-	slot := partition_point(o.items, offset, fn (s Symbol, at int) bool {
-		return s.selection.start < at
-	})
+	slot := partition_point(o.items, offset, Symbol.before_selection)
 	row := o.items[slot] or { return none }
 	return if row.selection.start == offset { row } else { none }
 }

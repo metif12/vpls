@@ -267,9 +267,9 @@ fn TypeShape.from(layers []TypeLayer) TypeShape {
 	return shape
 }
 
-pub fn (a TypeShape) == (b TypeShape) bool {
+pub fn (a TypeShape) == (other TypeShape) bool {
 	mut left := a
-	mut right := b
+	mut right := other
 	for left.count == right.count {
 		if voidptr(left.layers) == voidptr(right.layers) { return true }
 		if left.layers.layer != right.layers.layer { return false }

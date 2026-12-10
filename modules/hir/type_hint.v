@@ -155,10 +155,10 @@ pub fn TypeHint.reference(body &Body, id ReferenceId) ?TypeHint {
 	return TypeHint{name, &args}
 }
 
-pub fn (a TypeHint) == (b TypeHint) bool {
-	if a.TypeName != b.TypeName { return false }
-	if voidptr(a.arguments) == voidptr(b.arguments) { return true }
-	return *a.arguments == *b.arguments
+pub fn (a TypeHint) == (other TypeHint) bool {
+	if a.TypeName != other.TypeName { return false }
+	if voidptr(a.arguments) == voidptr(other.arguments) { return true }
+	return *a.arguments == *other.arguments
 }
 
 fn TypeName.from(typ ShapedType) ?TypeName {

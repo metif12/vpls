@@ -17,10 +17,11 @@ struct MemberSelection {
 
 const uncertain_member = MemberSelection{ fit: .unknown }
 
-fn (a MemberSelection) merge(b MemberSelection) MemberSelection {
-	if a.fit != b.fit { return if int(a.fit) > int(b.fit) { a } else { b } }
+fn (a MemberSelection) merge(other MemberSelection) MemberSelection {
+	if int(a.fit) > int(other.fit) { return a }
+	if int(a.fit) < int(other.fit) { return other }
 	left := a.member or { return a }
-	right := b.member or { return b }
+	right := other.member or { return other }
 	if left.id == right.id { return a }
 	return MemberSelection{ fit: a.fit }
 }
@@ -85,7 +86,8 @@ struct MemberQuery {
 	arguments ?&Substitution
 }
 
-fn (q &MemberQuery) bind(w &World, entry &Definition) ?ReceiverMatch {
+fn (q &MemberQuery) bind(world &World,
+	entry &Definition) ?ReceiverMatch {
 	interface_method := entry.kind == .method && entry.modifiers.has(.scoped)
 	if interface_method || entry.kind in [.field, .variant] {
 		return ReceiverMatch{ bindings: q.arguments }
@@ -93,7 +95,7 @@ fn (q &MemberQuery) bind(w &World, entry &Definition) ?ReceiverMatch {
 	if !entry.modifiers.has(.parameterized) { return ReceiverMatch{} }
 	actual := q.arguments?
 	owner := entry.id.owner
-	env := w.type_scope(owner, none, .receiver)?
+	env := world.type_scope(owner, none, .receiver)?
 	item := env.context.item()
 	params := item.parameters?
 	mut inference := CallInference.start(env, params, none)
@@ -105,30 +107,30 @@ fn (q &MemberQuery) bind(w &World, entry &Definition) ?ReceiverMatch {
 	return ReceiverMatch{rank, checked}
 }
 
-fn (q MemberQuery) search(w &World, start int,
+fn (q MemberQuery) search(world &World, start int,
 	reach MemberReach) MemberSelection {
 	mut slot := start
 	mut active := q
 	for {
-		group := w.scope_names(slot) or { return uncertain_member }
-		found := group.select(active, w)
+		group := world.scope_names(slot) or { return uncertain_member }
+		found := group.select(active, world)
 		if found.fit != .mismatch || reach == .direct { return found }
 		base := group.base or { break }
 		slot = base.slot
 		active = MemberQuery{ ...q, arguments: base.arguments }
 	}
 	if reach != .promoted { return MemberSelection{} }
-	mut members := w.facts.members
+	mut members := world.facts.members
 	mode := if q.kind == .method { Promotion.methods } else { .fields }
-	slots := members.promoted(slot, mode, w.control) or {
+	slots := members.promoted(slot, mode, world.control) or {
 		return uncertain_member
 	}
 	depth := if q.kind == .method { MemberReach.direct } else { .aliases }
 	inherited := MemberQuery{ ...q, arguments: none }
 	mut selected := MemberSelection{}
 	for i, parent in slots {
-		if w.control.checkpoint(i) { return uncertain_member }
-		selected = selected.merge(inherited.search(w, parent, depth))
+		if world.control.checkpoint(i) { return uncertain_member }
+		selected = selected.merge(inherited.search(world, parent, depth))
 	}
 	return selected
 }
@@ -138,10 +140,12 @@ struct ContainerQuery {
 	actual ValueType
 }
 
-fn (q &ContainerQuery) bind(w &World, entry &Definition) ?ReceiverMatch {
+fn (q &ContainerQuery) bind(world &World,
+	entry &Definition) ?ReceiverMatch {
 	actual := q.actual
 	unknown := ReceiverMatch{ rank: .unknown }
-	env := w.type_scope(entry.id.owner, none, .template) or { return unknown }
+	owner := entry.id.owner
+	env := world.type_scope(owner, none, .template) or { return unknown }
 	method := env.context.item().method or { return unknown }
 	shape := method.receiver.shape.dereferenced()
 	head := actual.shape
@@ -166,12 +170,12 @@ struct MemberLookup {
 	base      ?ValueType
 }
 
-fn (s FileScope) members(r MemberReceiver,
+fn (s FileScope) members(receiver MemberReceiver,
 	role ReferenceKind) ?MemberLookup {
 	w := s.world
-	mut typ := match r {
-		ValueType { r }
-		TypeReceiver { r.ValueType }
+	mut typ := match receiver {
+		ValueType { receiver }
+		TypeReceiver { receiver.ValueType }
 		else { return none }
 	}
 	head := typ.head
@@ -179,7 +183,7 @@ fn (s FileScope) members(r MemberReceiver,
 	if open {
 		typ = w.bound(head as SymbolId)?
 	}
-	instance := r is ValueType
+	instance := receiver is ValueType
 	owner := s.member_owner(typ, instance)?
 	use := MemberUse.from(role, owner.kind, instance)?
 	mut base := w.representation(typ, .receiver)

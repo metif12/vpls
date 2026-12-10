@@ -82,12 +82,12 @@ pub const empty_membership = Membership{
 	owners:  map[FileId]ModuleScope{}
 }
 
-pub fn (m &Membership) same_module(a FileId, b FileId) bool {
-	if a == b {
+pub fn (m &Membership) same_module(first FileId, second FileId) bool {
+	if first == second {
 		return true
 	}
-	left := m.owners[a] or { return false }
-	right := m.owners[b] or { return false }
+	left := m.owners[first] or { return false }
+	right := m.owners[second] or { return false }
 	return left.root == right.root
 }
 

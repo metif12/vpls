@@ -31,10 +31,11 @@ pub:
 	range Range
 }
 
-pub fn (a Location) < (b Location) bool {
-	if a.uri != b.uri { return a.uri < b.uri }
-	if a.range.start != b.range.start { return a.range.start < b.range.start }
-	return a.range.end < b.range.end
+pub fn (a Location) < (other Location) bool {
+	if a.uri != other.uri { return a.uri < other.uri }
+	left, right := a.range, other.range
+	if left.start != right.start { return left.start < right.start }
+	return left.end < right.end
 }
 
 pub struct LocationLink {
@@ -45,9 +46,9 @@ pub:
 	target_selection_range Range  @[json: 'targetSelectionRange']
 }
 
-pub fn (a LocationLink) < (b LocationLink) bool {
+pub fn (a LocationLink) < (other LocationLink) bool {
 	left := Location{a.target_uri, a.target_selection_range}
-	right := Location{b.target_uri, b.target_selection_range}
+	right := Location{other.target_uri, other.target_selection_range}
 	return left < right
 }
 
@@ -132,10 +133,12 @@ pub fn (p HierarchyParams) validated() !HierarchyItem {
 	return HierarchyItem{i.HierarchySymbol, range, selection, i.data, i.detail}
 }
 
-pub struct DocumentLink {
+pub struct DocumentLink[R] {
 pub:
-	range  Range
-	target string
+	range   R @[required]
+	target  ?string
+	data    ?FileAnchor
+	tooltip ?string
 }
 
 pub struct DocumentHighlight {

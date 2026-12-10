@@ -142,6 +142,12 @@ pub:
 	modules ModuleSet
 }
 
+pub fn (g &ModuleGraph) import_uri(uri string, path string) ?string {
+	caller := g.owners[uri] or { return none }
+	target := g.imports.bindings[caller][path] or { return none }
+	return g.modules[target].files[0] or { none }
+}
+
 pub enum Reachability {
 	dependencies
 	consumers

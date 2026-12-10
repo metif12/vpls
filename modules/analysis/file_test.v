@@ -88,6 +88,26 @@ fn test_import_query_normalizes_dependencies_without_semantic_lowering() {
 	assert files.cached_imports(view.uri, content)?.module_name == 'old'
 }
 
+fn test_import_tree_reuses_headers_and_reads_conditional_imports() {
+	header := 'module main\nimport net.http\n'
+	body := 'fn main() { println(42) }\n'
+	mut store := &Store{}
+	id := store.open('untitled:header', 1, header + body)!
+	mut files := Files.new(store)
+	view := store.view(id)!
+	tree := files.import_tree(view)!
+	assert tree.source == header
+	assert voidptr(tree) == voidptr(files.import_tree(view)!)
+	full := files.parse(view, .declarations)!
+	assert voidptr(full.syntax.tree) == voidptr(files.import_tree(view)!)
+	conditional := '$if linux { import os }'
+	content := header + body + conditional
+	store.change(view.uri, 2, [Edit{ text: content }], .utf16)!
+	changed := store.view(id)!
+	assert files.import_tree(changed)!.source == content
+	assert files.imports(changed)!.paths == ['net.http', 'os']
+}
+
 fn test_old_analysis_survives_text_replacement() {
 	snapshot := Snapshot.new('fn main() {')!
 	before := semantic.file(.file, snapshot)!

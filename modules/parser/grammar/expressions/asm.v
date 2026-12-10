@@ -84,25 +84,26 @@ struct AsmGroup {
 	closing ?lexer.Kind
 }
 
-fn (group AsmGroup) resume(mut p Parser) Dispatch {
-	current := p.current()
+fn (group AsmGroup) resume(mut state Parser) Dispatch {
+	current := state.current()
 	boundary := current in [.eof, .semicolon, .right_brace]
 	if close := group.closing {
-		outer := p.line_break && p.declaration_start()
+		outer := state.line_break && state.declaration_start()
 		if !boundary && !outer && current != close {
-			return p.wrap(group, Entry{Parser.asm_token})
+			return state.wrap(group, Entry{Parser.asm_token})
 		}
-		p.expect(close)
-		return p.complete(group.marker, .asm_operand)
+		state.expect(close)
+		return state.complete(group.marker, .asm_operand)
 	}
-	if !boundary && !p.line_break && current != .comma {
-		return p.wrap(group, Entry{Parser.asm_token})
+	if !boundary && !state.line_break && current != .comma {
+		return state.wrap(group, Entry{Parser.asm_token})
 	}
-	operand := p.builder.complete(group.marker, .asm_operand)
-	if p.take(.comma) && p.current() in [.right_brace, .semicolon, .eof] {
-		p.report(.expected_expression, .eof)
+	operand := state.builder.complete(group.marker, .asm_operand)
+	comma := state.take(.comma)
+	if comma && state.current() in [.right_brace, .semicolon, .eof] {
+		state.report(.expected_expression, .eof)
 	}
-	return p.emit(operand)
+	return state.emit(operand)
 }
 
 fn (mut p Parser) asm_token() Dispatch {

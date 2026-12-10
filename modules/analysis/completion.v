@@ -76,9 +76,9 @@ enum Hole {
 
 type Anchor = FieldSlot | Hole | int | resolve.Namespace
 
-fn Anchor.at(root Element, c TokenCursor, control Control) ?Anchor {
-	token := c.token
-	interior := token.start < c.offset && c.offset < token.end
+fn Anchor.at(root Element, cursor TokenCursor, control Control) ?Anchor {
+	token := cursor.token
+	interior := token.start < cursor.offset && cursor.offset < token.end
 	blocked := match token.token {
 		.whitespace { false }
 		.line_comment, .block_comment, .shebang, .directive { true }
@@ -87,12 +87,12 @@ fn Anchor.at(root Element, c TokenCursor, control Control) ?Anchor {
 		else { interior && !token.token.is_word() }
 	}
 	dots := token.token in [.range, .ellipsis]
-	half_dot := dots && c.offset == token.start + 1
+	half_dot := dots && cursor.offset == token.start + 1
 	if blocked && !half_dot { return none }
 	mut walk := root.walk()
 	mut site := ?Anchor(none)
 	mut condition := false
-	closed := token.token == .right_brace && c.offset == token.end
+	closed := token.token == .right_brace && cursor.offset == token.end
 	for {
 		node := walk.enclosing(token.start, token.end)?
 		kind := node.kind
@@ -103,14 +103,14 @@ fn Anchor.at(root Element, c TokenCursor, control Control) ?Anchor {
 		if kind == .token { break }
 		if condition || half_dot { continue }
 		if closed && kind == .struct_expression {
-			if node.trimmed_end() == c.offset { return none }
+			if node.trimmed_end() == cursor.offset { return none }
 		}
-		if fields := c.fields(node, control) { return fields }
-		if anchor := Anchor.from(node, c.offset) { site = anchor }
+		if fields := cursor.fields(node, control) { return fields }
+		if anchor := Anchor.from(node, cursor.offset) { site = anchor }
 	}
 	if condition { return none }
 	if half_dot { return Hole.member }
-	if token.token == .dot && token.end == c.offset {
+	if token.token == .dot && token.end == cursor.offset {
 		return site or { Anchor(Hole.member) }
 	}
 	return site
@@ -148,13 +148,14 @@ fn Anchor.from(node Element, at int) ?Anchor {
 	return none
 }
 
-fn CompletionSuffix.after(root Element, c TokenCursor,
+fn CompletionSuffix.after(root Element, cursor TokenCursor,
 	scope CompletionScope) CompletionSuffix {
 	if scope is ImportSelection { return .plain }
-	mut next := c.token.token
-	if next.is_word() || next.is_trivia() || c.offset == c.token.end {
+	mut next := cursor.token.token
+	at_end := cursor.offset == cursor.token.end
+	if next.is_word() || next.is_trivia() || at_end {
 		mut rest := root.walk()
-		rest.skip_children(c.token)
+		rest.skip_children(cursor.token)
 		next = if token := rest.token() { token.token } else { .eof }
 	}
 	if scope is RecordFields {

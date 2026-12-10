@@ -13,9 +13,9 @@ struct DiagnosticSlots {
 
 fn DiagnosticSlots.within(issues []Diagnostic, range Span) DiagnosticSlots {
 	first := partition_point(issues, range.start,
-		fn (d Diagnostic, at int) bool { return d.start < at })
+		fn (issue Diagnostic, at int) bool { return issue.start < at })
 	end := partition_point(issues, range.end,
-		fn (d Diagnostic, at int) bool { return d.start <= at })
+		fn (issue Diagnostic, at int) bool { return issue.start <= at })
 	return DiagnosticSlots{first, end}
 }
 
@@ -72,7 +72,7 @@ fn DelimiterCheck.insertion(issue Diagnostic, source string) ?Replacement {
 }
 
 fn (d &DelimiterCheck) shifted(offset int) int {
-	before := fn (e Replacement, at int) bool { return e.start <= at }
+	before := fn (edit Replacement, at int) bool { return edit.start <= at }
 	return offset + partition_point(d.edits, offset, before)
 }
 

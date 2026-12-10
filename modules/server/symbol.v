@@ -3,33 +3,54 @@ module server
 import strings
 import modules.vfs { FileId, SourceFiles, View }
 import modules.lexer { Pattern }
-import modules.project { CapturedFile, CapturedSources }
-import modules.analysis { Symbol }
-import modules.lsp { Location, SymbolDocument, SymbolInformation }
-import modules.rpc { ArrayOutput, Payload }
-import modules.text { Position, Range }
+import modules.project { CapturedFile }
+import modules.analysis { OutlineSource, Symbol }
+import modules.task { Control }
+import modules.lsp {
+	InputRange,
+	Location,
+	SymbolAnchor,
+	SymbolDocument,
+	SymbolInformation,
+	SymbolLabel,
+	SymbolLocation,
+	WorkspaceSymbol,
+}
+import modules.rpc { ArrayOutput, Fault, Payload }
+import modules.text { ContentStamp, Position, PositionCursor, Range }
 
-interface SearchableSymbols {
-	search(query &Pattern, mut items ArrayOutput) !
+struct WorkspaceSymbolSearch {
+	Pattern
+	Control
+mut:
+	items ArrayOutput
+}
+
+interface IndexedSymbols {
+	search(mut query WorkspaceSymbolSearch) !
+	resolve(label SymbolLabel, anchor SymbolAnchor) !Range
+}
+
+struct FileSymbols[T] {
+	uri   string
+	stamp ContentStamp
+mut:
+	data T
 }
 
 struct CachedSymbols {
 	uri  string
-	data SearchableSymbols
+	data IndexedSymbols
 	cost uint
-}
-
-struct SymbolOptions {
-mut:
-	document  lsp.SymbolOptions
-	workspace lsp.SymbolOptions
 }
 
 struct SymbolCatalog {
 mut:
-	entries SourceFiles[CachedSymbols]
-	bytes   uint
-	budget  uint = 8 * 1024 * 1024
+	options  lsp.SymbolOptions
+	deferred bool
+	entries  SourceFiles[CachedSymbols]
+	bytes    uint
+	budget   uint = 8 * 1024 * 1024
 }
 
 fn (mut c SymbolCatalog) remove(uri string) {
@@ -42,7 +63,6 @@ fn (mut c SymbolCatalog) retain[T](sources T) {
 }
 
 struct SymbolRow[T] {
-mut:
 	name_end T
 	parent   T
 	kind     T
@@ -52,101 +72,128 @@ mut:
 	end_col  T
 }
 
-fn (row SymbolRow[int]) pack[T]() SymbolRow[T] {
-	mut packed := SymbolRow[T]{}
-	$for field in SymbolRow[int].fields {
-		packed.$(field.name) = T(row.$(field.name))
-	}
-	return packed
-}
-
 struct SymbolTable[T] {
-	uri   string
 	names string
 	rows  []SymbolRow[T]
 }
 
-fn (t SymbolTable[T]) name(slot int) string {
+@[inline]
+fn (t &SymbolTable[T]) name(slot int) string {
 	start := if slot == 0 { 0 } else { int(t.rows[slot - 1].name_end) }
 	return t.names.substr_unsafe(start, int(t.rows[slot].name_end))
 }
 
-fn (t &SymbolTable[T]) search(query &Pattern, mut items ArrayOutput) ! {
-	for slot, row in t.rows {
-		name := t.name(slot)
-		if !query.contains(name) { continue }
-		parent := int(row.parent) - 1
-		owner := if parent >= 0 { t.name(parent) } else { none }
-		start := Position{int(row.line), int(row.column)}
-		end := Position{int(row.end_line), int(row.end_col)}
-		location := Location{t.uri, Range{start, end}}
-		items.write(SymbolInformation{name, int(row.kind), location, owner})
+fn (t &SymbolTable[T]) label(slot int) SymbolLabel {
+	row := t.rows[slot]
+	parent := int(row.parent) - 1
+	owner := if parent >= 0 { t.name(parent) } else { none }
+	return SymbolLabel{t.name(slot), int(row.kind), owner}
+}
+
+fn (t &SymbolTable[T]) range_at(slot int) !Range {
+	row := t.rows[slot]
+	start := Position{int(row.line), int(row.column)}
+	end := Position{int(row.end_line), int(row.end_col)}
+	return Range{start, end}
+}
+
+fn (f &FileSymbols[T]) search(mut query WorkspaceSymbolSearch) ! {
+	mut file := *f
+	for slot in 0 .. file.data.rows.len {
+		if query.checkpoint(slot) { return request_cancelled }
+		if !query.contains(file.data.name(slot)) { continue }
+		file.write(slot, mut query.items)!
 	}
 }
 
-struct SymbolIndex {
-	documents &Documents
-	options   lsp.SymbolOptions
-	captured  CapturedSources
+fn (mut f FileSymbols[T]) write(slot int, mut items ArrayOutput) ! {
+	label := f.data.label(slot)
+	if f.stamp == '' {
+		location := Location{f.uri, f.data.range_at(slot)!}
+		items.write(SymbolInformation{label, location})
+		return
+	}
+	location := SymbolLocation[Range]{ uri: f.uri }
+	anchor := SymbolAnchor{slot, f.stamp}
+	items.write(WorkspaceSymbol[Range]{label, location, anchor, none})
+}
+
+const invalid_symbol = Fault{.invalid_params, 'invalid workspace symbol'}
+const stale_symbol = Fault{.content_modified, 'workspace symbol changed'}
+
+fn (f &FileSymbols[T]) resolve(label SymbolLabel,
+	anchor SymbolAnchor) !Range {
+	if f.stamp != anchor.stamp { return stale_symbol }
+	slot := anchor.slot
+	if slot >= f.data.rows.len { return invalid_symbol }
+	if f.data.label(slot) != label { return invalid_symbol }
+	mut data := f.data
+	return data.range_at(slot)
+}
+
+struct SymbolBuilder[T] {
+	options lsp.SymbolOptions
 mut:
-	lines   text.LineIndex
-	rows    []SymbolRow[int]
-	names   strings.Builder
-	maximum int
+	cursor PositionCursor
+	names  strings.Builder
+	rows   []SymbolRow[T]
 }
 
-fn (mut s SymbolIndex) write(row Symbol) ! {
-	range := s.lines.range(row.start, row.end, s.documents.encoding)!
-	s.names.write_string(row.name)
-	s.rows << SymbolRow[int]{
-		name_end: s.names.len
-		parent:   row.parent + 1
-		kind:     s.options.kind(row.kind)
-		line:     range.start.line
-		column:   range.start.character
-		end_line: range.end.line
-		end_col:  range.end.character
+fn (mut b SymbolBuilder[T]) write(row Symbol) ! {
+	b.names.write_string(row.name)
+	range := b.cursor.range_at(row.start, row.end)!
+	kind := b.options.kind(row.kind)
+	b.rows << SymbolRow[T]{
+		name_end: T(b.names.len)
+		parent:   T(row.parent + 1)
+		kind:     T(kind)
+		line:     T(range.start.line)
+		column:   T(range.start.character)
+		end_line: T(range.end.line)
+		end_col:  T(range.end.character)
 	}
-	column := int_max(range.start.character, range.end.character)
-	s.maximum = int_max(s.maximum, int_max(column, range.end.line))
 }
 
-fn (s &SymbolIndex) pack[T](uri string, names string) CachedSymbols {
-	rows := s.rows.map(it.pack[T]())
-	table := &SymbolTable[T]{uri, names, rows}
-	storage := uint(rows.cap) * sizeof(SymbolRow[T])
-	cost := sizeof(SymbolTable[T]) + uint(names.len) + storage
-	return CachedSymbols{uri, table, cost}
+fn (mut d Documents) index_symbols[T](input OutlineSource) !CachedSymbols {
+	cursor := input.text.cursor(d.encoding)
+	options := d.symbols.options
+	mut builder := SymbolBuilder[T]{ options: options, cursor: cursor }
+	d.files.disk_outline(input, mut builder)!
+	mut stamp := ContentStamp('')
+	if d.symbols.deferred { stamp = ContentStamp.new(input.text.content) }
+	table := SymbolTable[T]{builder.names.str(), builder.rows}
+	file := &FileSymbols[SymbolTable[T]]{input.uri, stamp, table}
+	storage := uint(builder.rows.cap) * sizeof(SymbolRow[T])
+	bytes := uint(table.names.len + stamp.len) + storage
+	return CachedSymbols{input.uri, file, sizeof(*file) + bytes}
 }
 
-fn (mut s SymbolIndex) file(uri string) !SearchableSymbols {
-	mut d := s.documents
+fn (read &WorkspaceRead) symbols(uri string) !IndexedSymbols {
+	mut d := read.documents
 	d.files.poll(0)!
 	id := d.store.id(uri) or { FileId(-1) }
+	mut catalog := &d.symbols
 	if d.store.is_open(id) {
 		view := d.project_view(id)!
-		outline := d.files.symbols(view)!
-		return SymbolDocument{s.options, d.encoding, view, outline.items}
+		rows := d.files.symbols(view)!.items
+		cursor := view.text.cursor(d.encoding)
+		doc := SymbolDocument{catalog.options, rows, cursor}
+		stamp := if catalog.deferred { d.files.stamp(view) } else { '' }
+		return &FileSymbols[SymbolDocument]{uri, stamp, doc}
 	}
-	mut catalog := &d.symbols
 	if cached := catalog.entries.get(uri) { return cached.data }
-	file := s.captured[uri] or { CapturedFile{} }
-	source := d.disk_source(uri, id, file.disk) or { return &SymbolTable[u8]{} }
-	s.lines.reset(source)
-	s.rows.clear()
-	s.names.clear()
-	s.maximum = 0
-	d.files.disk_outline(uri, source, file.syntax, mut s)!
-	names := s.names.str()
-	size := int_max(s.maximum, int_max(s.rows.len, names.len))
+	input := read.input(uri, id) or {
+		return &FileSymbols[SymbolTable[u8]]{ uri: uri }
+	}
+	size := input.text.content.len
 	value := if size <= max_u8 {
-		s.pack[u8](uri, names)
+		d.index_symbols[u8](input)!
 	} else if size <= max_u16 {
-		s.pack[u16](uri, names)
+		d.index_symbols[u16](input)!
 	} else if u64(size) <= max_u32 {
-		s.pack[u32](uri, names)
+		d.index_symbols[u32](input)!
 	} else {
-		s.pack[int](uri, names)
+		d.index_symbols[int](input)!
 	}
 	d.files.poll(0)!
 	if catalog.bytes + value.cost <= catalog.budget {
@@ -156,59 +203,80 @@ fn (mut s SymbolIndex) file(uri string) !SearchableSymbols {
 	return value.data
 }
 
-fn (d &Documents) disk_source(uri string, id FileId, captured ?string) !text.Source {
-	if disk := d.store.disk(id) { return disk.Source }
-	content := captured or { d.workspace_source.read(uri)! }
-	return text.Source.new(content)
+fn (read &WorkspaceRead) input(uri string, id FileId) !OutlineSource {
+	file := read.files[uri] or { CapturedFile{} }
+	documents := read.documents
+	snapshot := documents.store.disk(id) or {
+		content := file.disk or { documents.workspace_source.read(uri)! }
+		text.Snapshot.new(content)!
+	}
+	return OutlineSource{uri, snapshot, file.syntax}
 }
 
 fn (mut s Session) document_symbols(request Call) !Payload {
 	params := request.arguments[lsp.DocumentSymbolParams]()!
 	view := s.documents.view(params.text_document.uri)!
 	rows := s.documents.files.symbols(view)!.items
-	encoding := s.documents.encoding
-	report := SymbolDocument{s.symbols.document, encoding, view, rows}
-	return report.encode()
+	cursor := view.text.cursor(s.documents.encoding)
+	mut report := SymbolDocument{s.outline_options, rows, cursor}
+	return report.encode(view.uri)
 }
 
 fn (mut s Session) workspace_symbols(request Call) !Payload {
 	params := request.arguments[lsp.WorkspaceSymbolParams]()!
-	query := Pattern.folded(params.query)
-	if s.symbols.workspace.is_empty() {
+	if s.documents.symbols.options.is_empty() {
 		return Payload.from([]SymbolInformation{})
 	}
 	read := s.documents.workspace()!
-	mut index := SymbolIndex{
-		documents: &s.documents
-		options:   s.symbols.workspace
-		captured:  read.files
+	pattern := Pattern.folded(params.query)
+	mut query := WorkspaceSymbolSearch{
+		Pattern: pattern
+		Control: request.Control
 	}
-	mut items := ArrayOutput{}
 	for uri in read.graph.local {
-		file := index.file(uri)!
-		file.search(query, mut items)!
+		file := read.symbols(uri)!
+		file.search(mut query)!
 	}
-	return items.finish()
+	return query.items.finish()
+}
+
+fn (mut s Session) resolve_symbol(request Call) !Payload {
+	symbol := request.arguments[WorkspaceSymbol[InputRange]]()!
+	if range := symbol.location.range {
+		range.range() or { return invalid_symbol }
+		return request.params or { return invalid_symbol }
+	}
+	if !s.documents.symbols.deferred { return invalid_symbol }
+	anchor := symbol.data or { return invalid_symbol }
+	if anchor.slot < 0 { return invalid_symbol }
+	uri := symbol.location.uri
+	read := s.documents.workspace()!
+	if !read.graph.local.includes(uri) { return stale_symbol }
+	file := read.symbols(uri)!
+	label := symbol.SymbolLabel
+	range := file.resolve(label, anchor)!
+	location := SymbolLocation[Range]{uri, range}
+	resolved := WorkspaceSymbol[Range]{
+		SymbolLabel: label
+		location:    location
+		data:        symbol.data
+		tags:        symbol.tags
+	}
+	return Payload.from(resolved)
 }
 
 fn (mut s Session) prime_workspace(imports ?View) ! {
 	mut d := &s.documents
 	read := d.workspace()!
 	mut cache := read.graph
-	if d.symbols.budget == 0 || s.symbols.workspace.is_empty() {
+	if d.symbols.budget == 0 || d.symbols.options.is_empty() {
 		cache.warmed = cache.local.len
-	}
-	mut index := SymbolIndex{
-		documents: d
-		options:   s.symbols.workspace
-		captured:  read.files
 	}
 	for cache.warmed < cache.local.len {
 		d.files.poll(0)!
 		uri := cache.local[cache.warmed]
 		id := d.store.id(uri) or { FileId(-1) }
-		pending := id !in d.lost && d.symbols.entries.get(uri) == none
-		if pending { index.file(uri)! }
+		if !d.store.is_open(id) { read.symbols(uri)! }
 		cache.warmed++
 	}
 	if view := imports { d.export_request(view.uri)! }

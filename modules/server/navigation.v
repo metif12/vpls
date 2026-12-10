@@ -1,6 +1,6 @@
 module server
 
-import modules.ast { Imports }
+import modules.ast { ImportPath, Imports }
 import modules.hir { DefinitionLink, Span }
 import modules.analysis {
 	DefinitionSite,
@@ -11,7 +11,10 @@ import modules.analysis {
 	Source,
 }
 import modules.lsp {
+	DocumentLink,
+	FileAnchor,
 	HierarchyFormat,
+	InputRange,
 	Location,
 	LocationLink,
 	MarkupKind,
@@ -25,20 +28,22 @@ import modules.task { Control }
 import modules.vfs { FileId, Store, View }
 
 struct ProjectPosition {
-	project &Project
-	file    FileId
-	offset  int
+	documents &Documents @[required]
+	project   &Project
+	file      FileId
+	offset    int
 }
 
 struct DocumentPosition {
 	Source
-	offset   int
-	encoding Encoding
+	offset    int
+	documents &Documents @[required]
 }
 
-fn (p DocumentPosition) resolve(mut d Documents) !ProjectPosition {
-	project := d.project(p.view)!
-	return ProjectPosition{project, p.view.id, p.offset}
+fn (p DocumentPosition) resolve() !ProjectPosition {
+	mut documents := p.documents
+	project := documents.project(p.view)!
+	return ProjectPosition{documents, project, p.view.id, p.offset}
 }
 
 fn (mut s Session) position(params PositionParams) !DocumentPosition {
@@ -46,12 +51,12 @@ fn (mut s Session) position(params PositionParams) !DocumentPosition {
 	encoding := s.documents.encoding
 	offset := params.position.offset(view.text, encoding)!
 	source := s.documents.files.source(view)!
-	return DocumentPosition{source, offset, encoding}
+	return DocumentPosition{source, offset, &s.documents}
 }
 
 fn (p DocumentPosition) origin[T](span Span) !Range {
 	$if T is lsp.LocationLink {
-		return p.Source.range(span, p.encoding)
+		return p.Source.range(span, p.documents.encoding)
 	}
 	return Range{}
 }
@@ -59,11 +64,11 @@ fn (p DocumentPosition) origin[T](span Span) !Range {
 fn (p DocumentPosition) locate[T](hit Destination, origin Range) !T {
 	source := hit.source
 	uri := source.view.uri
-	selection := source.range(hit.selection, p.encoding)!
+	selection := source.range(hit.selection, p.documents.encoding)!
 	$if T is lsp.LocationLink {
 		mut full := selection
 		if hit.range != hit.selection {
-			full = source.range(hit.range, p.encoding)!
+			full = source.range(hit.range, p.documents.encoding)!
 		}
 		return T{origin, uri, full, selection}
 	} $else {
@@ -82,21 +87,39 @@ fn (mut s Session) document_links(request Call) !Payload {
 	params := request.arguments[lsp.DocumentParams]()!
 	mut d := &s.documents
 	view := d.view(params.text_document.uri)!
-	file := d.files.parse(view, .declarations)!
-	mut paths := Imports.from(file.syntax.tree.root())
+	tree := d.files.import_tree(view)!
+	anchor := FileAnchor{view.id, view.revision}
 	mut links := ArrayOutput{}
-	mut path := paths.next() or { return links.finish() }
-	project := d.project(view)!
 	mut cursor := view.text.cursor(d.encoding)
-	for {
+	for path in Imports.from(tree.root()) {
 		request.poll(0)!
-		if uri := project.import_uri(view.id, path.name) {
-			range := cursor.range(path.start, path.end)!
-			links.write(lsp.DocumentLink{range, uri})
-		}
-		path = paths.next() or { break }
+		range := cursor.range(path.start, path.last.end)!
+		links.write(DocumentLink[Range]{ range: range, data: anchor })
 	}
 	return links.finish()
+}
+
+fn (mut s Session) resolve_link(request Call) !Payload {
+	link := request.arguments[DocumentLink[InputRange]]()!
+	invalid := Fault{.invalid_params, 'invalid document link'}
+	range := link.range.range() or { return invalid }
+	if link.target != none { return request.params or { return invalid } }
+	anchor := link.data or { return invalid }
+	mut d := &s.documents
+	view := d.snapshot(anchor)!
+	encoding := d.encoding
+	start := view.text.offset(range.start, encoding) or { return invalid }
+	tree := d.files.import_tree(view)!
+	path := ImportPath.at(tree, start) or { return invalid }
+	expected := view.text.range(path.start, path.last.end, encoding)!
+	if range != expected { return invalid }
+	context := d.module_context(view.uri)!
+	name := path.borrowed_text()
+	target := context.import_uri(view.uri, name) or {
+		return Fault{.request_failed, 'import target is unavailable'}
+	}
+	resolved := DocumentLink[Range]{range, target, anchor, link.tooltip}
+	return Payload.from(resolved)
 }
 
 enum Lookup {
@@ -126,35 +149,36 @@ fn (mut s Session) navigate(request Call) !Payload {
 		goto_impl { Lookup.implementation, links.implementation }
 		else { Lookup.symbol, links.definition }
 	}
-	mut d := &s.documents
 	if support.link_support {
-		return query.find[LocationLink](point, mut d)
+		return point.find[LocationLink](query)
 	}
-	return query.find[Location](point, mut d)
+	return point.find[Location](query)
 }
 
-fn (kind Lookup) find[T](p DocumentPosition, mut d Documents) !Payload {
+fn (point DocumentPosition) find[T](kind Lookup) !Payload {
+	mut documents := point.documents
 	if kind == .implementation {
-		hits := p.implementations[T](mut d)!
+		hits := point.implementations[T]()!
 		return Payload.from(hits)
 	}
 	if kind == .symbol {
-		if local := p.Source.local(p.offset, d.files.Control) {
-			return p.single[T](local.link, p.Source)
+		control := documents.files.Control
+		if local := point.Source.local(point.offset, control) {
+			return point.single[T](local.link, point.Source)
 		}
 	}
-	at := p.resolve(mut d)!
+	at := point.resolve()!
 	site := at.site(kind) or { return Payload{} }
 	if site is DefinitionLink {
 		file := site.target.symbol.owner.file
 		source := at.project.source(file) or { return Payload{} }
-		return p.single[T](site, source)
+		return point.single[T](site, source)
 	}
 	target := at.target(site) or { return Payload{} }
-	decls := target.declarations(mut d)!
+	decls := target.declarations()!
 	if decls.len == 0 { return Payload{} }
-	origin := p.origin[T](target.range)!
-	mut hits := decls.map(p.locate[T](it.Destination, origin)!)
+	origin := point.origin[T](target.range)!
+	mut hits := decls.map(point.locate[T](it.Destination, origin)!)
 	sort_unique(mut hits)
 	return Payload.from(hits)
 }
@@ -177,26 +201,29 @@ fn (mut s ImplementationSearch[T]) collect(project &Project,
 	}
 }
 
-fn (p DocumentPosition) implementations[T](mut d Documents) ![]T {
+fn (p DocumentPosition) implementations[T]() ![]T {
+	mut documents := p.documents
 	file := p.view.id
-	read := d.workspace() or {
-		local := WorkspaceRead{}.focus(p.view, mut d)!
-		if local.implementation_at(file, p.offset) == none { return [] }
+	read := documents.workspace() or {
+		local := WorkspaceRead{ documents: documents }
+		project := local.focus(p.view)!
+		if project.implementation_at(file, p.offset) == none { return [] }
 		return err
 	}
 	sets := read.graph.builds(p.view.uri, none)
-	mut search := ImplementationSearch[T]{p, d.files.Control, []}
+	mut search := ImplementationSearch[T]{p, documents.files.Control, []}
 	if sets.len <= 1 {
-		base := read.focus(p.view, mut d)!
+		base := read.focus(p.view)!
 		query := base.implementation_at(file, p.offset) or { return [] }
-		read.load(sets, mut d)!
-		project := if sets.len == 0 { base } else { d.build(sets[0], base)! }
+		read.load(sets)!
+		mut project := base
+		if sets.len == 1 { project = documents.build(sets[0], base)! }
 		search.collect(project, query)!
 		return search.hits
 	}
-	read.load(sets, mut d)!
+	read.load(sets)!
 	for modules in sets {
-		project := d.build(modules, none)!
+		project := documents.build(modules, none)!
 		query := project.implementation_at(file, p.offset) or { continue }
 		search.collect(project, query)!
 	}
@@ -211,16 +238,16 @@ const supertypes_method = 'typeHierarchy/supertypes'
 fn (mut s Session) prepare_hierarchy(request Call) !Payload {
 	point := s.position(request.arguments[PositionParams]()!)!
 	mut d := &s.documents
-	at := point.resolve(mut d)!
+	at := point.resolve()!
 	project, file := at.project, at.file
-	format := HierarchyFormat{point.encoding, point.view.uri, request.Control}
+	format := HierarchyFormat{d.encoding, point.view.uri, request.Control}
 	if request.method != prepare_calls_method {
 		typ := project.hierarchy_type(file, at.offset) or { return Payload{} }
 		return Payload.from([format.item(typ.Declaration)!])
 	}
 	target := at.target(at.site(.symbol)) or { return Payload{} }
 	mut items := []lsp.HierarchyItem{}
-	for decl in target.declarations(mut d)! {
+	for decl in target.declarations()! {
 		if !decl.item.is_function() { continue }
 		local := project.source(decl.symbol.owner.file) != none
 		uri := if local { format.anchor } else { decl.source.view.uri }
@@ -317,7 +344,7 @@ fn (mut s Session) hover(request Call) !Payload {
 
 fn (p DocumentPosition) hover_report(hover analysis.Hover,
 	format MarkupKind) !Payload {
-	range := p.Source.range(hover.range, p.encoding)!
+	range := p.Source.range(hover.range, p.documents.encoding)!
 	contents := format.describe(hover.Description, hover.module_path)
 	return Payload.from(lsp.Hover{contents, range})
 }
@@ -326,7 +353,7 @@ fn (mut s Session) signature_help(request Call) !Payload {
 	point := s.position(request.arguments[PositionParams]()!)!
 	source := point.Source
 	site := source.call(point.offset, request.Control) or { return Payload{} }
-	query := point.resolve(mut s.documents)!
+	query := point.resolve()!
 	signature := query.project.signature(site) or {
 		return Payload{}
 	}

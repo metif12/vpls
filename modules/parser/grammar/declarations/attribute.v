@@ -7,18 +7,18 @@ enum AttributePlacement {
 	trailing
 }
 
-fn (site AttributePlacement) resume(mut p Parser) Dispatch {
-	if site == .trailing && p.line_break {
-		return p.advance()
+fn (site AttributePlacement) resume(mut state Parser) Dispatch {
+	if site == .trailing && state.line_break {
+		return state.advance()
 	}
-	for site == .leading && p.current() == .semicolon {
-		p.bump()
+	for site == .leading && state.current() == .semicolon {
+		state.bump()
 	}
-	if p.current() != .attribute_start {
-		return p.advance()
+	if state.current() != .attribute_start {
+		return state.advance()
 	}
-	p.pending << site
-	return Sequence{ marker: p.open(), kind: .attribute_list }
+	state.pending << site
+	return Sequence{ marker: state.open(), kind: .attribute_list }
 }
 
 fn (mut p Parser) attribute_boundary(args bool) bool {

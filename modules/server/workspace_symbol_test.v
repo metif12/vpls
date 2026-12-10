@@ -3,10 +3,10 @@ module server
 import modules.testkit.protocol
 import json2
 import modules.analysis { Outline }
-import modules.lsp { SymbolInformation }
+import modules.lsp { SymbolInformation, WorkspaceSymbol }
 import modules.project { Module }
 import modules.rpc { Codec, Id, Payload, RemoteError, Request, Response }
-import modules.text { Encoding, Edit }
+import modules.text { Edit, Encoding, Position, Range }
 import modules.vfs { FileId, Store }
 
 fn workspace_at(mut session Session, query string) Response {
@@ -65,7 +65,8 @@ fn test_workspace_symbols_negotiate_kinds_and_convert_positions() {
 		'"symbol":{"symbolKind":{"valueSet":[23]}}},' +
 		'"textDocument":{"documentSymbol":{"symbolKind":{"valueSet":[8]}}}}}}'
 	response := session.handle(Codec{}.decode(packet)!) as Response
-	assert response.encode().contains('"workspaceSymbolProvider":true')
+	init := (response.outcome as Payload).decode[lsp.InitializeResult]()!
+	assert !init.capabilities.workspace_symbols.resolve_provider
 	session.state = .running
 	document := lsp.DocumentIdentifier{ uri: 'untitled:symbols' }
 	params := Payload.from(lsp.DocumentParams{document})
@@ -179,4 +180,70 @@ fn test_symbol_index_retires_removed_payloads() {
 		session.documents.files.release(id)
 		assert session.documents.files.len() == 0
 	}
+}
+
+fn test_deferred_workspace_symbols_resolve_the_exact_cached_or_open_row() {
+	support := '"resolveSupport":{"properties":["location.range"]}'
+	caps := '{"workspace":{"symbol":{${support}}}}'
+	mut client := protocol.Client.initialize(caps)!
+	mut store := client.store
+	uri := 'file:///rows.v'
+	source := 'struct A { key int }\n/* 😀 */ struct B { key int }'
+	id := store.set_disk(uri, source)!
+	client.modules([Module[FileId]{'app', [id]}])
+	query := '{"query":"key"}'
+	method := 'workspaceSymbol/resolve'
+	search := 'workspace/symbol'
+	items := client.result[[]WorkspaceSymbol[Range]](search, query)!
+	assert items.map(it.container_name or { '' }) == ['A', 'B']
+	assert items.all(it.location.range == none && it.location.uri == uri)
+	assert items[0].data? != items[1].data?
+	second := items[1]
+	params := json2.encode(second)
+	bounds := Range{Position{1, 20}, Position{1, 28}}
+	wrong := WorkspaceSymbol[Range]{ ...second, data: items[0].data }
+	fault := client.request(method, json2.encode(wrong))!
+	assert (fault.outcome as RemoteError).code == -32602
+	for budget in [u32(0), 1024] {
+		client.session.documents.symbols.budget = budget
+		client.session.documents.symbols.remove(uri)
+		closed := client.result[WorkspaceSymbol[Range]](method, params)!
+		assert closed.location.range? == bounds
+		assert closed.SymbolLabel == second.SymbolLabel
+		assert closed.data == second.data
+	}
+	client.open(uri, 1, source)!
+	opened := client.result[WorkspaceSymbol[Range]](method, params)!
+	assert opened.location.range? == bounds
+	repeat := json2.encode(opened)
+	assert client.result[WorkspaceSymbol[Range]](method, repeat)! == opened
+	mutated := WorkspaceSymbol[Range]{ ...second, tags: [1] }
+	annotated := json2.encode(mutated)
+	tagged := client.result[WorkspaceSymbol[Range]](method, annotated)!
+	assert tagged.tags? == [1]
+	store.change(uri, 2, [Edit{ text: '\n' + source }], .utf16)!
+	stale := client.request(method, params)!
+	assert (stale.outcome as RemoteError).code == -32801
+	store.close(uri)!
+	restored := client.result[WorkspaceSymbol[Range]](method, params)!
+	assert restored == opened
+	store.set_disk(uri, '\n' + source)!
+	events := [lsp.FileEvent{uri, .changed}]
+	client.session.documents.refresh_workspace(events)!
+	changed := client.request(method, params)!
+	assert (changed.outcome as RemoteError).code == -32801
+}
+
+fn test_workspace_symbol_resolve_rejects_missing_or_invalid_anchors() {
+	mut client := protocol.Client.start('utf-16')!
+	uri := 'untitled:invalid'
+	client.open(uri, 1, 'struct Row {}')!
+	method := 'workspaceSymbol/resolve'
+	params := '{"name":"Row","kind":5,"location":{"uri":"${uri}"}}'
+	missing := client.request(method, params)!
+	assert (missing.outcome as RemoteError).code == -32602
+	query := '{"query":"Row"}'
+	ready := client.result[[]SymbolInformation]('workspace/symbol', query)!
+	eager := json2.encode(ready[0])
+	assert client.result[SymbolInformation](method, eager)! == ready[0]
 }

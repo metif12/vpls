@@ -9,24 +9,23 @@ struct Statement {
 	separated bool
 }
 
-fn (stmt Statement) resume(mut p Parser) Dispatch {
+fn (stmt Statement) resume(mut state Parser) Dispatch {
 	mut node := Node{stmt.marker, stmt.kind}
-	if kind := p.assignment_kind() {
-		p.bump()
+	if kind := state.assignment_kind() {
+		state.bump()
 		node = Node{node.marker, kind}
 		expr := Expression{ rules: stmt.rules }
-		if stmt.separated {
-			return p.then(p.values(expr), node, Parser.statement_end)
-		}
-		return p.wrap(node, p.values(expr))
+		values := state.values(expr)
+		if !stmt.separated { return state.wrap(node, values) }
+		return state.then(values, node, Parser.statement_end)
 	}
 	if node.kind == .local_declaration {
-		p.expect(.declare)
+		state.expect(.declare)
 	}
 	if stmt.separated {
-		return p.statement_end(node)
+		return state.statement_end(node)
 	}
-	return node.resume(mut p)
+	return node.resume(mut state)
 }
 
 fn (mut p Parser) statement_end(node Node) Dispatch {

@@ -1175,7 +1175,8 @@ fn test_stdio_workspace_symbol_search_spans_open_documents() {
 	mut client := Client.start()
 	defer { client.close() }
 	caps := client.initialize('{"capabilities":{}}')!
-	assert caps['workspaceSymbolProvider']!.bool()
+	provider := caps['workspaceSymbolProvider']! as map[string]json2.Any
+	assert !provider['resolveProvider']!.bool()
 	for name in ['Second', 'First'] {
 		uri := 'untitled:${name}'
 		doc := RepositoryDocument{ uri: uri, content: 'struct ${name} {}' }
@@ -1804,14 +1805,24 @@ fn test_stdio_import_links_and_argument_hints_follow_the_resolved_module() {
 	mut client := Client.start()
 	defer { client.close() }
 	server := client.initialize('{"rootUri":"${uri}","capabilities":${caps}}')!
+	links_cap := server['documentLinkProvider']! as map[string]json2.Any
+	assert links_cap['resolveProvider']!.bool()
 	inlays := server['inlayHintProvider']!.json_str()
 	assert json2.decode[lsp.ResolveProvider](inlays)!.resolve_provider
 	mut doc := RepositoryDocument{ uri: uri + '/main.v', content: content }
 	doc.open(mut client)
 	params := '{"textDocument":{"uri":"${doc.uri}"}}'
-	links := client.document[[]DocumentLink]('documentLink', params)!
+	links := client.document[[]DocumentLink[Range]]('documentLink', params)!
 	path := Range{Position{1, 7}, Position{1, 10}}
-	assert links == [DocumentLink{path, uri + '/lib/pair.v'}]
+	assert links.len == 1
+	link := links[0]
+	assert link.range == path && link.target == none && link.data != none
+	method := 'documentLink/resolve'
+	resolved := client.call(method, json2.encode(link))!
+	full_link := json2.decode[DocumentLink[Range]](resolved.json_str())!
+	assert full_link.target? == uri + '/lib/pair.v'
+	assert full_link.range == path && full_link.data == link.data
+	assert client.call(method, resolved.json_str())! == resolved
 	snapshot := Snapshot.new(content)!
 	start := content.index('other.pair(1')?
 	area := snapshot.range(start, content.len, .utf16)!
@@ -1838,8 +1849,11 @@ fn test_stdio_import_links_and_argument_hints_follow_the_resolved_module() {
 		assert location == Location{uri + '/lib/pair.v', selection}
 		assert full.tooltip?.value == signature
 	}
+	shifted := DocumentLink[Range]{ ...link, range: area }
+	client.expect_fault(method, json2.encode(shifted), -32602)!
 	doc.change([Edit{ text: content + '\n' }], mut client)!
 	client.expect_fault('inlayHint/resolve', json2.encode(hints[0]), -32801)!
+	client.expect_fault(method, json2.encode(link), -32801)!
 	client.shutdown()!
 }
 
@@ -2622,9 +2636,16 @@ fn test_stdio_file_rename_preserves_import_bindings_before_a_batch_move() {
 	defer { reopened.close() }
 	reopened.initialize_repository(base)!
 	params := '{"textDocument":{"uri":"${doc.uri}"}}'
-	links := reopened.document[[]DocumentLink]('documentLink', params)!
+	method := 'documentLink'
+	links := reopened.document[[]DocumentLink[Range]](method, params)!
 	targets := [base + '/kit/fresh/api.v', base + '/kit/older/api.v']
-	assert links.map(it.target) == targets
+	assert links.len == targets.len
+	for i, link in links {
+		params_link := json2.encode(link)
+		resolved := reopened.call('documentLink/resolve', params_link)!
+		result := json2.decode[DocumentLink[Range]](resolved.json_str())!
+		assert result.target? == targets[i]
+	}
 	reopened.shutdown()!
 }
 

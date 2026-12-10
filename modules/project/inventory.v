@@ -54,10 +54,10 @@ pub fn LocalPath.has_scheme(uri string) bool {
 	return equal_fold(uri.substr_unsafe(0, scheme.len), scheme)
 }
 
-pub fn LocalPath.canonical(uri string, r PathResolver) !string {
+pub fn LocalPath.canonical(uri string, resolver PathResolver) !string {
 	if !LocalPath.has_scheme(uri) { return uri }
 	path := LocalPath.from_uri(uri)!
-	return LocalPath.uri(r.resolve_path(path)!)
+	return LocalPath.uri(resolver.resolve_path(path)!)
 }
 
 pub fn (env Discovery) resolve_path(path string) !string {
@@ -206,11 +206,13 @@ mut:
 	children []string
 }
 
-fn (d DirectoryListing) scan(c ?BuildConfig, recursive bool) !DirectorySources {
+fn (d DirectoryListing) scan(config ?BuildConfig,
+	recursive bool) !DirectorySources {
 	mut children := []string{}
 	mut files := []EntryPath{}
 	for name in d.entries {
-		source := if b := c { b.accepts(name) } else { name.ends_with('.v') }
+		mut source := name.ends_with('.v')
+		if build := config { source = build.accepts(name) }
 		descend := recursive && !name.starts_with('.')
 		if !source && !descend { continue }
 		entry := d.entry(name) or {
@@ -260,18 +262,19 @@ fn (i &SourceInventory) sources() []string {
 	return unique.keys()
 }
 
-fn (mut i SourceInventory) collect(d DirectoryListing, recursive bool) ![]string {
-	i.visited[d.path] = true
-	mut selected := d.scan(i.config, recursive)!
-	for entry in i.overlays[d.path] {
-		if d.entries.includes(entry.name) { continue }
+fn (mut i SourceInventory) collect(listing DirectoryListing,
+	recursive bool) ![]string {
+	i.visited[listing.path] = true
+	mut selected := listing.scan(i.config, recursive)!
+	for entry in i.overlays[listing.path] {
+		if listing.entries.includes(entry.name) { continue }
 		selected.files << entry
 		i.unsaved[LocalPath.uri(entry.path)!] = true
 	}
 	i.config.select_defaults(mut selected.files)
 	i.uris.ensure_cap(i.uris.len + selected.files.len)
 	for entry in selected.files {
-		path := entry.resolve(d.fs) or { continue }
+		path := entry.resolve(listing.fs) or { continue }
 		i.uris << LocalPath.uri(path)!
 		i.linked = i.linked || entry.kind.has(.link)
 	}

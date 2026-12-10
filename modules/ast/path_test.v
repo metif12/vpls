@@ -36,3 +36,15 @@ fn test_selectors_distinguish_receivers_and_completion_sites() {
 		assert member.site.text() == expected
 	}
 }
+
+fn test_import_paths_validate_identifiers_and_preserve_original_ranges() {
+	spelling := 'pkg /* @ */ . tools'
+	source := 'import ' + spelling + ' as kit\nimport pkg.@type'
+	tree := EntryPoint.declarations.source(source)!.tree
+	mut imports := Imports.from(tree.root())
+	path := imports.next()?
+	assert path.borrowed_text() == 'pkg.tools'
+	assert source[path.start..path.last.end] == spelling
+	assert path.text() == ImportPath.at(tree, path.start)?.text()
+	assert imports.next() == none
+}

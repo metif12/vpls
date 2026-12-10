@@ -142,7 +142,8 @@ fn (mut l BodyLowering) return_value(node Element, scope ScopeId) {
 	}
 }
 
-fn (slot ResultSlot) expected(scope ScopeId, mut l BodyLowering) ?TypeSource {
+fn (mut l BodyLowering) result_type(slot ResultSlot,
+	scope ScopeId) ?TypeSource {
 	index := l.scopes[scope.index].function
 	if index == 0 { return slot }
 	function := l.functions[index - 1]

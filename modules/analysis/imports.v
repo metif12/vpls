@@ -18,9 +18,9 @@ struct ImportRow {
 	named   bool
 }
 
-fn ImportRow.read(s Source, node Element) ?ImportRow {
+fn ImportRow.read(document Source, node Element) ?ImportRow {
 	at := node.start
-	index := s.index()
+	index := document.index()
 	owner := index.owner(Span{at, at})?
 	edge := index.item(owner.item)?.imported?
 	spec := node.lookup(.import_spec)?
@@ -28,7 +28,7 @@ fn ImportRow.read(s Source, node Element) ?ImportRow {
 	mut header := 'import ' + edge.path
 	if named { header += ' as ' + Identifier.escape(edge.alias) }
 
-	snapshot := s.view.text
+	snapshot := document.view.text
 	source := snapshot.content
 	last := node.trimmed_end()
 	first := snapshot.line_containing(at)?
@@ -56,19 +56,19 @@ struct ImportSection {
 	rows    []ImportRow
 }
 
-fn ImportSection.read(s Source) ?ImportSection {
-	snapshot := s.view.text
+fn ImportSection.read(document Source) ?ImportSection {
+	snapshot := document.view.text
 	source := snapshot.content
 	first := snapshot.line_containing(0)?
 	eol := source.substr_unsafe(first.end, first.next)
 	newline := if eol == '' { '\n' } else { eol }
-	root := s.queries.syntax.tree.root()
+	root := document.queries.syntax.tree.root()
 	mut rows := []ImportRow{}
 	mut at := 0
 	for node in root.children() {
 		if node.token in [.bom, .shebang] { at = node.end }
 		if node.kind == .import_declaration {
-			rows << ImportRow.read(s, node)?
+			rows << ImportRow.read(document, node)?
 		} else if node.kind != .module_declaration {
 			continue
 		}
@@ -192,19 +192,19 @@ mut:
 	symbols map[string]bool
 }
 
-fn (s ImportSection) unused(p &Project, f &File,
+fn (s ImportSection) unused(project &Project, syntax_file &File,
 	file FileId) !UnusedImports {
-	if !f.syntax.clean() { return UnusedImports{} }
-	root := f.syntax.tree.root()
+	if !syntax_file.syntax.clean() { return UnusedImports{} }
+	root := syntax_file.syntax.tree.root()
 	mut usage := UnusedImports{}
 	for row in s.rows {
 		usage.aliases[row.edge.alias] = true
 		for name in row.edge.symbols { usage.symbols[name] = true }
 	}
-	siblings := p.world.file_ids(file)
+	siblings := project.world.file_ids(file)
 	mut dotted := false
 	mut walk := root.walk()
-	control := p.world.control
+	control := project.world.control
 	for step := 0; ; step++ {
 		control.poll(step)!
 		node := walk.next() or { break }
@@ -221,7 +221,7 @@ fn (s ImportSection) unused(p &Project, f &File,
 		name := Identifier.unescape(node.borrowed_text())
 		qualifier := name in usage.aliases
 		if !qualifier && name !in usage.symbols { continue }
-		if link := p.definition(file, node.start) {
+		if link := project.definition(file, node.start) {
 			owner := link.target.symbol.owner.file
 			if owner in siblings { continue }
 		}
@@ -231,21 +231,21 @@ fn (s ImportSection) unused(p &Project, f &File,
 		token := next.token() or { continue }
 		if token.token == .dot { usage.aliases.delete(name) }
 	}
-	usage.retain_types(root, p, file)!
+	usage.retain_types(root, project, file)!
 	return usage
 }
 
 fn (mut usage UnusedImports) retain_types(root Element,
-	p &Project, file FileId) ! {
+	project &Project, file FileId) ! {
 	mut pending := map[string]SymbolId{}
 	for name, _ in usage.symbols {
-		target := p.world.lookup(file, name)
+		target := project.world.lookup(file, name)
 		if target is Definition {
 			if target.is_type() { pending[name] = target.id }
 		}
 	}
 	mut walk := root.walk()
-	control := p.world.control
+	control := project.world.control
 	for step := 0; pending.len > 0; step++ {
 		control.poll(step)!
 		node := walk.node() or { break }
@@ -255,8 +255,8 @@ fn (mut usage UnusedImports) retain_types(root Element,
 			selector := Selector.cast(node) or { continue }
 			selector.site
 		}
-		link := p.type_definition(file, word.start) or { continue }
-		decl := p.declared(link.target.symbol) or { continue }
+		link := project.type_definition(file, word.start) or { continue }
+		decl := project.declared(link.target.symbol) or { continue }
 		name := decl.name()
 		written := Identifier.unescape(word.borrowed_text())
 		if written == name { continue }
@@ -307,7 +307,7 @@ fn (u UnusedImports) order(mut headers []string) {
 	headers[start..].sort()
 }
 
-fn (s Source) dependencies(p &Project, mut pending []FileId) bool {
+fn (s Source) dependencies(project &Project, mut pending []FileId) bool {
 	mut children := s.queries.syntax.tree.root().children()
 	for {
 		node := children.node() or { break }
@@ -319,7 +319,7 @@ fn (s Source) dependencies(p &Project, mut pending []FileId) bool {
 	surface := s.index().surface
 	if !surface.imports_complete { return false }
 	file := s.view.id
-	world := p.world
+	world := project.world
 	for edge in surface.imports {
 		target := world.import_file(file, edge.path)
 		pending << target or { return false }
@@ -354,11 +354,12 @@ fn (p &Project) pins_import(target ?FileId,
 	return false
 }
 
-pub fn (p &Project) organize_imports(file FileId, f &File) ![]Replacement {
+pub fn (p &Project) organize_imports(file FileId,
+	syntax_file &File) ![]Replacement {
 	source := p.source(file) or { return [] }
 	section := ImportSection.read(source) or { return [] }
 	if section.rows.len == 0 { return [] }
-	mut usage := section.unused(p, f, file)!
+	mut usage := section.unused(p, syntax_file, file)!
 	mut effects := map[FileId]bool{}
 	for row in section.rows {
 		target := p.world.import_file(file, row.edge.path)

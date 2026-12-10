@@ -132,7 +132,7 @@ type EnumSource = CallSlot | TypeSource
 type EnumContext = Expected[EnumSource]
 
 fn (hint EnumContext) member(token Element, scope ScopeId,
-	mut l BodyLowering) ValueInput {
+	mut lowering BodyLowering) ValueInput {
 	source := hint.source
 	if source is CallSlot {
 		mut call := source.call
@@ -141,8 +141,8 @@ fn (hint EnumContext) member(token Element, scope ScopeId,
 		return InputKind.contextual
 	}
 	expected := ExpectedType{source as TypeSource, hint.elements}
-	use := l.member(.implicit_member, expected)
-	return ValueOrigin{ root: l.path_part(token, scope, use) }
+	use := lowering.member(.implicit_member, expected)
+	return ValueOrigin{ root: lowering.path_part(token, scope, use) }
 }
 
 fn (want TypeSource) input() ?ValueOrigin {
@@ -179,7 +179,7 @@ fn (mut l BodyLowering) expected_value(node Element, scope ScopeId,
 	source := hint.source
 	mut expected := hint
 	if source is ResultSlot {
-		base := source.expected(scope, mut l) or {
+		base := l.result_type(source, scope) or {
 			l.visit(node, scope, .value)
 			return
 		}
@@ -203,12 +203,11 @@ pub enum InputKind as u8 {
 
 pub type ValueInput = ValueOrigin | InputKind
 
-fn (l &BodyLowering) same_witness(a ValueInput, b ValueInput) bool {
-	if a !is ValueOrigin { return false }
-	if b !is ValueOrigin { return false }
-	previous, current := a as ValueOrigin, b as ValueOrigin
-	if !previous.plain() || !current.plain() { return false }
-	left, right := previous.root, current.root
+fn (l &BodyLowering) same_witness(lhs ValueInput, rhs ValueInput) bool {
+	if lhs !is ValueOrigin { return false }
+	if rhs !is ValueOrigin { return false }
+	if !lhs.plain() || !rhs.plain() { return false }
+	left, right := lhs.root, rhs.root
 	if left is Literal { return right is Literal && left == right }
 	if left !is ReferenceId || right !is ReferenceId { return false }
 	ref := l.references[left.index]
@@ -334,31 +333,31 @@ struct ResultBindings {
 }
 
 fn (r ResultBindings) bind(value ValueInput, scope ScopeId,
-	mut l BodyLowering) {
+	mut lowering BodyLowering) {
 	defer {
-		if r.check != none { l.binding_values.trim(r.slots.start) }
+		if r.check != none { lowering.binding_values.trim(r.slots.start) }
 	}
 	if value !is ValueOrigin { return }
-	if r.check != none && !l.check_types { return }
-	first := l.evidence.len
-	l.evidence << value
+	if r.check != none && !lowering.check_types { return }
+	first := lowering.evidence.len
+	lowering.evidence << value
 	input := Span{first, first + 1}
 	arity := r.slots.end - r.slots.start
 	for i in 0 .. arity {
-		if l.control.checkpoint(i) { return }
+		if lowering.control.checkpoint(i) { return }
 		formula := Formula{ResultSlot{i, arity}, input}
 		range := r.check or {
-			l.binding_values << formula.lower(scope, mut l)
+			lowering.binding_values << lowering.formula(formula, scope)
 			continue
 		}
-		target := l.binding_values[r.slots.start + i]
+		target := lowering.binding_values[r.slots.start + i]
 		if target !is ValueOrigin { continue }
 		want := target as ValueOrigin
-		actual := formula.lower(scope, mut l)
-		l.required.include(want.root)
-		l.required.include(actual.root)
+		actual := lowering.formula(formula, scope)
+		lowering.required.include(want.root)
+		lowering.required.include(actual.root)
 		expected := ExpectedType{ source: want }
-		l.checks << TypeCheck{range, expected, actual}
+		lowering.checks << TypeCheck{range, expected, actual}
 	}
 }
 
@@ -373,26 +372,26 @@ struct ValueRun {
 	target ?ValueTarget
 }
 
-fn (run &ValueRun) context(elements int, mut l BodyLowering) ?EnumContext {
-	mut depth := elements
+fn (mut l BodyLowering) enum_context(run &ValueRun, depth int) ?EnumContext {
+	mut layers := depth
 	for i := l.value_steps.len - 1; i >= run.base; i-- {
 		step := l.value_steps[i]
 		if step is InputSlot {
 			hint := step.hint?
-			return EnumContext{hint.source, hint.elements + depth}
+			return EnumContext{hint.source, hint.elements + layers}
 		}
 		if step !is Operands { return none }
 		if step.op is Operator { return none }
-		depth++
+		layers++
 	}
 	mut target := run.target?
 	if mut target is &BranchResult {
-		hint := target.enum_context(mut l)?
-		return EnumContext{hint.source, hint.elements + depth}
+		hint := target.context(mut l)?
+		return EnumContext{hint.source, hint.elements + layers}
 	}
 	if target !is ExpectedValue { return none }
 	expected := target.expected
-	return EnumContext{expected.source, expected.elements + depth}
+	return EnumContext{expected.source, expected.elements + layers}
 }
 
 fn (mut l BodyLowering) value(node Element, scope ScopeId,
@@ -400,7 +399,7 @@ fn (mut l BodyLowering) value(node Element, scope ScopeId,
 	run := ValueRun{l.value_steps.len, scope, request.sink}
 	if request.use != .identity { l.value_steps << request.use }
 	input := Operand{node, request.role, request.sink != none}
-	origin := input.lower(run, mut l)
+	origin := l.operand(input, run)
 	l.resume(run, origin)
 }
 
@@ -423,23 +422,24 @@ fn (mut l BodyLowering) resume(run ValueRun, value ValueInput) {
 	if target := run.target { l.deliver(target, active.scope, origin) }
 }
 
-fn (formula Formula) lower(scope ScopeId, mut l BodyLowering) ValueOrigin {
+fn (mut l BodyLowering) formula(step Formula, scope ScopeId) ValueOrigin {
 	id := ReferenceId{l.references.len}
 	slot := l.operations.len
-	l.references << Reference{ scope: scope, kind: .computed, slot: slot }
-	l.actuals.append(id, InputRange{scope, formula.range})
-	l.operations << formula.op
+	reference := Reference{ scope: scope, kind: .computed, slot: slot }
+	l.references << reference
+	l.actuals.append(id, InputRange{scope, step.range})
+	l.operations << step.op
 	return ValueOrigin{ root: id }
 }
 
 fn (mut l BodyLowering) evaluate(step ValueStep, run &ValueRun,
 	value ValueInput) ValueInput {
 	scope := run.scope
-	if step is Operand { return step.lower(run, mut l) }
+	if step is Operand { return l.operand(step, run) }
 	if step is Formula {
 		seed := l.evidence[step.range.start]
 		if seed is InputKind && seed == .contextual { return seed }
-		return step.lower(scope, mut l)
+		return l.formula(step, scope)
 	}
 	if step is Operands {
 		step.finish(run, value, mut l)
@@ -457,7 +457,7 @@ fn (mut l BodyLowering) evaluate(step ValueStep, run &ValueRun,
 		return ValueOrigin{ root: id }
 	}
 	if step is &CallInputs {
-		step.bind(origin, mut l)
+		l.bind_call(step, origin)
 		return l.project(origin, .call)
 	}
 	if step is Specialization {
@@ -549,17 +549,18 @@ fn Operand.handles(kind syntax.Kind) bool {
 	}
 }
 
-fn (input Operand) lower(run &ValueRun, mut l BodyLowering) ValueInput {
+fn (mut l BodyLowering) operand(input Operand, run &ValueRun) ValueInput {
 	scope := run.scope
+	unknown := InputKind.unknown
 	mut current := input
 	for step := 1; current.node.kind != .name; step++ {
-		if l.control.checkpoint(step) { return InputKind.unknown }
+		if l.control.checkpoint(step) { return unknown }
 		member := Selector.cast(current.node) or {
 			current = l.projection(current, scope) or { break }
 			continue
 		}
 		parent := member.receiver or {
-			hint := run.context(0, mut l) or { return InputKind.unknown }
+			hint := l.enum_context(run, 0) or { return unknown }
 			return hint.member(member.site, scope, mut l)
 		}
 		l.value_steps << MemberStep{member.site, current.role}
@@ -570,25 +571,25 @@ fn (input Operand) lower(run &ValueRun, mut l BodyLowering) ValueInput {
 	if origin := l.atom(node, scope, role) { return origin }
 	if call := ast.Invocation.cast(node) {
 		l.invocation(call, scope)
-		return InputKind.unknown
+		return unknown
 	}
-	if l.expression(current, scope) { return InputKind.unknown }
+	if l.expression(current, scope) { return unknown }
 	if node.kind == .struct_expression {
-		return l.construction(node, scope) or { return InputKind.unknown }
+		return l.construction(node, scope) or { return unknown }
 	}
 	if node.kind in [.array_initializer, .map_expression] {
-		return l.container(node, scope) or { return InputKind.unknown }
+		return l.container(node, scope) or { return unknown }
 	}
 	if node.kind == .postfix_expression {
 		l.children(node, scope, .write)
-		return InputKind.unknown
+		return unknown
 	}
 	if Operand.handles(node.kind) {
 		l.children(node, scope, role)
 	} else {
 		l.frames << BodyFrame.region(node, scope)
 	}
-	return InputKind.unknown
+	return unknown
 }
 
 fn (mut l BodyLowering) atom(node Element, scope ScopeId,

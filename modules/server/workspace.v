@@ -10,7 +10,9 @@ import modules.project {
 	LocalPath,
 	Membership,
 	Reachability,
+	ModuleGraph,
 	ModuleSet,
+	Workspace,
 	WorkspaceGraph,
 }
 import modules.vfs { ChangedUris, DiskChanges, FileId, View }
@@ -48,25 +50,27 @@ mut:
 	warmed  int
 }
 
-fn (mut graph WorkspaceCache) validate(mut d Documents) !bool {
-	current := d.workspace_version()
+fn (mut graph WorkspaceCache) validate(mut documents Documents) !bool {
+	current := documents.workspace_version()
 	if graph.version == current { return true }
 	if graph.version.structure != current.structure { return false }
-	changes := d.store.changes(graph.version.revision)
+	revision := graph.version.revision
+	store := documents.store
+	changes := store.changes(revision)
 	if !changes.complete { return false }
 	for id in changes {
-		uri := d.store.uri(id)!
-		opened := d.store.open_state_changed_since(id, graph.version.revision)
-		if opened && d.folders.len == 0 { return false }
+		uri := store.uri(id)!
+		opened := store.open_state_changed_since(id, revision)
+		if opened && documents.folders.len == 0 { return false }
 		previous := graph.files[uri] or {
 			if opened && graph.admits(uri) { return false }
 			continue
 		}
-		view := d.store.view(id) or {
+		view := store.view(id) or {
 			if opened { return false }
 			continue
 		}
-		imports := d.files.imports(view)!
+		imports := documents.files.imports(view)!
 		if imports.paths != previous.imports.paths { return false }
 	}
 	graph.version = current
@@ -77,8 +81,9 @@ const empty_workspace = WorkspaceCache{}
 const no_sources = CapturedSources{}
 
 struct WorkspaceRead {
-	graph &WorkspaceCache = &empty_workspace
-	files CapturedSources = no_sources
+	documents &Documents @[required]
+	graph     &WorkspaceCache = &empty_workspace
+	files     CapturedSources = no_sources
 }
 
 fn (d &Documents) workspace_inputs(files []string) WorkspaceInputs {
@@ -88,7 +93,8 @@ fn (d &Documents) workspace_inputs(files []string) WorkspaceInputs {
 
 fn (mut d Documents) workspace() !WorkspaceRead {
 	if mut cached := d.graph {
-		if cached.validate(mut d)! { return WorkspaceRead{ graph: cached } }
+		read := WorkspaceRead{d, cached, no_sources}
+		if cached.validate(mut d)! { return read }
 	}
 	mut files := []string{}
 	if d.folders.len == 0 { files = d.store.open_uris() }
@@ -102,20 +108,22 @@ fn (mut d Documents) workspace() !WorkspaceRead {
 	}
 	d.symbols.retain(graph.local)
 	d.graph = cache
-	return WorkspaceRead{cache, input.files}
+	return WorkspaceRead{d, cache, input.files}
+}
+
+fn (mut d Documents) local_workspace() WorkspaceRead {
+	local := WorkspaceRead{ documents: d }
+	if d.folders.len == 0 && d.graph == none { return local }
+	return d.workspace() or { local }
 }
 
 fn (mut d Documents) project(view View) !&Project {
-	read := if d.folders.len > 0 || d.graph != none {
-		d.workspace() or { WorkspaceRead{} }
-	} else {
-		WorkspaceRead{}
-	}
-	return read.focus(view, mut d)
+	return d.local_workspace().focus(view)
 }
 
-fn (read &WorkspaceRead) focus(initial View, mut d Documents) !&Project {
-	read.load_dependencies(initial, mut d) or {
+fn (read &WorkspaceRead) focus(initial View) !&Project {
+	mut d := read.documents
+	read.load_dependencies(initial) or {
 		return Fault{.content_modified, err.msg()}
 	}
 	view := d.project_view(initial.id)!
@@ -134,26 +142,42 @@ fn (d &Documents) project_view(id FileId) !View {
 	}
 }
 
-fn (read &WorkspaceRead) load_dependencies(view View, mut d Documents) ! {
+fn (read &WorkspaceRead) load_dependencies(view View) ! {
+	mut d := read.documents
 	if !d.projects.needs_discovery(view)! { return }
-	membership := read.membership(view.uri, mut d)!
+	membership := read.membership(view.uri)!
 	if d.projects.install(membership) {
 		d.tokens = TokenCache{ budget: d.tokens.budget, clock: d.tokens.clock }
 	}
 	d.projects.discovered(d.store.view(view.id)!)
 }
 
-fn (read &WorkspaceRead) membership(uri string, mut d Documents) !Membership {
+fn (read &WorkspaceRead) membership(uri string) !Membership {
+	mut d := read.documents
 	if modules := read.graph.dependencies(uri) {
-		read.load([modules], mut d)!
+		read.load([modules])!
 		inputs := modules.inputs(d.store)!
 		return Membership.from([inputs], read.graph.SourceSelection)
 	}
-	entries := WorkspaceInputs{ files: [uri], sources: d.files.inputs() }
-	loaded := d.workspace_source.discover(entries)!
+	loaded := d.discover_file(uri)!
 	membership := Membership.load(mut d.store, loaded)!
 	d.files.seed(loaded.files)
 	return membership
+}
+
+fn (d &Documents) discover_file(uri string) !Workspace {
+	input := WorkspaceInputs{ files: [uri], sources: d.files.inputs() }
+	return d.workspace_source.discover(input)
+}
+
+fn (mut d Documents) module_context(uri string) !ModuleGraph {
+	read := d.local_workspace()
+	if context := read.graph.context(uri) { return context }
+	input := d.discover_file(uri)!
+	graph := input.graph()!
+	return graph.context(uri) or {
+		return Fault{.request_failed, 'unknown module build context'}
+	}
 }
 
 struct ModuleReach {
@@ -178,7 +202,7 @@ fn (mut d Documents) workspace_project(anchor string, base &Project,
 	} else {
 		context.modules
 	}
-	read.load([modules], mut d)!
+	read.load([modules])!
 	return d.build(modules, base)
 }
 
@@ -187,11 +211,12 @@ fn (mut d Documents) build(modules ModuleSet, base ?&Project) !&Project {
 	return d.projects.workspace(inputs, base)
 }
 
-fn (read &WorkspaceRead) load(sets []ModuleSet, mut d Documents) ! {
+fn (read &WorkspaceRead) load(sets []ModuleSet) ! {
+	mut d := read.documents
 	mut disk := DiskChanges{}
 	for modules in sets {
 		for group in modules {
-			read.stage(group.files, mut disk, mut d)!
+			read.stage(group.files, mut disk)!
 		}
 	}
 	d.files.poll(0)!
@@ -199,8 +224,8 @@ fn (read &WorkspaceRead) load(sets []ModuleSet, mut d Documents) ! {
 	d.files.seed(read.files)
 }
 
-fn (read &WorkspaceRead) stage(uris []string, mut disk DiskChanges,
-	mut d Documents) ! {
+fn (read &WorkspaceRead) stage(uris []string, mut disk DiskChanges) ! {
+	mut d := read.documents
 	for uri in uris {
 		d.files.poll(0)!
 		if uri in disk { continue }

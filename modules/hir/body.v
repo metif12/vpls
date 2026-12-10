@@ -15,8 +15,8 @@ pub struct LocalId {
 	index int @[required]
 }
 
-pub fn (a LocalId) < (b LocalId) bool {
-	return a.index < b.index
+pub fn (a LocalId) < (other LocalId) bool {
+	return a.index < other.index
 }
 
 pub fn (id LocalId) symbol(owner ItemId) SymbolId {
@@ -376,8 +376,8 @@ pub fn NameSite.order[T](mut sites []T) bool {
 		sites[at] = site
 		moves += slot - at
 		if moves < sites.len { continue }
-		stable_sort(mut sites, fn (a T, b T) bool {
-			return a.selection.start < b.selection.start
+		stable_sort(mut sites, fn (left T, right T) bool {
+			return left.selection.start < right.selection.start
 		})
 		return true
 	}

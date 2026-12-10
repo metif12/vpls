@@ -16,24 +16,35 @@ struct ScopedLocal {
 	id    LocalId
 }
 
-fn (a &ScopedLocal) by_scope(b &ScopedLocal) int {
-	if a.local.scope != b.local.scope {
-		return a.local.scope.index - b.local.scope.index
-	}
-	return a.id.index - b.id.index
-}
-
 fn (k ScopedLocal) visible_before(point [2]int) bool {
 	if k.local.scope.index != point[0] { return k.local.scope.index < point[0] }
 	return k.local.visible <= point[1]
 }
 
+fn (entry &ScopedLocal) compare(other &ScopedLocal) int {
+	order := entry.local.name.compare(other.local.name)
+	if order != 0 { return order }
+	return entry.by_scope(other)
+}
+
+fn (entry &ScopedLocal) by_scope(other &ScopedLocal) int {
+	left, right := entry.local.scope, other.local.scope
+	if left != right { return left.index - right.index }
+	return entry.id.index - other.id.index
+}
+
+fn (entry ScopedLocal) before_name(name string) bool {
+	return entry.local.name < name
+}
+
+fn (entry ScopedLocal) has_name(name string) bool {
+	return entry.local.name == name
+}
+
 type LocalNames = []ScopedLocal
 
 fn (names LocalNames) lower_bound(name string) int {
-	return partition_point(names, name, fn (l ScopedLocal, key string) bool {
-		return l.local.name < key
-	})
+	return partition_point(names, name, ScopedLocal.before_name)
 }
 
 fn LocalNames.from(locals []Local) LocalNames {
@@ -42,12 +53,7 @@ fn LocalNames.from(locals []Local) LocalNames {
 		names << ScopedLocal{&locals[slot], LocalId{slot}}
 	}
 	if names.len < 2 { return names }
-	names.sort_with_compare(fn (a &ScopedLocal, b &ScopedLocal) int {
-		left, right := a.local, b.local
-		order := left.name.compare(right.name)
-		if order != 0 { return order }
-		return a.by_scope(b)
-	})
+	names.sort_with_compare(ScopedLocal.compare)
 	return names
 }
 
@@ -65,25 +71,23 @@ fn (names LocalNames) group_at(start int) LocalGroup {
 	tail := names[start..]
 	name := tail[0].local.name
 	if tail.len == 1 || tail[1].local.name != name { return tail[..1] }
-	end := partition_point(tail, name, fn (l ScopedLocal, key string) bool {
-		return l.local.name == key
-	})
+	end := partition_point(tail, name, ScopedLocal.has_name)
 	return tail[..end]
 }
 
-fn (group LocalGroup) visible(s NameScope) ?LocalEntry {
-	mut scope := s.scope
+fn (group LocalGroup) visible(lookup NameScope) ?LocalEntry {
+	mut scope := lookup.scope
 	for {
-		point := [scope.index, s.at]!
+		point := [scope.index, lookup.at]!
 		end := partition_point(group, point, ScopedLocal.visible_before)
 		last := group[end - 1] or { return none }
 		owner := last.local.scope
-		if !s.body.contains(owner, scope) {
+		if !lookup.body.contains(owner, scope) {
 			if end == 1 { return none }
-			scope = s.body.scopes[scope.index].parent
+			scope = lookup.body.scopes[scope.index].parent
 			continue
 		}
-		if last.local.visible <= s.at {
+		if last.local.visible <= lookup.at {
 			duplicate := end > 1 && group[end - 2].local.scope == owner
 			return LocalEntry{last.id, duplicate}
 		}
@@ -122,8 +126,8 @@ pub:
 	symbol ?SymbolId
 }
 
-pub fn (a Candidate) < (b Candidate) bool {
-	return a.name < b.name
+pub fn (a Candidate) < (other Candidate) bool {
+	return a.name < other.name
 }
 
 pub fn Candidate.declared(name string, declaration DeclarationKind,

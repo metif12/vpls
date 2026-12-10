@@ -33,9 +33,9 @@ fn Benchmark.signatures(root Element) ?int {
 	return checksum
 }
 
-fn Benchmark.signature_size(f Function) ?int {
-	mut checksum := int(f.receiver()?.typ()?.syntax.kind)
-	mut parameters := f.parameters()
+fn Benchmark.signature_size(function Function) ?int {
+	mut checksum := int(function.receiver()?.typ()?.syntax.kind)
+	mut parameters := function.parameters()
 	for parameter in parameters {
 		checksum += Benchmark.parameter_size(parameter)?
 	}

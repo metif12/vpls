@@ -125,7 +125,7 @@ pub:
 pub struct ImportAnchor {
 	ImportTarget
 pub:
-	stamp string @[required]
+	stamp text.ContentStamp @[required]
 }
 
 pub struct CompletionAnchor {

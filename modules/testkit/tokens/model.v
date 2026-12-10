@@ -65,9 +65,9 @@ pub fn (mut out HighlightList) write(value Highlight) ! {
 	out.items << value
 }
 
-pub fn highlights(p &Project, file FileId, range Span) ![]Highlight {
+pub fn highlights(project &Project, file FileId, range Span) ![]Highlight {
 	mut out := HighlightList{}
-	p.highlights[tokens.HighlightList](file, range, mut out)!
+	project.highlights[tokens.HighlightList](file, range, mut out)!
 	return out.items
 }
 

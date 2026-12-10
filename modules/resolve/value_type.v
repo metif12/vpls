@@ -66,8 +66,8 @@ struct Parameters {
 	unbound bool
 }
 
-fn (c Callable) parameters(w &World) ?Parameters {
-	env := w.type_scope(c.owner, c.arguments, .instance)?
+fn (c Callable) parameters(world &World) ?Parameters {
+	env := world.type_scope(c.owner, c.arguments, .instance)?
 	return Parameters{env, c.unbound}
 }
 
@@ -95,12 +95,12 @@ struct CallResults {
 	layer hir.LayerKind
 }
 
-fn (c Callable) result(w &World) ?MemberReceiver {
+fn (c Callable) result(world &World) ?MemberReceiver {
 	if c.diverges { return MemberReceiver(hir.Never{}) }
 	args := c.arguments
 	if args != none && args.types.any(it == none) { return none }
-	if typ := w.value_type(c.owner, args) { return MemberReceiver(typ) }
-	env := w.type_scope(c.owner, args, .instance)?
+	if typ := world.value_type(c.owner, args) { return MemberReceiver(typ) }
+	env := world.type_scope(c.owner, args, .instance)?
 	types := env.context.item().typ[ResultTypes]()?
 	return MemberReceiver(CallResults{env, types, types.layer})
 }

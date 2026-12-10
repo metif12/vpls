@@ -7,22 +7,22 @@ struct FunctionName {
 	receiver bool
 }
 
-fn (function FunctionName) resume(mut p Parser) Dispatch {
-	foreign := p.foreign_name()
+fn (function FunctionName) resume(mut state Parser) Dispatch {
+	foreign := state.foreign_name()
 	form := if foreign { Kind.foreign_function } else { .function_declaration }
 	node := Node{function.marker, form}
-	name := p.builder.start()
-	operator := p.operator_name()
+	name := state.builder.start()
+	operator := state.operator_name()
 	if operator && !function.receiver {
-		p.report(.expected_declaration, .identifier)
+		state.report(.expected_declaration, .identifier)
 	}
 	if !operator {
-		p.expect_word()
-		p.type_qualification()
+		state.expect_word()
+		state.type_qualification()
 	}
 	kind := if operator { Kind.operator_name } else { Kind.declaration_name }
-	p.builder.complete(name, kind)
-	return p.function_generics(node)
+	state.builder.complete(name, kind)
+	return state.function_generics(node)
 }
 
 fn (mut p Parser) function_declaration(marker Marker) Dispatch {

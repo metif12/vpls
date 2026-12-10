@@ -2,7 +2,7 @@ module ast
 
 import modules.lexer { Identifier }
 import modules.text { Replacement }
-import modules.syntax { Element, Walk }
+import modules.syntax { Element, Tree, Walk }
 import modules.sequence { sort_unique }
 
 @[heap; noinit]
@@ -15,7 +15,7 @@ pub:
 pub fn ImportSummary.read(root Element) &ImportSummary {
 	mut paths := []string{}
 	for path in Imports.from(root) {
-		paths << path.name
+		paths << path.text()
 	}
 	name := root.module_name()
 	if name == '' && paths.len == 0 { return no_imports }
@@ -61,13 +61,17 @@ pub fn (mut imports Imports) next() ?ImportPath {
 	return none
 }
 
-@[noinit]
 pub struct ImportPath {
-	spec Element
-pub:
-	name  string
-	start int
-	end   int
+	Name
+}
+
+pub fn ImportPath.at(tree &Tree, start int) ?ImportPath {
+	mut walk := tree.root().children()
+	for {
+		node := walk.enclosing(start, start)?
+		if node.kind == .import_spec { return ImportPath.read(node) }
+	}
+	return none
 }
 
 pub fn ImportPath.read(spec Element) ?ImportPath {
@@ -76,24 +80,28 @@ pub fn ImportPath.read(spec Element) ?ImportPath {
 	}
 	word := Name.spelling(spec)?
 	if !word.last.kind.is_word() { return none }
-	name := word.text()
-	if name.contains_u8(`@`) { return none }
-	return ImportPath{spec, name, word.start, word.last.end}
+	source := spec.tree.source
+	raw := source.substr_unsafe(word.start, word.last.end)
+	if raw.contains_u8(`@`) && word.borrowed_text().contains_u8(`@`) {
+		return none
+	}
+	return ImportPath{word}
 }
 
 pub fn (p ImportPath) rewrite(new string, mut edits []Replacement) {
-	old := p.name.all_after_last('.')
-	implicit := p.spec.lookup(.import_alias) == none
+	source := p.syntax.tree.source
+	old := source.substr_unsafe(p.last.start, p.last.end)
+	implicit := p.syntax.lookup(.import_alias) == none
 	alias := implicit && old != new.all_after_last('.')
 	binding := if alias { ' as ' + Identifier.escape(old) } else { '' }
-	if p.end - p.start == p.name.len {
-		edits << Replacement{p.start, p.end, new + binding}
+	if p.last.end - p.start == p.width {
+		edits << Replacement{p.start, p.last.end, new + binding}
 		return
 	}
 	mut rest := new
-	mut tokens := p.spec.children()
+	mut tokens := p.syntax.children()
 	mut token := tokens.token() or { return }
-	for token.end < p.end {
+	for token.end < p.last.end {
 		dot := rest.index_u8(`.`)
 		width := if dot < 0 { rest.len } else { int_max(dot, 1) }
 		word := rest.substr_unsafe(0, width)

@@ -30,49 +30,49 @@ fn (list &Sequence) grammar() ListGrammar {
 	}
 }
 
-fn (list Sequence) resume(mut p Parser) Dispatch {
-	if p.current() == .eof {
-		return p.sequence_end(list)
+fn (list Sequence) resume(mut state Parser) Dispatch {
+	if state.current() == .eof {
+		return state.sequence_end(list)
 	}
 	if list.checkpoint >= 0 {
-		return p.sequence_next(list)
+		return state.sequence_next(list)
 	}
 	kind := list.kind
 	section := kind == .member_list && list.scope.owner != .enum_declaration
-	if section && p.member_section() {
+	if section && state.member_section() {
 		return list
 	}
-	comptime := kind == .match_body && p.current() == .dollar
-	if comptime && p.peek() == .kw_else { p.bump() }
-	if p.sequence_boundary(list) {
-		return p.sequence_end(list)
+	comptime := kind == .match_body && state.current() == .dollar
+	if comptime && state.peek() == .kw_else { state.bump() }
+	if state.sequence_boundary(list) {
+		return state.sequence_end(list)
 	}
-	if p.sequence_skip(kind) {
+	if state.sequence_skip(kind) {
 		return list
 	}
-	next := Sequence{ ...list, checkpoint: p.cursor, first: false }
-	p.pending << next
-	return p.sequence_item(list)
+	next := Sequence{ ...list, checkpoint: state.cursor, first: false }
+	state.pending << next
+	return state.sequence_item(list)
 }
 
-fn (list &Sequence) operand(mut p Parser) Dispatch {
+fn (list &Sequence) operand(mut state Parser) Dispatch {
 	declared := list.kind == .declaration_parameters
 	if declared && list.scope.owner != .function_expression {
-		return p.parameter_declaration()
+		return state.parameter_declaration()
 	}
 	return match list.kind {
-		.call_expression { p.argument() }
-		.array_initializer, .array_literal { p.array_item() }
-		.construction_body { p.construct_item(list.scope.owner) }
+		.call_expression { state.argument() }
+		.array_initializer, .array_literal { state.array_item() }
+		.construction_body { state.construct_item(list.scope.owner) }
 		.attribute_list, .attribute_arguments {
 			args := list.kind == .attribute_arguments
-			p.attribute_item(args)
+			state.attribute_item(args)
 		}
-		.generic_parameters { p.generic_parameter() }
+		.generic_parameters { state.generic_parameter() }
 		.parameter_list, .declaration_parameters, .receiver {
-			p.type_parameter()
+			state.type_parameter()
 		}
-		else { TypeMode.normal.resume(mut p) }
+		else { TypeMode.normal.resume(mut state) }
 	}
 }
 
@@ -92,10 +92,11 @@ struct ListStart {
 const statement_block = ListStart{}
 const generics = ListStart{.generic_parameters, Scope{}, .left_bracket}
 
-fn (list ListStart) resume(mut p Parser) Dispatch {
-	marker := p.builder.start()
-	if !p.expect(list.opening) { return p.complete(marker, list.kind) }
-	return Sequence{ marker: marker, kind: list.kind, scope: list.scope }
+fn (list ListStart) resume(mut state Parser) Dispatch {
+	marker := state.builder.start()
+	kind := list.kind
+	if !state.expect(list.opening) { return state.complete(marker, kind) }
+	return Sequence{ marker: marker, kind: kind, scope: list.scope }
 }
 
 fn (mut p Parser) sequence_boundary(list &Sequence) bool {
@@ -239,22 +240,23 @@ struct Series {
 	iterator bool
 }
 
-fn (series Series) resume(mut p Parser) Dispatch {
-	p.pending << SeriesTail(series)
+fn (series Series) resume(mut state Parser) Dispatch {
+	state.pending << SeriesTail(series)
 	match series.kind {
 		.implements_clause, .sum_type { return TypeMode.normal }
-		.named_variants { return p.sum_variant() }
-		.match_patterns { return p.match_pattern() }
-		.guard_bindings { return p.guard_operand() }
+		.named_variants { return state.sum_variant() }
+		.match_patterns { return state.match_pattern() }
+		.guard_bindings { return state.guard_operand() }
 		.lock_clause { return head_expr }
-		.sql_clause { return p.sql_assignment() }
+		.sql_clause { return state.sql_assignment() }
 		else {}
 	}
-	p.take(.kw_mut)
-	if series.iterator && p.current().is_binding_name() {
-		if p.peek() == .kw_in { return p.complete(p.open(), .name) }
+	state.take(.kw_mut)
+	binding := series.iterator && state.current().is_binding_name()
+	if binding && state.peek() == .kw_in {
+		return state.complete(state.open(), .name)
 	}
-	return Expression{ rules: series.rules }.resume(mut p)
+	return Expression{ rules: series.rules }.resume(mut state)
 }
 
 fn (mut p Parser) values(expr Expression) Series {
@@ -265,7 +267,7 @@ fn (mut p Parser) values(expr Expression) Series {
 	}
 }
 
-fn (tail SeriesTail) resume(mut p Parser) Dispatch {
+fn (tail SeriesTail) resume(mut state Parser) Dispatch {
 	series := Series(tail)
 	kind := series.kind
 	line := match kind {
@@ -275,9 +277,9 @@ fn (tail SeriesTail) resume(mut p Parser) Dispatch {
 	}
 	sum := kind in [.sum_type, .named_variants]
 	separator := if sum { lexer.Kind.pipe } else { .comma }
-	if p.current() == separator && !(line && p.line_break) {
-		p.bump()
+	if state.current() == separator && !(line && state.line_break) {
+		state.bump()
 		return series
 	}
-	return p.complete(series.marker, series.kind)
+	return state.complete(series.marker, series.kind)
 }

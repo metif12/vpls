@@ -27,30 +27,30 @@ struct Expression {
 	rules ExprRules
 }
 
-fn (expr Expression) resume(mut p Parser) Dispatch {
-	p.pending << ExpressionTail(expr)
-	marker := p.builder.start()
-	if p.declaration_start() && p.current() != .kw_type {
-		p.report(.expected_expression, .eof)
-		return p.complete(marker, .missing)
+fn (expr Expression) resume(mut state Parser) Dispatch {
+	state.pending << ExpressionTail(expr)
+	marker := state.builder.start()
+	if state.declaration_start() && state.current() != .kw_type {
+		state.report(.expected_expression, .eof)
+		return state.complete(marker, .missing)
 	}
-	current := p.current()
+	current := state.current()
 	power := match current {
 		.plus, .minus, .star, .power { Power.prefix }
 		.logical_and, .bang, .bit_not { Power.prefix }
 		.ampersand, .arrow { Power.address }
 		.ellipsis { Power.lowest }
 		.kw_spawn, .kw_go { Power.lowest }
-		else { return p.primary(marker, expr.rules) }
+		else { return state.primary(marker, expr.rules) }
 	}
-	p.bump()
+	state.bump()
 	kind := match current {
 		.kw_spawn, .kw_go { syntax.Kind.launch_expression }
 		.ellipsis { syntax.Kind.update_expression }
 		else { syntax.Kind.prefix_expression }
 	}
 	operand := Expression{power, expr.rules}
-	return p.wrap(Node{marker, kind}, operand)
+	return state.wrap(Node{marker, kind}, operand)
 }
 
 fn (mut p Parser) primary(marker Marker, rules ExprRules) Dispatch {
@@ -132,38 +132,40 @@ fn (mut p Parser) group(marker Marker) Dispatch {
 	return p.then(Expression{}, node, Parser.delimiter_end)
 }
 
-fn (tail ExpressionTail) resume(mut p Parser) Dispatch {
+fn (tail ExpressionTail) resume(mut state Parser) Dispatch {
 	expr := Expression(tail)
-	left := p.completed()
+	left := state.completed()
 	rules := expr.rules
-	if rules.has(.fields) && p.field_boundary() {
-		return p.emit(left)
+	if rules.has(.fields) && state.field_boundary() {
+		return state.emit(left)
 	}
-	current := p.current()
-	if rules.has(.sql) && p.sql_operation(expr) {
-		return p.sql_operator(expr, left)
+	current := state.current()
+	if rules.has(.sql) && state.sql_operation(expr) {
+		return state.sql_operator(expr, left)
 	}
 	mut continued := current.continues_expression()
 	if current == .left_paren && left.kind == .name {
-		first := p.significant_after(p.cursor)
-		next := p.significant_after(first)
-		continued = p.input.kinds[next] == .colon
+		first := state.significant_after(state.cursor)
+		next := state.significant_after(first)
+		continued = state.input.kinds[next] == .colon
 	}
-	if p.line_break && current == .kw_or && p.peek() == .assign {
-		return p.emit(left)
+	if state.line_break && current == .kw_or && state.peek() == .assign {
+		return state.emit(left)
 	}
-	if rules.has(.line_sensitive) && p.line_break && !continued {
-		return p.emit(left)
+	if rules.has(.line_sensitive) && state.line_break && !continued {
+		return state.emit(left)
 	}
-	operator := p.operator(p.cursor)
-	binding := Binding.infix(operator) or { return p.postfix(expr, left) }
+	operator := state.operator(state.cursor)
+	binding := Binding.infix(operator) or {
+		return state.postfix(expr, left)
+	}
 	if u8(binding.left) < u8(expr.power) {
-		return p.emit(left)
+		return state.emit(left)
 	}
-	marker := p.builder.precede(left)
-	p.bump()
+	marker := state.builder.precede(left)
+	state.bump()
 	if current == .bang {
-		p.bump()
+		state.bump()
 	}
 	kind := match operator {
 		.arrow { syntax.Kind.send_expression }
@@ -172,12 +174,13 @@ fn (tail ExpressionTail) resume(mut p Parser) Dispatch {
 		else { syntax.Kind.binary_expression }
 	}
 	node := Node{marker, kind}
-	p.pending << ExpressionTail(expr)
-	p.pending << node
+	state.pending << ExpressionTail(expr)
+	state.pending << node
 	if operator in [.kw_is, .kw_as] { return TypeMode.normal }
 	operand := Expression{binding.right, rules}
 	if operator == .kw_in {
-		p.pending << RangeTail{Expression{Power.sum, rules}, .comparison}
+		bound := Expression{Power.sum, rules}
+		state.pending << RangeTail{bound, .comparison}
 	}
 	return operand
 }
@@ -267,13 +270,14 @@ struct RangeTail {
 	mode    RangeMode
 }
 
-fn (tail RangeTail) resume(mut p Parser) Dispatch {
-	kind := p.current()
+fn (tail RangeTail) resume(mut state Parser) Dispatch {
+	kind := state.current()
 	ellipsis := kind == .ellipsis && tail.mode != .comparison
-	if p.line_break || (kind != .range && !ellipsis) { return p.advance() }
+	if state.line_break { return state.advance() }
+	if kind != .range && !ellipsis { return state.advance() }
 	expected := if tail.mode == .pattern { lexer.Kind.ellipsis } else { .range }
-	if kind != expected { p.report(.unexpected_token, expected) }
-	marker := p.builder.precede(p.completed())
-	p.bump()
-	return p.wrap(Node{marker, .range_expression}, tail.operand)
+	if kind != expected { state.report(.unexpected_token, expected) }
+	marker := state.builder.precede(state.completed())
+	state.bump()
+	return state.wrap(Node{marker, .range_expression}, tail.operand)
 }

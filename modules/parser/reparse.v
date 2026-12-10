@@ -125,16 +125,17 @@ struct EditAnchor {
 	boundary EditBoundary
 }
 
-fn (a EditAnchor) replace(mut p Reparse) ?&Tree {
-	source := p.source
+fn (a EditAnchor) replace(mut reparse Reparse) ?&Tree {
+	source := reparse.source
 	mut original := a.region
 	first := original.node()?
 	single := a.boundary == .function
-	if single && p.previous.overlaps(first.start, first.end) { return none }
-	if !single && !p.previous.clean() { return none }
-	new_end := first.end + p.change.after - p.change.before
+	previous := reparse.previous
+	if single && previous.overlaps(first.start, first.end) { return none }
+	if !single && !previous.clean() { return none }
+	new_end := first.end + reparse.change.after - reparse.change.before
 	end := if single { new_end } else { source.len }
-	fragment := p.fragment(source.substr_unsafe(first.start, end))?
+	fragment := reparse.fragment(source.substr_unsafe(first.start, end))?
 	mut children := fragment.children()
 	head := children.node()?
 	if single && children.node() != none { return none }

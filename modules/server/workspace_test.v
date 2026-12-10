@@ -142,9 +142,9 @@ fn test_directory_move_evicts_every_cached_descendant() {
 	other := old + '_extra/a.v'
 	mut uris := [other]
 	for i in 0 .. 128 { uris << '${old}/${i}.v' }
-	table := &SymbolTable[u8]{}
 	for uri in uris {
-		d.symbols.entries.put(CachedSymbols{uri, table, 1})
+		file := &FileSymbols[SymbolTable[u8]]{ uri: uri }
+		d.symbols.entries.put(CachedSymbols{uri, file, 1})
 		d.symbols.bytes++
 		d.imports.exports.include(ExportFile{ uri: uri })
 	}
@@ -205,10 +205,10 @@ fn test_folder_retention_prunes_disk_symbols_and_exports_by_directory() {
 	drop := [child, child + 'set/b.v', 'file:loose.v']
 	mut uris := keep.clone()
 	uris << drop
-	table := &SymbolTable[u8]{}
 	for uri in uris {
 		d.store.set_disk(uri, 'module sample')!
-		d.symbols.entries.put(CachedSymbols{uri, table, 1})
+		file := &FileSymbols[SymbolTable[u8]]{ uri: uri }
+		d.symbols.entries.put(CachedSymbols{uri, file, 1})
 		d.symbols.bytes++
 		d.imports.exports.include(ExportFile{ uri: uri })
 	}

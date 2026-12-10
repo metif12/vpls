@@ -152,9 +152,9 @@ fn (search DirectoryImports) spellings() !SortedStrings {
 fn (mut search DirectoryImports) exports(names SortedStrings) !ExportPaths {
 	mut capture := search.loader.capture
 	mut paths := names.clone()
-	paths.sort_with_compare(fn (a &string, b &string) int {
-		if a.len == b.len { return a.compare(*b) }
-		return a.len - b.len
+	paths.sort_with_compare(fn (left &string, right &string) int {
+		if left.len == right.len { return left.compare(*right) }
+		return left.len - right.len
 	})
 	mut seen := map[string]bool{}
 	mut files := map[string][]string{}

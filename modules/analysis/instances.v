@@ -113,9 +113,9 @@ fn (mut g InstanceGraph) calls(body &Body, target int, name string) {
 	}
 }
 
-fn (mut g InstanceGraph) region(q NamedRegions, ready PreparedRegion) {
-	target := g.slots[q.decl.item]
-	for body in ready.region.bodies { g.calls(body, target, q.name) }
+fn (mut g InstanceGraph) region(query NamedRegions, region PreparedRegion) {
+	target := g.slots[query.decl.item]
+	for body in region.region.bodies { g.calls(body, target, query.name) }
 }
 
 fn (mut p Project) bindings(owner ItemId) ?&TemplateBindings {
@@ -148,15 +148,15 @@ pub:
 	symbols []SymbolId
 }
 
-pub fn (p &Project) members(m MemberSite) MemberBinding {
-	owner := m.body.owner
+pub fn (p &Project) members(member MemberSite) MemberBinding {
+	owner := member.body.owner
 	mut binding := p.bindings(owner) or { return MemberBinding{} }
-	at := m.selection.start
+	at := member.selection.start
 	if cached := binding.members[at] { return cached }
 	mut hits := []SymbolId{}
 	for i, args in binding.types {
 		if p.world.control.checkpoint(i) { return MemberBinding{} }
-		symbol := m.symbol(p.world, args) or { continue }
+		symbol := member.symbol(p.world, args) or { continue }
 		if !hits.any(it == symbol) { hits << symbol }
 	}
 	result := MemberBinding{binding.external, hits}

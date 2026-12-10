@@ -107,10 +107,10 @@ fn (s RecordFields) scope(file FileScope) FieldScope {
 	return FieldScope{owner, s.value_names(params)}
 }
 
-fn (s RecordFields) parameters(w &World) ?Parameters {
+fn (s RecordFields) parameters(world &World) ?Parameters {
 	arg := s.argument?
-	call := s.called(w, edit: arg)?
-	return call.parameters(w)
+	call := s.called(world, edit: arg)?
+	return call.parameters(world)
 }
 
 fn (s RecordFields) value_names(params ?Parameters) ?NameScope {
@@ -140,16 +140,17 @@ fn (f CompletionFilter) fields(file FileScope, typ ?ValueType) ?Candidates {
 	return members.candidates(f)
 }
 
-fn (s RecordFields) candidates(file FileScope, f CompletionFilter) Candidates {
+fn (s RecordFields) candidates(file FileScope,
+	filter CompletionFilter) Candidates {
 	group := s.scope(file)
-	keys := CompletionFilter{ ...f, excluded: s.used }
+	keys := CompletionFilter{ ...filter, excluded: s.used }
 	fields := keys.fields(file, group.owner) or { Candidates{} }
 	if fields.incomplete { return fields }
 	site := group.value or { return fields }
 	visible := VisibleNames{file, site, none}
-	if fields.candidates.len == 0 { return visible.candidates(f) }
-	remaining := f.limit - fields.candidates.len
-	budget := CompletionFilter{ ...f, limit: int_max(1, remaining) }
+	if fields.candidates.len == 0 { return visible.candidates(filter) }
+	remaining := filter.limit - fields.candidates.len
+	budget := CompletionFilter{ ...filter, limit: int_max(1, remaining) }
 	names := visible.candidates(budget)
 	if remaining == 0 {
 		more := names.incomplete || names.candidates.len > 0
@@ -170,7 +171,7 @@ pub type CompletionScope = ImportSelection
 	| RecordFields
 	| ReferenceCursor
 
-pub fn (s CompletionScope) locals(f CompletionFilter) Candidates {
+pub fn (s CompletionScope) locals(filter CompletionFilter) Candidates {
 	names := match s {
 		RecordFields { s.value_names(none) or { return Candidates{} } }
 		ReferenceCursor {
@@ -179,7 +180,7 @@ pub fn (s CompletionScope) locals(f CompletionFilter) Candidates {
 		}
 		else { return Candidates{} }
 	}
-	return names.completions(f.prefix, f.limit)
+	return names.completions(filter.prefix, filter.limit)
 }
 
 pub fn (w &World) completions(file FileId, scope CompletionScope,

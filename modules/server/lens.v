@@ -43,22 +43,23 @@ fn (f &FileLenses) offers(row Symbol, kind LensKind) bool {
 	return f.references_to(row.kind)
 }
 
-fn (f &FileLenses) encode(outline Outline, mut d Documents) !Payload {
+fn (f &FileLenses) encode(outline Outline,
+	mut documents Documents) !Payload {
 	all := f.locations != ''
 	count := if all { outline.items.len } else { outline.entries.len }
 	mut uri := ''
 	if f.runnables() && f.entry != .ordinary {
-		if doc := d.target(f.View, .editor) { uri = doc.uri }
+		if doc := documents.target(f.View, .editor) { uri = doc.uri }
 	}
 	run, debug := f.run, f.debug
 	title := if f.entry == .test { 'Run test' } else { 'Run' }
 	file := FileAnchor{f.id, f.revision}
 	impl := LensData{file, .implementation}
 	ref := LensData{file, .reference}
-	mut cursor := f.text.cursor(d.encoding)
+	mut cursor := f.text.cursor(documents.encoding)
 	mut output := ArrayOutput{}
 	for i in 0 .. count {
-		d.files.poll(i)!
+		documents.files.poll(i)!
 		slot := if all { i } else { outline.entries[i] }
 		row := outline.items[slot]
 		launch := row.role == f.entry && uri != ''
@@ -111,12 +112,12 @@ fn (mut s Session) resolve_lens(request Call) !Payload {
 	source := d.files.source(view)!
 	if source.range(row.selection, d.encoding)! != range { return invalid }
 	document := d.target(view, .editor)!
-	point := DocumentPosition{source, offset, d.encoding}
+	point := DocumentPosition{source, offset, d}
 	hits := match data.kind {
-		.implementation { point.implementations[Location](mut d)! }
+		.implementation { point.implementations[Location]()! }
 		.reference {
-			query := point.resolve(mut d)!
-			query.references(false, mut d)!
+			query := point.resolve()!
+			query.references(false)!
 		}
 	}
 	targets := LensLocations{document.uri, range.start, hits}

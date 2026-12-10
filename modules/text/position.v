@@ -73,8 +73,11 @@ pub fn (mut c PositionCursor) range(start int, end int) !Range {
 }
 
 pub fn (mut c PositionCursor) range_at(start int, end int) !Range {
-	if start < c.offset { return c.source.range(start, end, c.encoding) }
-	return c.range(start, end)
+	if start >= c.offset { return c.range(start, end) }
+	mut scan := c.source.cursor(c.encoding)
+	range := scan.range(start, end)!
+	c = scan
+	return range
 }
 
 pub fn (mut c PositionCursor) segment(start int, end int) !(?Range, int) {

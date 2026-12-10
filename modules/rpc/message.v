@@ -65,9 +65,9 @@ pub:
 	suffix string
 }
 
-pub fn (f Frame) fragments(p Payload) []string {
-	if p.text is string { return [f.prefix, p.text, f.suffix] }
-	body := p.text as []string
+pub fn (f Frame) fragments(payload Payload) []string {
+	if payload.text is string { return [f.prefix, payload.text, f.suffix] }
+	body := payload.text as []string
 	mut parts := []string{cap: body.len + 2}
 	parts << f.prefix
 	parts << body

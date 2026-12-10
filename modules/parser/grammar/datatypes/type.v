@@ -14,10 +14,10 @@ struct TypeOperand {
 	mode   TypeMode
 }
 
-fn (operand TypeOperand) resume(mut p Parser) Dispatch {
-	p.expect(.right_bracket)
+fn (operand TypeOperand) resume(mut state Parser) Dispatch {
+	state.expect(.right_bracket)
 	node := Node{operand.marker, operand.kind}
-	return p.wrap(node, operand.mode)
+	return state.wrap(node, operand.mode)
 }
 
 enum TypeMode as u8 {
@@ -26,36 +26,37 @@ enum TypeMode as u8 {
 	parameter
 }
 
-fn (mode TypeMode) resume(mut p Parser) Dispatch {
-	marker := p.builder.start()
-	if p.current() == .caret {
-		p.lifetime()
+fn (mode TypeMode) resume(mut state Parser) Dispatch {
+	marker := state.builder.start()
+	if state.current() == .caret {
+		state.lifetime()
 		node := Node{marker, .lifetime_type}
-		if p.type_start() {
-			return p.wrap(node, mode)
+		if state.type_start() {
+			return state.wrap(node, mode)
 		}
-		return p.complete(marker, node.kind)
+		return state.complete(marker, node.kind)
 	}
-	if p.current() in [.kw_struct, .kw_union] && p.peek() == .left_brace {
-		kind := match p.current() {
+	keyword := state.current()
+	if keyword in [.kw_struct, .kw_union] && state.peek() == .left_brace {
+		kind := match keyword {
 			.kw_struct { Kind.struct_type }
 			else { Kind.union_type }
 		}
-		p.bump()
-		return p.aggregate_body(Node{marker, kind})
+		state.bump()
+		return state.aggregate_body(Node{marker, kind})
 	}
-	if p.declaration_start() {
-		p.report(.expected_type, .eof)
-		return p.complete(marker, .missing)
+	if state.declaration_start() {
+		state.report(.expected_type, .eof)
+		return state.complete(marker, .missing)
 	}
-	if p.take(.dollar) {
-		p.expect_word()
-		return p.complete(marker, .named_type)
+	if state.take(.dollar) {
+		state.expect_word()
+		return state.complete(marker, .named_type)
 	}
-	if p.current() == .identifier {
-		return p.type_name(marker, mode)
+	if state.current() == .identifier {
+		return state.type_name(marker, mode)
 	}
-	kind := match p.current() {
+	kind := match state.current() {
 		.kw_nil, .kw_none { Kind.named_type }
 		.ampersand, .logical_and { Kind.reference_type }
 		.question { Kind.option_type }
@@ -66,19 +67,19 @@ fn (mode TypeMode) resume(mut p Parser) Dispatch {
 		.left_paren { Kind.parenthesized_type }
 		.kw_fn { Kind.function_type }
 		.kw_typeof { Kind.typeof_type }
-		else { return p.operand_error(marker, .expected_type) }
+		else { return state.operand_error(marker, .expected_type) }
 	}
 	if kind == .named_type {
-		p.bump()
-		return p.complete(marker, kind)
+		state.bump()
+		return state.complete(marker, kind)
 	}
 	if kind == .array_type {
-		return p.type_array(marker, mode)
+		return state.type_array(marker, mode)
 	}
 	if kind in [.parenthesized_type, .function_type, .typeof_type] {
-		return p.type_parentheses(marker, kind)
+		return state.type_parentheses(marker, kind)
 	}
-	return p.type_prefix(Node{marker, kind}, mode)
+	return state.type_prefix(Node{marker, kind}, mode)
 }
 
 fn (mut p Parser) type_array(marker Marker, mode TypeMode) Dispatch {

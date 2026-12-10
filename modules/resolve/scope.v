@@ -27,10 +27,10 @@ fn (d Definition) importable() bool {
 	return d.kind == .function || d.is_type()
 }
 
-fn Definition.collect[T](mut s T, index &Index, slot int) {
+fn Definition.collect[T](mut scope T, index &Index, slot int) {
 	item := index.surface.items[slot]
 	if item.kind == .comptime_for {
-		s.complete = false
+		scope.complete = false
 	}
 	if item.modifiers.has(.method) {
 		return
@@ -42,7 +42,7 @@ fn Definition.collect[T](mut s T, index &Index, slot int) {
 		}
 		id := index.declaration(index.id(slot), ordinal) or { continue }
 		definition := Definition{id, kind, item.modifiers}
-		s.append(name, definition)
+		scope.append(name, definition)
 	}
 }
 
@@ -105,8 +105,8 @@ struct ModuleName {
 	external bool
 }
 
-fn (m ModuleName) member(w &World, name string) Resolution {
-	scope := w.symbols(m.slot) or { return incomplete_scope }
+fn (m ModuleName) member(world &World, name string) Resolution {
+	scope := world.symbols(m.slot) or { return incomplete_scope }
 	return scope.resolve(name, m.external)
 }
 
@@ -153,10 +153,11 @@ fn (mut s Scope) include(index &Index) {
 	}
 }
 
-fn (mut b ModuleBinding) include(d Definition) {
-	found := d.visible(false)
+fn (mut b ModuleBinding) include(definition Definition) {
+	found := definition.visible(false)
 	b.local = b.local.merge(found)
-	if d.modifiers.has(.exported) { b.exported = b.exported.merge(found) }
+	if !definition.modifiers.has(.exported) { return }
+	b.exported = b.exported.merge(found)
 }
 
 fn (d Definition) visible(external bool) Resolution {

@@ -82,13 +82,20 @@ struct Requirement {
 	arguments ?&Substitution
 }
 
-fn (r &Requirement) resolve(w &World, receiver ValueType) ?Definition {
+fn (r &Requirement) resolve(world &World, receiver ValueType) ?Definition {
 	owner := receiver.nominal()?
 	use := MemberUse{.contract, r.kind, r.kind}
-	root := w.member_scope(owner.owner)?
-	lookup := MemberLookup{use, w, root, 0, receiver.arguments, .promoted, receiver}
+	root := world.member_scope(owner.owner)?
+	lookup := MemberLookup{
+		MemberUse: use
+		world:     world
+		root:      root
+		arguments: receiver.arguments
+		reach:     .promoted
+		base:      receiver
+	}
 	member := lookup.select(r.name, false).member?
-	found := w.type_scope(member.id.owner, member.arguments, .template)?
+	found := world.type_scope(member.id.owner, member.arguments, .template)?
 	return if r.matches(found) { member.Definition } else { none }
 }
 
@@ -156,12 +163,12 @@ fn (w &World) contract(owner ItemId, args ?&Substitution) ?InterfaceContract {
 	return contract
 }
 
-fn (mut c InterfaceContract) include(e TypeEnvironment) ? {
-	index := e.context.index
-	if e.context.item().modifiers.has(.incomplete) { return none }
-	for slot in index.children(e.context.slot, c.world.control) {
-		context := TypeContext{slot, e.context.nearest, index}
-		c.require(context, e.substitution)?
+fn (mut c InterfaceContract) include(environment TypeEnvironment) ? {
+	index := environment.context.index
+	if environment.context.item().modifiers.has(.incomplete) { return none }
+	for slot in index.children(environment.context.slot, c.world.control) {
+		context := TypeContext{slot, environment.context.nearest, index}
+		c.require(context, environment.substitution)?
 	}
 	if c.world.control.checkpoint(0) { return none }
 }

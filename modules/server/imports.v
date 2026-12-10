@@ -292,7 +292,8 @@ const stale_import = Fault{.content_modified, 'import changed'}
 fn (mut d Documents) exported(entry Export) !Declaration {
 	if view := d.view(entry.uri) {
 		source := d.files.source(view)!
-		if decl := entry.declaration(source) { return decl }
+		stamp := d.files.stamp(view)
+		if decl := entry.resolve(source, stamp) { return decl }
 	}
 	d.imports.dirty[entry.uri] = true
 	return stale_import

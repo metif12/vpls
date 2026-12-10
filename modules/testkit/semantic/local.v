@@ -7,10 +7,10 @@ import modules.project { Module }
 import modules.vfs { FileId, Store }
 import strings
 
-pub fn same_binding(a SymbolId, b SymbolId) bool {
-	if a.owner.file != b.owner.file { return false }
-	same_owner := a.owner.ordinal == b.owner.ordinal
-	return same_owner && a.kind == b.kind && a.slot == b.slot
+pub fn same_binding(left SymbolId, right SymbolId) bool {
+	if left.owner.file != right.owner.file { return false }
+	same_owner := left.owner.ordinal == right.owner.ordinal
+	return same_owner && left.kind == right.kind && left.slot == right.slot
 }
 
 pub struct LocalModel {

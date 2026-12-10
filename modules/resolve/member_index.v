@@ -97,18 +97,18 @@ fn (mut s MemberNames) include_containers(index &Index, control Control) ? {
 	}
 }
 
-fn (s &MemberNames) select[T](query &T, w &World) MemberSelection {
+fn (s &MemberNames) select[T](query &T, world &World) MemberSelection {
 	restricted := query.access !in [.contract, .layout]
 	if !s.complete { return uncertain_member }
 	mut selected := MemberSelection{}
 	group := s.entries[query.name] or { return selected }
 	for slot, entry in group {
 		if query.kind != entry.kind { continue }
-		if w.control.checkpoint(slot) { return uncertain_member }
-		fit := query.bind(w, entry) or { continue }
+		if world.control.checkpoint(slot) { return uncertain_member }
+		fit := query.bind(world, entry) or { continue }
 		private := restricted && !entry.modifiers.has(.exported)
 		owner := entry.id.owner.file
-		visible := !private || w.slots[owner].module == query.module_id
+		visible := !private || world.slots[owner].module == query.module_id
 		active := !entry.modifiers.has(.conditional) && fit.rank != .unknown
 		member := BoundDefinition{entry, fit.bindings}
 		found := if visible && active { ?BoundDefinition(member) } else { none }

@@ -70,7 +70,7 @@ pub:
 	inlay_hint      RefreshCapabilities @[json: 'inlayHint']
 	semantic_tokens RefreshCapabilities @[json: 'semanticTokens']
 	watched_files   DynamicRegistration @[json: 'didChangeWatchedFiles']
-	symbol          SymbolCapabilities
+	symbol          WorkspaceSymbolCapabilities
 	file_operations FileOperations[bool]       @[json: 'fileOperations']
 	workspace_edit  ?WorkspaceEditCapabilities @[json: 'workspaceEdit']
 }
@@ -164,7 +164,7 @@ pub:
 	document_links      ResolveProvider @[json: 'documentLinkProvider']
 	references          bool = true     @[json: 'referencesProvider']
 	document_highlights bool = true     @[json: 'documentHighlightProvider']
-	workspace_symbols   bool = true     @[json: 'workspaceSymbolProvider']
+	workspace_symbols   ResolveProvider @[json: 'workspaceSymbolProvider']
 	document_symbols    bool = true     @[json: 'documentSymbolProvider']
 	selection_ranges    bool = true     @[json: 'selectionRangeProvider']
 	folding_ranges      bool = true     @[json: 'foldingRangeProvider']
@@ -221,8 +221,11 @@ pub fn (c ClientCapabilities) negotiate(tool ?SaveFormat) ServerCapabilities {
 		save_edits: client.save_edits && requested.enabled
 	}
 	ranges := if tool != none { document.range_format } else { none }
+	deferred := 'location.range' in c.workspace.symbol.resolve.properties
 	return ServerCapabilities{
 		workspace:           workspace
+		document_links:      ResolveProvider{true}
+		workspace_symbols:   ResolveProvider{deferred}
 		formatting:          tool != none
 		range_formatting:    ranges
 		text_document_sync:  sync

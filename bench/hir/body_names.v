@@ -45,8 +45,8 @@ fn (b Benchmark) body_name_case(content string, label string) ! {
 	workspace.build(construction, label)!
 }
 
-fn (w BodyWorkspace) measure(b Benchmark, offset int, label string) {
-	mut sampling := Sampling{ batch: b }
+fn (w BodyWorkspace) measure(batch Benchmark, offset int, label string) {
+	mut sampling := Sampling{ batch: batch }
 	mut checksum := 0
 	for sampling.next() {
 		link := w.project.definition(w.view.id, offset) or { panic(label) }
@@ -56,9 +56,9 @@ fn (w BodyWorkspace) measure(b Benchmark, offset int, label string) {
 	println('body-name/${label} checksum=${checksum}')
 }
 
-fn (w BodyWorkspace) build(b Benchmark, label string) ! {
+fn (w BodyWorkspace) build(benchmark Benchmark, label string) ! {
 	library := w.library
-	mut sampling := Sampling{ batch: b }
+	mut sampling := Sampling{ batch: benchmark }
 	mut checksum := u64(0)
 	for sampling.next() {
 		mut registry := analysis.Files.new(w.store)

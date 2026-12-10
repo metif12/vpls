@@ -15,18 +15,18 @@ import modules.vfs { FileId, View }
 
 type DiagnosticContext = &Project | &WorkspaceRead
 
-fn (context DiagnosticContext) project(view View, mut d Documents) ?&Project {
+fn (context DiagnosticContext) project(view View) ?&Project {
 	if context is &Project { return context }
 	read := context as &WorkspaceRead
 	if read.graph.membership(view.uri).contexts > 1 { return none }
-	return read.focus(view, mut d) or { none }
+	return read.focus(view) or { none }
 }
 
 fn (mut s Session) diagnostic(request Call) !Payload {
 	params := request.arguments[lsp.DiagnosticParams]()!
 	mut d := &s.documents
 	view := d.view(params.text_document.uri)!
-	read := d.workspace() or { WorkspaceRead{} }
+	read := d.workspace() or { WorkspaceRead{ documents: d } }
 	previous := params.previous_result_id or { '' }
 	report := d.report(view, &read, previous)!
 	s.refresh.observe(diagnostic_refresh, .document)
@@ -36,7 +36,7 @@ fn (mut s Session) diagnostic(request Call) !Payload {
 fn (mut d Documents) report(view View, context DiagnosticContext,
 	previous string) !DiagnosticReport {
 	input := d.files.inspect(view)!
-	snapshot := context.project(view, mut d)
+	snapshot := context.project(view)
 	d.files.poll(0)!
 	scope := if context is &Project { 'w' } else { 'd' }
 	revision := if p := snapshot { p.declarations_at } else { u64(0) }
@@ -80,30 +80,37 @@ fn (mut p DiagnosticPublisher) withdraw(id FileId) {
 	p.sent.delete(id)
 }
 
-fn (mut p DiagnosticPublisher) update(mut d Documents, mut wire Outbox) ! {
+fn (mut p DiagnosticPublisher) update(mut documents Documents,
+	mut wire Outbox) ! {
 	for p.withdrawn.len > 0 {
-		if d.files.checkpoint(0) { return }
+		if documents.files.checkpoint(0) { return }
 		clear := PublishDiagnosticsParams{p.withdrawn.last(), none, []}
 		wire.send(Notification.packet(lsp.publish_diagnostics, clear))!
 		p.withdrawn.delete_last()
 	}
-	if d.store.open_count() > 0 { p.publish(mut d, mut wire)! }
-	d.trim()
-	if !d.files.checkpoint(0) { p.checked = d.workspace_version() }
+	if documents.store.open_count() > 0 {
+		p.publish(mut documents, mut wire)!
+	}
+	documents.trim()
+	if documents.files.checkpoint(0) { return }
+	p.checked = documents.workspace_version()
 }
 
-fn (mut p DiagnosticPublisher) publish(mut d Documents, mut wire Outbox) ! {
-	read := d.workspace() or { WorkspaceRead{} }
-	for id in d.store.open_files() {
-		if d.files.checkpoint(0) { return }
-		if id in d.lost { continue }
-		view := d.store.view(id)!
-		uri := d.store.document_uri(id)!
+fn (mut p DiagnosticPublisher) publish(mut documents Documents,
+	mut wire Outbox) ! {
+	read := documents.workspace() or {
+		WorkspaceRead{ documents: documents }
+	}
+	for id in documents.store.open_files() {
+		if documents.files.checkpoint(0) { return }
+		if id in documents.lost { continue }
+		view := documents.store.view(id)!
+		uri := documents.store.document_uri(id)!
 		version := if p.versioned { view.version } else { none }
 		prior := p.sent[id]
 		previous := if prior.version == version { prior.result_id } else { '' }
-		report := d.report(view, &read, previous) or {
-			if d.files.checkpoint(0) { return }
+		report := documents.report(view, &read, previous) or {
+			if documents.files.checkpoint(0) { return }
 			detail := 'diagnostics for ${uri}: ${err}'
 			log := lsp.LogMessage{ message: detail }
 			wire.send(Notification.packet('window/logMessage', log))!
@@ -112,7 +119,7 @@ fn (mut p DiagnosticPublisher) publish(mut d Documents, mut wire Outbox) ! {
 		items := report.items or { continue }
 		params := PublishDiagnosticsParams{uri, version, items}
 		packet := Notification.packet(lsp.publish_diagnostics, params)
-		if d.files.checkpoint(0) { return }
+		if documents.files.checkpoint(0) { return }
 		wire.send(packet)!
 		p.sent[id] = Publication{uri, version, report.result_id}
 	}
@@ -126,7 +133,7 @@ fn (mut s Session) workspace_diagnostics(request Call) !Payload {
 	mut reports := DiagnosticReports{ stream: stream }
 	for prior in params.previous { reports.previous[prior.uri] = prior.value }
 	s.refresh.observe(diagnostic_refresh, .workspace | .document)
-	return reports.pull(read, mut d)
+	return reports.pull(read)
 }
 
 const diagnostic_batch_size = 32
@@ -158,8 +165,8 @@ mut:
 	items    ArrayOutput
 }
 
-fn (mut r DiagnosticReports) pull(read WorkspaceRead,
-	mut d Documents) !Payload {
+fn (mut r DiagnosticReports) pull(read WorkspaceRead) !Payload {
+	mut d := read.documents
 	graph := read.graph
 	mut groups := [][]string{len: graph.contexts.len}
 	mut sets := []ModuleSet{cap: groups.len}
@@ -172,7 +179,7 @@ fn (mut r DiagnosticReports) pull(read WorkspaceRead,
 		if groups[slot].len == 0 { sets << graph.contexts[slot].modules }
 		groups[slot] << uri
 	}
-	read.load(sets, mut d)!
+	read.load(sets)!
 	for id in d.store.open_files() {
 		uri := d.store.uri(id)!
 		if !graph.local.includes(uri) { individual << uri }
@@ -195,11 +202,11 @@ fn (mut r DiagnosticReports) pull(read WorkspaceRead,
 }
 
 fn (mut r DiagnosticReports) collect(uris []string, context DiagnosticContext,
-	mut d Documents) ! {
+	mut documents Documents) ! {
 	for uri in uris {
-		view := d.view(uri)!
-		key := d.store.document_uri(view.id)!
-		report := d.report(view, context, r.previous[key])!
+		view := documents.view(uri)!
+		key := documents.store.document_uri(view.id)!
+		report := documents.report(view, context, r.previous[key])!
 		document := DocumentVersion{key, view.version}
 		r.write(WorkspaceDocumentReport{document, report})!
 		r.previous.delete(key)

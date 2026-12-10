@@ -6,6 +6,7 @@ import modules.hir { Registry, Span }
 import modules.vfs { FileId, Store, View }
 import modules.parser { EntryPoint, Parse, ParseBuffer }
 import modules.ast { ImportSummary }
+import modules.syntax { Tree }
 import modules.project {
 	SourceCache,
 	SourceInputs,
@@ -15,32 +16,26 @@ import modules.text
 
 struct FileMemo {
 mut:
-	registry Registry
-	view     View
-	parsed   ?&Parse
-	queries  ?&Regions
-	imports  ?&ImportSummary
-	outline  ?Outline
-	repairs  [2]&DelimiterPlan = [no_delimiters, no_delimiters]!
+	registry    Registry
+	stamp       text.ContentStamp
+	view        View
+	header_tree ?&Tree
+	parsed      ?&Parse
+	queries     ?&Regions
+	imports     ?&ImportSummary
+	outline     ?Outline
+	repairs     [2]&DelimiterPlan = [no_delimiters, no_delimiters]!
 }
 
 fn (m &FileMemo) cache_cost() uint {
 	mut bytes := uint(m.view.text.content.len) + 1
+	if header := m.header_tree { bytes += header.packed_bytes() }
 	for plan in m.repairs {
 		bytes += uint(plan.edits.cap) * sizeof(text.Replacement)
 	}
 	outline := m.outline or { return bytes }
 	rows := uint(outline.items.cap) * sizeof(Symbol)
 	return bytes + rows + uint(outline.entries.cap) * sizeof(int)
-}
-
-fn (m &FileMemo) header(content string) ?&ImportSummary {
-	if known := m.imports {
-		if m.view.text.content == content { return known }
-	}
-	file := m.parsed?
-	if file.tree.source != content { return none }
-	return ImportSummary.read(file.tree.root())
 }
 
 fn (m &FileMemo) symbols(query OutlineQuery) ?Outline {
@@ -53,6 +48,7 @@ fn (mut m FileMemo) publish(file &Parse) {
 	if mut owner := m.queries {
 		owner.input(file)
 	}
+	m.header_tree = none
 	m.parsed = file
 }
 
@@ -202,12 +198,36 @@ pub fn (mut d Files) source(view View) !Source {
 
 pub fn (mut d Files) imports(view View) !&ImportSummary {
 	mut memo := d.input(view)
-	summary := memo.value.header(view.text.content) or {
-		header := d.parsing.imports(view.text.content, d.Control)!
-		ImportSummary.read(header.tree.root())
-	}
+	if known := memo.value.imports { return known }
+	tree := d.import_tree(view)!
+	summary := ImportSummary.read(tree.root())
 	memo.value.imports = summary
 	return summary
+}
+
+pub fn (mut d Files) import_tree(view View) !&Tree {
+	mut memo := d.input(view)
+	content := view.text.content
+	if header := memo.value.header_tree { return header }
+	if file := memo.value.parsed {
+		if file.tree.source == content { return file.tree }
+	}
+	parsed := d.parsing.imports(content, d.Control)!
+	if memo.value.parsed == none && parsed.tree.source.len == content.len {
+		memo.value.publish(parsed)
+	} else {
+		memo.value.header_tree = parsed.tree
+	}
+	memo.changed()
+	return parsed.tree
+}
+
+pub fn (mut d Files) stamp(view View) text.ContentStamp {
+	mut memo := d.input(view)
+	if memo.value.stamp == '' {
+		memo.value.stamp = text.ContentStamp.new(view.text.content)
+	}
+	return memo.value.stamp
 }
 
 pub fn (mut d Files) symbols(view View, query OutlineQuery) !Outline {
@@ -256,7 +276,13 @@ fn (d &Files) matching_file(uri string, content string) ?&CacheEntry[FileMemo] {
 
 pub fn (d &Files) cached_imports(uri string, content string) ?&ImportSummary {
 	memo := d.files[d.store.id(uri)?] or { return none }
-	return memo.value.header(content)
+	value := &memo.value
+	if value.view.text.content == content {
+		if summary := value.imports { return summary }
+	}
+	file := value.parsed?
+	if file.tree.source != content { return none }
+	return ImportSummary.read(file.tree.root())
 }
 
 pub fn (mut d Files) release(id FileId) {
@@ -339,9 +365,16 @@ fn (mut d Files) clear() {
 	d = Files{ store: d.store, Control: d.Control, parsing: d.parsing }
 }
 
-pub fn (mut d Files) disk_outline[T](uri string, source text.Source,
-	captured ?&Parse, mut output T) ! {
-	memo := d.matching_file(uri, source.content)
+pub struct OutlineSource {
+pub:
+	uri    string
+	text   &text.Snapshot @[required]
+	syntax ?&Parse
+}
+
+pub fn (mut d Files) disk_outline[T](input OutlineSource, mut output T) ! {
+	content := input.text.content
+	memo := d.matching_file(input.uri, content)
 	parsed := if entry := memo {
 		d.poll(0)!
 		if ready := entry.value.symbols(OutlineQuery{}) {
@@ -349,13 +382,13 @@ pub fn (mut d Files) disk_outline[T](uri string, source text.Source,
 			return d.poll(0)
 		}
 		entry.value.parsed or { return error('missing cached syntax') }
-	} else if fresh := captured {
-		if fresh.tree.source != source.content {
+	} else if fresh := input.syntax {
+		if fresh.tree.source != content {
 			return error('outline source changed')
 		}
 		fresh
 	} else {
-		d.parsing.source(source.content, .declarations, d.Control)!
+		d.parsing.source(content, .declarations, d.Control)!
 	}
 	root := (parsed.tree).root()
 	OutlineQuery{}.visit(root.children(), 0, d.Control, mut output)!

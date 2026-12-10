@@ -61,7 +61,8 @@ pub fn (mut keys SortedStrings) load_keys[V](entries map[string]V) {
 
 pub fn lower_bound[T](values []T, value T) int {
 	if values.len == 0 || values.last() < value { return values.len }
-	return partition_point(values, value, fn (a T, b T) bool { return a < b })
+	before := fn (left T, right T) bool { return left < right }
+	return partition_point(values, value, before)
 }
 
 pub fn (values SortedStrings) includes(value string) bool {

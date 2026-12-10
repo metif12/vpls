@@ -103,7 +103,7 @@ pub struct Session {
 mut:
 	state              State
 	documents          Documents
-	symbols            SymbolOptions
+	outline_options    lsp.SymbolOptions
 	fold_options       lsp.FoldingOptions
 	navigation         NavigationCapabilities
 	hover_format       lsp.MarkupKind
@@ -151,9 +151,11 @@ struct Call {
 
 const request_cancelled = Fault{.request_cancelled, 'request cancelled'}
 
-fn (call Call) execute(mut s Session) Action {
+fn (call Call) execute(mut session Session) Action {
 	call.poll(0) or { return Response.failure(call.id, request_cancelled) }
-	action := s.request(call) or { Action(Response.failure(call.id, err)) }
+	action := session.request(call) or {
+		Action(Response.failure(call.id, err))
+	}
 	call.poll(0) or { return Response.failure(call.id, request_cancelled) }
 	return action
 }
@@ -182,6 +184,7 @@ const request_handlers = map[string]RequestHandler{
 	'textDocument/documentSymbol':       Session.document_symbols
 	'workspace/willRenameFiles':         Session.will_rename_files
 	'workspace/symbol':                  Session.workspace_symbols
+	'workspaceSymbol/resolve':           Session.resolve_symbol
 	'textDocument/selectionRange':       Session.selection_ranges
 	'textDocument/foldingRange':         Session.folding_ranges
 	'textDocument/semanticTokens/full':  Session.token_report
@@ -192,6 +195,7 @@ const request_handlers = map[string]RequestHandler{
 	'textDocument/completion':           Session.completion
 	'textDocument/signatureHelp':        Session.signature_help
 	'textDocument/documentLink':         Session.document_links
+	'documentLink/resolve':              Session.resolve_link
 	'textDocument/inlayHint':            Session.inlay_hints
 	'inlayHint/resolve':                 Session.resolve_inlay
 	goto_declaration:                    Session.navigate
@@ -271,8 +275,8 @@ fn (mut s Session) configure(params lsp.InitializeParams) !ServerCapabilities {
 	s.documents.folders = folders.after
 	s.completion_options = document.completion.options()
 	s.fold_options = folding
-	s.symbols.document = document.document_symbol.options()
-	s.symbols.workspace = client.workspace.symbol.options()
+	s.outline_options = document.document_symbol.options()
+	s.documents.symbols.options = client.workspace.symbol.options()
 	s.navigation = document.NavigationCapabilities
 	s.hover_format = lsp.MarkupKind.preferred(document.hover.content_format)
 	s.signature_options = document.signature_help.options()
@@ -302,6 +306,7 @@ fn (mut s Session) configure(params lsp.InitializeParams) !ServerCapabilities {
 		s.refresh[lens_refresh] = Subscription{}
 	}
 	base := client.negotiate(params.formatting(s.formatter != none))
+	s.documents.symbols.deferred = base.workspace_symbols.resolve_provider
 	s.documents.encoding = base.position_encoding
 	s.format_on_save = base.text_document_sync.save_edits
 	return ServerCapabilities{

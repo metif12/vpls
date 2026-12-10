@@ -1,6 +1,6 @@
 module analysis
 
-import hash { sum64_string }
+import modules.text { ContentStamp }
 import modules.ast { Children, DeclarationKind, ImportSummary, Name }
 import modules.hir { Modifiers }
 import modules.lexer { Identifier }
@@ -22,7 +22,7 @@ pub:
 	uri     string @[required]
 	imports &ImportSummary = ast.no_imports
 	sites   []ExportSite
-	stamp   string
+	stamp   ContentStamp
 }
 
 pub fn ExportFile.read(uri string, root Element) ExportFile {
@@ -45,7 +45,7 @@ pub fn ExportFile.read(uri string, root Element) ExportFile {
 		}
 	}
 	if sites.len == 0 { return private_file }
-	stamp := sum64_string(root.tree.source, 0).hex()
+	stamp := ContentStamp.new(root.tree.source)
 	return ExportFile{uri, header, sites, stamp}
 }
 
@@ -67,12 +67,11 @@ pub struct Export {
 	ExportSite
 	ImportTarget
 pub:
-	stamp string
+	stamp ContentStamp
 }
 
-pub fn (e Export) declaration(source Source) ?Declaration {
-	content := source.view.text.content
-	if sum64_string(content, 0).hex() != e.stamp { return none }
+pub fn (e Export) resolve(source Source, stamp ContentStamp) ?Declaration {
+	if stamp != e.stamp { return none }
 	decl := source.declaration_at(e.at)?
 	if decl.name() != e.name { return none }
 	if decl.item.declaration_kind()? != e.kind { return none }
@@ -211,17 +210,17 @@ mut:
 	slot   int
 }
 
-pub fn (mut x Exports) search(p ExportPattern,
+pub fn (mut x Exports) search(pattern ExportPattern,
 	paths ExportPaths) ExportMatches {
-	mut matches := ExportMatches{ pattern: p, index: x, paths: paths }
-	if p.mode == .exact {
-		matches.prefix = [p.name]
+	mut matches := ExportMatches{ pattern: pattern, index: x, paths: paths }
+	if pattern.mode == .exact {
+		matches.prefix = [pattern.name]
 		return matches
 	}
 	x.order.load_keys(x.names)
-	matches.prefix = x.order.prefixed(p.name)
-	fuzzy := p.fold || p.name.len >= 3
-	if fuzzy && p.name != '' { matches.rest = x.order }
+	matches.prefix = x.order.prefixed(pattern.name)
+	fuzzy := pattern.fold || pattern.name.len >= 3
+	if fuzzy && pattern.name != '' { matches.rest = x.order }
 	return matches
 }
 

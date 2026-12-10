@@ -102,8 +102,8 @@ pub struct Resolved {
 	source Source
 }
 
-pub fn (r Resolved) inferred_in(p &Project) ?string {
-	bound := r.source.bind(r.link.source, p.world) or { return none }
+pub fn (r Resolved) inferred_in(project &Project) ?string {
+	bound := r.source.bind(r.link.source, project.world) or { return none }
 	return bound.local_label(r.link.target)
 }
 

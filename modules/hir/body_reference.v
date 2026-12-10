@@ -9,8 +9,8 @@ pub:
 	index int @[required]
 }
 
-pub fn (a ReferenceId) < (b ReferenceId) bool {
-	return a.index < b.index
+pub fn (a ReferenceId) < (other ReferenceId) bool {
+	return a.index < other.index
 }
 
 enum OperandKind as u8 {
@@ -53,9 +53,9 @@ pub:
 	scope ScopeId
 }
 
-pub fn (a Reference) == (b Reference) bool {
-	if a.ReferenceUse != b.ReferenceUse { return false }
-	return a.scope == b.scope && a.name == b.name
+pub fn (a Reference) == (other Reference) bool {
+	if a.ReferenceUse != other.ReferenceUse { return false }
+	return a.scope == other.scope && a.name == other.name
 }
 
 pub fn (r Reference) identifier() string {

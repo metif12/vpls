@@ -23,14 +23,14 @@ pub fn (id ItemId) symbol() SymbolId {
 	return SymbolId{.declaration, 0, id}
 }
 
-pub fn (a ItemId) == (b ItemId) bool {
-	same := voidptr(a.Generation) == voidptr(b.Generation)
-	return same && a.ordinal == b.ordinal
+pub fn (a ItemId) == (other ItemId) bool {
+	same := voidptr(a.Generation) == voidptr(other.Generation)
+	return same && a.ordinal == other.ordinal
 }
 
-pub fn (a ItemId) < (b ItemId) bool {
-	if a.file != b.file { return a.file < b.file }
-	return a.ordinal < b.ordinal
+pub fn (a ItemId) < (other ItemId) bool {
+	if a.file != other.file { return a.file < other.file }
+	return a.ordinal < other.ordinal
 }
 
 @[heap; noinit]

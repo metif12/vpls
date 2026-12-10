@@ -322,25 +322,26 @@ fn verify_scan_byte(marker u8) {
 	}
 }
 
-fn test_reusable_line_positions_agree_after_shrinking_and_growing() {
-	mut lines := LineIndex{}
+fn test_cursor_ranges_agree_after_shrinking_and_growing() {
 	contents := ['start\r\n中😀\rend\n'.repeat(320), '', '中\n\r\n😀', 'a\rb\r']
+	mut snapshot := Snapshot.new('')!
 	for content in contents {
-		snapshot := Snapshot.new(content)!
-		lines.reset(snapshot.Source)
-		for encoding in [Encoding.utf8, .utf16, .utf32] {
-			compare_line_ranges(snapshot, lines, encoding)!
-		}
+		snapshot = snapshot.replaced(content)!
+		fresh := Snapshot.new(content)!
+		fresh.check_ranges(snapshot.cursor(.utf8))!
+		fresh.check_ranges(snapshot.cursor(.utf16))!
+		fresh.check_ranges(snapshot.cursor(.utf32))!
 	}
 }
 
-fn compare_line_ranges(snapshot &Snapshot, lines &LineIndex, encoding Encoding) ! {
+fn (fresh &Snapshot) check_ranges(initial PositionCursor) ! {
 	outside := Position{-1, -1}
 	invalid := Range{outside, outside}
-	for end in 0 .. snapshot.content.len + 1 {
-		expected := snapshot.range(0, end, encoding) or { invalid }
-		actual := lines.range(0, end, encoding) or { invalid }
-		assert expected == actual
+	mut cursor := initial
+	for end in 0 .. fresh.content.len + 1 {
+		expected := fresh.range(0, end, cursor.encoding) or { invalid }
+		actual := cursor.range_at(0, end) or { invalid }
+		assert actual == expected
 	}
 }
 

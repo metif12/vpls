@@ -46,61 +46,60 @@ fn (mut l BodyLowering) element_value(node Element, scope ScopeId) Element {
 }
 
 fn (context ElementContext) visit(node Element, scope ScopeId,
-	mut l BodyLowering) {
+	mut lowering BodyLowering) {
 	if field := KeyValue.read(node, .field_initializer) {
-		context.array_field(field, scope, mut l)
+		context.array_field(field, scope, mut lowering)
 		return
 	}
-	value := l.element_value(node, scope)
+	value := lowering.element_value(node, scope)
 	expected := context.expected or {
-		l.visit(value, scope, .value)
+		lowering.visit(value, scope, .value)
 		return
 	}
-	l.expected_value(value, scope, expected)
+	lowering.expected_value(value, scope, expected)
 }
 
 fn (run &ValueRun) element_context(seed ValueInput,
-	mut l BodyLowering) ?EnumContext {
+	mut lowering BodyLowering) ?EnumContext {
 	if seed is ValueOrigin {
 		return EnumContext{ source: TypeSource(seed) }
 	}
 	if seed as InputKind != .contextual { return none }
-	return run.context(1, mut l)
+	return lowering.enum_context(run, 1)
 }
 
 fn (inputs Operands) finish(run &ValueRun, seed ValueInput,
-	mut l BodyLowering) {
+	mut lowering BodyLowering) {
 	scope := run.scope
 	if !inputs.needed {
 		mut context := ElementContext{}
 		if seed is ValueOrigin {
 			context = ElementContext{ExpectedType{ source: seed }}
 		}
-		l.frames << BodyFrame{context, scope, inputs.items}
+		lowering.frames << BodyFrame{context, scope, inputs.items}
 		return
 	}
 	mut hint := ?EnumContext(none)
 	collection := inputs.op is TypeLayer
 	if collection {
-		hint = run.element_context(seed, mut l)
+		hint = run.element_context(seed, mut lowering)
 	}
 	mut items := inputs.items
-	first := l.evidence.len
-	at := l.value_steps.len
-	l.value_steps << Formula{}
-	l.evidence << seed
+	first := lowering.evidence.len
+	at := lowering.value_steps.len
+	lowering.value_steps << Formula{}
+	lowering.evidence << seed
 	for turn := 0; ; turn++ {
-		if l.control.checkpoint(turn) { return }
+		if lowering.control.checkpoint(turn) { return }
 		node := items.node() or { break }
-		value := l.element_value(node, scope)
-		source := l.argument_source(value, scope, hint)
-		if collection && l.same_witness(l.evidence.last(), source) {
-			continue
-		}
-		l.evidence << source
+		value := lowering.element_value(node, scope)
+		source := lowering.argument_source(value, scope, hint)
+		last := lowering.evidence.last()
+		if collection && lowering.same_witness(last, source) { continue }
+		lowering.evidence << source
 	}
-	range := Span{first, l.evidence.len}
-	l.value_steps[at] = Formula{inputs.op, range}
+	range := Span{first, lowering.evidence.len}
+	lowering.value_steps[at] = Formula{inputs.op, range}
 }
 
 fn (mut l BodyLowering) container(node Element,
@@ -128,16 +127,17 @@ fn (mut l BodyLowering) container(node Element,
 }
 
 fn (context ElementContext) array_field(field KeyValue, parent ScopeId,
-	mut l BodyLowering) {
+	mut lowering BodyLowering) {
 	walk := Walk.single(field.value)
 	if field.key.matches('init') {
-		scope := l.scope(parent)
-		index := Local{'index', scope, l.references.len, .implicit, false}
-		l.locals << index
-		l.frames << BodyFrame{context, scope, walk}
+		scope := lowering.scope(parent)
+		visible := lowering.references.len
+		index := Local{'index', scope, visible, .implicit, false}
+		lowering.locals << index
+		lowering.frames << BodyFrame{context, scope, walk}
 		return
 	}
 	if field.key.matches('len') || field.key.matches('cap') {
-		l.visit(field.value, parent, .value)
+		lowering.visit(field.value, parent, .value)
 	}
 }

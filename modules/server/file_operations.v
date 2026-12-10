@@ -42,14 +42,14 @@ fn (mut d Documents) header_edit(plan RenamePlan, versioned bool) !Payload {
 	return Payload.from(edit)
 }
 
-fn changed_files[T](mut d Documents, payload Payload) ! {
+fn changed_files[T](mut documents Documents, payload Payload) ! {
 	params := payload.decode[T]()!
-	mut entries := EntryPaths{ resolver: d.workspace_source }
+	mut entries := EntryPaths{ resolver: documents.workspace_source }
 	uris := $if T is RenameFilesParams {
 		moves := params.paths()!
 		entries.renamed(moves)!
 	} $else {
 		params.files.map(entries.resolve_uri(it.uri)!)
 	}
-	if uris.len > 0 { d.invalidate_paths(ChangedUris.from(uris)) }
+	if uris.len > 0 { documents.invalidate_paths(ChangedUris.from(uris)) }
 }

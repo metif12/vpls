@@ -127,65 +127,67 @@ fn (mut r ModuleRelocation) resolve(mut loader Loader) ! {
 }
 
 fn (mut m ModuleMoves) check(source ModuleSite, context ?&Loader,
-	mut r ModuleRelocation) ! {
+	mut relocation ModuleRelocation) ! {
 	mut routes := map[string]&ModuleTransfer{}
+
 	for uri, file in m.files {
-		r.before.inputs.control.poll(0)!
+		relocation.before.inputs.control.poll(0)!
 		layout := file.dest.layout
 		home := context or { file.dest.loader }
 		mut transfer := routes[layout.base] or {
 			site := ModuleSite{home, layout}
-			route := &ModuleTransfer{ source: source, dest: site }
+			route := &ModuleTransfer{&relocation, source, site, {}, {}}
 			routes[layout.base] = route
 			route
 		}
-		edits := transfer.edits(file.root, mut r)!
-		if m.checked && r.plan[uri].edits != edits {
+		edits := transfer.edits(file.root)!
+		if m.checked && relocation.plan[uri].edits != edits {
 			return error('conflicting import contexts for ${uri}')
 		}
 		if m.checked || edits.len == 0 { continue }
-		r.plan[uri] = ChangedHeader{file.content, edits}
+		relocation.plan[uri] = ChangedHeader{file.content, edits}
 	}
 	m.checked = true
 }
 
 struct ModuleTransfer {
-	source ModuleSite
-	dest   ModuleSite
+	relocation &ModuleRelocation
+	source     ModuleSite
+	dest       ModuleSite
 mut:
 	names    map[string]string
 	bindings map[string]string
 }
 
-fn (mut t ModuleTransfer) edits(root Element,
-	mut r ModuleRelocation) ![]Replacement {
+fn (mut t ModuleTransfer) edits(root Element) ![]Replacement {
 	mut edits := []Replacement{}
 	if token := root.module_identifier() {
 		old := token.borrowed_text()
-		name := t.module_name(old, mut r)!
+		name := t.module_name(old)!
 		if name != old { edits << Replacement{token.start, token.end, name} }
 	}
 	for path in Imports.from(root) {
-		name := t.bindings[path.name] or {
-			next := t.spelling(path.name, r)!
-			t.bindings[path.name] = next
+		spelling := path.borrowed_text()
+		name := t.bindings[spelling] or {
+			next := t.spelling(spelling)!
+			t.bindings[spelling] = next
 			next
 		}
-		if name != path.name { path.rewrite(name, mut edits) }
+		if name != spelling { path.rewrite(name, mut edits) }
 	}
 	edits.sort(a.start < b.start)
 	return edits
 }
 
-fn (t &ModuleTransfer) spelling(name string, r &ModuleRelocation) !string {
-	r.before.inputs.control.poll(0)!
+fn (t &ModuleTransfer) spelling(name string) !string {
+	t.relocation.before.inputs.control.poll(0)!
 	old := t.source.loader.resolve(t.source.layout.base, name)!
 	if old.base == '' { return name }
 	base := t.source.loader.schedule(old)
-	target := if moved := r.modules[base] {
+	target := if moved := t.relocation.modules[base] {
 		moved.target
 	} else {
-		r.paths.forward.project(base)
+		t.relocation.paths.forward.project(base)
 	}
 	caller := t.dest.layout.base
 	if target == caller && base != t.source.layout.base {
@@ -211,18 +213,17 @@ fn (mut c Capture) module_directory(base string) !string {
 	return base
 }
 
-fn (mut t ModuleTransfer) module_name(name string,
-	mut r ModuleRelocation) !string {
+fn (mut t ModuleTransfer) module_name(name string) !string {
 	old, dest := t.source.layout.base, t.dest.layout
 	if old == dest.base { return name }
 	if known := t.names[name] { return known }
 	mut next := ''
-	merged := r.paths.forward.project(old) != dest.base
-	if merged { next = r.resident_name(dest)! }
+	merged := t.relocation.paths.forward.project(old) != dest.base
+	if merged { next = t.relocation.resident_name(dest)! }
 	if next == '' && name != 'main' {
-		from := r.before.module_directory(old)!
+		from := t.relocation.before.module_directory(old)!
 		if os.file_name(from) == name {
-			folder := r.after.module_directory(dest.base)!
+			folder := t.relocation.after.module_directory(dest.base)!
 			next = os.file_name(folder)
 		}
 	}

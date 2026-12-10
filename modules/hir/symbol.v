@@ -47,11 +47,12 @@ pub:
 	kind  OccurrenceKind
 }
 
-pub fn (a Occurrence) < (b Occurrence) bool {
-	if a.file != b.file { return a.file < b.file }
-	if a.range.start != b.range.start { return a.range.start < b.range.start }
-	if a.range.end != b.range.end { return a.range.end < b.range.end }
-	return int(a.kind) < int(b.kind)
+pub fn (a Occurrence) < (other Occurrence) bool {
+	if a.file != other.file { return a.file < other.file }
+	left, right := a.range, other.range
+	if left.start != right.start { return left.start < right.start }
+	if left.end != right.end { return left.end < right.end }
+	return int(a.kind) < int(other.kind)
 }
 
 @[noinit]

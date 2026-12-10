@@ -126,15 +126,17 @@ pub fn (i &Item) formal_at(slot int) ?Formal {
 	return if last.passing == .variadic { last } else { none }
 }
 
-pub fn (a Item) == (b Item) bool {
-	if a.kind != b.kind || a.parent != b.parent { return false }
-	if a.modifiers != b.modifiers || a.names != b.names { return false }
-	if a.type_data != b.type_data {
-		if a.typ[TypeHint]() != b.typ[TypeHint]() { return false }
-		if a.typ[ResultTypes]() != b.typ[ResultTypes]() { return false }
-		if a.typ[ConstantType]() != b.typ[ConstantType]() { return false }
+pub fn (a Item) == (other Item) bool {
+	if a.kind != other.kind || a.parent != other.parent { return false }
+	if a.modifiers != other.modifiers { return false }
+	if a.names != other.names { return false }
+	if a.type_data != other.type_data {
+		if a.typ[TypeHint]() != other.typ[TypeHint]() { return false }
+		if a.typ[ResultTypes]() != other.typ[ResultTypes]() { return false }
+		constant := a.typ[ConstantType]()
+		if constant != other.typ[ConstantType]() { return false }
 	}
-	left, right := a.SharedItemFacts, b.SharedItemFacts
+	left, right := a.SharedItemFacts, other.SharedItemFacts
 	return voidptr(left) == voidptr(right) || *left == *right
 }
 
@@ -477,7 +479,7 @@ fn Import.lower(node Element, flags Modifiers) ?&Import {
 	}
 	spec := node.lookup(.import_spec)?
 	path := ImportPath.read(spec)?
-	text := path.name
+	text := path.text()
 	alias := if named := spec.lookup(.import_alias) {
 		mut tokens := named.after(.kw_as)?
 		name := tokens.token()?

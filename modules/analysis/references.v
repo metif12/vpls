@@ -29,10 +29,10 @@ struct NamedRegions {
 	name    string
 }
 
-fn (d Declaration) regions(p &Project) NamedRegions {
+fn (d Declaration) regions(project &Project) NamedRegions {
 	name := d.name()
 	key := if name.is_identifier() { name } else { '' }
-	return NamedRegions{p, d, key}
+	return NamedRegions{project, d, key}
 }
 
 fn (q NamedRegions) visit[T](mut visitor T, changed ?[]FileId) {
@@ -77,16 +77,16 @@ fn (q NamedRegions) scan[T](file FileId, templates bool, mut visitor T) {
 	}
 }
 
-fn (mut r ReferenceSearch) region(q NamedRegions, ready PreparedRegion) {
-	p := q.project
-	facts := ready.candidates(q.name, p.world) or { return }
+fn (mut r ReferenceSearch) region(query NamedRegions, area PreparedRegion) {
+	p := query.project
+	facts := area.candidates(query.name, p.world) or { return }
 	file := facts.semantics.index.file
-	symbol := q.decl.symbol
+	symbol := query.decl.symbol
 	facts.occurrences(symbol, mut r.entries)
-	if !q.decl.is_member() { return }
+	if !query.decl.is_member() { return }
 	for site in facts.dependent {
 		use := site.body.reference(site.id)
-		if q.name != '' && q.name != use.identifier() { continue }
+		if query.name != '' && query.name != use.identifier() { continue }
 		r.dispatch.set(.dependent)
 		binding := p.members(site)
 		if binding.external { r.dispatch.set(.external) }
@@ -97,23 +97,24 @@ fn (mut r ReferenceSearch) region(q NamedRegions, ready PreparedRegion) {
 	}
 }
 
-fn (d Declaration) reference_files(w &World) []FileId {
+fn (d Declaration) reference_files(world &World) []FileId {
 	file := d.symbol.owner.file
-	return if d.item.module_local() { w.file_ids(file) } else { w.consumers(file) }
+	if d.item.module_local() { return world.file_ids(file) }
+	return world.consumers(file)
 }
 
 fn (d Declaration) is_member() bool {
 	return d.item.modifiers.has(.method) || d.item.parent >= 0
 }
 
-pub fn (d Declaration) local_search(p &Project) bool {
+pub fn (d Declaration) local_search(project &Project) bool {
 	if !d.item.module_local() { return false }
 	if d.item.is_template() {
-		binding := p.bindings(d.symbol.owner) or { return false }
+		binding := project.bindings(d.symbol.owner) or { return false }
 		return !binding.external
 	}
 	if !d.is_member() { return true }
-	found := p.declaration_references(d.symbol)
+	found := project.declaration_references(d.symbol)
 	return !found.dispatch.has(.external)
 }
 

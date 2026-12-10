@@ -186,15 +186,16 @@ pub:
 	name   string
 }
 
-pub fn (q NameQuery) candidates(w &World) !BindingFacts {
+pub fn (q NameQuery) candidates(world &World) !BindingFacts {
 	mut scratch := BindingBuffer{}
-	return q.bind(w, mut scratch)
+	return q.bind(world, mut scratch)
 }
 
-fn (q NameQuery) bind(w &World, mut scratch BindingBuffer) !BindingFacts {
+fn (q NameQuery) bind(world &World,
+	mut scratch BindingBuffer) !BindingFacts {
 	source := q.source
-	control := w.control
-	file := w.source_scope(source) or {
+	control := world.control
+	file := world.source_scope(source) or {
 		return error('body source belongs to a different world snapshot')
 	}
 	start, end := source.slots()
@@ -231,7 +232,7 @@ fn (q NameQuery) bind(w &World, mut scratch BindingBuffer) !BindingFacts {
 		NameSite.order(mut binder.dependent)
 	}
 	return BindingFacts{
-		declarations: w.facts.declarations
+		declarations: world.facts.declarations
 		semantics:    source
 		names:        BindingSites{binder.sites}
 		dependent:    binder.dependent
@@ -256,9 +257,10 @@ mut:
 	receivers ReceiverSlots
 }
 
-pub fn (mut buffer BindingBuffer) bind(w &World, source &Region) !SourceBindings {
+pub fn (mut buffer BindingBuffer) bind(world &World,
+	source &Region) !SourceBindings {
 	query := NameQuery{ source: source }
-	return SourceBindings{query.bind(w, mut buffer)!, w}
+	return SourceBindings{query.bind(world, mut buffer)!, world}
 }
 
 struct SourceBinder {

@@ -36,23 +36,25 @@ pub:
 	instance ?&Substitution
 }
 
-fn (s ReferenceCursor) binder(w &World, options CursorOptions) ?BodyBinder {
-	file := w.scope(s.body.owner.file)?
+fn (s ReferenceCursor) binder(world &World,
+	options CursorOptions) ?BodyBinder {
+	file := world.scope(s.body.owner.file)?
 	query := &ReceiverQuery{ focus: s.id, edit: options.edit }
 	context := TypeContext.from(file.index, s.body.owner)
 	return BodyBinder{file, s.body, context, query, options.instance}
 }
 
-pub fn (s ReferenceCursor) called(w &World, options CursorOptions) ?Callable {
+pub fn (s ReferenceCursor) called(world &World,
+	options CursorOptions) ?Callable {
 	if s.body.reference(s.id).kind != .callee { return none }
 	s.body.actuals.get(s.id)?
-	binder := s.binder(w, options)?
+	binder := s.binder(world, options)?
 	value := binder.value(s.id)?
 	return if value is Callable { value } else { none }
 }
 
-pub fn (s MemberSite) symbol(w &World, args &Substitution) ?SymbolId {
-	binder := s.binder(w, instance: args)?
+pub fn (s MemberSite) symbol(world &World, args &Substitution) ?SymbolId {
+	binder := s.binder(world, instance: args)?
 	return binder.symbol(s.id)
 }
 
@@ -93,7 +95,8 @@ mut:
 	active  ?ReferenceId
 }
 
-fn (mut q ReceiverQuery) read(id ReferenceId, b &BodyBinder) ?MemberReceiver {
+fn (mut q ReceiverQuery) read(id ReferenceId,
+	binder &BodyBinder) ?MemberReceiver {
 	if id.index in q.values { return q.values[id.index] }
 	if parent := q.active {
 		if id.index < parent.index { q.pending << id }
@@ -105,7 +108,7 @@ fn (mut q ReceiverQuery) read(id ReferenceId, b &BodyBinder) ?MemberReceiver {
 		q.pending.clear()
 	}
 	for step := 0; q.pending.len > 0; step++ {
-		if b.world.control.checkpoint(step) { return none }
+		if binder.world.control.checkpoint(step) { return none }
 		last := q.pending.last()
 		if last.index in q.values {
 			q.pending.delete_last()
@@ -114,7 +117,7 @@ fn (mut q ReceiverQuery) read(id ReferenceId, b &BodyBinder) ?MemberReceiver {
 		q.active = last
 		depth := q.pending.len
 		q.output.value = none
-		b.target(last) or {}
+		binder.target(last) or {}
 		if q.pending.len != depth { continue }
 		q.values[last.index] = q.output.value
 		q.pending.delete_last()

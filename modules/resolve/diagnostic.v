@@ -103,7 +103,7 @@ fn (d &DiagnosticQuery) missing_module(node Element,
 	if d.world.modules[module_id].path !is ResolvedModule { return none }
 	spec := node.lookup(.import_spec)?
 	path := ImportPath.read(spec)?
-	range := Span{path.start, path.end}
+	range := Span{path.start, path.last.end}
 	message := 'module `${edge.path}` not found'
 	return SemanticDiagnostic{range, .unknown_module, message}
 }
@@ -179,8 +179,8 @@ fn (b &BodyBinder) call_issue(id ReferenceId, ref hir.Reference,
 	return SemanticDiagnostic{range, .argument_count, message}
 }
 
-fn (call Callable) arity(w &World, args []hir.ValueInput) ?string {
-	params := call.parameters(w)?
+fn (call Callable) arity(world &World, args []hir.ValueInput) ?string {
+	params := call.parameters(world)?
 	item := params.context.item()
 	formals := item.formals
 	count := args.len

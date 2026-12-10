@@ -29,17 +29,19 @@ type Dispatch = AsmGroup
 	| TypeMode
 	| TypeOperand
 
-fn (d Dispatch) execute(mut p Parser) Dispatch {
+fn (d Dispatch) execute(mut state Parser) Dispatch {
 	return match d {
 		Finished { d }
-		Entry { d.resume(mut p) }
-		Expression, ExpressionTail, RangeTail { d.resume(mut p) }
-		Series, SeriesTail, ListStart, Sequence { d.resume(mut p) }
-		TypeMode, TypeOperand, FunctionName { d.resume(mut p) }
-		Node, AsmGroup, AttributePlacement, Statement { d.resume(mut p) }
+		Entry { d.resume(mut state) }
+		Expression, ExpressionTail, RangeTail { d.resume(mut state) }
+		Series, SeriesTail, ListStart, Sequence { d.resume(mut state) }
+		TypeMode, TypeOperand, FunctionName { d.resume(mut state) }
+		Node, AsmGroup, AttributePlacement, Statement {
+			d.resume(mut state)
+		}
 		Invocation[bool], Invocation[syntax.Marker], Invocation[Node],
 		Invocation[Scope], Invocation[Scoped] {
-			d.resume(mut p)
+			d.resume(mut state)
 		}
 	}
 }
@@ -55,8 +57,8 @@ struct Invocation[T] {
 	run   Rule[T] @[required]
 }
 
-fn (call Invocation[T]) resume(mut p Parser) Dispatch {
-	return call.run(mut p, call.state)
+fn (call Invocation[T]) resume(mut state Parser) Dispatch {
+	return call.run(mut state, call.state)
 }
 
 fn (mut p Parser) wait[T](state T, resume Rule[T]) {
@@ -75,8 +77,8 @@ fn (mut p Parser) wrap(parent Dispatch, body Dispatch) Dispatch {
 	return body
 }
 
-fn (node Node) resume(mut p Parser) Dispatch {
-	return p.complete(node.marker, node.kind)
+fn (node Node) resume(mut state Parser) Dispatch {
+	return state.complete(node.marker, node.kind)
 }
 
 fn (mut p Parser) complete(marker Marker, kind Kind) Dispatch {

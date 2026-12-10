@@ -69,7 +69,9 @@ fn test_cursor_projects_overlapping_ranges_across_unicode_lines() {
 	mut cursor := snapshot.cursor(.utf16)
 	for span in [[1, 11]!, [1, 5]!, [8, 12]!] {
 		start, end := span[0], span[1]
-		assert cursor.range_at(start, end)! == snapshot.range(start, end, .utf16)!
+		expected := snapshot.range(start, end, .utf16)!
+		assert cursor.range_at(start, end)! == expected
+		assert cursor.offset == end
 	}
 }
 

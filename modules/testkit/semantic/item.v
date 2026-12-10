@@ -10,13 +10,13 @@ pub:
 	tree &Tree
 }
 
-pub fn ItemModel.compare(a Surface, b Surface) {
-	assert a.items == b.items
-	assert a.top_names == b.top_names
-	assert a.imports_complete == b.imports_complete
-	assert a.imports.len == b.imports.len
-	for slot, edge in a.imports {
-		assert *edge == *b.imports[slot]
+pub fn ItemModel.compare(left Surface, right Surface) {
+	assert left.items == right.items
+	assert left.top_names == right.top_names
+	assert left.imports_complete == right.imports_complete
+	assert left.imports.len == right.imports.len
+	for slot, edge in left.imports {
+		assert *edge == *right.imports[slot]
 	}
 }
 

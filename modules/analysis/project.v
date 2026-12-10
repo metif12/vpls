@@ -39,11 +39,6 @@ pub fn (p &Project) source(file FileId) ?Source {
 	return Source{ ...source, view: view }
 }
 
-pub fn (p &Project) import_uri(file FileId, path string) ?string {
-	id := p.world.import_file(file, path)?
-	return p.world.input[Source](id)?.view.uri
-}
-
 fn (p &Project) source_bytes() uint {
 	mut bytes := uint(0)
 	for id in p.world.file_ids() {

@@ -1,12 +1,10 @@
 module lsp
 
-import modules.text { Encoding, Range }
+import modules.text { PositionCursor, Range }
 import modules.rpc { ArrayOutput, Payload }
 import math.bits
 import modules.ast { DeclarationKind }
 import modules.analysis { Symbol }
-import modules.lexer { Pattern }
-import modules.vfs { View }
 
 pub struct WorkspaceSymbolParams {
 pub:
@@ -14,6 +12,12 @@ pub:
 }
 
 pub type DocumentSymbolParams = DocumentParams
+
+pub struct WorkspaceSymbolCapabilities {
+	SymbolCapabilities
+pub:
+	resolve ResolveSupport @[json: 'resolveSupport']
+}
 
 pub struct SymbolCapabilities {
 pub:
@@ -82,40 +86,67 @@ fn SymbolKinds.negotiate(mask u32) SymbolKinds {
 	return codes
 }
 
-pub struct SymbolInformation {
+pub struct SymbolLabel {
 pub:
-	name           string
-	kind           int
-	location       Location
+	name           string  @[required]
+	kind           int     @[required]
 	container_name ?string @[json: 'containerName']
+}
+
+pub struct SymbolInformation {
+	SymbolLabel
+pub:
+	location Location
+}
+
+pub struct SymbolAnchor {
+pub:
+	slot  int               @[required]
+	stamp text.ContentStamp @[required]
+}
+
+pub struct SymbolLocation[R] {
+pub:
+	uri   string @[required]
+	range ?R
+}
+
+pub struct WorkspaceSymbol[R] {
+	SymbolLabel
+pub:
+	location SymbolLocation[R] @[required]
+	data     ?SymbolAnchor
+	tags     ?[]int
 }
 
 pub struct SymbolDocument {
 pub:
-	options  SymbolOptions
-	encoding Encoding
-	view     View @[required]
-	rows     []Symbol
+	options SymbolOptions
+	rows    []Symbol
+pub mut:
+	cursor PositionCursor @[required]
 }
 
-pub fn (r &SymbolDocument) encode() !Payload {
+pub fn (mut r SymbolDocument) encode(uri string) !Payload {
 	if r.options.is_empty() { return Payload.from([]SymbolInformation{}) }
 	if r.options.hierarchical { return r.hierarchy() }
 	mut items := ArrayOutput{}
 	items.reserve[SymbolInformation](r.rows.len)
-	for row in r.rows {
-		items.write(r.information(row)!)
+	for i in 0 .. r.rows.len {
+		location := Location{uri, r.range_at(i)!}
+		items.write(SymbolInformation{r.label(i), location})
 	}
 	return items.finish()
 }
 
-fn (r &SymbolDocument) hierarchy() !Payload {
+fn (mut r SymbolDocument) hierarchy() !Payload {
 	mut tree := DocumentSymbols{}
 	tree.items.reserve[DocumentSymbol](r.rows.len)
+	mut names := r.cursor
 	for row in r.rows {
-		range := r.view.text.range(row.start, row.end, r.encoding)!
+		range := r.cursor.range_at(row.start, row.end)!
 		start, end := row.selection.start, row.selection.end
-		selection := r.view.text.range(start, end, r.encoding)!
+		selection := names.range_at(start, end)!
 		kind := r.options.kind(row.kind)
 		item := DocumentSymbol{row.name, kind, range, selection, row.parent}
 		tree.write(item)
@@ -123,20 +154,21 @@ fn (r &SymbolDocument) hierarchy() !Payload {
 	return tree.finish()
 }
 
-fn (r &SymbolDocument) information(row Symbol) !SymbolInformation {
-	range := r.view.text.range(row.start, row.end, r.encoding)!
-	location := Location{r.view.uri, range}
-	parent := row.parent
-	owner := if parent < 0 { ?string(none) } else { r.rows[parent].name }
-	kind := r.options.kind(row.kind)
-	return SymbolInformation{row.name, kind, location, owner}
+@[inline]
+pub fn (r &SymbolDocument) name(slot int) string {
+	return r.rows[slot].name
 }
 
-pub fn (r &SymbolDocument) search(query &Pattern, mut items ArrayOutput) ! {
-	for row in r.rows {
-		if !query.contains(row.name) { continue }
-		items.write(r.information(row)!)
-	}
+pub fn (r &SymbolDocument) label(slot int) SymbolLabel {
+	row := r.rows[slot]
+	parent := row.parent
+	owner := if parent < 0 { ?string(none) } else { r.rows[parent].name }
+	return SymbolLabel{row.name, r.options.kind(row.kind), owner}
+}
+
+pub fn (mut r SymbolDocument) range_at(slot int) !Range {
+	row := r.rows[slot]
+	return r.cursor.range_at(row.start, row.end)
 }
 
 pub struct DocumentSymbol {

@@ -22,18 +22,19 @@ import modules.rpc { Fault, Payload }
 
 type RenameBinding = WorkspaceDeclaration | analysis.RenameTarget
 
-fn (p DocumentPosition) rename_target(mut d Documents) !RenameBinding {
-	if binding := p.Source.local(p.offset, d.files.Control) {
-		parsed := d.files.parse(p.view, .file)!
-		return binding.prepare_rename(parsed, d.files.Control) or {
+fn (p DocumentPosition) rename_target() !RenameBinding {
+	mut documents := p.documents
+	if binding := p.Source.local(p.offset, documents.files.Control) {
+		parsed := documents.files.parse(p.view, .file)!
+		return binding.prepare_rename(parsed, documents.files.Control) or {
 			return Fault{.request_failed, err.msg()}
 		}
 	}
-	query := p.resolve(mut d)!
+	query := p.resolve()!
 	missing := Fault{.request_failed, 'no declaration at rename position'}
 	target := query.target(query.site(.symbol)) or { return missing }
 	if target.member == none { return target }
-	decls := target.declarations(mut d)!
+	decls := target.declarations()!
 	if decls.len == 0 { return missing }
 	if decls.len > 1 {
 		return Fault{.request_failed, 'generic member has multiple targets'}
@@ -43,11 +44,11 @@ fn (p DocumentPosition) rename_target(mut d Documents) !RenameBinding {
 
 fn (mut s Session) prepare_rename(request Call) !Payload {
 	point := s.position(request.arguments[PositionParams]()!)!
-	selected := point.rename_target(mut s.documents)!
+	selected := point.rename_target()!
 	if selected is WorkspaceDeclaration {
 		selected.check_rename() or { return Fault{.request_failed, err.msg()} }
 	}
-	range := point.Source.range(selected.range, point.encoding)!
+	range := point.Source.range(selected.range, s.documents.encoding)!
 	content := point.view.text.content
 	name := selected.range.text(content)
 	return Payload.from(lsp.PrepareRenameResult{range, name})
@@ -59,9 +60,9 @@ fn (mut s Session) rename(request Call) !Payload {
 		return Fault{.invalid_params, err.msg()}
 	}
 	point := s.position(params.PositionParams)!
-	target := point.rename_target(mut s.documents)!
+	target := point.rename_target()!
 	if target is WorkspaceDeclaration {
-		plan := target.rename(name, mut s.documents) or {
+		plan := target.rename(name) or {
 			if err is Fault { return err }
 			return Fault{.request_failed, err.msg()}
 		}
@@ -97,24 +98,24 @@ fn (mut r WorkspaceRename) record(found analysis.References) ! {
 	}
 }
 
-fn (decl WorkspaceDeclaration) rename(name Identifier,
-	mut d Documents) !WorkspaceRename {
+fn (decl WorkspaceDeclaration) rename(name Identifier) !WorkspaceRename {
+	mut documents := decl.at.documents
 	mut plan := WorkspaceRename{ name: name }
-	read := d.workspace()!
-	builds := decl.builds(mut d, read)!
+	read := documents.workspace()!
+	builds := decl.builds(read)!
 	for i in 0 .. builds.len {
-		project := builds.project(i, mut d)!
+		project := builds.project(i)!
 		edits := project.rename(decl.symbol, name)!
 		plan.record(edits)!
 	}
-	d.files.poll(0)!
+	documents.files.poll(0)!
 	if decl.range !in plan.files[decl.at.file].ranges {
 		return Fault{.request_failed, 'unverified rename site'}
 	}
-	origin := d.store.uri(decl.at.file)!
+	origin := documents.store.uri(decl.at.file)!
 	detached := origin !in read.graph.files
 	for id, edit in plan.files {
-		uri := d.store.uri(id)!
+		uri := documents.store.uri(id)!
 		extra := detached && decl.at.project.source(id) != none
 		expected := read.graph.membership(uri).contexts + int(extra)
 		if edit.contexts != expected {

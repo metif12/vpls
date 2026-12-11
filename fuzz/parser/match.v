@@ -1,5 +1,6 @@
 module main
 
+import modules.parser { Parse }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
 import rand
@@ -32,7 +33,7 @@ const match_structure = [
 	.range_expression,
 ]
 
-fn Campaign.match_expression() ! {
+fn Campaign.match_expression() !&Parse {
 	ending := rand.element(source_line_endings)!
 	depth := 1 + rand.intn(8)!
 	mut builder := strings.new_builder(0)
@@ -61,5 +62,5 @@ fn Campaign.match_expression() ! {
 	parsed := SyntaxModel.valid(source, .expression)!
 	shape := Shape.new(parsed.tree, [])
 	assert shape.kinds.filter(it in match_structure) == expected, source
-	Campaign.parse_mutation(source)!
+	return parsed
 }

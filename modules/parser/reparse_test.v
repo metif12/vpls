@@ -10,6 +10,7 @@ fn test_outline_fallback_preserves_lookahead_before_local_declarations() {
 		'union Local { value int }\n',
 		'enum Local { one two }\n',
 		'callback := fn () { println(1) }\n',
+		'else { return }\n}\n',
 	]
 	for tail in tails {
 		content := header + tail
@@ -271,6 +272,9 @@ fn test_disjoint_prefix_and_tail_edits_preserve_diagnostics_and_old_trees() {
 		base + 'fn incomplete( ',
 		'// prefix\n' + base,
 		'/* unterminated' + base,
+		'// heading\n' + base,
+		'// heading /* draft */\nfn edited() {}',
+		'/* heading */\nfn edited() {}\nfn last() {}',
 		base,
 	]
 	mut previous := EntryPoint.file.source(base)!

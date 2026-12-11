@@ -195,6 +195,48 @@ fn test_body_module_calls_keep_names_matching_implicit_array_methods() {
 	verified_bindings(source, library)!
 }
 
+fn test_array_argument_names_follow_the_receiver_and_lexical_scope() {
+	library := 'pub fn sorted(ok bool) bool { return ok }'
+	lines := [
+		'import lib',
+		'struct Row { «=»score int }',
+		'fn (r Row) any(ok bool) bool { return ok }',
+		'fn (r Row) map[T](arg T) T { return arg }',
+		'fn f(rows []Row, «=»a int, «=»b int, «=»it int) {',
+		' rows.sorted(«?»b.«»score < «?»a.«»score)',
+		' rows.any(it.any(«?»it.«»score > «»b))',
+		' Row{}.any(«»it < «»a)',
+		' lib.sorted(«»a < «»b)',
+		' _ = «»it',
+		'}',
+		'fn chain(«=row»it Row) {',
+		' Row{}.map(«row»it).any(«row»it.«»score > 0)',
+		'}',
+	]
+	verified_bindings(lines.join('\n'), library)!
+}
+
+fn test_array_operations_project_the_actual_element_type() {
+	lines := [
+		'struct Row { «=»score int }',
+		'struct Box { «=»item Row }',
+		'fn unwrap(box Box) Row { return box.item }',
+		'fn use(box Box, «=»start int) {',
+		' rows := [box][«»start..].map(it.«»item)',
+		' rows.clone().reverse().first().«»score',
+		' rows.filter(it.«»score > 0).last().«»score',
+		' [box]!.map(unwrap)[0].«»score',
+		' rows.map([it]).map(it[0]).first().«»score',
+		' rows.map([it].map(it).first())[0].«»score',
+		' next := fn (value Box) Row { return value.«»item }',
+		' [box].map(next)[0].«»score',
+		' next(box).«»score',
+		' [box].map(fn (x Box) Row { return x.item })[0].«»score',
+		'}',
+	]
+	verified_bindings(lines.join('\n'), '')!
+}
+
 fn test_body_values_use_builtin_fallback_only_after_module_lookup() {
 	content := 'fn f() { builtin_fn()\nshared_name()\n' +
 		'{ builtin_fn := 1\nbuiltin_fn() } }\nconst shared_name = 1'

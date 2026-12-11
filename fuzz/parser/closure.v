@@ -1,5 +1,6 @@
 module main
 
+import modules.parser { Parse }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
 import rand
@@ -21,7 +22,7 @@ const closure_binding_texts = {
 	5: ['T']
 }
 
-fn Campaign.function_expression() ! {
+fn Campaign.function_expression() !&Parse {
 	ending := rand.element(source_line_endings)!
 	depth := 1 + rand.intn(12)!
 	mut builder := strings.new_builder(0)
@@ -59,8 +60,8 @@ fn Campaign.function_expression() ! {
 	assert shape.texts[.closure_binding] == bindings
 	assert shape.texts[.parameter_name] == parameters
 	assert shape.texts[.generic_parameters] == generics
-	assert shape.kinds.filter(it == .closure_bindings).len == lists
-	assert shape.kinds.filter(it == .function_expression).len == depth
-	assert shape.kinds.filter(it == .return_statement).len == depth
-	Campaign.parse_mutation(source)!
+	assert shape.kinds.count(it == .closure_bindings) == lists
+	assert shape.kinds.count(it == .function_expression) == depth
+	assert shape.kinds.count(it == .return_statement) == depth
+	return parsed
 }

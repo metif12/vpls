@@ -16,6 +16,7 @@ fn (body &Body) assert_same_semantics(other &Body) {
 	assert body.inputs == other.inputs
 	assert body.scopes == other.scopes
 	assert body.types == other.types
+	assert body.shorthand == other.shorthand
 	assert body.captures == other.captures
 	assert body.operands == other.operands
 	assert body.projections == other.projections
@@ -507,6 +508,7 @@ fn test_value_classification_preserves_operator_and_bracket_meaning() {
 	option := [ValueUse.option]
 	result := [ValueUse.result]
 	index := [ValueUse.index]
+	slice := [ValueUse.slice]
 	checked := [ValueUse.checked_index]
 	call := [ValueUse.application, .call]
 	generic_call := [ValueUse.specialize, .call]
@@ -517,6 +519,8 @@ fn test_value_classification_preserves_operator_and_bracket_meaning() {
 		'input?':         option
 		'input!':         result
 		'input[index]':   index
+		'input[..]':      slice
+		'input[i..j]':    slice
 		'input[index]!':  checked
 		'input[index]()': call
 		'input[[]int]()': generic_call

@@ -60,7 +60,8 @@ fn (t &RenameTarget) coverage(name string) ! {
 			return error('name occurs outside modeled local bindings')
 		}
 		local := body.resolve(site.id) or { continue }
-		if body.local(local).kind == .contextual {
+		argument := body.argument_site(body.local(local)) or { continue }
+		if argument.binding == .unknown {
 			return error('name may denote an implicit argument')
 		}
 	}

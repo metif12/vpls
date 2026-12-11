@@ -1,7 +1,7 @@
 module main
 
 import modules.lexer { Lexed }
-import modules.parser { EntryPoint }
+import modules.parser { EntryPoint, Parse }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
 import rand
@@ -49,7 +49,7 @@ const type_children = {
 	Kind.union_type:    aggregate_children
 }
 
-fn Campaign.type_expression() ! {
+fn Campaign.type_expression() !&Parse {
 	mut builder := strings.new_builder(0)
 	mut suffixes := []Kind{}
 	mut expected := []Kind{}
@@ -71,5 +71,5 @@ fn Campaign.type_expression() ! {
 	assert Shape.new(parsed.tree, []).kinds == expected, source
 	predicate := Lexed.new('value is ${source}')
 	assert EntryPoint.expression.parse(predicate)!.diagnostics.len == 0, source
-	Campaign.parse_mutation(source)!
+	return parsed
 }

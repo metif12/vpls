@@ -80,12 +80,17 @@ fn (s FileScope) project(receiver MemberReceiver,
 		return MemberReceiver(CallResults{ ...receiver, layer: .nominal })
 	}
 	if receiver is ValueType {
+		if use == .function { return TypedCall{ result: receiver } }
 		return MemberReceiver(s.project_type(receiver, use)?)
 	}
 	if receiver is VariantConstructor {
 		return MemberReceiver(w.variant_projection(receiver, use)?)
 	}
 	if use in [.application, .specialize] { return receiver }
+	if receiver is TypedCall {
+		if use != .call { return none }
+		return MemberReceiver(receiver.result?)
+	}
 	if receiver is Callable {
 		if use != .call { return none }
 		return receiver.result(w)

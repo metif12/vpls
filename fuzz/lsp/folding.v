@@ -66,15 +66,11 @@ fn Campaign.check_folding(mut client Client, model FoldingModel,
 	folds := file.folds()!
 	assert folds == expected
 	model.verify(folds)
-	content := json2.encode(model.source)
+	uri := 'untitled:fold'
 	if version == 1 {
-		open := '{"textDocument":{"uri":"untitled:fold","languageId":"v",' +
-			'"version":1,"text":${content}}}'
-		client.notify('textDocument/didOpen', open)!
+		client.open(uri, version, model.source)!
 	} else {
-		change := '{"textDocument":{"uri":"untitled:fold","version":2},' +
-			'"contentChanges":[{"text":${content}}]}'
-		client.notify('textDocument/didChange', change)!
+		client.change(uri, version, model.source)!
 	}
 	params := '{"textDocument":{"uri":"untitled:fold"}}'
 	response := client.request('textDocument/foldingRange', params)!

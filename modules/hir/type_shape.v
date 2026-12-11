@@ -171,6 +171,12 @@ fn (s TypeShape) collection_element() ?TypeShape {
 }
 
 pub fn (s TypeShape) project(use ValueUse) ?TypeShape {
+	if use == .slice {
+		base := s.dereferenced()
+		if base.head() == .array { return base }
+		if base.head() != .fixed_array { return none }
+		return base.drop(1).prepend(LayerKind.array, 1)
+	}
 	if use == .iteration { return s.dereferenced().collection_element() }
 	if use == .address { return s.prepend(LayerKind.reference, 1) }
 	if use in [.index, .application, .checked_index] {
@@ -180,6 +186,10 @@ pub fn (s TypeShape) project(use ValueUse) ?TypeShape {
 	}
 	valid := s.head().unwraps(use)
 	return if valid { s.drop(1) } else { none }
+}
+
+pub fn (s TypeShape) map_elements(element TypeShape) TypeShape {
+	return element.prepend(s.layers.layer, 1)
 }
 
 pub fn (layer LayerKind) unwraps(use ValueUse) bool {

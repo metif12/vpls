@@ -40,6 +40,14 @@ struct DocumentPosition {
 	documents &Documents @[required]
 }
 
+fn (p DocumentPosition) local_binding() ?analysis.Resolved {
+	lookup := analysis.LocalLookup{
+		control:  p.documents.files.Control
+		projects: analysis.LocalProjects(p.documents)
+	}
+	return p.Source.local(p.offset, lookup)
+}
+
 fn (p DocumentPosition) resolve() !ProjectPosition {
 	mut documents := p.documents
 	project := documents.project(p.view)!
@@ -156,14 +164,12 @@ fn (mut s Session) navigate(request Call) !Payload {
 }
 
 fn (point DocumentPosition) find[T](kind Lookup) !Payload {
-	mut documents := point.documents
 	if kind == .implementation {
 		hits := point.implementations[T]()!
 		return Payload.from(hits)
 	}
 	if kind == .symbol {
-		control := documents.files.Control
-		if local := point.Source.local(point.offset, control) {
+		if local := point.local_binding() {
 			return point.single[T](local.link, point.Source)
 		}
 	}
@@ -327,7 +333,7 @@ fn (mut s Session) related_types(request Call) !Payload {
 fn (mut s Session) hover(request Call) !Payload {
 	point := s.position(request.arguments[PositionParams]()!)!
 	format := s.hover_format
-	if local := point.Source.local(point.offset, request.Control) {
+	if local := point.local_binding() {
 		typ := if local.site.has_explicit_type() {
 			?string(none)
 		} else if project := s.documents.project(point.view) {

@@ -49,6 +49,7 @@ pub:
 pub mut:
 	checks []TypeCheck
 mut:
+	argument_sites  []NameSite[ScopeId]
 	local_spans     []NameSite[LocalId]
 	reference_spans []NameSite[ReferenceId]
 	names           NamePool
@@ -144,7 +145,6 @@ fn (mut l BodyLowering) visit(node Element, scope ScopeId,
 		.local_declaration, .guard_expression, .iterator_clause {
 			l.initializer(node, scope)
 		}
-		.function_expression { l.closure(node, scope) }
 		.lambda_expression { l.lambda(node, scope) }
 		.struct_declaration, .union_declaration, .enum_declaration,
 		.type_declaration, .sum_declaration, .interface_declaration {
@@ -161,7 +161,7 @@ fn (mut l BodyLowering) visit(node Element, scope ScopeId,
 		.condition_clause, .for_clause, .range_expression,
 		.cast_expression, .type_test_expression, .match_body,
 		.match_pattern, .match_patterns, .expression_list,
-		.slice_expression, .update_expression, .string_expression,
+		.update_expression, .string_expression,
 		.interpolation, .construction_body, .field_initializer,
 		.map_entry, .launch_expression, .send_expression {
 			l.children(node, scope, role)

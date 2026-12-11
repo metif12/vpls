@@ -85,6 +85,23 @@ fn test_unparsed_body_is_a_non_token_leaf_with_exact_width() {
 	assert tail.text() == 'tail'
 }
 
+fn test_eliding_a_body_discards_only_its_packed_overflow() {
+	width := int(compact_limit) + 1
+	mut builder := Builder{}
+	builder.token(.identifier, width)
+	body := builder.mark_body()
+	node := builder.start()
+	builder.token(.identifier, width)
+	builder.complete(node, .name)
+	builder.elide(body)
+	prefix := NativeEntry{.token, .identifier, width, 1}
+	opaque := NativeEntry{.unparsed_body, .eof, width, 1}
+	assert builder.entries.overflow == [prefix, opaque]
+	assert builder.entries.entries.len == 2
+	assert builder.entries.at(0) == prefix
+	assert builder.entries.at(1) == opaque
+}
+
 fn test_unparsed_body_requires_block_parent_and_leaf_construction() {
 	mut builder := Builder{}
 	builder.reserve(4)

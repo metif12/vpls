@@ -7,7 +7,6 @@ import modules.analysis { Outline }
 import modules.rpc { Payload }
 import modules.testkit.protocol { Client, ExpectedSymbol, SymbolModel }
 import modules.text { Snapshot }
-import json2
 import os
 import rand
 
@@ -49,11 +48,9 @@ fn Campaign.document_symbols() ! {
 		}
 		boundary--
 	}
-	changed := '{"textDocument":{"uri":"untitled:symbols","version":2},' +
-		'"contentChanges":[{"text":${json2.encode(source[..boundary])}}]}'
-	assert client.notify('textDocument/didChange', changed)! is Silent
-	recovered := client.request('textDocument/documentSymbol', params)!
 	truncated := source[..boundary]
+	assert client.change('untitled:symbols', 2, truncated)! is Silent
+	recovered := client.request('textDocument/documentSymbol', params)!
 	snapshot := Snapshot.new(truncated)!
 	file := semantic.file(.file, snapshot)!
 	declarations := semantic.file(.declarations, snapshot)!

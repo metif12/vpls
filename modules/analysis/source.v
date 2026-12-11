@@ -105,34 +105,37 @@ fn (s Source) expand(node Element, control Control) !Element {
 	return complete.tree.root()
 }
 
-pub fn (source Source) local(offset int, control Control) ?Resolved {
-	if control.checkpoint(0) {
-		return none
-	}
+pub interface LocalProjects {
+mut:
+	project(view View) !&Project
+}
+
+@[params]
+pub struct LocalLookup {
+pub:
+	control  Control
+	projects ?LocalProjects
+}
+
+pub fn (source Source) local(offset int, lookup LocalLookup) ?Resolved {
+	if lookup.control.checkpoint(0) { return none }
 	point := Span{offset, offset}
 	index := source.index()
 	owner := index.owner(point)?
-	regions := [owner.body, BodyId(0)]!
-	for id in regions {
-		memo := source.queries.cached(id) or { continue }
-		bound := memo.value.bound or { continue }
-		local := bound.local_at(offset)?
-		return Resolved{local, source}
-	}
-
 	if index.declaration_at(owner.item, point) != none { return none }
 	if source.header(owner.item, point) != none { return none }
-	prepared := source.prepare(point, control) or { return none }
-	for body in prepared.region.bodies {
-		origin := index.origin(body.owner) or { continue }
-		if !origin.range.contains(point) { continue }
-		local := body.definition_at(offset) or { continue }
-		if body.local(local.site.id).kind == .type_parameter {
-			continue
-		}
-		return Resolved{local, source}
+	prepared := source.prepare(point, lookup.control) or { return none }
+	mut body := hir.Body.at(prepared.region.bodies, owner.item) or {
+		prepared.region.enclosing(point)?
 	}
-	return none
+	if body.shorthand.len > 0 && lookup.projects != none {
+		mut provider := lookup.projects?
+		project := provider.project(source.view) or { return none }
+		body = project.world.argument_scope(body)?
+	}
+	local := body.definition_at(offset)?
+	if body.local(local.site.id).kind == .type_parameter { return none }
+	return Resolved{local, source}
 }
 
 pub fn (s Source) range(span Span, encoding Encoding) !Range {

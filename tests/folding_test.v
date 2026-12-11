@@ -68,18 +68,13 @@ fn test_line_folds_keep_code_after_comments_visible() {
 }
 
 fn test_folding_lifecycle_clears_stale_ranges_and_recovers_disk_content() {
-	mut client := Client.start('utf-16')!
-	mut memory := &Memory{
-		directories: {
-			'/': []string{}
-		}
-		contents:    {
-			'/fold.v': '// disk\n// note'
-		}
+	files := {
+		'/fold.v': '// disk\n// note'
 	}
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	mut workspace := client.workspace?
-	workspace.loader = Discovery{ fs: memory, config: config }
+	mut memory := Memory.from_files(files)
+	source := Discovery{ fs: memory, config: config }
+	mut client := Client.start('utf-16', source: source)!
 	uri := 'file:///fold.v'
 	client.store.set_disk(uri, '// disk\n// note')!
 	assert client.open(uri, 1, 'fn f(){\n work()\n}')! is Silent

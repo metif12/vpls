@@ -1,6 +1,6 @@
 module parser
 
-import modules.syntax { Marker, Kind }
+import modules.syntax { BodyMark, Marker, Kind }
 
 struct FunctionName {
 	marker   Marker @[required]
@@ -58,54 +58,49 @@ fn (mut p Parser) function_body(node Node) Dispatch {
 	if node.kind == .interface_method {
 		return p.then(AttributePlacement.trailing, node, Parser.statement_end)
 	}
-	if p.current() == .left_brace {
-		declaration := node.kind == .function_declaration
-		outline := p.entry == .declarations && declaration
-		if outline {
-			return p.function_outline(node)
-		}
-		return p.wrap(node, statement_block)
+	if p.current() != .left_brace {
+		if node.kind == .function_expression { p.expect(.left_brace) }
+		return node.resume(mut p)
 	}
-	if node.kind == .function_expression {
-		p.expect(.left_brace)
+	p.pending << node
+	if p.entry != .declarations || node.kind != .function_declaration {
+		return statement_block
 	}
-	return node.resume(mut p)
+	marker := p.open()
+	end := p.block_end() or {
+		body := &OutlineBody{p.builder.mark_body(), p.diagnostics.len}
+		return Sequence{ marker: marker, kind: .block, outline: body }
+	}
+	start := p.input.token(p.cursor).start
+	p.builder.unparsed_body(p.input.token(end).start - start)
+	p.cursor = end
+	p.bump()
+	return p.complete(marker, .block)
 }
 
-fn (mut p Parser) function_outline(node Node) Dispatch {
-	mut scan := p.TokenCursor
+struct OutlineBody {
+	mark   BodyMark
+	issues int
+}
+
+fn (p TokenCursor) block_end() ?int {
+	mut scan := p
 	mut depth := 1
 	mut qualified := false
-	mut end := p.cursor
-	input := p.input
-	for slot in p.cursor + 1 .. input.kinds.len {
-		if input.control.checkpoint(slot) { return Finished{} }
-		kind := input.kinds[slot]
-		if kind == .eof { break }
+	for slot in p.cursor .. p.input.kinds.len {
+		if p.input.control.checkpoint(slot) { return none }
+		kind := p.input.kinds[slot]
+		if kind == .eof { return none }
 		if kind.is_trivia() { continue }
-		if kind == .right_brace && depth == 1 {
-			end = slot
-			break
-		}
+		if kind == .right_brace && depth == 1 { return slot }
 		scan.cursor = slot
-		keyword := depth == 1 && !qualified && kind.is_keyword()
-		if keyword && scan.declaration_start() && scan.block_boundary() {
-			break
-		}
+		keyword := kind.is_keyword() || kind == .attribute_start
+		check := depth == 1 && !qualified && keyword
+		if check && scan.block_boundary() { return none }
 		qualified = kind == .dot
 		depth += int(kind == .left_brace) - int(kind == .right_brace)
 	}
-	if end == p.cursor { return p.wrap(node, statement_block) }
-	marker := p.open()
-	start := p.input.token(p.cursor).start
-	width := p.input.token(end).start - start
-	if width > 0 {
-		p.builder.unparsed_body(width)
-	}
-	p.cursor = end
-	p.bump()
-	p.builder.complete(marker, .block)
-	return node.resume(mut p)
+	return none
 }
 
 fn (mut p Parser) operator_name() bool {

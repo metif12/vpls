@@ -1,5 +1,6 @@
 module main
 
+import modules.parser { Parse }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
 import rand
@@ -20,7 +21,7 @@ const attribute_arguments = {
 	4: ['value: nested(1, 2)']
 }
 
-fn Campaign.attributed_declarations() ! {
+fn Campaign.attributed_declarations() !&Parse {
 	ending := rand.element(source_line_endings)!
 	count := 1 + rand.intn(8)!
 	mut builder := strings.new_builder(0)
@@ -51,8 +52,8 @@ fn Campaign.attributed_declarations() ! {
 	assert shape.texts[.attribute_argument] == arg_texts
 	assert shape.texts[.function_declaration] == declarations
 	assert shape.texts[.declaration_name] == names
-	assert shape.kinds.filter(it == .attribute_list).len == count
-	Campaign.parse_mutation(source)!
+	assert shape.kinds.count(it == .attribute_list) == count
+	return parsed
 }
 
 fn Campaign.attribute_group(mut builder strings.Builder,

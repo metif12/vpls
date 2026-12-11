@@ -1,5 +1,6 @@
 module main
 
+import modules.parser { Parse }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
 import rand
@@ -51,7 +52,7 @@ fn (mut s GlobalSample) declaration(group int, ending string) ! {
 	}
 }
 
-fn Campaign.global_declarations() ! {
+fn Campaign.global_declarations() !&Parse {
 	ending := rand.element(source_line_endings)!
 	groups := 1 + rand.intn(8)!
 	mut sample := GlobalSample{}
@@ -66,7 +67,7 @@ fn Campaign.global_declarations() ! {
 	shape := Shape.new(parsed.tree, text_kinds)
 	assert shape.texts[.declaration_name] == sample.names
 	assert shape.texts[.global_binding] == sample.bindings
-	assert shape.kinds.filter(it == .global_declaration).len == groups
-	assert shape.kinds.filter(it == .global_list).len == sample.lists
-	Campaign.parse_mutation(source)!
+	assert shape.kinds.count(it == .global_declaration) == groups
+	assert shape.kinds.count(it == .global_list) == sample.lists
+	return parsed
 }

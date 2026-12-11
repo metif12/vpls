@@ -12,17 +12,25 @@ pub fn Shape.new(tree &Tree, text_kinds []Kind) Shape {
 	mut kinds := []Kind{}
 	mut texts := map[Kind][]string{}
 	mut walk := tree.walk()
-	for element in walk {
-		if element.kind in [.root, .token] {
-			continue
-		}
+	for {
+		element := walk.node() or { break }
+		if element.kind == .root { continue }
 		kinds << element.kind
-		if element.kind !in text_kinds {
-			continue
-		}
-		texts[element.kind] << element.text().trim_space()
+		if element.kind !in text_kinds { continue }
+		texts[element.kind] << element.borrowed_text().trim_space()
 	}
 	return Shape{kinds, texts}
+}
+
+pub fn Shape.verify_counts(tree &Tree, mut expected map[Kind]int) {
+	mut walk := tree.walk()
+	for {
+		node := walk.node() or { break }
+		if node.kind in expected { expected[node.kind]-- }
+	}
+	for kind, difference in expected {
+		assert difference == 0, '${kind}: ${tree.source}'
+	}
 }
 
 pub fn Shape.same(actual &Tree, expected &Tree) bool {

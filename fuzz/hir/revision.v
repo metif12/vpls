@@ -1,11 +1,22 @@
 module main
 
 import modules.testkit.semantic
+import modules.hir { DefinitionLink }
 import modules.analysis { Files, Project, Projects, Source }
 import modules.project { Membership, Module }
 import modules.text { Edit }
 import modules.vfs { FileId, Store }
 import rand
+
+fn Campaign.compare_links(warm ?DefinitionLink, cold ?DefinitionLink) {
+	assert (warm == none) == (cold == none)
+	left := warm or { return }
+	right := cold or { panic('missing cold definition') }
+	assert left.source == right.source
+	assert left.target.range == right.target.range
+	assert left.target.selection == right.target.selection
+	assert semantic.same_binding(left.target.symbol, right.target.symbol)
+}
 
 fn Campaign.project_revisions() ! {
 	mut store := &Store{}
@@ -41,27 +52,25 @@ fn Campaign.project_revisions() ! {
 		inputs = [Module[analysis.Source]{'app', [updated]}]
 		revised := previous.refresh(current.revision, [updated])!
 		rebuilt := Project.new(current.revision, inputs, previous)!
-		cold_source := registry.source(current)!
-		cold_inputs := [Module[analysis.Source]{'app', [cold_source]}]
-		cold := Project.new(current.revision, cold_inputs, none)!
+		mut fresh := Files.new(store)
+		cold := fresh.snapshot([module_input], none)!
 		budgets := [uint(0), 4096, 64 * 1024]!
 		files.budget(budgets[rand.intn(budgets.len)!])
 		queried := projects.project(current)!
 		point := content_now.last_index('value') or { panic('missing query') }
-		assert revised.definition(id, point) == cold.definition(id, point)
-		actual := queried.definition(id, point) or {
-			panic('missing query result')
-		}
-		expected_link := cold.definition(id, point) or {
-			panic('missing oracle')
-		}
-		assert actual.target.selection == expected_link.target.selection
+		expected_link := cold.definition(id, point)
+		assert expected_link != none
+		link := revised.definition(id, point)
+		Campaign.compare_links(link, expected_link)
+		actual := queried.definition(id, point)
+		Campaign.compare_links(actual, expected_link)
 		projects.trim()
-		retained := queried.definition(id, point) or { panic('lost result') }
+		retained := queried.definition(id, point)
 		assert retained == actual
-		assert revised.definition(id, point) == rebuilt.definition(id, point)
+		assert link == rebuilt.definition(id, point)
 		expected_type := cold.type_definition(id, point)
-		assert revised.type_definition(id, point) == expected_type
+		inferred := revised.type_definition(id, point)
+		Campaign.compare_links(inferred, expected_type)
 		expected_refs := cold.references(id, point)
 		assert revised.references(id, point) == expected_refs
 		hover := revised.hover(id, point) or { panic('missing hover') }
@@ -76,16 +85,9 @@ fn Campaign.dependency_revisions() ! {
 	client_text := 'import lib\nfn read(row lib.Row) { row.value }'
 	app := store.open('untitled:app', 1, client_text)!
 	lib := store.open('untitled:lib', 1, 'pub struct Row {}')!
-	mut app_registry := analysis.Files.new(store)
-	mut lib_registry := analysis.Files.new(store)
-	app_view := store.view(app)!
-	lib_view := store.view(lib)!
-	client := app_registry.source(app_view)!
-	library := lib_registry.source(lib_view)!
-	client_module := Module[analysis.Source]{'app', [client]}
-	library_module := Module[analysis.Source]{'lib', [library]}
-	mut inputs := [client_module, library_module]
-	mut previous := Project.new(lib_view.revision, inputs, none)!
+	inputs := [Module[FileId]{'app', [app]}, Module[FileId]{'lib', [lib]}]
+	mut files := Files.new(store)
+	mut previous := files.snapshot(inputs, none)!
 	point := client_text.index('value') or { panic('missing query') }
 	assert previous.definition(app, point) == none
 	forms := [
@@ -101,22 +103,15 @@ fn Campaign.dependency_revisions() ! {
 		content := '// shifted\n'.repeat(rand.intn(4)!) + form
 		store.change('untitled:lib', version, [Edit{ text: content }], .utf16)!
 		view := store.view(lib)!
-		updated := lib_registry.source(view)!
+		updated := files.source(view)!
 		revised := previous.refresh(view.revision, [updated])!
-		current := revised.source(app) or { panic('missing source') }
-		inputs[0] = Module[analysis.Source]{'app', [current]}
-		inputs[1] = Module[analysis.Source]{'lib', [updated]}
-		app_now := store.view(app)!
-		cold_app := app_registry.source(app_now)!
-		cold_lib := lib_registry.source(view)!
-		cold_inputs := [
-			Module[analysis.Source]{'app', [cold_app]},
-			Module[analysis.Source]{'lib', [cold_lib]},
-		]
-		cold := Project.new(view.revision, cold_inputs, none)!
-		assert revised.definition(app, point) == cold.definition(app, point)
+		mut fresh := Files.new(store)
+		cold := fresh.snapshot(inputs, none)!
+		link := revised.definition(app, point)
+		Campaign.compare_links(link, cold.definition(app, point))
 		expected := cold.type_definition(app, point)
-		assert revised.type_definition(app, point) == expected
+		inferred := revised.type_definition(app, point)
+		Campaign.compare_links(inferred, expected)
 		assert previous.definition(app, point) == old_result
 		previous = revised
 	}
@@ -128,46 +123,24 @@ fn Campaign.member_memberships() ! {
 	app := store.open('untitled:member-app', 1, content)!
 	method := store.open('untitled:method-file', 1,
 		'fn (row Row) extra() {}')!
-	view := store.view(app)!
-	target := store.view(method)!
-	mut ids := analysis.Files.new(store)
-	client := ids.source(view)!
-	ids = analysis.Files.new(store)
-	extension := ids.source(target)!
-	initial := [Module[analysis.Source]{'app', [client]}]
-	mut previous := Project.new(view.revision, initial, none)!
+	mut files := Files.new(store)
+	initial := [Module[FileId]{'app', [app]}]
+	mut previous := files.snapshot(initial, none)!
 	point := content.index('extra') or { return error('missing member') }
 	assert previous.definition(app, point) == none
 	for _ in 0 .. 6 {
 		present := rand.intn(2)! == 0
-		mut sources := [client]
-		if present {
-			sources << extension
-		}
-		inputs := [Module[analysis.Source]{'app', sources}]
-		revised := Project.new(view.revision, inputs, previous)!
-		mut fresh_ids := analysis.Files.new(store)
-		cold_app := fresh_ids.source(view)!
-		fresh_ids = analysis.Files.new(store)
-		cold_method := fresh_ids.source(target)!
-		mut cold_sources := [cold_app]
-		if present {
-			cold_sources << cold_method
-		}
-		cold_inputs := [Module[analysis.Source]{'app', cold_sources}]
-		cold := Project.new(view.revision, cold_inputs, none)!
+		ids := if present { [app, method] } else { [app] }
+		inputs := [Module[FileId]{'app', ids}]
+		revised := files.snapshot(inputs, previous)!
+		mut fresh := Files.new(store)
+		cold := fresh.snapshot(inputs, none)!
 		actual := revised.definition(app, point)
 		expected := cold.definition(app, point)
 		assert (expected != none) == present
-		assert (actual != none) == present
+		Campaign.compare_links(actual, expected)
 		previous = revised
 		found := actual or { continue }
-		oracle := expected or { return error('missing cold definition') }
-		left, right := found.target, oracle.target
-		assert found.source == oracle.source
-		assert left.range == right.range
-		assert left.selection == right.selection
-		assert semantic.same_binding(left.symbol, right.symbol)
-		assert left.symbol.owner.file == method
+		assert found.target.symbol.owner.file == method
 	}
 }

@@ -1,86 +1,80 @@
 module main
 
 import json2
-import modules.project
-import modules.lsp
+import modules.project { BuildConfig, Discovery, Disk }
 import modules.rpc { Payload }
+import modules.lsp
 import modules.server { Silent }
-import modules.testkit.protocol { Client }
-import modules.text { Position, Range }
+import modules.testkit.protocol { Client, ClientOptions, DocumentMethod }
 import net.urllib
 import os
 import rand
+import rand.wyrand { WyRandRNG }
+
+enum Library {
+	left
+	right
+}
+
+struct Consumer {
+	source  string
+	library Library
+	site    lsp.Location
+}
+
+const workspace_encoding = PositionEncoding{'utf-16', .utf16}
 
 struct WorkspaceSequence {
-	root   string
 	uri    string
-	main   string
+	main   lsp.Location
+	libs   []lsp.Location
 	client &Client
 mut:
 	version int
-	disk    ?string
-	overlay ?string
-	trace   []string
+	disk    ?Consumer
+	overlay ?Consumer
 }
 
-fn WorkspaceSequence.new(seed u32) !WorkspaceSequence {
-	directory := 'vpls-sequence-${os.getpid()}-${seed} 中'
-	root := os.join_path(os.temp_dir(), directory)
-	os.mkdir_all(root + '/left')!
-	os.mkdir_all(root + '/right')!
-	os.write_file(root + '/v.mod', "Module { name: 'sequence' }")!
+fn WorkspaceSequence.new(root string) !WorkspaceSequence {
 	os.mkdir_all(root + '/unrelated')!
 	manifest := if rand.intn(2)! == 0 { '' } else { 'invalid manifest' }
 	os.write_file(root + '/unrelated/v.mod', manifest)!
-	decoy := 'module unrelated\nfn other(sha int, har int, are int, red int) {}'
-	os.write_file(root + '/unrelated/item.v', decoy)!
-
-	for name in ['left', 'right'] {
-		library := 'module ${name}\npub fn shared() int { return 1 }\n'
-		os.write_file(root + '/${name}/library.v', library)!
-	}
-	main_text := 'module main\nimport left as api\n' +
-		'fn main() { println(api.shared()) }\n'
-	os.write_file(root + '/main.v', main_text)!
+	decoy := 'fn other(sha int, har int, are int, red int) {}'
+	unrelated := root + '/unrelated/item.v'
+	os.write_file(unrelated, 'module unrelated\n' + decoy)!
+	os.write_file(root + '/v.mod', "Module { name: 'sequence' }")!
 	url := urllib.URL{ scheme: 'file', path: root }
-	root_uri := if rand.intn(2)! == 0 { ?string(url.str()) } else { none }
-	mut client := Client.workspace(root_uri)!
-	mut sequence := WorkspaceSequence{
-		root:   root
-		uri:    url.str() + '/unsaved.v'
-		main:   main_text
-		client: client
-		trace:  [
-			'root=${root}',
-			'workspace=${root_uri != none}',
-		]
+	base := url.str()
+	mut libs := []lsp.Location{}
+	for name in ['left', 'right'] {
+		path := '/${name}/library.v'
+		source := 'module ${name}\npub fn shared() int { return 1 }\n'
+		os.mkdir_all(root + '/' + name)!
+		os.write_file(root + path, source)!
+		libs << workspace_encoding.locate(base + path, source, 'shared')!
 	}
-	sequence.open_document(url.str() + '/main.v', main_text)!
-	if rand.intn(2)! == 0 {
-		sequence.verify()!
-	}
+	program := 'module main\nimport left as api\n' +
+		'fn main() { println(api.shared()) }\n'
+	os.write_file(root + '/main.v', program)!
+	site := workspace_encoding.locate(base + '/main.v', program, 'shared')!
+	root_uri := if rand.intn(2)! == 0 { ?string(base) } else { none }
+	config := BuildConfig.from_platform('linux', 'amd64')!
+	source := Discovery{ fs: Disk{}, config: config }
+	options := ClientOptions{ root: root_uri, source: source }
+	mut client := Client.initialize(protocol.save_caps, options)!
+	client.open(site.uri, 1, program)!
+	mut parent := base
 	if root_uri != none && rand.intn(2)! == 0 {
 		os.mkdir_all(root + '/unindexed')!
-		sequence = WorkspaceSequence{
-			...sequence
-			uri: url.str() + '/unindexed/unsaved.v'
-		}
+		parent += '/unindexed'
 	}
-	return sequence
+	uri := parent + '/unsaved.v'
+	return WorkspaceSequence{uri, site, libs, client, 1, none, none}
 }
 
-fn (mut s WorkspaceSequence) open_document(uri string, content string) ! {
-	s.version++
-	encoded := json2.encode(content)
-	params := '{"textDocument":{"uri":${json2.encode(uri)},' +
-		'"languageId":"v","version":${s.version},"text":${encoded}}}'
-	action := s.client.notify('textDocument/didOpen', params)!
-	assert action is Silent
-}
-
-fn (mut s WorkspaceSequence) step(action WorkspaceAction) ! {
-	s.trace << action.str()
-	match action {
+fn (mut s WorkspaceSequence) apply(step WorkspaceStep) !DocumentState {
+	rand.seed([step.seed, step.seed >> 16])
+	match step.action {
 		.open { s.open()! }
 		.edit { s.edit()! }
 		.save { s.save()! }
@@ -88,35 +82,29 @@ fn (mut s WorkspaceSequence) step(action WorkspaceAction) ! {
 		.delete { s.delete()! }
 		.query {}
 	}
+	return s.verify()
 }
 
 fn (mut s WorkspaceSequence) open() ! {
-	if s.overlay != none {
-		return
-	}
-	content := s.disk or { s.content()! }
-	s.open_document(s.uri, content)!
+	if s.overlay != none { return }
+	content := s.disk or { Consumer.generate(s.uri)! }
+	s.version++
+	assert s.client.open(s.uri, s.version, content.source)! is Silent
 	s.overlay = content
 }
 
 fn (mut s WorkspaceSequence) edit() ! {
-	if s.overlay == none {
-		return
-	}
+	if s.overlay == none { return }
+	content := Consumer.generate(s.uri)!
 	s.version++
-	content := s.content()!
-	changes := '[{"text":${json2.encode(content)}}]'
-	params := '{"textDocument":{"uri":${json2.encode(s.uri)},' +
-		'"version":${s.version}},"contentChanges":${changes}}'
-	action := s.client.notify('textDocument/didChange', params)!
-	assert action is Silent
+	assert s.client.change(s.uri, s.version, content.source)! is Silent
 	s.overlay = content
 }
 
 fn (mut s WorkspaceSequence) save() ! {
 	content := s.overlay or { return }
 	path := project.LocalPath.from_uri(s.uri)!
-	os.write_file(path, content)!
+	os.write_file(path, content.source)!
 	kind := if s.disk == none { 1 } else { 2 }
 	s.disk = content
 	if rand.intn(2)! == 0 { return s.watch(kind) }
@@ -126,9 +114,7 @@ fn (mut s WorkspaceSequence) save() ! {
 }
 
 fn (mut s WorkspaceSequence) close() ! {
-	if s.overlay == none {
-		return
-	}
+	if s.overlay == none { return }
 	params := '{"textDocument":{"uri":${json2.encode(s.uri)}}}'
 	action := s.client.notify('textDocument/didClose', params)!
 	assert action is Silent
@@ -136,9 +122,7 @@ fn (mut s WorkspaceSequence) close() ! {
 }
 
 fn (mut s WorkspaceSequence) delete() ! {
-	if s.disk == none {
-		return
-	}
+	if s.disk == none { return }
 	os.rm(project.LocalPath.from_uri(s.uri)!)!
 	s.disk = none
 	s.watch(3)!
@@ -151,97 +135,76 @@ fn (mut s WorkspaceSequence) watch(kind int) ! {
 	assert action is Silent
 }
 
-fn (s &WorkspaceSequence) content() !string {
-	dependency := if rand.intn(2)! == 0 { 'left' } else { 'right' }
+fn Consumer.generate(uri string) !Consumer {
+	dependency := rand.element([Library.left, .right])!
 	prefix := '// 中😀\n'.repeat(rand.intn(3)!)
 	padding := '/* 中😀 */ '.repeat(rand.intn(3)!)
 	alias := if rand.intn(2)! == 0 { 'api' } else { 'renamed' }
-	return prefix + 'import ${dependency} as ${alias}\n' +
+	content := prefix + 'import ${dependency.str()} as ${alias}\n' +
 		'fn consumer() { ${padding}println(${alias}.shared()) }\n'
+	site := workspace_encoding.locate(uri, content, 'shared')!
+	return Consumer{content, dependency, site}
 }
 
-fn (s &WorkspaceSequence) location(uri string, content string) !lsp.Location {
-	start := content.index('shared') or { return error('missing oracle name') }
-	prefix := content[..start]
-	line := prefix.count('\n')
-	mut column := 0
-	for value in prefix.all_after_last('\n').runes() {
-		column += 1 + int(value > 0xffff)
+fn (kind NavigationCheck) verify(mut client Client, site lsp.Location,
+	expected []lsp.Location) ![]lsp.Location {
+	include := '{"includeDeclaration":true}'
+	context := if kind == .references { include } else { '' }
+	method := DocumentMethod{ name: kind.str(), context: context }
+	reply := method.at(mut client.session, site.uri, site.range.start)
+	if reply.outcome !is Payload { return error(reply.encode()) }
+	payload := reply.outcome as Payload
+	actual := if payload == Payload{} {
+		[]lsp.Location{}
+	} else {
+		payload.decode[[]lsp.Location]()!
 	}
-	begin := Position{line, column}
-	end := Position{line, column + 'shared'.len}
-	return lsp.Location{uri, Range{begin, end}}
-}
-
-fn (mut s WorkspaceSequence) verify_definition(uri string,
-	content string, target lsp.Location) ! {
-	site := s.location(uri, content)!
-	position := json2.encode(site.range.start)
-	params := '{"textDocument":{"uri":${json2.encode(uri)}},' +
-		'"position":${position}}'
-	response := s.client.request('textDocument/definition', params)!
-	actual := (response.outcome as Payload).decode[[]lsp.Location]() or {
-		return error('${s.trace}: ${uri}: ${err}')
-	}
-	if json2.encode(actual) == json2.encode([target]) {
-		return
-	}
+	same := actual.len == expected.len && expected.all(it in actual)
+	if same { return actual }
+	want := json2.encode(expected)
+	got := json2.encode(actual)
 	return WorkspaceFailure{
-		kind:   .definition
-		detail: '${s.trace}: definition ${json2.encode(actual)}'
+		kind:   kind
+		uri:    site.uri
+		detail: '${kind} at ${site}: expected ${want}, got ${got}'
 	}
 }
 
-fn (mut s WorkspaceSequence) verify_references(target lsp.Location,
-	expected []lsp.Location) ! {
-	uri := json2.encode(target.uri)
-	position := json2.encode(target.range.start)
-	params := '{"textDocument":{"uri":${uri}},"position":${position},' +
-		'"context":{"includeDeclaration":true}}'
-	response := s.client.request('textDocument/references', params)!
-	actual := (response.outcome as Payload).decode[[]lsp.Location]()!
-	if actual.len == expected.len && expected.all(it in actual) {
-		return
+fn (mut s WorkspaceSequence) verify() !DocumentState {
+	mut state := DocumentState.zero()
+	if s.overlay != none { state.set(.opened) }
+	if disk := s.disk {
+		state.set(.saved)
+		if disk.library == .right { state.set(.disk_right) }
 	}
-	return WorkspaceFailure{
-		kind:   .references
-		detail: '${s.trace}: references ${json2.encode(actual)}'
+	left := s.libs[int(Library.left)]
+	mut uses := [left, s.main]
+	mut visible := s.disk
+	if overlay := s.overlay { visible = overlay }
+	if doc := visible {
+		state |= doc.verify(mut s, mut uses)!
 	}
+	NavigationCheck.definition.verify(mut s.client, s.main, [left])!
+	hits := NavigationCheck.references.verify(mut s.client, s.main, uses)!
+	if hits.len > 2 { state.set(.listed_consumer) }
+	return state
 }
 
-fn (mut s WorkspaceSequence) verify() ! {
-	root_url := urllib.URL{ scheme: 'file', path: s.root }
-	root := root_url.str()
-	library := 'module left\npub fn shared() int { return 1 }\n'
-	left := s.location(root + '/left/library.v', library)!
-	right := s.location(root + '/right/library.v', library)!
-	main_site := s.location(root + '/main.v', s.main)!
-	mut left_sites := [left, main_site]
-	mut right_sites := [right]
-	current := s.overlay or { s.disk or { '' } }
-	if current.len > 0 {
-		site := s.location(s.uri, current)!
-		local := os.dir(s.uri) == root
-		if current.contains('import left') && local {
-			left_sites << site
-		}
-		if current.contains('import right') {
-			right_sites << site
-		}
-	}
+fn (doc Consumer) verify(mut s WorkspaceSequence,
+	mut uses []lsp.Location) !DocumentState {
+	target := s.libs[int(doc.library)]
+	definition := NavigationCheck.definition
+	references := NavigationCheck.references
+	local := os.dir(s.uri) == os.dir(s.main.uri)
+	if local && doc.library == .left { uses << doc.site }
 	if rand.intn(2)! == 0 {
-		s.verify_references(main_site, left_sites)!
+		references.verify(mut s.client, s.main, uses)!
 	}
-	if current.len > 0 {
-		targets := [left, right]!
-		target := targets[int(current.contains('import right'))]
-		s.verify_definition(s.uri, current, target)!
-	}
-	s.verify_definition(main_site.uri, s.main, left)!
-	s.verify_references(main_site, left_sites)!
-	if right_sites.len > 1 {
-		s.verify_references(right_sites[1], right_sites)!
-	}
+	hits := definition.verify(mut s.client, doc.site, [target])!
+	right := s.libs[int(Library.right)]
+	if hits[0] != right { return DocumentState.zero() }
+	references.verify(mut s.client, doc.site, [target, doc.site])!
+	return .right_definition
 }
 
 enum WorkspaceAction {
@@ -253,13 +216,14 @@ enum WorkspaceAction {
 	query
 }
 
-enum WorkspaceFailureKind {
+enum NavigationCheck {
 	definition
 	references
 }
 
 struct WorkspaceFailure {
-	kind   WorkspaceFailureKind
+	kind   NavigationCheck
+	uri    string
 	detail string
 }
 
@@ -273,86 +237,123 @@ fn (e WorkspaceFailure) code() int {
 
 fn WorkspaceFailure.same(first IError, second IError) bool {
 	if first is WorkspaceFailure && second is WorkspaceFailure {
-		return first.kind == second.kind
+		return first.kind == second.kind && first.uri == second.uri
 	}
 	return first.msg() == second.msg()
 }
 
+@[flag]
+enum DocumentState {
+	opened
+	saved
+	disk_right
+	right_definition
+	listed_consumer
+}
+
+struct WorkspaceStep {
+	action WorkspaceAction @[required]
+	seed   u32             @[required]
+}
+
 struct WorkspacePlan {
-	seed     u32
-	actions  []WorkspaceAction
-	choices  []u32
-	selected []int
+	seed u32 @[required]
+mut:
+	steps []WorkspaceStep @[required]
 }
 
-fn WorkspacePlan.new() WorkspacePlan {
-	mut actions := [WorkspaceAction.open, .edit, .save, .edit]
-	actions << [WorkspaceAction.close, .open, .delete, .close]
-	available := [WorkspaceAction.open, .edit, .save, .close, .delete, .query]
-	for _ in 0 .. 12 {
-		actions << available[rand.intn(available.len) or { 0 }]
+const workspace_actions = [
+	WorkspaceAction.open,
+	.edit,
+	.save,
+	.close,
+	.delete,
+	.query,
+]!
+
+fn (a WorkspaceAction) enabled(state DocumentState) bool {
+	return match a {
+		.open { !state.has(.opened) }
+		.edit, .save, .close { state.has(.opened) }
+		.delete { state.has(.saved) }
+		.query { true }
 	}
-	choices := []u32{len: actions.len, init: rand.u32()}
-	selected := []int{len: actions.len, init: index}
-	return WorkspacePlan{rand.u32(), actions, choices, selected}
 }
 
-fn (p WorkspacePlan) run() ! {
+struct WorkspaceSearch {
+	SearchCorpus[WorkspacePlan]
+mut:
+	rng    WyRandRNG
+	visits map[u32]u32
+}
+
+fn (mut s WorkspaceSearch) next(state DocumentState) WorkspaceStep {
+	start := int(s.rng.u32() % u32(workspace_actions.len))
+	base := u32(state) << 8
+	mut best := WorkspaceAction.query
+	mut minimum := max_u32
+	for i in 0 .. workspace_actions.len {
+		action := workspace_actions[(start + i) % workspace_actions.len]
+		if !action.enabled(state) { continue }
+		count := s.visits[base | u32(action)]
+		if count >= minimum { continue }
+		minimum = count
+		best = action
+		if count == 0 { break }
+	}
+	s.visits[base | u32(best)]++
+	return WorkspaceStep{best, s.rng.u32()}
+}
+
+const workspace_steps = 20
+
+fn (mut s WorkspaceSearch) extend(mut p WorkspacePlan,
+	mut session WorkspaceSequence, initial DocumentState) ! {
+	mut state := initial
+	for p.steps.len < workspace_steps {
+		step := s.next(state)
+		p.steps << step
+		updated := session.apply(step)!
+		route := u64(state) << 16 | u64(step.action) << 8 | u64(updated)
+		s.retain(route, Witness[WorkspacePlan]{p, p.steps.len, 1})
+		state = updated
+	}
+}
+
+fn WorkspacePlan.replay(path string) ! {
+	mut plan := json2.decode[WorkspacePlan](os.read_file(path)!)!
+	plan.run(none)!
+}
+
+fn (mut p WorkspacePlan) run(guide ?&WorkspaceSearch) ! {
 	rand.seed([p.seed, p.seed >> 16])
-	mut sequence := WorkspaceSequence.new(p.seed)!
-	defer { os.rmdir_all(sequence.root) or { panic(err) } }
-	for index in p.selected {
-		seed := p.choices[index]
-		rand.seed([seed, seed >> 16])
-		sequence.step(p.actions[index])!
-		sequence.verify()!
-	}
-	sequence.close()!
-	main_url := urllib.URL{ scheme: 'file', path: sequence.root + '/main.v' }
-	document := lsp.DocumentIdentifier{main_url.str()}
+	name := 'vpls-sequence-${os.getpid()}-${p.seed} 中'
+	root := os.join_path(os.temp_dir(), name)
+	os.mkdir(root)!
+	defer { os.rmdir_all(root) or { panic(err) } }
+	mut session := WorkspaceSequence.new(root)!
+	mut state := session.verify()!
+	for step in p.steps { state = session.apply(step)! }
+	if mut search := guide { search.extend(mut p, mut session, state)! }
+	session.close()!
+	document := lsp.DocumentIdentifier{session.main.uri}
 	params := json2.encode(lsp.DocumentParams{document})
-	sequence.trace << 'close main'
-	sequence.client.notify('textDocument/didClose', params)!
-	sequence.verify()!
+	session.client.notify('textDocument/didClose', params)!
+	session.verify()!
 }
 
-fn (p WorkspacePlan) shrink(failure IError) WorkspacePlan {
-	mut smallest := p
-	mut width := int_max(1, p.selected.len / 2)
-	mut start := 0
-	for width > 0 {
-		if start >= smallest.selected.len {
-			width /= 2
-			start = 0
-			continue
-		}
-		next := smallest.without(start, width)
-		mut reproduced := false
-		next.run() or { reproduced = WorkspaceFailure.same(failure, err) }
-		if reproduced {
-			smallest = next
-			continue
-		}
-		start += width
-	}
-	return smallest
+fn (mut p WorkspacePlan) reproduces(failure IError) bool {
+	p.run(none) or { return WorkspaceFailure.same(failure, err) }
+	return false
 }
 
-fn (p WorkspacePlan) without(start int, width int) WorkspacePlan {
-	end := int_min(p.selected.len, start + width)
-	mut selected := p.selected[..start].clone()
-	selected << p.selected[end..]
-	return WorkspacePlan{ ...p, selected: selected }
-}
-
-fn WorkspacePlan.exercise() ! {
-	plan := WorkspacePlan.new()
-	plan.run() or {
-		original := err.msg()
-		minimal := plan.shrink(err)
-		name := 'vpls-workspace-${os.getpid()}.json'
-		path := os.join_path(os.temp_dir(), name)
-		os.write_file(path, json2.encode(minimal))!
-		return error('${original}\nReplay: fuzz --replay-workspace ${path}')
+fn (mut search WorkspaceSearch) exercise(seed u32) ! {
+	rand.seed([seed, seed >> 16])
+	search.rng.seed([rand.u32(), seed])
+	parent := search.parent() or { WorkspacePlan{seed, []} }
+	length := int_min(parent.steps.len, workspace_steps - 1)
+	mut plan := WorkspacePlan{parent.seed, parent.steps[..length].clone()}
+	plan.run(search) or {
+		return Campaign.reproduction('workspace', plan, err)
 	}
 }

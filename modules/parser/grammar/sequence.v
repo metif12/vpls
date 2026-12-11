@@ -9,6 +9,7 @@ struct Sequence {
 	kind       Kind
 	scope      Scope
 	first      bool = true
+	outline    ?&OutlineBody
 }
 
 fn (list &Sequence) grammar() ListGrammar {
@@ -34,10 +35,12 @@ fn (list Sequence) resume(mut state Parser) Dispatch {
 	if state.current() == .eof {
 		return state.sequence_end(list)
 	}
-	if list.checkpoint >= 0 {
+	kind := list.kind
+	separated := kind !in [.block, .root, .comptime_block]
+	stalled := state.cursor == list.checkpoint
+	if list.checkpoint >= 0 && (separated || stalled) {
 		return state.sequence_next(list)
 	}
-	kind := list.kind
 	section := kind == .member_list && list.scope.owner != .enum_declaration
 	if section && state.member_section() {
 		return list
@@ -145,6 +148,11 @@ fn (mut p Parser) sequence_boundary(list &Sequence) bool {
 fn (mut p Parser) sequence_end(list &Sequence) Dispatch {
 	kind := list.kind
 	if kind == .root { return p.advance() }
+	if body := list.outline {
+		clean := body.issues == p.diagnostics.len
+		closed := p.current() == .right_brace
+		if closed && clean { p.builder.elide(body.mark) }
+	}
 	grammar := list.grammar()
 	if list.first && grammar.required { p.missing(.expected_type, .eof) }
 	attribute := kind == .attribute_list && list.checkpoint < 0
@@ -217,7 +225,7 @@ fn (mut p Parser) sequence_skip(kind syntax.Kind) bool {
 fn (mut p Parser) sequence_item(list &Sequence) Dispatch {
 	return match list.kind {
 		.root { p.file_item() }
-		.block { Entry{Parser.statement} }
+		.block { p.statement() }
 		.comptime_block { Invocation[Scope]{list.scope, Parser.scoped_item} }
 		.member_list { p.member_item(list.scope) }
 		.match_body { p.match_branch(list.scope) }

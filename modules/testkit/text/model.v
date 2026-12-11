@@ -1,5 +1,6 @@
 module text
 
+import modules.sequence { partition_point }
 import modules.text { Encoding, Position, Snapshot }
 
 pub struct Boundary {
@@ -11,22 +12,14 @@ pub:
 pub type Coordinates = []Boundary
 
 pub fn (c Coordinates) offset(position Position) !int {
-	mut low := 0
-	mut high := c.len
-	for low < high {
-		middle := low + (high - low) / 2
-		current := c[middle].position
-		same_line := current.line == position.line
-		before := current.line < position.line
-		column := same_line && current.character < position.character
-		precedes := before || column
-		low = if precedes { middle + 1 } else { low }
-		high = if precedes { high } else { middle }
+	before := fn (point Boundary, target Position) bool {
+		return point.position < target
 	}
-	if low == c.len || c[low].position != position {
+	slot := partition_point(c, position, before)
+	if slot == c.len || c[slot].position != position {
 		return error('position is not a scalar boundary')
 	}
-	return c[low].offset
+	return c[slot].offset
 }
 
 fn (points Coordinates) verify(snapshot &Snapshot, encoding Encoding) ! {
@@ -43,23 +36,22 @@ pub:
 	content string
 }
 
-pub fn (m TextModel) boundaries(encoding Encoding) []Boundary {
-	runes := m.content.runes()
-	mut boundaries := [Boundary{0, Position{0, 0}}]
+pub fn (m TextModel) boundaries(encoding Encoding) Coordinates {
+	mut boundaries := Coordinates{ len: 1, cap: m.content.len + 1 }
 	mut offset := 0
 	mut line := 0
 	mut character := 0
 	utf8 := encoding == .utf8
 	utf16 := encoding == .utf16
-	for i, scalar in runes {
-		bytes := scalar.str().len
+	for scalar in m.content.runes_iterator() {
+		bytes := scalar.length_in_bytes()
 		offset += bytes
-		crlf := scalar == `\n` && i > 0 && runes[i - 1] == `\r`
+		next := m.content[offset] or { u8(0) }
+		if scalar == `\r` && next == `\n` { continue }
 		newline := scalar in [`\r`, `\n`]
-		units := if utf8 { bytes } else { 1 + int(utf16 && scalar > 0xffff) }
-		line += int(newline && !crlf)
+		units := if utf8 { bytes } else { 1 + int(utf16 && bytes == 4) }
+		line += int(newline)
 		character = if newline { 0 } else { character + units }
-		boundaries.trim(boundaries.len - int(crlf))
 		boundaries << Boundary{offset, Position{line, character}}
 	}
 	return boundaries
@@ -68,7 +60,7 @@ pub fn (m TextModel) boundaries(encoding Encoding) []Boundary {
 pub fn (m TextModel) verify(snapshot &Snapshot) ! {
 	assert snapshot.content == m.content
 	for encoding in [Encoding.utf8, .utf16, .utf32]! {
-		points := Coordinates(m.boundaries(encoding))
+		points := m.boundaries(encoding)
 		points.verify(snapshot, encoding)!
 	}
 }

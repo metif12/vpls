@@ -43,6 +43,16 @@ mut:
 	filled bool
 }
 
+pub fn (c Invocation) allows_shorthand() bool {
+	mut operands := c.arguments
+	mut input := operands.node() or { return true }
+	if operands.node() != none { return false }
+	for input.kind in [.group_expression, .argument] {
+		input = input.children().only_node() or { return false }
+	}
+	return input.kind !in [.function_expression, .lambda_expression]
+}
+
 fn (mut slots ArgumentSlots) claim(node Element) ?Argument {
 	if node.kind == .missing { return none }
 	if node.kind == .token {

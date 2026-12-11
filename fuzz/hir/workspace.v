@@ -1,6 +1,5 @@
 module main
 
-import modules.vfs
 import modules.lsp
 import modules.project { BuildConfig, Discovery }
 import modules.rpc { Payload }
@@ -49,8 +48,7 @@ fn Campaign.workspaces() ! {
 	}
 	mut fs := Memory{ directories: listing, contents: contents }
 	loader := Discovery.new(&fs, config, ['/'])!
-	provider := protocol.Workspace{ store: &vfs.Store{}, loader: loader }
-	mut client := Client.initialize('{}', source: provider)!
+	mut client := Client.initialize('{}', source: loader)!
 	params := '{"textDocument":{"uri":"file:///app/main.v"},' +
 		'"position":{"line":1,"character":11}}'
 	response := client.request('textDocument/definition', params)!
@@ -65,7 +63,7 @@ fn Campaign.workspaces() ! {
 	before := client.store.view(id)!
 	warm := client.request('textDocument/definition', params)!
 	assert warm.encode() == response.encode()
-	mut cold := Client.initialize('{}', source: provider)!
+	mut cold := Client.initialize('{}', source: loader)!
 	cold_response := cold.request('textDocument/definition', params)!
 	assert cold_response.encode() == response.encode()
 	assert client.store.view(id)! == before

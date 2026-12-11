@@ -110,7 +110,8 @@ mut:
 	projections []ValueUse
 	annotations SparseMap[ReferenceId, TypeShape]
 	signatures  SparseMap[LocalId, Span]
-	captures    SparseMap[LocalId, LocalId]
+	bindings    []ArgumentBinding
+	captures    ?SparseMap[LocalId, LocalId]
 	evidence    []ValueInput
 	operations  []Operation
 pub:
@@ -132,26 +133,43 @@ pub:
 	owner           ItemId
 	range           Span
 	inputs          BodyInputs
+	shorthand       []ReferenceId
 }
 
 fn (mut l BodyLowering) build(owner ItemId, range Span) &Body {
 	l.scopes.index_subtrees()
+	references := SiteRanges.indexed(mut l.reference_spans)
+	NameSite.order(mut l.argument_sites)
+	mut calls := []ReferenceId{cap: l.argument_sites.len}
+	for site in l.argument_sites {
+		call := references.at(site.selection.start) or { continue }
+		l.scopes[site.id.index].argument = calls.len
+		calls << call.id
+	}
 	mut body := &Body{
+		shorthand:       calls
 		BodyDetails:     l.BodyDetails
 		local_sites:     SiteRanges.indexed(mut l.local_spans)
-		reference_sites: SiteRanges.indexed(mut l.reference_spans)
+		reference_sites: references
 		owner:           owner
 		range:           range
 		names:           LocalNames.from(l.locals)
 		inputs:          l.required.resolve(&l.BodyDetails)
 	}
-	for id in body.declarations() {
-		capture := body.local(id).capture_reference() or { continue }
-		bound := body.resolve(capture) or { continue }
-		original := body.original(bound) or { continue }
-		body.captures.append(id, original)
-	}
+	body.bind_captures()
 	return body
+}
+
+fn (mut body Body) bind_captures() {
+	mut captures := SparseMap[LocalId, LocalId]{}
+	for id in body.declarations() {
+		use := body.local(id).capture_reference() or { continue }
+		mut parent := body.resolve(use) or { continue }
+		captured := body.local(parent).kind == .capture
+		if captured { parent = captures.get(parent) or { continue } }
+		captures.append(id, parent)
+	}
+	body.captures = captures
 }
 
 pub fn (b &Body) cache_cost() uint {
@@ -163,7 +181,8 @@ pub fn (b &Body) cache_cost() uint {
 	bytes += uint(b.operands.cap) * sizeof(ExpectedType)
 	bytes += uint(b.evidence.cap) * sizeof(ValueInput)
 	bytes += uint(b.projections.cap) * sizeof(ValueUse)
-	bytes += b.types.cost() + b.captures.cost()
+	bytes += b.types.cost() + uint(b.shorthand.cap) * sizeof(ReferenceId)
+	if captures := b.captures { bytes += captures.cost() }
 	bytes += b.signatures.cost() + b.annotations.cost()
 	bytes += b.actuals.cost() + uint(b.operations.cap) * sizeof(Operation)
 	bytes += b.patterns.cost() + b.applications.cost()
@@ -171,6 +190,38 @@ pub fn (b &Body) cache_cost() uint {
 		bytes += uint(entry.value.terms.cap) * sizeof(TypeArgument)
 	}
 	return bytes + b.local_sites.cost() + b.reference_sites.cost()
+}
+
+pub enum ArgumentBinding as u8 {
+	unknown
+	array
+	ordinary
+}
+
+pub struct ArgumentSite {
+pub:
+	slot    int
+	binding ArgumentBinding
+}
+
+pub fn (b &Body) argument_site(local Local) ?ArgumentSite {
+	if local.kind != .contextual { return none }
+	slot := b.scopes[local.scope.index].argument
+	rule := b.bindings[slot] or { ArgumentBinding.unknown }
+	return ArgumentSite{slot, rule}
+}
+
+pub fn (b &Body) bind_arguments[T](mut resolver T) &Body {
+	count := b.shorthand.len
+	mut view := Body{ ...b, captures: none }
+	view.bindings = []ArgumentBinding{cap: count}
+	for slot in 0 .. count {
+		view.bindings << resolver.classify(&view, slot)
+	}
+	if b.captures != none && b.captures.entries.len > 0 {
+		view.bind_captures()
+	}
+	return &view
 }
 
 pub fn (b &Body) local(id LocalId) Local {
@@ -209,8 +260,13 @@ pub fn (b &Body) projections(origin ValueOrigin) []ValueUse {
 }
 
 pub fn (body &Body) original(id LocalId) ?LocalId {
-	if body.local(id).kind == .capture { return body.captures.get(id) }
-	return id
+	mut local := id
+	for {
+		use := body.local(local).capture_reference() or { return local }
+		if captures := body.captures { return captures.get(local) }
+		local = body.resolve(use)?
+	}
+	return none
 }
 
 enum NameUse {

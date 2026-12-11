@@ -24,7 +24,7 @@ fn (mut s Session) references(request Call) !Payload {
 
 fn (p DocumentPosition) occurrences(file ?FileId) !Occurrences {
 	mut documents := p.documents
-	if local := p.Source.local(p.offset, documents.files.Control) {
+	if local := p.local_binding() {
 		return local.site.occurrences(documents.files.Control)!.Occurrences
 	}
 	at := p.resolve()!

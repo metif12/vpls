@@ -1,5 +1,6 @@
 module server
 
+import modules.analysis { LocalLookup }
 import modules.testkit.protocol
 import modules.host { Toolchain }
 import modules.project {
@@ -802,7 +803,8 @@ fn test_local_queries_do_not_load_dependencies_and_semantic_queries_upgrade() {
 	view := documents.store.view(id)!
 	point := fixture.main.last_index('y)')?
 	source := documents.files.source(view)!
-	query := source.local(point, documents.files.Control)?
+	lookup := LocalLookup{ control: documents.files.Control }
+	query := source.local(point, lookup)?
 	link := query.link
 	assert link.target.selection.start == fixture.main.index('y :=')?
 	assert provider.reads.resolved.len == 0
@@ -817,7 +819,7 @@ fn test_local_queries_do_not_load_dependencies_and_semantic_queries_upgrade() {
 	assert resolved.project.definition(id, imported.offset) != none
 	assert provider.reads.resolved == [[fixture.uri]]
 	assert documents.files.len() == documents.projects.modules().owners.len
-	assert source.local(point, documents.files.Control)?.link == link
+	assert source.local(point, lookup)?.link == link
 	second_uri := 'untitled:other-open'
 	second := documents.store.open(second_uri, 1, 'fn spare() {}')!
 	before_close := provider.reads.resolved.len
@@ -827,7 +829,7 @@ fn test_local_queries_do_not_load_dependencies_and_semantic_queries_upgrade() {
 	assert documents.projects.modules().owners.len > 0
 	documents.close_file(second_uri)!
 	assert documents.projects.modules().owners.len == 0
-	assert source.local(point, documents.files.Control)?.link == link
+	assert source.local(point, lookup)?.link == link
 }
 
 fn test_untitled_document_resolves_builtin_without_inventing_a_directory() {
@@ -862,7 +864,7 @@ fn test_local_edits_reuse_declarations_without_reloading_dependencies() {
 	view := documents.store.view(id)!
 	point := content.last_index('y)')?
 	local := documents.files.source(view)!
-	local.local(point, documents.files.Control)?
+	local.local(point, control: documents.files.Control)?
 	cached := documents.projects.cached(id) or {
 		assert false
 		return

@@ -131,7 +131,7 @@ pub:
 
 pub fn (q CompletionQuery) imports(snapshot &Project,
 	mode NameMatch) ?ImportQuery {
-	search := snapshot.world.import_search(q.view.id, q.scope)?
+	search := q.scope.imports(snapshot.world, q.view.id)?
 	if !search.accepts_query(q.prefix, mode == .exact) { return none }
 	source := snapshot.source(q.view.id)?
 	section := ImportSection.read(source)?

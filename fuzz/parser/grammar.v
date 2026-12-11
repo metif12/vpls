@@ -27,32 +27,37 @@ const grammar_forms = [
 	Form{'fn [capture, mut total] () int { return ', '}', .function_expression},
 ]
 
-fn Campaign.grammar_expression() ! {
+const nested_expressions = ExpressionGrammar{grammar_forms, false}
+
+struct ExpressionGrammar {
+	forms     []Form
+	multiline bool
+}
+
+fn (grammar ExpressionGrammar) generate() !&Parse {
 	depth := 1 + rand.intn(12)!
+	mut ending := ''
+	if grammar.multiline { ending = rand.element(source_line_endings)! }
 	mut source := strings.new_builder(256)
 	mut closings := []string{cap: depth}
 	mut counts := map[Kind]int{}
 	for _ in 0 .. depth {
-		form := rand.element(grammar_forms)!
+		form := rand.element(grammar.forms)!
 		source.write_string(form.open)
+		if !form.open.ends_with('return ') { source.write_string(ending) }
 		closings << form.close
-		counts[form.kind]++
+		counts[form.kind] += if form.kind == .argument { 3 } else { 1 }
 	}
 	counts[.struct_expression] += counts[.bracket_application]
 	source.write_string('value')
+	source.write_string(ending)
 	for closings.len > 0 {
 		source.write_string(closings.pop())
+		source.write_string(ending)
 	}
-	input := Lexed.new(source.str())
-	model := SyntaxModel{ input: input }
-	parsed := model.check()!
-	assert parsed.diagnostics.len == 0, input.source
-	shape := Shape.new(parsed.tree, [])
-	for kind, count in counts {
-		actual := shape.kinds.filter(it == kind).len
-		assert actual == count, '${kind}: ${input.source}'
-	}
-	Campaign.parse_mutation(input.source)!
+	parsed := SyntaxModel.valid(source.str(), .expression)!
+	Shape.verify_counts(parsed.tree, mut counts)
+	return parsed
 }
 
 fn (paths Corpus) grammar() ! {

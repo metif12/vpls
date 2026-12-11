@@ -131,15 +131,7 @@ fn (mut d DiagnosticQuery) check(binder BodyBinder) ! {
 	body := binder.body
 	for id in body.uses() {
 		d.world.control.poll(id.index)!
-		target := binder.target(id) or { continue }
-		ref := body.reference(id)
-		if target is hir.SymbolId && ref.kind != .callee { continue }
-		range := body.reference_sites.selection(id) or { continue }
-		issue := if target is hir.SymbolId {
-			binder.call_issue(id, ref, range)
-		} else {
-			target.diagnostic(ref.name, range)
-		} or { continue }
+		issue := binder.issue(id) or { continue }
 		d.issues << issue
 	}
 	for check in d.bodies.checks {
@@ -182,41 +174,51 @@ fn (target ReferenceTarget) diagnostic(name string,
 	}
 }
 
-fn (b &BodyBinder) call_issue(id ReferenceId, ref hir.Reference,
-	range Span) ?SemanticDiagnostic {
-	inputs := b.body.actuals.get(id)?
+fn (b &BodyBinder) issue(id ReferenceId) ?SemanticDiagnostic {
+	target := b.target(id)
+	ref := b.body.reference(id)
+	if target != none && target !is hir.SymbolId {
+		site := b.body.reference_sites.selection(id)?
+		return target.diagnostic(ref.name, site)
+	}
+	if ref.kind != .callee { return none }
 	callee := b.output(id)?.value?
+	range := b.body.reference_sites.selection(id)?
 	if callee is ValueType {
 		typ := b.world.representation(callee, .value)?
 		if typ.value_class() == .opaque { return none }
 		message := '`${ref.name}` is not callable'
 		return SemanticDiagnostic{range, .not_callable, message}
 	}
-	if callee !is Callable { return none }
+	inputs := b.body.actuals.get(id)?
 	args := b.body.arguments(inputs.range)
-	message := (callee as Callable).arity(b.world, args)?
+	count := args.len
+	expected := callee.nearest_arity(b.world, count)?
+	if expected == count { return none }
+	if args.any(it is hir.InputKind && it == .spread) { return none }
+	bound := if count < expected { 'at least' } else { 'at most' }
+	message := 'expected ${bound} ${expected} arguments, got ${count}'
 	return SemanticDiagnostic{range, .argument_count, message}
 }
 
-fn (call Callable) arity(world &World, args []hir.ValueInput) ?string {
+fn (call MemberReceiver) nearest_arity(world &World, count int) ?int {
+	if call is TypedCall {
+		if call.input == .unknown { return none }
+		if call.input == .comparison { return int_min(count, 1) }
+		return int(call.input != .empty)
+	}
+	if call !is Callable { return none }
 	params := call.parameters(world)?
 	item := params.context.item()
 	formals := item.formals
-	count := args.len
 	declared := formals.len + int(call.unbound)
 	if count == declared || item.modifiers.has(.incomplete) { return none }
-	if args.any(it is hir.InputKind && it == .spread) { return none }
 	variadic := formals.len > 0 && formals.last().passing == .variadic
-	if count > declared {
-		if variadic { return none }
-		return 'expected at most ${declared} arguments, got ${count}'
-	}
+	if count > declared { return if variadic { count } else { declared } }
 	for end := declared; end > count; end-- {
-		formal := params.at(end - 1)?
-		if !params.required(formal) { continue }
-		return 'expected at least ${end} arguments, got ${count}'
+		if params.required(params.at(end - 1)?) { return end }
 	}
-	return none
+	return count
 }
 
 fn (e TypeEnvironment) required(formal hir.Formal) bool {

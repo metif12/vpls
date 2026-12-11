@@ -33,6 +33,7 @@ struct LexicalScope {
 	boundary ScopeId
 	function int
 mut:
+	argument int = -1
 	interval Span
 }
 
@@ -70,7 +71,11 @@ fn (mut l BodyLowering) scope(parent ScopeId, origin ScopeOrigin) ScopeId {
 		l.functions << NestedFunction.read(node, id)
 		function = l.functions.len
 	}
-	l.scopes << LexicalScope{parent, boundary, function, Span{}}
+	l.scopes << LexicalScope{
+		parent:   parent
+		boundary: boundary
+		function: function
+	}
 	return id
 }
 
@@ -90,13 +95,13 @@ fn (mut l BodyLowering) handler(node Element, scope ScopeId) ?Element {
 	return operand
 }
 
-fn (mut l BodyLowering) closure(node Element, parent ScopeId) {
-	function := Function.cast(node) or { return }
-	block := node.lookup(.block) or { return }
-	signature_scope := l.scope(parent)
+fn (mut l BodyLowering) closure(node Element, outer ScopeId) ?ValueOrigin {
+	function := Function.cast(node)?
+	block := node.lookup(.block)?
+	signature_scope := l.scope(outer)
 	l.parameters(node, signature_scope)
 	scope := l.scope(signature_scope, isolated: true, function: node)
-	l.capture_list(node, parent, scope)
+	l.capture_list(node, outer, scope)
 	l.arguments(function, signature_scope, scope)
 	signature := BodyFrame{
 		scope: signature_scope
@@ -105,6 +110,9 @@ fn (mut l BodyLowering) closure(node Element, parent ScopeId) {
 	body := BodyFrame.region(block, scope)
 	l.frames << body
 	l.frames << signature
+	result := l.result_type(ResultSlot{0, 1}, scope)?
+	if result !is ValueOrigin { return none }
+	return l.project(result, .function)
 }
 
 fn (mut l BodyLowering) capture_list(node Element,

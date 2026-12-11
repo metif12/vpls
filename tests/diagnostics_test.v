@@ -63,18 +63,12 @@ fn test_diagnostics_reject_lost_synchronization_and_recover() {
 }
 
 fn test_close_restores_disk_diagnostics_and_reopen_has_a_new_result() {
-	mut client := Client.start('utf-8')!
-	mut memory := &Memory{
-		directories: {
-			'/': []string{}
-		}
-		contents:    {
-			'/x.v': 'fn disk() {'
-		}
+	files := {
+		'/x.v': 'fn disk() {'
 	}
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	mut workspace := client.workspace?
-	workspace.loader = Discovery{ fs: memory, config: config }
+	source := Discovery{ fs: Memory.from_files(files), config: config }
+	mut client := Client.start('utf-8', source: source)!
 	client.store.set_disk('file:///x.v', 'fn disk() {')!
 	client.open('file:///x.v', 1, 'fn overlay() {}')!
 	params := '{"textDocument":{"uri":"file:///x.v"}}'
@@ -276,6 +270,7 @@ fn test_diagnostics_distinguish_missing_bindings_from_incomplete_receivers() {
 	exports := library + '\npub const limit = 1'
 	lib := client.store.set_disk('untitled:engine', exports)!
 	arrays := 'pub struct array { pub: len int }\n' +
+		'pub fn copy(mut dst []u8, src []u8) int { return 0 }\n' +
 		'pub fn (words []string) joined(sep string) string { return sep }'
 	builtin := client.store.set_disk('untitled:builtin', arrays)!
 	marked := [
@@ -313,6 +308,19 @@ fn test_diagnostics_distinguish_missing_bindings_from_incomplete_receivers() {
 		" _ = words.joined(',')",
 		" _ = ints.^joined(',')",
 		' _ = generic.^missing_length',
+		' _ = ints.^first(1)',
+		' _ = ints.^map()',
+		' _ = ints.sorted()',
+		' _ = ints.filter(^2)',
+		" _ = ints.repeat(^'wrong')",
+		' _ = [App{}].map(it).last().^absent',
+		' _ = [App{}][..].first().value',
+		'}',
+		'fn copies(mut rows []App, mut bytes [4]u8, words []string) {',
+		' copy(mut rows[..], rows[1..])',
+		" copy(mut bytes, 'text')",
+		' copy(mut rows, ^words)',
+		" copy(mut rows, ^'wrong')",
 		'}',
 		'fn types(value ^AbsentType) { _ = ^Undeclared{} }',
 		'type Words = []string',
@@ -345,6 +353,9 @@ fn test_diagnostics_distinguish_missing_bindings_from_incomplete_receivers() {
 		'joined':         'unknown_member'
 		'missing_length': 'unknown_member'
 		'combine':        'argument_count'
+		'first':          'argument_count'
+		'map':            'argument_count'
+		'words':          'type_mismatch'
 		'no_function':    'unknown_export'
 		'unknown_call':   'unknown_function'
 		'UnknownType':    'unknown_export'

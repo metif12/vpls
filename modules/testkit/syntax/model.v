@@ -60,9 +60,10 @@ pub fn (m SyntaxModel) check() !&Parse {
 
 pub fn (m SyntaxModel) verify(parsed &Parse) {
 	assert parsed.tree.source == m.input.source
-	assert parsed.tree.root().kind == .root
-	assert parsed.tree.root().start == 0
-	assert parsed.tree.root().end == m.input.source.len
+	root := parsed.tree.root()
+	assert root.kind == .root
+	assert root.start == 0
+	assert root.end == m.input.source.len
 	assert parsed.lexical == m.input.diagnostics
 	mut token_index := 0
 	mut walk := parsed.tree.walk()
@@ -103,8 +104,8 @@ fn verify_node_extent(element Element) {
 
 pub fn (m SyntaxModel) deterministic(parsed &Parse) ! {
 	repeated := m.entry.parse(m.input)!
-	assert parsed.diagnostics == repeated.diagnostics
-	assert Shape.same(parsed.tree, repeated.tree)
+	assert parsed.Diagnostics == repeated.Diagnostics
+	assert parsed.tree.root().same_syntax(repeated.tree.root())
 }
 
 pub fn SyntaxModel.evaluate(element Element) !i64 {

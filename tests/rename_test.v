@@ -65,6 +65,26 @@ fn check_rename_encoding(label string, encoding Encoding) ! {
 	assert client.store.view(id)!.text.content == content
 }
 
+fn test_rename_separates_array_comparators_from_ordinary_arguments() {
+	lines := [
+		'struct Box {}',
+		'fn (box Box) sorted(ok bool) bool { return ok }',
+		'fn run(a int, b int) {',
+		' Box{}.sorted(a < b)',
+		' [1, 2].sorted(a < b)',
+		'}',
+	]
+	mut client := rename_client('utf-8')!
+	client.open('untitled:rename', 1, lines.join('\n'))!
+	point := '{"line":2,"character":7}'
+	reply := rename_at(mut client, 'textDocument/rename', point, 'limit')!
+	changes := (reply.outcome as Payload).decode[WorkspaceEdit]()!
+	edits := changes.documents[0].edits
+	assert edits.map(it.range.start.line) == [2, 3]
+	assert edits.map(it.range.start.character) == [7, 14]
+	assert edits.all(it.new_text == 'limit')
+}
+
 fn test_rename_revalidates_edits_close_reopen_and_lost_synchronization() {
 	mut client := rename_client('utf-16')!
 	content := 'fn f(value int) { println(value) }'

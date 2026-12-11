@@ -6,11 +6,11 @@ fn test_coordinate_lookup_uses_both_line_and_character() {
 	model := TextModel{'ab😀\r\n中'}
 	encodings := [Encoding.utf8, Encoding.utf16, Encoding.utf32]!
 	for encoding in encodings {
-		boundaries := model.boundaries(encoding)
-		coordinates := Coordinates(boundaries)
-		assert boundaries.all(coordinates.offset(it.position)! == it.offset)
+		coordinates := model.boundaries(encoding)
+		offsets := coordinates.map(coordinates.offset(it.position)!)
+		assert offsets == coordinates.map(it.offset)
 	}
-	coordinates := Coordinates(model.boundaries(.utf16))
+	coordinates := model.boundaries(.utf16)
 	assert coordinates.offset(Position{0, 0})! == 0
 	assert coordinates.offset(Position{0, 1})! == 1
 	assert coordinates.offset(Position{1, 0})! == 8

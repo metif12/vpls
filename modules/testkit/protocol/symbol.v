@@ -26,7 +26,7 @@ pub:
 }
 
 pub fn (m SymbolModel) verify(payload Payload, expected []ExpectedSymbol) ! {
-	positions := Coordinates((TextModel{m.source}).boundaries(m.encoding))
+	positions := (TextModel{m.source}).boundaries(m.encoding)
 	if !m.hierarchical {
 		m.verify_flat(payload, expected, positions)!
 		return

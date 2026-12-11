@@ -1,7 +1,6 @@
 module main
 
 import modules.server { Silent }
-import modules.lsp { DiagnosticReport }
 import modules.testkit.protocol { Client, DiagnosticModel }
 import modules.testkit.text as textkit { TextModel }
 import modules.text { Edit, Range }
@@ -17,7 +16,6 @@ fn Campaign.diagnostic_edits() ! {
 	mut source := "fn f() {\r\n println('中😀')\r\n}"
 	assert client.open('untitled:fuzz', 1, source)! is Silent
 	fragments := ['', '§', '😀', '\r', '\n', '\r\n', '}', ')', '/*', "'", 'fn ']
-	params := '{"textDocument":{"uri":"untitled:fuzz"}}'
 	for version in 2 .. diagnostic_edit_steps + 2 {
 		model := TextModel{source}
 		boundaries := model.boundaries(encoding.units)
@@ -32,12 +30,10 @@ fn Campaign.diagnostic_edits() ! {
 			'"version":${version}},"contentChanges":${changes}}'
 		assert client.notify('textDocument/didChange', change)! is Silent
 		source = source[..start.offset] + inserted + source[end.offset..]
-		report := client.result[DiagnosticReport](protocol.pull_method, params)!
+		report := client.pull('untitled:fuzz', none)!
 		expected := DiagnosticModel{source, encoding.units}
 		expected.verify(report)!
-		prior := '{"textDocument":{"uri":"untitled:fuzz"},' +
-			'"previousResultId":${json2.encode(report.result_id)}}'
-		cached := client.result[DiagnosticReport](protocol.pull_method, prior)!
+		cached := client.pull('untitled:fuzz', report.result_id)!
 		assert cached.kind == .unchanged
 		assert cached.result_id == report.result_id
 	}
@@ -49,10 +45,9 @@ fn (paths Corpus) diagnostics() ! {
 	for path in paths {
 		source := os.read_file(path)!
 		client.store.set_disk('untitled:corpus', source)!
-		params := '{"textDocument":{"uri":"untitled:corpus"}}'
-		report := client.result[DiagnosticReport](protocol.pull_method, params)!
+		report := client.pull('untitled:corpus', none)!
 		model := DiagnosticModel{source, .utf16}
-		model.verify(report)!
+		model.verify(report) or { return error('${path}: ${err}') }
 		items := report.items or { return error('expected diagnostics') }
 		count += items.len
 		println('file\t${path}\t${source.len}\t${items.len}')

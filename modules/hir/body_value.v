@@ -9,12 +9,14 @@ pub enum ValueUse as u8 {
 	payload
 	construct
 	typed
+	function
 	call
 	application
 	specialize
 	address
 	dereference
 	index
+	slice
 	option
 	result
 	unwrap
@@ -26,6 +28,7 @@ fn ValueUse.from(node Element) ?ValueUse {
 	match node.kind {
 		.bracket_application { return ValueUse.application }
 		.index_expression { return ValueUse.index }
+		.slice_expression { return ValueUse.slice }
 		.prefix_expression, .postfix_expression {}
 		else { return none }
 	}
@@ -45,6 +48,7 @@ fn ValueUse.from(node Element) ?ValueUse {
 }
 
 fn (use ValueUse) indexed(arguments Walk) ?ValueUse {
+	if use == .slice { return use }
 	mut children := arguments
 	argument := children.node()?
 	single := children.node() == none
@@ -501,7 +505,7 @@ fn (mut l BodyLowering) projection(input Operand, scope ScopeId) ?Operand {
 	mut use := ValueUse.from(node)?
 	mut children := node.children()
 	child := children.node()?
-	if use in [.index, .application] {
+	if use in [.index, .application, .slice] {
 		use = use.indexed(children)?
 		l.frames << BodyFrame{ scope: scope, walk: children }
 	}
@@ -542,7 +546,8 @@ fn Operand.handles(kind syntax.Kind) bool {
 		.prefix_expression, .postfix_expression, .or_expression,
 		.call_expression, .bracket_application, .index_expression,
 		.array_initializer, .array_literal, .fixed_array_literal,
-		.map_expression, .struct_expression {
+		.map_expression, .struct_expression, .slice_expression,
+		.function_expression {
 			true
 		}
 		else { false }
@@ -582,6 +587,9 @@ fn (mut l BodyLowering) operand(input Operand, run &ValueRun) ValueInput {
 		return unknown
 	}
 	if l.expression(current, scope) { return unknown }
+	if node.kind == .function_expression {
+		return l.closure(node, scope) or { return unknown }
+	}
 	if node.kind == .struct_expression {
 		return l.construction(node, scope) or { return unknown }
 	}

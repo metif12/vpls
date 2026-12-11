@@ -30,48 +30,47 @@ pub fn (m DocumentMethod) at(mut session Session, uri string, point Position) Re
 @[heap; noinit]
 pub struct Client {
 pub:
-	store     &Store
+	store &Store
+mut:
 	workspace ?&Workspace
 pub mut:
 	session &Session
 }
 
 pub fn Client.workspace(root ?string) !&Client {
-	store := &Store{}
-	provider := Toolchain.system()!.workspace
-	mut client := &Client{ store: store, session: Session.new(store, provider) }
-	uri := json2.encode(root)
-	params := '{"rootUri":${uri},"capabilities":${save_caps}}'
-	return client.handshake(params)
+	source := Toolchain.system()!.workspace
+	return Client.initialize(save_caps, root: root, source: source)
 }
 
-pub fn Client.start(encoding string) !&Client {
+pub fn Client.start(encoding string, options ClientOptions) !&Client {
 	capabilities := '{"general":' +
 		'{"positionEncodings":[${json2.encode(encoding)}]},' +
 		'"textDocument":{"diagnostic":{}}}'
-	return Client.initialize(capabilities)
+	return Client.initialize(capabilities, options)
 }
 
 @[params]
 pub struct ClientOptions {
 pub:
 	source ?server.WorkspaceSource
+	root   ?string
 }
 
 pub fn Client.initialize(capabilities string, options ClientOptions) !&Client {
 	store := &Store{}
-	workspace := &Workspace{ store: store }
-	provider := options.source or { server.WorkspaceSource(workspace) }
-	mut client := &Client{store, workspace, Session.new(store, provider)}
-	params := '{"capabilities":${capabilities}}'
-	return client.handshake(params)
-}
-
-fn (mut c Client) handshake(params string) !&Client {
-	response := c.request('initialize', params)!
+	mut memory := ?&Workspace(none)
+	provider := options.source or {
+		workspace := &Workspace{ store: store }
+		memory = workspace
+		server.WorkspaceSource(workspace)
+	}
+	mut client := &Client{store, memory, Session.new(store, provider)}
+	root := json2.encode(options.root)
+	params := '{"rootUri":${root},"capabilities":${capabilities}}'
+	response := client.request('initialize', params)!
 	if response.outcome !is Payload { return error(response.encode()) }
-	c.notify('initialized', '{}')!
-	return &c
+	client.notify('initialized', '{}')!
+	return client
 }
 
 pub fn (mut c Client) open(uri string, version i32, content string) !Action {
@@ -80,6 +79,14 @@ pub fn (mut c Client) open(uri string, version i32, content string) !Action {
 	params := '{"textDocument":{"uri":${file},"version":${version},' +
 		'"languageId":"v","text":${body}}}'
 	return c.notify('textDocument/didOpen', params)
+}
+
+pub fn (mut c Client) change(uri string, rev int, content string) !Action {
+	file := json2.encode(uri)
+	changes := '[{"text":${json2.encode(content)}}]'
+	params := '{"textDocument":{"uri":${file},"version":${rev}},' +
+		'"contentChanges":${changes}}'
+	return c.notify('textDocument/didChange', params)
 }
 
 pub fn (mut c Client) notify(method string, params string) !Action {
@@ -114,7 +121,6 @@ pub:
 	store &Store
 pub mut:
 	groups [][]project.Module[vfs.FileId]
-	loader ?project.Discovery
 }
 
 pub fn (w &Workspace) resolve_path(path string) !string {
@@ -122,26 +128,20 @@ pub fn (w &Workspace) resolve_path(path string) !string {
 }
 
 pub fn (w &Workspace) read(uri string) !string {
-	if loader := w.loader {
-		return loader.read(uri)
-	}
 	id := w.store.id(uri) or { return error('missing source') }
 	return w.store.view(id)!.text.content
 }
 
 pub fn (w &Workspace) run_file(uri string) !project.RunFile {
-	loader := w.loader or { return error('no configured build target') }
-	return loader.run_file(uri)
+	return error('no configured build target')
 }
 
 pub fn (w &Workspace) rename_files(moves PathRenames,
 	input WorkspaceInputs) !RenamePlan {
-	loader := w.loader or { return RenamePlan{} }
-	return loader.rename_files(moves, input)
+	return RenamePlan{}
 }
 
 pub fn (w &Workspace) discover(entries WorkspaceInputs) !project.Workspace {
-	if loader := w.loader { return loader.discover(entries) }
 	mut groups := []project.ModuleSet{}
 	mut files := project.CapturedSources{}
 	for group in w.groups {
@@ -164,7 +164,6 @@ pub fn (w &Workspace) discover(entries WorkspaceInputs) !project.Workspace {
 
 pub fn (w &Workspace) imports(uri string,
 	inputs project.ImportInputs) !project.ImportLookup {
-	if loader := w.loader { return loader.imports(uri, inputs) }
 	caller := w.store.id(uri) or { return project.ImportModules{} }
 	mut paths := project.ImportModules{}
 	mut modules := []project.Module[vfs.FileId]{}

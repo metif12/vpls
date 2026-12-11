@@ -1,12 +1,13 @@
 module main
 
+import modules.parser { Parse }
 import modules.syntax { Kind }
-import modules.testkit.syntax as syntaxkit { SyntaxModel }
+import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
 import rand
 
 const source_line_endings = ['\n', '\r\n', '\r']
 
-fn Campaign.source_file() ! {
+fn Campaign.source_file() !&Parse {
 	ending := rand.element(source_line_endings)!
 	count := 1 + rand.intn(8)!
 	mut parts := [
@@ -53,30 +54,22 @@ fn Campaign.source_file() ! {
 	parsed := SyntaxModel.valid(source, .file)!
 	mut actual := []Kind{}
 	mut items := parsed.tree.root().children()
-	for item in items {
-		if item.kind != .token {
-			actual << item.kind
-		}
+	for {
+		item := items.node() or { break }
+		actual << item.kind
 	}
 	assert actual == expected
-	mut statements := map[Kind]int{}
-	mut walk := parsed.tree.walk()
-	for element in walk {
-		statements[element.kind]++
+	mut nodes := {
+		Kind.local_declaration: count
+		.assignment_statement:  count
+		.expression_statement:  count
+		.return_statement:      count
+		.field_declaration:     count * 6
+		.enum_variant:          count * 2
+		.interface_method:      count
+		.embedded_type:         count
+		.member_section:        count
 	}
-	statement_kinds := [
-		Kind.local_declaration,
-		.assignment_statement,
-		.expression_statement,
-		.return_statement,
-	]
-	for kind in statement_kinds {
-		assert statements[kind] == count
-	}
-	assert statements[.field_declaration] == count * 6
-	assert statements[.enum_variant] == count * 2
-	assert statements[.interface_method] == count
-	assert statements[.embedded_type] == count
-	assert statements[.member_section] == count
-	Campaign.parse_mutation(source)!
+	Shape.verify_counts(parsed.tree, mut nodes)
+	return parsed
 }

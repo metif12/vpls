@@ -1,6 +1,6 @@
 module semantic
 
-import modules.analysis { File, Project, Source, Completions }
+import modules.analysis { File, Project, Completions }
 import modules.hir { Span, SymbolId }
 import modules.lexer { Identifier, Kind }
 import modules.project { Module }
@@ -22,13 +22,12 @@ pub:
 
 pub fn LocalModel.new(content string) !LocalModel {
 	mut store := &Store{}
-	id := store.open('untitled:rename-model', 1, content)!
+	id := store.open('untitled:fixture', 1, content)!
 	view := store.view(id)!
 	mut registry := analysis.Files.new(store)
 	parsed := registry.parse(view, .file)!
-	source := registry.source(view)!
-	inputs := [Module[Source]{'app', [source]}]
-	snapshot := Project.new(view.revision, inputs, none)!
+	input := Module[FileId]{view.uri, [id]}
+	snapshot := registry.snapshot([input], none)!
 	return LocalModel{snapshot, parsed, id}
 }
 

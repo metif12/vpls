@@ -1,6 +1,7 @@
 module resolve
 
 import modules.hir {
+	ArgumentBinding,
 	TypeClass,
 	Body,
 	ItemId,
@@ -22,12 +23,77 @@ type ReceiverSlots = []ReceiverSlot
 
 type ReceiverStore = ReceiverSlots | &ReceiverQuery
 
+const bool_type = ValueType.literal(.boolean)
+const int_type = ValueType.literal(.integer)
+
 struct BodyBinder {
 	FileScope
 	body          &Body
 	context       ?TypeContext
 	values        ReceiverStore
 	instance_args ?&Substitution
+mut:
+	elements []?ValueType
+}
+
+pub fn (w &World) argument_scope(body &Body) ?&Body {
+	file := w.scope(body.owner.file)?
+	context := TypeContext.from(file.index, body.owner)
+	binder := BodyBinder{file, body, context, &ReceiverQuery{}, none, []}
+	return binder.scoped().body
+}
+
+fn (b BodyBinder) scoped() BodyBinder {
+	count := b.body.shorthand.len
+	if count == 0 { return b }
+	mut resolver := b
+	if b.values is ReceiverSlots {
+		resolver = BodyBinder{ ...b, values: &ReceiverQuery{} }
+	}
+	resolver.elements = []?ValueType{len: count, init: none}
+	body := b.body.bind_arguments(mut resolver)
+	return BodyBinder{ ...resolver, body: body, values: b.values }
+}
+
+fn (mut b BodyBinder) classify(body &Body, slot int) ArgumentBinding {
+	call := body.shorthand[slot]
+	ref := body.reference(call)
+	binder := BodyBinder{ ...b, body: body }
+	if binder.namespace(ref) != none { return .ordinary }
+	value := binder.member_receiver(ref) or { return .unknown }
+	if value !is ValueType { return .ordinary }
+	world := b.world
+	base := world.representation(value, .receiver) or { return .unknown }
+	layer := base.shape.head()
+	if layer in [.array, .fixed_array] {
+		if binder.array_override(value, ref) { return .ordinary }
+		b.elements[slot] = base.project(.index)
+		return .array
+	}
+	if layer != .nominal { return .ordinary }
+	if base.head is SymbolId { return .unknown }
+	head := base.nominal() or { return .ordinary }
+	builtin := world.imported(b.module, 'builtin', 'array')
+	if builtin is Definition && builtin.id.owner == head.owner {
+		return .array
+	}
+	return .ordinary
+}
+
+fn (b &BodyBinder) array_override(value ValueType, ref Reference) bool {
+	alias := value.nominal() or { return false }
+	if alias.kind != .alias { return false }
+	members := b.members(value, .callee) or { return false }
+	method := members.select(ref.identifier(), false).member or {
+		return false
+	}
+	return !b.from_builtin(method.id.owner)
+}
+
+fn (s FileScope) from_builtin(id ItemId) bool {
+	owner := s.world.slots[id.file] or { return false }
+	builtin := s.world.imports.bindings[s.module]['builtin'] or { -1 }
+	return owner.module == builtin
 }
 
 fn (b &BodyBinder) references(template bool, mut out SourceBinder) {
@@ -88,13 +154,56 @@ fn (b &BodyBinder) target(id ReferenceId) ?ReferenceTarget {
 		return none
 	}
 	if reference.unqualified() { return b.unqualified(id, reference) }
-	lookup := b.member(reference) or {
+	receiver := b.member_receiver(reference) or {
+		return b.imported(id, reference)
+	}
+	lookup := b.members(receiver, reference.kind) or {
+		b.array_call(id, receiver, none)
 		return b.imported(id, reference)
 	}
 	selected := lookup.select(reference.name, false)
+	if b.array_call(id, receiver, selected.member) {
+		return selected.member?.id
+	}
 	if member := selected.member { return b.bind(id, member) }
 	if selected.fit != .mismatch { return none }
 	return lookup.missing(reference)
+}
+
+fn (b &BodyBinder) array_call(id ReferenceId, receiver MemberReceiver,
+	method ?BoundDefinition) bool {
+	if receiver !is ValueType { return false }
+	ref := b.body.reference(id)
+	if ref.kind != .callee { return false }
+	base := b.world.representation(receiver, .receiver) or { return false }
+	if base.shape.head() !in [.array, .fixed_array] { return false }
+	mut slot := b.output(id) or { return false }
+	mut decl := ?Callable(none)
+	if member := method {
+		if !b.from_builtin(member.id.owner) { return false }
+		decl = Callable{ owner: member.id.owner }
+	}
+	name := ref.identifier()
+	if name in ['first', 'last', 'pop', 'pop_left'] {
+		slot.value = TypedCall{base.project(.index), decl, .empty}
+		return true
+	}
+	if name in ['clone', 'reverse', 'filter'] {
+		kind := if name == 'filter' { CallInput.predicate } else { .empty }
+		slot.value = TypedCall{base.project(.slice), decl, kind}
+		return true
+	}
+	slot.value = match name {
+		'map' { TypedCall{b.mapped_type(id, base), decl, .value} }
+		'sort' { TypedCall{none, decl, .comparison} }
+		'sorted' { TypedCall{base, decl, .comparison} }
+		'sorted_with_compare' { TypedCall{base, decl, .value} }
+		'repeat' { TypedCall{base, decl, .integer} }
+		'any', 'all' { TypedCall{bool_type, decl, .predicate} }
+		'count' { TypedCall{int_type, decl, .predicate} }
+		else { return false }
+	}
+	return true
 }
 
 fn (b &BodyBinder) member(ref Reference) ?MemberLookup {
@@ -147,8 +256,36 @@ fn (b &BodyBinder) result_type(slot hir.ResultSlot) ?ValueType {
 
 fn (b &BodyBinder) formal(slot hir.ArgumentSlot) ?ValueType {
 	callee := b.projected(slot.callee)?
+	if callee is TypedCall {
+		if slot.index != 0 { return none }
+		if callee.input == .integer { return int_type }
+		if callee.input !in [.predicate, .comparison] { return none }
+		return bool_type
+	}
 	if callee !is Callable { return none }
-	return callee.parameters(b.world)?.type_at(slot.index)
+	params := callee.parameters(b.world)?
+	item := params.context.item()
+	builtin_copy := 'copy' in item.names && item.method == none
+	if builtin_copy && b.from_builtin(callee.owner) {
+		return b.copy_parameter(slot, params)
+	}
+	return params.type_at(slot.index)
+}
+
+fn (b &BodyBinder) copy_parameter(slot hir.ArgumentSlot,
+	params Parameters) ?ValueType {
+	id := slot.callee.reference()?
+	inputs := b.body.actuals.get(id)?
+	args := b.body.arguments(inputs.range)
+	if args.len != 2 { return none }
+	dst := b.world.representation(b.instance(args[0])?, .receiver)?
+	array := dst.project(.slice) or { return params.type_at(slot.index) }
+	if slot.index == 0 { return dst }
+	src := b.world.representation(b.instance(args[1])?, .receiver)?
+	if src.value_class() != .text { return array }
+	element := b.world.representation(array.project(.index)?, .value)?
+	if element.shape.head() != .nominal { return array }
+	return if element.head == TypeHead('u8') { src } else { array }
 }
 
 fn (b &BodyBinder) variant(id ReferenceId, owner ItemId,
@@ -177,6 +314,14 @@ fn (b &BodyBinder) unqualified(id ReferenceId,
 	}
 	local := names.binding(first)?
 	original := body.original(local)?
+	binding := body.local(original)
+	if site := body.argument_site(binding) {
+		if site.binding != .array { return none }
+		mut slot := b.output(id)?
+		element := b.elements[site.slot]
+		slot.value = MemberReceiver(element?)
+		return none
+	}
 	target := b.local_symbol(original)?
 	visible := if original == local { target } else { local.symbol(body.owner) }
 	mut slot := b.output(id) or { return visible }

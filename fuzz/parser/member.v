@@ -1,5 +1,6 @@
 module main
 
+import modules.parser { Parse }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
 import rand
@@ -16,7 +17,7 @@ const attributed_member_kinds = [
 	.interface_method,
 ]
 
-fn Campaign.member_attributes() ! {
+fn Campaign.member_attributes() !&Parse {
 	ending := rand.element(source_line_endings)!
 	owner := rand.intn(attributed_member_owners.len)!
 	count := 1 + rand.intn(12)!
@@ -49,5 +50,5 @@ fn Campaign.member_attributes() ! {
 	assert shape.texts[.attribute] == attributes
 	function := '@[inline]' + ending + 'fn next() {}'
 	assert shape.texts[.function_declaration] == [function]
-	Campaign.parse_mutation(source)!
+	return parsed
 }

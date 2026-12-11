@@ -1,6 +1,11 @@
 module main
 
+import hash
+import math.bits
+import modules.lexer { Scanner, Token }
+import os
 import rand
+import strings
 
 struct Mutation {
 	check  fn () ! @[required]
@@ -12,21 +17,6 @@ const mutations = [
 	Mutation{Campaign.text_edits, .all | .text},
 	Mutation{Campaign.lex_source, .all},
 	Mutation{Campaign.expression, .all},
-	Mutation{Campaign.type_expression, .all},
-	Mutation{Campaign.source_file, .all},
-	Mutation{Campaign.incremental_parse, .all},
-	Mutation{Campaign.control_flow, .all},
-	Mutation{Campaign.match_expression, .all},
-	Mutation{Campaign.effect_statements, .all},
-	Mutation{Campaign.handler_expression, .all},
-	Mutation{Campaign.function_expression, .all},
-	Mutation{Campaign.global_declarations, .all},
-	Mutation{Campaign.attributed_declarations, .all},
-	Mutation{Campaign.member_attributes, .all},
-	Mutation{Campaign.runtime_expression, .all},
-	Mutation{Campaign.extended_declarations, .all},
-	Mutation{Campaign.grammar_expression, .all},
-	Mutation{Campaign.repository_grammar, .all},
 	Mutation{Campaign.recovery_sequence, .all},
 	Mutation{Campaign.diagnostic_edits, .all},
 	Mutation{Campaign.document_symbols, .all},
@@ -62,32 +52,111 @@ const mutations = [
 	Mutation{Campaign.bodies, .all},
 	Mutation{Campaign.body_names, .all},
 	Mutation{Campaign.regions, .all},
-	Mutation{WorkspacePlan.exercise, .workspace_lifecycle},
 ]
+
+const lifecycle_interval = 128
 
 struct Campaign {
 	iterations int
 	seed       u32
 }
 
-fn (c Campaign) run(cases []Mutation) ! {
-	rand.seed([c.seed, c.seed >> 16])
+fn (c Campaign) run(suite Suite, corpus string) ! {
+	cases := mutations.filter(it.suites.has(suite))
+	semantic := suite in [.all, .semantic]
+	mut parses := ReparseSearch{}
+	mut workspace := WorkspaceSearch{}
+	mut projects := SemanticSearch{}
+	if semantic { projects.coverage = ExecutionCoverage.new()! }
+	persistent := suite == .semantic && corpus != ''
+	path := os.join_path(corpus, 'semantic.json')
+	build := if persistent {
+		hash.sum64(os.read_bytes(os.executable())!, 0)
+	} else {
+		u64(0)
+	}
+	mut archive := ProjectCorpus{ path: path, build: build }
+	if persistent { archive.restore(mut projects)! }
+	restored := projects.seeds.len
+	reparse := suite in [.all, .reparse]
+	if reparse {
+		rand.seed([c.seed, c.seed >> 16])
+		parses.load(corpus)!
+	}
+	generated := if suite == .all { syntax_generators.len } else { 0 }
+	per_round := cases.len + int(semantic) + int(reparse) + generated
+	mut checks := i64(0)
 	println('iterations=${c.iterations}; seed=${c.seed}')
 	for round in 0 .. c.iterations {
+		seed := c.seed + u32(round)
+		if semantic { projects.exercise(seed)! }
+		if reparse { parses.exercise(seed)! }
+		periodic := suite == .all && round % lifecycle_interval == 0
+		lifecycle := periodic || suite == .workspace_lifecycle
+		if lifecycle { workspace.exercise(seed)! }
+		rand.seed([seed, seed >> 16])
+		if suite == .all { parses.grammar.generate()! }
 		for mutation in cases { mutation.check()! }
-		if (round + 1) % 10000 == 0 { println('completed=${round + 1}') }
+		checks += per_round + int(lifecycle)
+		done := round + 1
+		if done % 10000 != 0 { continue }
+		checkpoint := persistent && done < c.iterations
+		if checkpoint { archive.save(mut projects)! }
+		println('completed=${done}')
 	}
-	println('${c.iterations} iterations passed; cases/iteration=${cases.len}')
+	if persistent { archive.save(mut projects)! }
+	println('${c.iterations} iterations passed; checks=${checks}')
+	if semantic {
+		counts := 'fresh projects=${projects.fresh}; restored=${restored}'
+		mut covered := 0
+		seen := projects.coverage.seen
+		for word in seen { covered += bits.ones_count_64(word) }
+		println('semantic paths=${projects.seeds.len}; ${counts}')
+		println('semantic buckets=${covered}; counters=${execution_size}')
+	}
+	if reparse { println('reparse transitions=${parses.seeds.len}') }
+	if workspace.seeds.len > 0 {
+		println('workspace transitions=${workspace.seeds.len}')
+	}
 }
 
 fn Campaign.mutate(source string) !string {
+	if rand.intn(2)! == 0 {
+		if changed := Campaign.substitute_name(source) { return changed }
+	}
 	mut bytes := source.bytes()
 	Campaign.mutate_bytes(mut bytes)!
 	return bytes.bytestr()
 }
 
+fn Campaign.substitute_name(source string) ?string {
+	mut scan := Scanner{ source: source }
+	mut pair := [2]Token{}
+	mut count := 0
+	for token in scan {
+		if token.kind != .identifier { continue }
+		mut slot := count
+		count++
+		if count > pair.len { slot = rand.intn(count) or { return none } }
+		if slot < pair.len { pair[slot] = token }
+	}
+	if count < pair.len { return none }
+	from, to := pair[0], pair[1]
+	word := source.substr_unsafe(to.start, to.end)
+	if source.substr_unsafe(from.start, from.end) == word { return none }
+	mut result := strings.new_builder(source.len + word.len)
+	result.write_string(source.substr_unsafe(0, from.start))
+	result.write_string(word)
+	result.write_string(source.substr_unsafe(from.end, source.len))
+	return result.str()
+}
+
 fn Campaign.mutate_bytes(mut bytes []u8) ! {
-	index := rand.intn(bytes.len)!
+	index := rand.intn(bytes.len + 1)!
+	if index == bytes.len {
+		bytes << u8(rand.u32())
+		return
+	}
 	match rand.intn(4)! {
 		0 { bytes[index] = u8(rand.u32()) }
 		1 { bytes.delete(index) }

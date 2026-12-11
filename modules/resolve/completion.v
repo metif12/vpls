@@ -3,6 +3,8 @@ module resolve
 import arrays
 import modules.ast
 import modules.hir {
+	Body,
+	ReferenceId,
 	Candidate,
 	Candidates,
 	Import,
@@ -109,24 +111,24 @@ struct FieldScope {
 
 fn (s RecordFields) scope(file FileScope) FieldScope {
 	arg := s.argument or { return FieldScope{ owner: s.constructor(file) } }
-	params := s.parameters(file.world)
+	binder := s.binder(file.world, edit: arg) or { return FieldScope{} }
+	params := binder.parameters(s.id)
 	owner := if p := params { p.type_at(arg.record) } else { none }
-	return FieldScope{owner, s.value_names(params)}
+	return FieldScope{owner, s.arguments(binder.body, params)}
 }
 
-fn (s RecordFields) parameters(world &World) ?Parameters {
-	arg := s.argument?
-	call := s.called(world, edit: arg)?
-	return call.parameters(world)
+fn (b &BodyBinder) parameters(id ReferenceId) ?Parameters {
+	b.body.actuals.get(id)?
+	return b.value(id)?.callable()?.parameters(b.world)
 }
 
-fn (s RecordFields) value_names(params ?Parameters) ?NameScope {
+fn (s RecordFields) arguments(body &Body, params ?Parameters) ?NameScope {
 	arg := s.argument?
 	at := arg.positional?
-	if at != arg.record && params != none {
-		if params.at(at) == none { return none }
+	if at != arg.record && params != none && params.at(at) == none {
+		return none
 	}
-	return s.body.argument_names(s.id)
+	return body.argument_names(s.id)
 }
 
 fn (s RecordFields) constructor(file FileScope) ?ValueType {
@@ -179,14 +181,13 @@ pub type CompletionScope = ImportSelection
 	| ReferenceCursor
 
 pub fn (s CompletionScope) locals(filter CompletionFilter) Candidates {
-	names := match s {
-		RecordFields { s.value_names(none) or { return Candidates{} } }
-		ReferenceCursor {
-			if !s.body.reference(s.id).unqualified() { return Candidates{} }
-			s.body.names_at(s.id)
-		}
-		else { return Candidates{} }
+	if s is RecordFields {
+		names := s.arguments(s.body, none) or { return Candidates{} }
+		return names.completions(filter.prefix, filter.limit)
 	}
+	if s !is ReferenceCursor { return Candidates{} }
+	if !s.body.reference(s.id).unqualified() { return Candidates{} }
+	names := s.body.names_at(s.id)
 	return names.completions(filter.prefix, filter.limit)
 }
 
@@ -201,12 +202,12 @@ pub fn (w &World) completions(file FileId, scope CompletionScope,
 	if scope is RecordFields { return scope.candidates(caller, filter) }
 	if scope is Namespace { return scope.candidates(caller, filter) }
 	site := scope as ReferenceCursor
+	binder := site.binder(w)?
 	ref := site.body.reference(site.id)
 	if ref.unqualified() {
-		names := VisibleNames{caller, site.body.names_at(site.id), none}
+		names := VisibleNames{caller, binder.body.names_at(site.id), none}
 		return names.candidates(filter)
 	}
-	binder := site.binder(w)?
 	return binder.selector_names(ref, filter)
 }
 
@@ -318,35 +319,31 @@ pub:
 	types_only bool
 }
 
-pub fn (w &World) import_search(file FileId,
-	scope CompletionScope) ?ImportSearch {
-	caller := w.scope(file)?
+pub fn (s CompletionScope) imports(world &World, id FileId) ?ImportSearch {
+	caller := world.scope(id)?
 	if !caller.index.surface.imports_complete { return none }
-	if scope is Namespace {
-		types := scope.context(caller.index)
-		typed := scope.type_at != none
+	if s is Namespace {
+		types := s.context(caller.index)
+		typed := s.type_at != none
 		visible := VisibleNames{caller, none, types}
-		return ImportSearch{visible, scope.qualifier, typed}
+		return ImportSearch{visible, s.qualifier, typed}
 	}
-	if scope is RecordFields {
-		arg := scope.argument?
+	if s is RecordFields {
+		arg := s.argument?
 		if arg.positional == none { return none }
-		params := if arg.positional != arg.record {
-			scope.parameters(w)
-		} else {
-			none
-		}
-		visible := VisibleNames{caller, scope.value_names(params)?, none}
+		local := s.scope(caller).value?
+		visible := VisibleNames{caller, local, none}
 		return ImportSearch{visible, '', false}
 	}
-	if scope !is ReferenceCursor { return none }
-	site := scope as ReferenceCursor
-	ref := site.body.reference(site.id)
-	visible := VisibleNames{caller, site.body.names_at(site.id), none}
+	if s !is ReferenceCursor { return none }
+	site := s as ReferenceCursor
+	body := site.binder(world)?.body
+	ref := body.reference(site.id)
+	visible := VisibleNames{caller, body.names_at(site.id), none}
 	if ref.unqualified() { return ImportSearch{visible, '', false} }
-	base := ref.qualifier(site.body)?
-	receiver := site.body.reference(base)
-	root := site.body.names_at(base)
+	base := ref.qualifier(body)?
+	receiver := body.reference(base)
+	root := body.names_at(base)
 	receiver_scope := VisibleNames{caller, root, none}
 	return ImportSearch{receiver_scope, receiver.name, false}
 }

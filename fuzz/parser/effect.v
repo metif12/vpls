@@ -1,5 +1,6 @@
 module main
 
+import modules.parser { Parse }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
 import rand
@@ -34,7 +35,7 @@ const effect_structure = [
 	.assert_statement,
 ]
 
-fn Campaign.effect_statements() ! {
+fn Campaign.effect_statements() !&Parse {
 	ending := rand.element(source_line_endings)!
 	depth := 1 + rand.intn(12)!
 	mut builder := strings.new_builder(0)
@@ -59,5 +60,5 @@ fn Campaign.effect_statements() ! {
 	parsed := SyntaxModel.valid(source, .file)!
 	shape := Shape.new(parsed.tree, [])
 	assert shape.kinds.filter(it in effect_structure) == expected, source
-	Campaign.parse_mutation(source)!
+	return parsed
 }

@@ -1,7 +1,7 @@
 module main
 
 import modules.lexer { Lexed }
-import modules.parser { EntryPoint }
+import modules.parser { EntryPoint, Parse }
 import modules.testkit.syntax { SyntaxModel }
 import rand
 
@@ -12,9 +12,31 @@ fn Campaign.parse_source(input &Lexed) ! {
 	}
 }
 
-fn Campaign.parse_mutation(source string) ! {
-	mutated := Campaign.mutate(source)!
-	Campaign.parse_source(Lexed.new(mutated))!
+type SyntaxGenerator = fn () !&Parse
+
+const syntax_generators = [
+	SyntaxGenerator(Campaign.type_expression),
+	Campaign.source_file,
+	Campaign.control_flow,
+	Campaign.match_expression,
+	Campaign.effect_statements,
+	Campaign.handler_expression,
+	Campaign.function_expression,
+	Campaign.global_declarations,
+	Campaign.attributed_declarations,
+	Campaign.member_attributes,
+	runtime_expressions.generate,
+	Campaign.extended_declarations,
+	nested_expressions.generate,
+	Campaign.repository_grammar,
+]
+
+fn (mut f Fragments) generate() ! {
+	for generate in syntax_generators {
+		parsed := generate()!
+		source := f.edit(parsed.tree)!
+		Campaign.parse_source(Lexed.new(source))!
+	}
 }
 
 fn Campaign.product(mut parts []string) !i64 {

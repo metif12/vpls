@@ -35,18 +35,12 @@ fn test_selection_requests_preserve_order_in_all_position_encodings() {
 }
 
 fn test_selection_lifecycle_recovers_after_full_sync_and_disk_fallback() {
-	mut client := Client.start('utf-16')!
-	mut memory := &Memory{
-		directories: {
-			'/': []string{}
-		}
-		contents:    {
-			'/selection.v': 'fn disk() {}'
-		}
+	files := {
+		'/selection.v': 'fn disk() {}'
 	}
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	mut workspace := client.workspace?
-	workspace.loader = Discovery{ fs: memory, config: config }
+	source := Discovery{ fs: Memory.from_files(files), config: config }
+	mut client := Client.start('utf-16', source: source)!
 	uri := 'file:///selection.v'
 	client.store.set_disk(uri, 'fn disk() {}')!
 	params := '{"textDocument":{"uri":"${uri}"},"positions":' +

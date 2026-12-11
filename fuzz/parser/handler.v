@@ -1,6 +1,7 @@
 module main
 
-import modules.testkit.syntax { Shape, SyntaxModel }
+import modules.parser { Parse }
+import modules.testkit.syntax { SyntaxModel }
 import rand
 import strings
 
@@ -15,7 +16,7 @@ const handler_wrappers = [
 
 const handler_receivers = ['value', 'fetch()', 'items[key]']
 
-fn Campaign.handler_expression() ! {
+fn Campaign.handler_expression() !&Parse {
 	ending := rand.element(source_line_endings)!
 	depth := 1 + rand.intn(12)!
 	mut builder := strings.new_builder(0)
@@ -39,17 +40,17 @@ fn Campaign.handler_expression() ! {
 	source := builder.str()
 	parsed := SyntaxModel.valid(source, .expression)!
 	mut actual := []string{}
+	mut blocks := 0
 	mut walk := parsed.tree.walk()
-	for element in walk {
-		if element.kind != .or_expression {
-			continue
-		}
+	for {
+		element := walk.node() or { break }
+		blocks += int(element.kind == .block)
+		if element.kind != .or_expression { continue }
 		mut children := element.children()
 		receiver := children.next() or { panic('missing handler receiver') }
 		actual << receiver.text().trim_space()
 	}
 	assert actual == expected, source
-	shape := Shape.new(parsed.tree, [])
-	assert shape.kinds.filter(it == .block).len == depth
-	Campaign.parse_mutation(source)!
+	assert blocks == depth
+	return parsed
 }

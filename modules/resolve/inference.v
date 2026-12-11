@@ -199,7 +199,7 @@ fn (b &BodyBinder) infer_actuals(id ReferenceId, call Callable,
 	values := b.body.arguments(formula.range)
 	query := &b.values
 	mut args := CallEvidence{ sources: values }
-	if query is &ReceiverQuery && query.focus == id {
+	if query is &ReceiverQuery && query.focus == ?ReferenceId(id) {
 		args.edit = query.edit
 	}
 	item := inference.env.context.item()
@@ -218,6 +218,21 @@ fn (b &BodyBinder) infer_actuals(id ReferenceId, call Callable,
 			inference.unify(formal, value)?
 		}
 	}
+}
+
+fn (b &BodyBinder) mapped_type(id ReferenceId, base ValueType) ?ValueType {
+	inputs := b.body.actuals.get(id)?
+	args := b.body.arguments(inputs.range)
+	if args.len != 1 { return none }
+	source := args[0]
+	if source !is hir.ValueOrigin { return none }
+	mut item := b.projected(source)?
+	if item is Callable || item is TypedCall {
+		item = b.project(item, .call)?
+	}
+	if item !is ValueType { return none }
+	shape := base.shape.map_elements(item.shape)
+	return ValueType{ ...item, shape: shape }
 }
 
 fn (b &BodyBinder) compute(formula hir.Formula) ?MemberReceiver {

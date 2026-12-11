@@ -27,8 +27,7 @@ fn test_workspace_notifications_refresh_navigation_and_keep_old_snapshots() {
 	mut store := &Store{}
 	config := BuildConfig.from_platform('linux', 'amd64')!
 	loader := Discovery.new(&fs, config, ['/'])!
-	provider := protocol.Workspace{ store: store, loader: loader }
-	mut session := Session.new(store, provider)
+	mut session := Session.new(store, loader)
 	view := session.documents.view('file:///app/main.v')!
 	before := session.documents.project(view)!
 	app := view.id
@@ -61,8 +60,7 @@ fn test_watch_batch_reads_the_final_disk_state_of_each_file() {
 	store.set_disk(uri, fs.contents[path])!
 	config := BuildConfig.from_platform('linux', 'amd64')!
 	loader := Discovery.new(&fs, config, ['/'])!
-	provider := protocol.Workspace{ store: store, loader: loader }
-	mut session := Session.new(store, provider)
+	mut session := Session.new(store, loader)
 	changed := FileEvent{uri, .changed}
 	deleted := FileEvent{uri, .deleted}
 	fs.contents.delete(path)
@@ -81,8 +79,7 @@ fn test_failed_dependency_notification_preserves_inputs_and_queries() {
 	store := &Store{}
 	config := BuildConfig.from_platform('linux', 'amd64')!
 	loader := Discovery.new(&fs, config, ['/'])!
-	provider := protocol.Workspace{ store: store, loader: loader }
-	mut session := Session.new(store, provider)
+	mut session := Session.new(store, loader)
 	view := session.documents.view('file:///app/main.v')!
 	before := session.documents.project(view)!
 	committed := store.view(view.id)!

@@ -28,7 +28,7 @@ integration: all
 	$(V) $(VFLAGS) test tests
 
 fuzz: | $(BUILD)/tmp
-	$(V) $(VFLAGS) -o $(BUILD)/fuzz fuzz
+	$(V) $(VFLAGS) -cflags -O2 -o $(BUILD)/fuzz fuzz
 	$(BUILD)/fuzz
 
 bench: | $(BUILD)/tmp

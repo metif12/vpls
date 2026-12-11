@@ -1,79 +1,26 @@
 module main
 
-import modules.syntax { Kind }
+import modules.parser { Parse }
 import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
 import rand
 import strings
 
-const runtime_openings = [
-	'lock state; rlock other { ',
-	'select { else { ',
-	'|mut value| { return ',
-	'dump(',
-	'spawn run(',
-	'channel <- ',
-	'if mut a, b := fetch() { ',
-	'_likely_(',
-	'consume(mut buffer, shared state, ...values, ',
-	'fn () { static mut count := 0; goto done; done: return ',
+const goto_closure = 'fn () { static mut n := 0; goto done; done: return '
+
+const runtime_forms = [
+	Form{'lock state; rlock other { ', '}', .lock_expression},
+	Form{'select { else { ', '}}', .select_expression},
+	Form{'|mut value| { return ', '}', .lambda_expression},
+	Form{'dump(', ')', .builtin_expression},
+	Form{'spawn run(', ')', .launch_expression},
+	Form{'channel <- ', '', .send_expression},
+	Form{'if mut a, b := fetch() { ', '} else { 0 }', .guard_bindings},
+	Form{'_likely_(', ')', .builtin_expression},
+	Form{'consume(mut buffer, shared state, ...values, ', ')', .argument},
+	Form{goto_closure, '}()', .goto_statement},
 ]
 
-const runtime_closings = [
-	'}',
-	'}}',
-	'}',
-	')',
-	')',
-	'',
-	'} else { 0 }',
-	')',
-	')',
-	'}()',
-]
-
-const runtime_kinds = [
-	Kind.lock_expression,
-	.select_expression,
-	.lambda_expression,
-	.builtin_expression,
-	.launch_expression,
-	.send_expression,
-	.guard_bindings,
-	.builtin_expression,
-	.argument,
-	.goto_statement,
-]
-
-fn Campaign.runtime_expression() ! {
-	depth := 1 + rand.intn(12)!
-	ending := rand.element(source_line_endings)!
-	mut builder := strings.new_builder(0)
-	mut choices := []int{}
-	mut expected := map[Kind]int{}
-	for _ in 0 .. depth {
-		choice := rand.intn(runtime_openings.len)!
-		opening := runtime_openings[choice]
-		builder.write_string(opening)
-		separator := if opening.ends_with('return ') { '' } else { ending }
-		builder.write_string(separator)
-		choices << choice
-		count := if choice == 8 { 3 } else { 1 }
-		expected[runtime_kinds[choice]] += count
-	}
-	builder.write_string('value')
-	builder.write_string(ending)
-	for choices.len > 0 {
-		builder.write_string(runtime_closings[choices.pop()])
-		builder.write_string(ending)
-	}
-	source := builder.str()
-	parsed := SyntaxModel.valid(source, .expression)!
-	shape := Shape.new(parsed.tree, [])
-	for kind, count in expected {
-		assert shape.kinds.filter(it == kind).len == count, source
-	}
-	Campaign.parse_mutation(source)!
-}
+const runtime_expressions = ExpressionGrammar{runtime_forms, true}
 
 const runtime_operators = [
 	'+',
@@ -88,7 +35,7 @@ const runtime_operators = [
 	'[]=',
 ]
 
-fn Campaign.extended_declarations() ! {
+fn Campaign.extended_declarations() !&Parse {
 	count := 1 + rand.intn(8)!
 	ending := rand.element(source_line_endings)!
 	mut builder := strings.new_builder(0)
@@ -118,7 +65,7 @@ fn Campaign.extended_declarations() ! {
 	shape := Shape.new(parsed.tree, [.operator_name, .implements_clause])
 	assert shape.texts[.operator_name] == operators
 	assert shape.texts[.implements_clause] == clauses
-	assert shape.kinds.filter(it == .member_section).len == count
-	assert shape.kinds.filter(it == .interface_method).len == 1
-	Campaign.parse_mutation(source)!
+	assert shape.kinds.count(it == .member_section) == count
+	assert shape.kinds.count(it == .interface_method) == 1
+	return parsed
 }

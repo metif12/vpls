@@ -56,7 +56,7 @@ pub fn (m SelectionModel) verify(offsets []int, selected Selections) {
 
 pub fn (m SelectionModel) report(offsets []int, payload Payload, encoding Encoding) ! {
 	scalars := TextModel{m.tree.source}
-	positions := Coordinates(scalars.boundaries(encoding))
+	positions := scalars.boundaries(encoding)
 	items := payload.decode[[]json2.Any]()!
 	assert items.len == offsets.len
 	for index, offset in offsets {

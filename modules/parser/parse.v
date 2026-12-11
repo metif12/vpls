@@ -3,7 +3,6 @@ module parser
 import modules.task { Control }
 import modules.lexer { Lexed, TokenBuffer }
 import modules.syntax { Builder, Element, Marker, Tree, TreeOutput }
-import modules.text
 
 struct Node {
 	marker Marker @[required]
@@ -18,7 +17,6 @@ pub enum EntryPoint as u8 {
 }
 
 pub fn (entry EntryPoint) parse(input &Lexed) !&Parse {
-	input.control.poll(0)!
 	mut p := Parser{ entry: entry }
 	return p.parse[&Parse](input)
 }
@@ -123,26 +121,13 @@ pub fn (mut b ParseBuffer) read[T](source string, entry EntryPoint,
 pub fn (mut b ParseBuffer) revise(previous &Parse, source string,
 	control Control) !&Parse {
 	control.poll(0)!
-	original := previous.tree.source
-	change := Change(text.Change.between(original, source))
-	if change.start == original.len && change.start == source.len {
-		return previous
+	mut step := Reparse{source, control, &b, previous}
+	for step.previous.tree.source != source {
+		step.advance() or { break }
+		control.poll(0)!
 	}
-	if previous.entry !in [.file, .declarations] {
-		return b.source(source, previous.entry, control)
-	}
-	mut p := Reparse{previous, source, change, control, &b}
-	if aligned := p.align_prefix() {
-		return b.revise(aligned, source, control)
-	}
-	tree := p.reparse() or {
-		return b.source(source, previous.entry, control)
-	}
-	control.poll(0)!
-	lexical := change.relocate(previous.lexical)
-	diagnostics := change.relocate(previous.diagnostics)
-	issues := Diagnostics{lexical, diagnostics}
-	return &Parse{issues, previous.entry, tree}
+	if step.previous.tree.source == source { return step.previous }
+	return b.source(source, previous.entry, control)
 }
 
 struct Parser {
@@ -204,7 +189,7 @@ fn (mut p Parser) recognize(input &Lexed, output TreeOutput) !Diagnostics {
 		p.builder.complete(remainder, .error)
 	}
 	input.control.poll(0)!
-	p.bump()
+	p.builder.token(.eof, 0)
 	p.builder.complete(root, .root)
 	issues := p.diagnostics[..p.diagnostics.len].clone()
 	return Diagnostics{input.diagnostics, issues}
@@ -227,6 +212,7 @@ fn (mut p Parser) missing(code DiagnosticCode, expected lexer.Kind) {
 
 fn (mut p Parser) bump() {
 	token := p.input.token(p.cursor)
+	if token.kind == .eof { return }
 	width := token.end - token.start
 	p.builder.token(token.kind, width)
 	p.cursor++
@@ -236,8 +222,7 @@ fn (mut p Parser) bump() {
 fn (mut p Parser) trivia() {
 	p.line_break = false
 	source := p.input.source
-	for p.cursor < p.input.kinds.len {
-		if !p.current().is_trivia() { return }
+	for p.current().is_trivia() {
 		token := p.input.token(p.cursor)
 		gap := source.substr_unsafe(token.start, token.end)
 		scan := token.kind == .whitespace && !p.line_break

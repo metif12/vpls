@@ -37,6 +37,14 @@ fn test_container_literals_and_conversions() {
 	}
 }
 
+fn test_literal_subscripts_stop_before_the_next_statement() {
+	read := ['[box][..]', '[box][0..1]', '[box][0]']
+	for value in read {
+		source := 'fn f() { rows := ${value}\n_ = rows }'
+		SyntaxResult.accepted.parse(source, .file)!
+	}
+}
+
 fn test_struct_values_and_short_arguments_preserve_fields() {
 	sources := [
 		'Item{value: 1 other: 2}',

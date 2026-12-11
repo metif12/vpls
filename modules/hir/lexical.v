@@ -87,11 +87,15 @@ fn (group LocalGroup) visible(lookup NameScope) ?LocalEntry {
 			scope = lookup.body.scopes[scope.index].parent
 			continue
 		}
-		if last.local.visible <= lookup.at {
+		scope = owner
+		if last.local.visible > lookup.at { continue }
+		site := lookup.body.argument_site(last.local)
+		ordinary := site != none && site.binding == .ordinary
+		if !ordinary {
 			duplicate := end > 1 && group[end - 2].local.scope == owner
 			return LocalEntry{last.id, duplicate}
 		}
-		scope = owner
+		scope = lookup.body.scopes[owner.index].parent
 	}
 	return none
 }

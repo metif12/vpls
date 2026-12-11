@@ -5,7 +5,7 @@ import modules.hir { Span }
 import modules.lsp { TokenData, TokenOptions, TokenWriter }
 import modules.vfs { FileId }
 import modules.text { Snapshot, Encoding, Position }
-import modules.testkit.text as textkit { Coordinates, TextModel }
+import modules.testkit.text as textkit { TextModel }
 
 pub struct SemanticTokens {
 pub:
@@ -34,7 +34,7 @@ pub:
 
 pub fn (m TokenModel) verify(data []u32) map[int]u32 {
 	model := TextModel{m.text.content}
-	coordinates := Coordinates(model.boundaries(m.encoding))
+	coordinates := model.boundaries(m.encoding)
 	mut kinds := map[int]u32{}
 	assert data.len % 5 == 0
 	mut line, mut column, mut end := 0, 0, 0

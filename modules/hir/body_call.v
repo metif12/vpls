@@ -34,21 +34,13 @@ fn (mut l BodyLowering) argument_scope(call Invocation,
 	token := member.name() or { return parent }
 	names := match Identifier.unescape(token.borrowed_text()) {
 		'map', 'filter', 'any', 'all', 'count' { element_locals }
-		'sort' { comparison_locals }
+		'sort', 'sorted' { comparison_locals }
 		else { return parent }
 	}
-	mut children := call.arguments
-	if first := children.node() {
-		if children.node() != none { return parent }
-		mut arg := first
-		for arg.kind in [.group_expression, .argument] {
-			arg = arg.children().only_node() or { return parent }
-		}
-		if arg.kind in [.function_expression, .lambda_expression] {
-			return parent
-		}
-	}
+	if !call.allows_shorthand() { return parent }
 	scope := l.scope(parent)
+	range := Span{token.start, token.end}
+	l.argument_sites << NameSite[ScopeId]{scope, range}
 	for name in names {
 		l.locals << Local{name, scope, l.references.len, .contextual, false}
 	}

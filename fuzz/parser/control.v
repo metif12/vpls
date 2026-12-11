@@ -1,7 +1,8 @@
 module main
 
+import modules.parser { Parse }
 import modules.syntax { Kind }
-import modules.testkit.syntax as syntaxkit { SyntaxModel }
+import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
 import rand
 import strings
 
@@ -18,7 +19,7 @@ const control_headers = {
 
 const control_prefixes = control_headers.keys()
 
-fn Campaign.control_flow() ! {
+fn Campaign.control_flow() !&Parse {
 	ending := rand.element(source_line_endings)!
 	mut builder := strings.new_builder(0)
 	mut branches := []bool{}
@@ -64,13 +65,6 @@ fn Campaign.control_flow() ! {
 	builder.write_u8(`}`)
 	source := builder.str()
 	parsed := SyntaxModel.valid(source, .file)!
-	mut counts := map[Kind]int{}
-	mut walk := parsed.tree.walk()
-	for element in walk {
-		counts[element.kind]++
-	}
-	for kind, count in expected {
-		assert counts[kind] == count, '${kind}: ${source}'
-	}
-	Campaign.parse_mutation(source)!
+	Shape.verify_counts(parsed.tree, mut expected)
+	return parsed
 }

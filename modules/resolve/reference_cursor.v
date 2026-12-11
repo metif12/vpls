@@ -41,7 +41,9 @@ fn (s ReferenceCursor) binder(world &World,
 	file := world.scope(s.body.owner.file)?
 	query := &ReceiverQuery{ focus: s.id, edit: options.edit }
 	context := TypeContext.from(file.index, s.body.owner)
-	return BodyBinder{file, s.body, context, query, options.instance}
+	args := options.instance
+	binder := BodyBinder{file, s.body, context, query, args, []}
+	return binder.scoped()
 }
 
 pub fn (s ReferenceCursor) called(world &World,
@@ -49,8 +51,7 @@ pub fn (s ReferenceCursor) called(world &World,
 	if s.body.reference(s.id).kind != .callee { return none }
 	s.body.actuals.get(s.id)?
 	binder := s.binder(world, options)?
-	value := binder.value(s.id)?
-	return if value is Callable { value } else { none }
+	return binder.value(s.id)?.callable()
 }
 
 pub fn (s MemberSite) symbol(world &World, args &Substitution) ?SymbolId {
@@ -86,7 +87,7 @@ fn (e CallEvidence) at(slot int) ?ValueInput {
 }
 
 struct ReceiverQuery {
-	focus ReferenceId
+	focus ?ReferenceId
 	edit  ?FieldArgument
 mut:
 	output  ReceiverSlot

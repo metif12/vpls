@@ -8,28 +8,24 @@ import rand
 
 fn Campaign.import_contexts() ! {
 	count := 2 + rand.intn(6)!
-	mut fs := Memory{}
-	fs.directories['/root'] = ['v.mod']
-	fs.contents['/root/v.mod'] = 'Module {}'
+	mut files := {
+		'/root/v.mod': 'Module {}'
+	}
 	mut entries := []string{cap: count}
 	mut expected := map[string]string{}
 	for index in 0 .. count {
 		name := 'm${index}'
 		path := '/root/' + name
 		entries << path
-		fs.directories['/root'] << name
-		fs.directories[path] = ['main.v']
 		source := path + '/main.v'
-		fs.contents[source] = 'import dep\nfn f(value dep.Item) {}'
+		files[source] = 'import dep\nfn f(value dep.Item) {}'
 		if rand.intn(3)! == 0 { continue }
-		fs.directories[path] << 'dep'
-		fs.directories[path + '/dep'] = ['item.v']
 		dependency := path + '/dep/item.v'
-		fs.contents[dependency] = 'pub struct Item {}'
+		files[dependency] = 'pub struct Item {}'
 		expected['file://' + source] = 'file://' + dependency
 	}
 	config := BuildConfig.from_platform('linux', 'amd64')!
-	discovery := Discovery{ fs: &fs, config: config }
+	discovery := Discovery{ fs: Memory.from_files(files), config: config }
 	workspace := discovery.discover(directories: entries)!
 	mut store := &Store{}
 	membership := Membership.load(mut store, workspace)!

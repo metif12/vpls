@@ -69,6 +69,7 @@ fn (mut p TokenCursor) type_operand_at(index int) bool {
 		prefix := kind in [.bang, .question, .ampersand, .logical_and]
 		if !prefix && kind != .left_bracket { break }
 		if !prefix { next = p.paired(next) }
+		if !prefix && p.next_on_line(next) == none { return false }
 		next = p.significant_after(next)
 	}
 	return match p.input.kinds[next] {

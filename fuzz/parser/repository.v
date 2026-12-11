@@ -1,11 +1,12 @@
 module main
 
+import modules.parser { Parse }
 import modules.lexer { Lexed }
 import modules.syntax { Kind }
 import modules.testkit.syntax as syntaxkit { Shape, SyntaxModel }
 import rand
 
-fn Campaign.repository_grammar() ! {
+fn Campaign.repository_grammar() !&Parse {
 	count := 1 + rand.intn(8)!
 	mut parameters := []string{}
 	mut statements := []string{}
@@ -26,5 +27,5 @@ fn Campaign.repository_grammar() ! {
 	shape := Shape.new(parsed.tree, kinds)
 	assert shape.texts[.generic_parameter] == parameters
 	assert shape.texts[.local_declaration] == statements
-	Campaign.parse_mutation(source)!
+	return parsed
 }

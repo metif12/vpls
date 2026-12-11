@@ -89,6 +89,21 @@ struct VariantConstructor {
 	Callable
 }
 
+enum CallInput as u8 {
+	unknown
+	empty
+	value
+	predicate
+	comparison
+	integer
+}
+
+struct TypedCall {
+	result ?ValueType
+	method ?Callable
+	input  CallInput
+}
+
 struct CallResults {
 	env   TypeEnvironment
 	types &hir.ResultTypes
@@ -119,11 +134,20 @@ fn (r CallResults) same(other CallResults) bool {
 }
 
 type MemberReceiver = Callable
+	| TypedCall
 	| CallResults
 	| ValueType
 	| TypeReceiver
 	| VariantConstructor
 	| hir.Never
+
+fn (r MemberReceiver) callable() ?Callable {
+	return match r {
+		Callable { r }
+		TypedCall { r.method }
+		else { none }
+	}
+}
 
 @[noinit]
 struct Nominal {

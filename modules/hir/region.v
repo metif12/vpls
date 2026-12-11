@@ -185,6 +185,7 @@ pub fn (mut l BodyLowering) body(node Element, owner ItemId) ?&Body {
 	l.local_spans = []NameSite[LocalId]{}
 	l.reference_spans = []NameSite[ReferenceId]{}
 	l.BodyDetails = BodyDetails{ scopes: [root] }
+	l.argument_sites.clear()
 	l.required.clear()
 	l.functions.clear()
 	l.frames.clear()

@@ -77,8 +77,28 @@ pub fn (mut b Builder) token(kind lexer.Kind, width int) {
 	b.entries.append(NativeEntry{.token, kind, width, 1})
 }
 
+@[noinit]
+pub struct BodyMark {
+	offset   int
+	entries  int
+	overflow int
+}
+
+pub fn (b &Builder) mark_body() BodyMark {
+	packed := b.entries
+	return BodyMark{b.offset, packed.entries.len, packed.overflow.len}
+}
+
+pub fn (mut b Builder) elide(body BodyMark) {
+	width := b.offset - body.offset
+	b.entries.entries.trim(body.entries)
+	b.entries.overflow.trim(body.overflow)
+	b.offset = body.offset
+	b.unparsed_body(width)
+}
+
 pub fn (mut b Builder) unparsed_body(width int) {
-	if b.output == .discard { return }
+	if width == 0 || b.output == .discard { return }
 	b.offset += width
 	b.entries.append(NativeEntry{.unparsed_body, .eof, width, 1})
 }

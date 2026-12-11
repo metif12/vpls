@@ -22,9 +22,7 @@ fn Campaign.selection_ranges() ! {
 	boundaries := scalars.boundaries(.utf8)
 	cut := boundaries[rand.intn(boundaries.len)!].offset
 	changed := source[..cut]
-	change := '{"textDocument":{"uri":"untitled:selection","version":2},' +
-		'"contentChanges":[{"text":${json2.encode(changed)}}]}'
-	client.notify('textDocument/didChange', change)!
+	client.change('untitled:selection', 2, changed)!
 	Campaign.verify_selections(mut client, changed, encoding.units)!
 }
 

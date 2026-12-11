@@ -38,10 +38,15 @@ fn test_parser_release_preserves_trees_and_resets_the_builder() {
 	p = Parser{ entry: .file }
 	p.reset(Lexed.new(''), .record)
 	root := p.builder.start()
+	p.bump()
+	assert p.current() == .eof
 	p.builder.token(.eof, 0)
 	p.builder.complete(root, .root)
 	empty := p.builder.build('')!
 	assert empty.root().end == 0
+	mut tokens := empty.root().children()
+	assert tokens.next()?.token == .eof
+	assert tokens.next() == none
 	assert p.pending.len == 0
 	p = Parser{ entry: .file }
 	p.reset(Lexed.new(''), .record)

@@ -8,7 +8,6 @@ import modules.hir {
 	Span,
 	Index,
 	ItemId,
-	LocalMatch,
 	NameSite,
 	SymbolId,
 	DefinitionLink,
@@ -140,13 +139,6 @@ pub fn (b BindingFacts) in_world(world &World) ?SourceBindings {
 	}
 	world.source_scope(b.semantics)?
 	return SourceBindings{b, world}
-}
-
-pub fn (b BindingFacts) local_at(offset int) ?LocalMatch {
-	site := b.names.symbol_at(offset)?
-	local := b.semantics.local(site.id)?
-	if local.source.local(local.id).kind == .pattern { return none }
-	return local.at(site.selection)
 }
 
 @[noinit]
@@ -284,7 +276,8 @@ fn (mut buffer BindingBuffer) binder(file FileScope, body &Body,
 	} else {
 		for i in 0 .. count { buffer.receivers[i].value = none }
 	}
-	return BodyBinder{file, body, context, buffer.receivers, none}
+	binder := BodyBinder{file, body, context, buffer.receivers, none, []}
+	return binder.scoped()
 }
 
 fn (mut b SourceBinder) collect(slot int) {

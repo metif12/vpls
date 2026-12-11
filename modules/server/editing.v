@@ -24,7 +24,7 @@ type RenameBinding = WorkspaceDeclaration | analysis.RenameTarget
 
 fn (p DocumentPosition) rename_target() !RenameBinding {
 	mut documents := p.documents
-	if binding := p.Source.local(p.offset, documents.files.Control) {
+	if binding := p.local_binding() {
 		parsed := documents.files.parse(p.view, .file)!
 		return binding.prepare_rename(parsed, documents.files.Control) or {
 			return Fault{.request_failed, err.msg()}

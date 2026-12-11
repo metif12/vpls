@@ -86,8 +86,8 @@ fn Campaign.project_definitions() ! {
 		'"position":${json2.encode(position)}}'
 	before := client.request('textDocument/definition', params)!
 	sample.verify(before, view, client.store.view(lib)!, encodings[label])
-	cold := client.request('textDocument/definition', params)!
-	assert cold.encode() == before.encode()
+	repeated := client.request('textDocument/definition', params)!
+	assert repeated.encode() == before.encode()
 	client.store.set_disk('file:///lib.v', prefix + 'struct Item {}')!
 	hidden := client.request('textDocument/definition', params)!
 	sample.verify(hidden, view, client.store.view(lib)!, encodings[label])

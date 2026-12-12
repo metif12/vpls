@@ -24,7 +24,7 @@ pub fn (s &Region) slots() (int, int) {
 	if s.id == 0 { return 0, s.index.surface.items.len }
 	start := int(s.id) - 1
 	region := s.index.surface.origins[start].range
-	end := s.index.surface.partition(region.end, false)
+	end := s.index.surface.first_at(region.end)
 	return start, end
 }
 
@@ -52,54 +52,37 @@ pub fn (s &Region) local(symbol SymbolId) ?LocalSource {
 	return LocalSource{body, LocalId{symbol.slot}}
 }
 
-pub interface BodyProvider {
-mut:
-	body(node Element, owner ItemId) ?&Body
+pub type BodyRanges = []Span
+
+pub fn (mut r BodyRanges) covers(offset int) bool {
+	for r.len > 0 {
+		body := r.last()
+		if offset < body.end { return offset >= body.start }
+		r.delete_last()
+	}
+	return false
 }
 
 pub interface DeclarationVisitor {
 mut:
-	visit(header DeclarationHeader, owner ItemId) !Span
-}
-
-type BodyRanges = []Span
-
-fn (mut ranges BodyRanges) covering(start int) ?Span {
-	for ranges.len > 0 {
-		body := ranges.last()
-		if start < body.start { break }
-		if start < body.end { return body }
-		ranges.delete_last()
-	}
-	return none
+	visit(header DeclarationHeader, owner ItemId) !
 }
 
 pub fn (index &Index) walk(root Element, control Control,
-	mut visitor DeclarationVisitor) !BodyId {
+	mut query DeclarationVisitor, span Span) !BodyId {
 	mut id := BodyId(0)
 	mut nodes := root.walk()
-	mut consumed := BodyRanges{}
-	region := Span{root.start, root.end}
-	first := index.surface.partition(region.start, false)
-	last := index.surface.partition(region.end, true)
-	for slot := first; slot < last; slot++ {
+	first := index.surface.first_at(span.start)
+	last := index.surface.first_at(span.end + int(span.end == root.end))
+	for slot in first .. last {
 		control.poll(0)!
 		range := index.surface.origins[slot].range
-		if range.end > root.end {
-			continue
-		}
+		if range.end > root.end { continue }
 		kind := index.surface.items[slot].kind
-		exact := range.start == root.start && range.end == root.end
-		if exact && kind == root.kind {
-			id = BodyId(slot + 1)
-		}
-		if body := consumed.covering(range.start) {
-			slot = index.surface.partition(body.end, false) - 1
-			continue
-		}
+		whole := range == Span{root.start, root.end}
+		if whole && kind == root.kind { id = BodyId(slot + 1) }
 		node := nodes.at_offset(range.start, kind) or { continue }
-		span := visitor.visit(DeclarationHeader{node}, index.id(slot))!
-		if span.end > span.start { consumed << span }
+		query.visit(DeclarationHeader{node}, index.id(slot))!
 	}
 	if root.kind != .root && id == 0 {
 		return error('syntax region does not belong to declaration index')
@@ -109,38 +92,37 @@ pub fn (index &Index) walk(root Element, control Control,
 }
 
 struct RegionBuilder {
+	previous map[int]&Body
 mut:
-	work      BodyProvider
+	work      &BodyLowering
 	covered   BodyRanges
 	bodies    []&Body
 	fragments []HeaderFragment
 }
 
-fn (mut s RegionBuilder) visit(header DeclarationHeader, owner ItemId) !Span {
+fn (mut s RegionBuilder) visit(header DeclarationHeader, owner ItemId) ! {
 	refs := HeaderRefs.lower(header)
 	if refs.sites.len > 0 { s.fragments << HeaderFragment{owner, refs} }
-	if s.covered.covering(header.syntax.start) != none { return Span{} }
-	body := s.work.body(header.syntax, owner) or { return Span{} }
+	node := header.syntax
+	if s.covered.covers(node.start) { return }
+	body := s.previous[owner.ordinal] or {
+		s.work.body(node, owner) or { return }
+	}
 	s.bodies << body
 	s.covered << body.range
-	return Span{}
 }
 
 pub fn (index &Index) lower(root Element, control Control) !Region {
-	mut bodies := BodyLowering{ control: control }
-	return index.region(root, control, mut bodies)
+	mut work := BodyLowering{ control: control }
+	return work.region(index, root, {})
 }
 
-pub fn (index &Index) region(root Element, control Control,
-	mut bodies BodyProvider) !Region {
-	mut lowering := RegionBuilder{ work: bodies }
-	id := index.walk(root, control, mut lowering)!
-	return Region{
-		index:     index
-		id:        id
-		fragments: lowering.fragments
-		bodies:    lowering.bodies
-	}
+pub fn (mut l BodyLowering) region(index &Index, root Element,
+	previous map[int]&Body) !Region {
+	mut builder := RegionBuilder{ work: &l, previous: previous }
+	span := Span{root.start, root.end}
+	id := index.walk(root, l.control, mut builder, span)!
+	return Region{id, index, builder.fragments, builder.bodies}
 }
 
 pub fn (index &Index) fragment_body(root Element, start int, at int,
@@ -151,7 +133,7 @@ pub fn (index &Index) fragment_body(root Element, start int, at int,
 		node := walk.enclosing(at, at)?
 		if SurfaceNode.of(node.kind) != .region { continue }
 		offset := start + node.start
-		slot := index.surface.partition(offset, false)
+		slot := index.surface.first_at(offset)
 		origin := index.surface.origins[slot] or { continue }
 		if origin.range.start != offset { continue }
 		if index.surface.items[slot].kind != node.kind { continue }
@@ -192,6 +174,8 @@ pub fn (mut l BodyLowering) body(node Element, owner ItemId) ?&Body {
 	l.value_steps.clear()
 	l.binding_values.clear()
 	l.checks.clear()
+	l.guards.clear()
+	l.writes.clear()
 	if callable := Function.cast(node) {
 		l.parameters(node, root_scope)
 		l.arguments(callable, root_scope, root_scope)

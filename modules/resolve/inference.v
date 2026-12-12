@@ -2,6 +2,7 @@ module resolve
 
 import modules.hir {
 	TypeClass,
+	Compatibility,
 	ItemId,
 	ReferenceId,
 	TypeHint,
@@ -15,7 +16,7 @@ mut:
 	names []string
 }
 
-@[noinit]
+@[heap; noinit]
 pub struct Substitution {
 	TypeBindings
 	owner ItemId
@@ -38,48 +39,66 @@ pub fn (s &Substitution) extent() ?int {
 	return size
 }
 
-pub fn (s &Substitution) same(other &Substitution) bool {
-	if s.owner != other.owner { return false }
-	if s.types.len != other.types.len { return false }
-	for i, entry in s.types {
-		left := entry or { return false }
-		right := other.types[i] or { return false }
-		if !left.same(right) { return false }
-	}
-	return true
-}
-
 struct TypePair {
 	left  ValueType
 	right ValueType
 }
 
-fn (v ValueType) same(other ValueType) bool {
-	mut pairs := []TypePair{}
-	mut pair := TypePair{v, other}
-	for pair.matches(mut pairs) {
-		if pairs.len == 0 { return true }
-		pair = pairs.pop()
-	}
-	return false
+struct ArgumentPair {
+	left  &Substitution
+	right &Substitution
 }
 
-fn (p TypePair) matches(mut nested []TypePair) bool {
+fn (a ValueType) same(other ValueType) bool {
+	pair := TypePair{a, other}
+	if pair.identity() != .compatible { return false }
+	return pair.arguments() == .compatible
+}
+
+fn (p TypePair) identity() Compatibility {
 	a, b := p.left, p.right
-	if a.head != b.head { return false }
-	shape := a.shape.strip(b.shape) or { return false }
-	if !shape.known || shape.remainder.head() != .nominal { return false }
-	left := a.arguments or { return b.arguments == none }
-	right := b.arguments or { return false }
-	if voidptr(left) == voidptr(right) { return true }
-	if left.owner != right.owner { return false }
-	if left.types.len != right.types.len { return false }
-	for slot, entry in left.types {
-		first := entry or { return false }
-		second := right.types[slot] or { return false }
-		nested << TypePair{first, second}
+	if a.head != b.head { return .mismatch }
+	fit := a.shape.strip(b.shape) or { return .mismatch }
+	if fit.remainder.head() != .nominal { return .mismatch }
+	return if fit.known { .compatible } else { .unknown }
+}
+
+fn (p TypePair) arguments() Compatibility {
+	if p.left.arguments == none && p.right.arguments == none {
+		return .compatible
 	}
-	return true
+	left := p.left.arguments or { return .unknown }
+	right := p.right.arguments or { return .unknown }
+	return left.compare(right)
+}
+
+pub fn (s &Substitution) compare(other &Substitution) Compatibility {
+	mut pair := ArgumentPair{s, other}
+	mut nested := []ArgumentPair{}
+	for {
+		fit := pair.compare(mut nested)
+		if fit != .compatible || nested.len == 0 { return fit }
+		pair = nested.pop()
+	}
+	return .unknown
+}
+
+fn (p ArgumentPair) compare(mut nested []ArgumentPair) Compatibility {
+	a, b := p.left, p.right
+	if voidptr(a) == voidptr(b) { return .compatible }
+	same_owner := a.owner == b.owner
+	if !same_owner || a.types.len != b.types.len { return .mismatch }
+	for slot, entry in a.types {
+		left := entry or { return .unknown }
+		right := b.types[slot] or { return .unknown }
+		fit := TypePair{left, right}.identity()
+		if fit != .compatible { return fit }
+		if left.arguments == none && right.arguments == none { continue }
+		first := left.arguments or { return .unknown }
+		second := right.arguments or { return .unknown }
+		nested << ArgumentPair{first, second}
+	}
+	return .compatible
 }
 
 struct TypeEnvironment {
@@ -146,8 +165,8 @@ fn (e TypeEnvironment) resolve(name TypeName) ?ValueType {
 	if args := e.substitution {
 		owner := e.context.index.id(e.context.slot)
 		local := name.qualifier == '' && owner == args.owner
-		slot := if local { args.names.index(key) } else { -1 }
-		if slot >= 0 { return args.apply(slot, name.shape) }
+		slot := args.names.index(key)
+		if local && slot >= 0 { return args.apply(slot, name.shape) }
 	}
 	if param := e.context.parameter(key) {
 		args := e.substitution?
@@ -332,8 +351,7 @@ fn (mut i CallInference) pin(actual []?ValueType) ? {
 		known := i.bindings.types[slot]
 		if known != none && actual.len != declared { continue }
 		value := actual[at] or { return none }
-		if known != none && !known.same(value) { return none }
-		i.bindings.types[slot] = value
+		if i.bindings.unify(slot, value) == .mismatch { return none }
 		at++
 	}
 	if at != actual.len { return none }
@@ -374,15 +392,18 @@ fn (mut i CallInference) match_arguments(pattern &TypeArguments,
 	return rank
 }
 
-fn (mut i CallInference) parameter(term hir.TypeArgument) int {
-	if term.qualifier != '' { return -1 }
+fn (mut i CallInference) parameter(term hir.TypeArgument) ?int {
+	if term.qualifier != '' { return none }
 	name := term.name
 	slot := i.bindings.names.index(name)
-	if slot >= 0 || i.env.mode != .receiver { return slot }
-	if term.arity != 0 || name.len != 1 || !name[0].is_capital() { return -1 }
-	file := i.env.context.index.file
-	if i.env.world.lookup(file, name) != missing_name { return -1 }
-	if i.env.world.unqualified(file, name) is Definition { return -1 }
+	if slot >= 0 { return slot }
+	if i.env.mode != .receiver || term.arity != 0 { return none }
+	if name.len != 1 || !name[0].is_capital() { return none }
+	file := i.env.world.scope(i.env.context.index.file)?
+	if file.lookup(name) != missing_name { return none }
+	if file.world.imported(file.module, 'builtin', name) is Definition {
+		return none
+	}
 	if i.bindings.names.len == i.params.names.len {
 		i.bindings.names = i.bindings.names.clone()
 	}
@@ -395,23 +416,26 @@ fn (mut i CallInference) match_term(term hir.TypeArgument, input ?ValueType,
 	mut children []?ValueType) TypeMatch {
 	value := input or { return .unknown }
 	shape := value.shape.strip(term.shape) or { return .mismatch }
-	slot := i.parameter(term)
-	if slot < 0 {
-		if shape.remainder.head() != .nominal { return .mismatch }
-		expected := i.env.resolve(term.TypeName) or { return .unknown }
-		if expected.head != value.head { return .mismatch }
-		if !shape.known { return .unknown }
-		if term.arity == 0 { return .exact }
-		args := value.arguments or { return .unknown }
-		if term.arity != args.types.len { return .mismatch }
-		children << args.types
-		return .exact
-	}
-	if term.arity != 0 { return .mismatch }
-	if !shape.known { return .unknown }
 	actual := ValueType{ ...value, shape: shape.remainder }
-	known := i.bindings.types[slot] or {
-		i.bindings.types[slot] = actual
+	if slot := i.parameter(term) {
+		if term.arity != 0 { return .mismatch }
+		if !shape.known { return .unknown }
+		return i.bindings.unify(slot, actual)
+	}
+	if actual.shape.head() != .nominal { return .mismatch }
+	expected := i.env.resolve(term.TypeName) or { return .unknown }
+	if expected.head != actual.head { return .mismatch }
+	if !shape.known { return .unknown }
+	if term.arity == 0 { return .exact }
+	args := actual.arguments or { return .unknown }
+	if term.arity != args.types.len { return .mismatch }
+	children << args.types
+	return .exact
+}
+
+fn (mut b TypeBindings) unify(slot int, actual ValueType) TypeMatch {
+	known := b.types[slot] or {
+		b.types[slot] = actual
 		return .pattern
 	}
 	return if known.same(actual) { .pattern } else { .mismatch }

@@ -5,37 +5,46 @@ import modules.hir { ItemId, ValueUse }
 enum AliasState {
 	unchecked
 	checking
-	valid
 	invalid
 }
 
-fn (w &World) alias_type(owner ItemId) ?ValueType {
+type AliasTarget = AliasState | &TypeFact
+
+const unchecked_alias = AliasTarget(AliasState.unchecked)
+const checking_alias = AliasTarget(AliasState.checking)
+
+enum AliasView {
+	declared
+	resolved
+}
+
+fn (w &World) alias_type(owner ItemId, view AliasView) ?ValueType {
 	mut fact := w.type_fact(owner)?
 	initial := fact.value?
 	mut trail := []&TypeFact{}
-	for fact.alias == .unchecked {
+	for fact.alias == unchecked_alias {
 		if w.control.checkpoint(trail.len) { break }
-		fact.alias = .checking
+		fact.alias = checking_alias
 		trail << fact
 		value := fact.value or { break }
-		head := value.head
-		alias := head is Nominal && (head as Nominal).kind == .alias
-		if !alias {
-			fact.alias = .valid
+		next := value.head.alias_owner() or {
+			fact.alias = fact
 			break
 		}
-		next := (head as Nominal).owner
 		fact = w.type_fact(next) or { break }
 	}
-	state := if w.control.checkpoint(0) {
-		AliasState.unchecked
-	} else if fact.alias == .valid {
-		AliasState.valid
-	} else {
-		AliasState.invalid
+	mut target := fact.alias
+	if target == checking_alias { target = AliasState.invalid }
+	if w.control.checkpoint(0) { target = unchecked_alias }
+	for trail.len > 0 {
+		mut prior := trail.pop()
+		value := prior.value
+		wrapped := value != none && value.shape.head() != .nominal
+		if wrapped && target is &TypeFact { target = prior }
+		prior.alias = target
 	}
-	for mut visited in trail { visited.alias = state }
-	return if state == .valid { initial } else { none }
+	if target !is &TypeFact { return none }
+	return if view == .declared { initial } else { target.value }
 }
 
 enum TypeView {
@@ -50,9 +59,8 @@ fn (w &World) representation(value ValueType, view TypeView) ?ValueType {
 	for {
 		layer := typ.shape.head()
 		if layer == .nominal {
-			nominal := typ.nominal() or { return typ }
-			owner := nominal.alias_owner() or { return typ }
-			typ = w.alias_type(owner)?
+			owner := typ.head.alias_owner() or { return typ }
+			typ = w.alias_type(owner, .resolved)?
 			continue
 		}
 		if view == .receiver && layer == .reference {

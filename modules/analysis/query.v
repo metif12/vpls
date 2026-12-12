@@ -1,9 +1,9 @@
 module analysis
 
+import modules.ast { ImportSummary }
 import modules.hir {
 	Body,
 	BodyId,
-	ItemId,
 	IndexRevision,
 	NameSite,
 	Region,
@@ -11,12 +11,7 @@ import modules.hir {
 	HeaderRefs,
 }
 import modules.parser { Parse, ParseBuffer }
-import modules.resolve {
-	World,
-	BindingFacts,
-	NameQuery,
-	SourceBindings,
-}
+import modules.resolve { BindingFacts, SourceBindings }
 import modules.storage { Cache }
 import modules.task { Control }
 import modules.syntax { Element, Walk }
@@ -46,17 +41,13 @@ fn (v &RegionMemo) cache_cost() uint {
 		cost += uint(types.sites.cap) * sizeof(NameSite[string])
 		for site in types.sites { cost += uint(site.id.len) }
 	}
-	if bound := v.bound {
-		cost += bound.cache_cost()
-	}
+	if bound := v.bound { cost += bound.cache_cost() }
 	if parsed := v.parsed {
 		cost += parsed.tree.packed_bytes()
 		if file := parsed.file { cost += uint(file.tree.source.len) }
 	}
 	prepared := v.prepared or { return cost }
-	for body in prepared.bodies {
-		cost += body.cache_cost()
-	}
+	for body in prepared.bodies { cost += body.cache_cost() }
 	return cost
 }
 
@@ -75,67 +66,37 @@ struct PreparedRegion {
 	entry  &RegionEntry
 }
 
-fn (p PreparedRegion) candidates(name string, world &World) !BindingFacts {
-	if cached := p.entry.value.bound {
-		if cached.in_world(world) != none { return cached }
-	}
-	query := NameQuery{ source: p.region, name: name }
-	return query.candidates(world)
-}
-
 @[heap]
 struct Regions {
 	syntax   &Parse @[required]
 	parsing  &ParseBuffer = &ParseBuffer{ limit: 1024 * 1024 }
 	revision &IndexRevision @[required]
 mut:
-	epoch u64
-	slots map[BodyId]&RegionEntry
-	cache ?&Cache[RegionMemo]
+	imports ?&ImportSummary
+	epoch   u64
+	slots   map[BodyId]&RegionEntry
+	cache   ?&Cache[RegionMemo]
 }
 
 fn (mut q Regions) input(parsed &Parse) {
 	if parsed.entry != .file { return }
-	if previous := q.parsed() {
-		if voidptr(previous) == voidptr(parsed) { return }
-	}
+	previous := q.parsed()
+	if previous != none && voidptr(previous) == voidptr(parsed) { return }
 	mut query := q.query(BodyId(0))
 	q.epoch++
 	query.value.parsed = ParsedRegion{parsed.tree, parsed}
 	query.changed()
 }
 
-fn (q &Regions) epoch_of(node Element) u64 {
-	root := q.parsed() or { return 0 }
-	return if voidptr(root.tree) == voidptr(node.tree) { q.epoch } else { 0 }
-}
-
-struct CachedBodies {
-mut:
-	work     hir.BodyLowering
-	previous map[int]&Body
-}
-
-fn (mut b CachedBodies) body(node Element, owner ItemId) ?&Body {
-	if body := b.previous[owner.ordinal] { return body }
-	return b.work.body(node, owner)
-}
-
-fn (q &Regions) lower(node Element, epoch u64, control Control) !Region {
-	mut revision := q.revision
-	index := revision.index()
-	if node.kind != .root || epoch == 0 || q.slots.len <= 1 {
-		return index.lower(node, control)
-	}
-	work := hir.BodyLowering{ control: control }
-	mut bodies := CachedBodies{ work: work }
+fn (q &Regions) bodies(epoch u64, control Control) !map[int]&Body {
+	mut previous := map[int]&Body{}
 	for _, entry in q.slots {
 		control.poll(0)!
 		if entry.value.epoch != epoch { continue }
 		region := entry.value.prepared or { continue }
-		for body in region.bodies { bodies.previous[body.owner.ordinal] = body }
+		for body in region.bodies { previous[body.owner.ordinal] = body }
 	}
-	return index.region(node, control, mut bodies)
+	return previous
 }
 
 fn (q &Regions) cached(id BodyId) ?&RegionEntry {
@@ -162,7 +123,8 @@ fn (mut q Regions) query(id BodyId) &RegionEntry {
 		q.discard(none)
 		&Cache[RegionMemo]{}
 	}
-	entry := cache.insert(RegionMemo{ id: id, owner: q })
+	value := RegionMemo{ id: id, owner: q }
+	entry := cache.insert(value, .evictable)
 	q.slots[id] = entry
 	return entry
 }
@@ -171,7 +133,7 @@ fn (mut q Regions) discard(keep ?BodyId) {
 	if q.slots.len == 0 { return }
 	mut slots := q.slots.move()
 	for id, mut entry in slots {
-		if keep != none && id == keep {
+		if keep == ?BodyId(id) {
 			q.slots[id] = entry
 		} else {
 			entry.remove()
@@ -179,7 +141,8 @@ fn (mut q Regions) discard(keep ?BodyId) {
 	}
 }
 
-fn (mut q Regions) detach() {
+fn (mut q Regions) detach(imports ?&ImportSummary) {
+	q.imports = imports
 	q.discard(none)
 	q.cache = none
 }
@@ -235,7 +198,8 @@ mut:
 	slot    int
 }
 
-fn (p &Project) regions(file FileId, range Span, detail resolve.BindingDetail) !RangeQuery {
+fn (p &Project) regions(file FileId, range Span,
+	detail resolve.BindingDetail) !RangeQuery {
 	input := p.source(file) or { return error('missing source') }
 	id := input.query_id(range)!
 	root := input.select_region(id)
@@ -287,7 +251,7 @@ fn (mut q RangeQuery) bind(node Element) !BoundRange {
 	}
 	source := if mut buffers := q.buffers {
 		index := input.index()
-		region := index.region(root, world.control, mut buffers.bodies)!
+		region := buffers.bodies.region(index, root, {})!
 		buffers.bindings.bind(world, &region)!
 	} else {
 		input.bind(root, world)!

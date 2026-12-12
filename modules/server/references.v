@@ -13,13 +13,18 @@ import modules.vfs { FileId }
 import modules.lsp { DocumentHighlight, Location, PositionParams }
 import modules.rpc { Payload }
 
+enum ReferenceSet {
+	all
+	uses
+}
+
 fn (mut s Session) references(request Call) !Payload {
 	params := request.arguments[lsp.ReferenceParams]()!
 	point := s.position(params.PositionParams)!
-	mut d := &s.documents
 	found := point.occurrences(none)!
 	include := params.context.include_declaration
-	return Payload.from(d.locations(found, include)!)
+	set := if include { ReferenceSet.all } else { .uses }
+	return Payload.from(s.documents.locations(found, set)!)
 }
 
 fn (p DocumentPosition) occurrences(file ?FileId) !Occurrences {
@@ -30,24 +35,23 @@ fn (p DocumentPosition) occurrences(file ?FileId) !Occurrences {
 	at := p.resolve()!
 	if file != none && p.index().surface.templates.len == 0 {
 		site := at.site(.symbol) or { return hir.no_occurrences }
-		return at.project.references_at(at.file, site, file)
+		return at.project.usages(site, file)
 	}
 	return at.occurrences(file)
 }
 
-fn (q ProjectPosition) references(include bool) ![]Location {
-	mut documents := q.documents
+fn (q ProjectPosition) references(set ReferenceSet) ![]Location {
 	found := q.occurrences(none)!
-	return documents.locations(found, include)
+	return q.documents.locations(found, set)
 }
 
-fn (mut d Documents) locations(found Occurrences, include bool) ![]Location {
-	mut locations := []Location{cap: found.items.len}
-	for group in found.by_file() {
+fn (d &Documents) locations(all Occurrences, set ReferenceSet) ![]Location {
+	mut locations := []Location{cap: all.items.len}
+	for group in all.by_file() {
 		view := d.project_view(group[0].file)!
 		mut cursor := view.text.cursor(d.encoding)
 		for use in group {
-			if !include && use.kind == .declaration { continue }
+			if set == .uses && use.kind == .declaration { continue }
 			range := cursor.range(use.range.start, use.range.end)!
 			locations << Location{view.uri, range}
 		}
@@ -62,12 +66,12 @@ fn (q ProjectPosition) occurrences(file ?FileId) !Occurrences {
 	site := q.site(.symbol) or { return hir.no_occurrences }
 	mut items := []Occurrence{}
 	target := q.target(site) or {
-		return base.references_at(q.file, site, file)
+		return base.usages(site, file)
 	}
 	builds := target.builds(none)!
 	for i in 0 .. builds.len {
 		snapshot := builds.project(i)!
-		found := snapshot.references_at(q.file, site, file)
+		found := snapshot.usages(site, file)
 		documents.files.poll(0)!
 		if builds.len == 1 { return found }
 		items << found.items

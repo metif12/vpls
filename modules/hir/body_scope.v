@@ -11,7 +11,9 @@ import modules.ast {
 	TypeRef,
 }
 import modules.lexer { Identifier }
-import modules.syntax { Element, Walk }
+import modules.syntax { Element, Kind, Walk }
+
+const function_kinds = [Kind.function_expression, .lambda_expression]!
 
 struct NestedFunction {
 	scope ScopeId
@@ -33,7 +35,7 @@ struct LexicalScope {
 	boundary ScopeId
 	function int
 mut:
-	argument int = -1
+	argument ?int
 	interval Span
 }
 
@@ -56,19 +58,17 @@ fn (mut scopes LexicalScopes) index_subtrees() {
 	}
 }
 
-@[params]
-struct ScopeOrigin {
-	isolated bool
-	function ?Element
-}
-
-fn (mut l BodyLowering) scope(parent ScopeId, origin ScopeOrigin) ScopeId {
+fn (mut l BodyLowering) scope(parent ScopeId, owner ?Element) ScopeId {
 	id := ScopeId{l.scopes.len}
 	outer := l.scopes[parent.index]
-	boundary := if origin.isolated { id } else { outer.boundary }
+	mut boundary := outer.boundary
 	mut function := outer.function
-	if node := origin.function {
-		l.functions << NestedFunction.read(node, id)
+	if node := owner {
+		alias := node.kind in [.type_declaration, .sum_declaration]
+		if !alias && node.kind != .lambda_expression { boundary = id }
+	}
+	if owner != none && owner.kind in function_kinds {
+		l.functions << NestedFunction.read(owner, id)
 		function = l.functions.len
 	}
 	l.scopes << LexicalScope{
@@ -85,14 +85,19 @@ fn (mut l BodyLowering) error_scope(parent ScopeId) ScopeId {
 	return scope
 }
 
-fn (mut l BodyLowering) handler(node Element, scope ScopeId) ?Element {
+fn (mut l BodyLowering) handler(node Element, scope ScopeId) ?Operand {
 	mut children := node.children()
 	operand := children.node()?
 	block := children.seek(.block)?
 	inner := l.error_scope(scope)
-	handler := BodyFrame.region(block, inner)
-	l.frames << handler
-	return operand
+	l.frames << BodyFrame.region(block, inner)
+	mut tokens := block.walk()
+	tokens.token()?
+	literal := tokens.token()?.token == .kw_none
+	keep := literal && tokens.token()?.token == .right_brace
+	use := if keep { ValueUse.optional_fallback } else { .unwrap }
+	l.value_steps << use
+	return Operand{ node: operand }
 }
 
 fn (mut l BodyLowering) closure(node Element, outer ScopeId) ?ValueOrigin {
@@ -100,7 +105,7 @@ fn (mut l BodyLowering) closure(node Element, outer ScopeId) ?ValueOrigin {
 	block := node.lookup(.block)?
 	signature_scope := l.scope(outer)
 	l.parameters(node, signature_scope)
-	scope := l.scope(signature_scope, isolated: true, function: node)
+	scope := l.scope(signature_scope, node)
 	l.capture_list(node, outer, scope)
 	l.arguments(function, signature_scope, scope)
 	signature := BodyFrame{
@@ -122,7 +127,8 @@ fn (mut l BodyLowering) capture_list(node Element,
 		token := binding.token
 		spelling := token.borrowed_text()
 		if Identifier.unescape(spelling) == '_' { continue }
-		id := l.path_part(token, parent, kind: .capture)
+		use := ReferenceUse{ kind: .capture }
+		id := l.path_part(token, parent, use)
 		name := l.references[id.index].name
 		l.locals << Local{name, scope, id.index + 1, .capture, binding.mutable}
 	}
@@ -131,7 +137,7 @@ fn (mut l BodyLowering) capture_list(node Element,
 fn (mut l BodyLowering) lambda(node Element, parent ScopeId) {
 	mut children := node.children()
 	parameters := children.seek(.lambda_parameters) or { return }
-	scope := l.scope(parent, function: node)
+	scope := l.scope(parent, node)
 	for name in Binding.names(parameters) {
 		l.binding(name, .parameter, scope)
 	}
@@ -201,7 +207,7 @@ fn (mut l BodyLowering) reflection_loop(node Element, parent ScopeId) {
 	scope := l.scope(parent)
 	for child in node.children() {
 		if child.kind != .parameter_name { continue }
-		binding := Binding.cast(child, false) or { continue }
+		binding := Binding.cast(child) or { continue }
 		l.binding(binding, .reflection, scope)
 	}
 	iterable := BodyFrame{ scope: parent, walk: Walk.single(value) }
@@ -281,7 +287,8 @@ fn (mut l BodyLowering) reference(node Element, scope ScopeId,
 
 fn (mut l BodyLowering) path(path NamePath, scope ScopeId,
 	kind ReferenceKind) ReferenceId {
-	mut receiver := l.path_part(path.root, scope, kind: kind)
+	root := ReferenceUse{ kind: kind }
+	mut receiver := l.path_part(path.root, scope, root)
 	for name in path.members {
 		use := l.direct_member(receiver, kind, .path)
 		receiver = l.path_part(name, scope, use)
@@ -316,7 +323,7 @@ fn (mut l BodyLowering) path_part(token Element, scope ScopeId,
 	if token.token == .dot { word = '' }
 	if use.source == .none { word = Identifier.unescape(word) }
 	name := l.names.intern(word)
-	l.references << Reference{use, name, scope}
+	l.references << Reference{use, name, scope, none}
 	if use.kind != .signature_type {
 		span := Span{token.start, token.end}
 		l.reference_spans << NameSite[ReferenceId]{id, span}
@@ -362,16 +369,11 @@ fn (mut l BodyLowering) specialize(id ReferenceId, arguments Walk) {
 	l.applications.append(id, actual)
 }
 
-fn (mut l BodyLowering) type_declaration(node Element, parent ScopeId) {
-	l.declarations(node, .type_name, parent, none)
-	isolated := node.kind !in [.type_declaration, .sum_declaration]
-	scope := l.scope(parent, isolated: isolated)
-	l.parameters(node, scope)
-	l.children(node, scope, .value)
-}
-
-fn (mut l BodyLowering) aggregate(node Element, parent ScopeId) {
-	scope := l.scope(parent, isolated: true)
+fn (mut l BodyLowering) type_scope(node Element, parent ScopeId) {
+	named := node.kind !in [.struct_type, .union_type]
+	if named { l.declarations(node, .type_name, parent, none) }
+	scope := l.scope(parent, node)
+	if named { l.parameters(node, scope) }
 	l.children(node, scope, .value)
 }
 
@@ -399,20 +401,16 @@ fn (mut l BodyLowering) arguments(function Function,
 	receiver := function.receiver()
 	parameters := function.parameters()
 	mut types := []?ValueOrigin{}
-	if parameter := receiver {
-		types << l.parameter_type(parameter, signature)
+	if param := receiver { types << l.parameter_type(param, signature) }
+	for param in parameters { types << l.parameter_type(param, signature) }
+	mut slot := 0
+	if param := receiver {
+		l.declarations(param.syntax, .receiver, scope, types[slot])
+		slot++
 	}
-	for parameter in parameters {
-		types << l.parameter_type(parameter, signature)
-	}
-	mut index := 0
-	if parameter := receiver {
-		l.declarations(parameter.syntax, .receiver, scope, types[index])
-		index++
-	}
-	for parameter in parameters {
-		l.declarations(parameter.syntax, .parameter, scope, types[index])
-		index++
+	for param in parameters {
+		l.declarations(param.syntax, .parameter, scope, types[slot])
+		slot++
 	}
 }
 

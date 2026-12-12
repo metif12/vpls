@@ -50,11 +50,9 @@ fn Campaign.declaration_items() ! {
 		revised := revisions.revise(file, content)!
 		actual := surface.revise(file.tree, revised.tree)
 		expected_surface := Surface.lower(revised.tree)
-		ItemModel.compare(actual, expected_surface)
-		assert actual.origins == expected_surface.origins, content
+		ItemModel.compare(actual, expected_surface)!
 		original := Surface.lower(file.tree)
-		ItemModel.compare(surface, original)
-		assert surface.origins == original.origins
+		ItemModel.compare(surface, original)!
 	}
 }
 

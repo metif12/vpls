@@ -19,7 +19,7 @@ pub struct Project {
 mut:
 	world       &World
 	occurrences ?ReferenceMemo
-	file_colors FileColors
+	file_colors ?FileColors
 	instances   InstanceCache
 pub:
 	revision        u64
@@ -66,7 +66,7 @@ pub fn (p &Project) refresh(revision u64, sources []Source) !&Project {
 		revision:    revision
 		occurrences: p.reference_changes(sources)
 		instances:   InstanceCache{}
-		file_colors: FileColors{}
+		file_colors: none
 	}
 }
 
@@ -88,13 +88,13 @@ pub fn (p &Project) definition_site(file FileId, offset int) ?DefinitionSite {
 	input := p.source(file)?
 	point := Span{offset, offset}
 	index := input.index()
-	owner := index.owner(point)?.item
-	if link := index.declaration_at(owner, point) { return link }
-	if reference := input.header(owner, point) {
+	owner := index.owner(point)?
+	if link := index.declaration_at(owner.item, point) { return link }
+	if reference := input.header(owner.item, point) {
 		link := p.world.header_definition(reference)?
 		return link
 	}
-	source := input.bind(point, p.world) or { return none }
+	source := input.bind(owner.body, p.world) or { return none }
 	if link := source.definition_at(offset) { return link }
 	site := NameSite.at(source.dependent, offset)?
 	return site
@@ -178,11 +178,10 @@ fn (p &Project) reference_changes(sources []Source) ?ReferenceMemo {
 
 pub fn (mut p Project) references(file FileId, offset int) Occurrences {
 	site := p.definition_site(file, offset) or { return hir.no_occurrences }
-	return p.references_at(file, site, none)
+	return p.usages(site, none)
 }
 
-pub fn (mut p Project) references_at(file FileId,
-	site DefinitionSite, only ?FileId) Occurrences {
+pub fn (mut p Project) usages(site DefinitionSite, only ?FileId) Occurrences {
 	if site is MemberSite {
 		mut uses := []Occurrence{}
 		for id in p.members(site).symbols {
@@ -195,7 +194,7 @@ pub fn (mut p Project) references_at(file FileId,
 	if symbol.kind == .declaration {
 		return p.declaration_references(symbol, only).Occurrences
 	}
-	source := p.source(file) or { return hir.no_occurrences }
+	source := p.source(symbol.owner.file) or { return hir.no_occurrences }
 	bound := source.bind(link.source, p.world) or {
 		return hir.no_occurrences
 	}

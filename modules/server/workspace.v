@@ -1,7 +1,7 @@
 module server
 
 import modules.analysis { Project, Projects }
-import modules.lsp { FileEvent }
+import modules.lsp { FileAnchor, FileEvent }
 import modules.rpc { Fault, Payload }
 import modules.sequence { lower_bound }
 import modules.project {
@@ -9,7 +9,6 @@ import modules.project {
 	WorkspaceInputs,
 	LocalPath,
 	Membership,
-	Reachability,
 	ModuleGraph,
 	ModuleSet,
 	Workspace,
@@ -121,12 +120,11 @@ fn (mut d Documents) project(view View) !&Project {
 	return d.local_workspace().focus(view)
 }
 
-fn (read &WorkspaceRead) focus(initial View) !&Project {
+fn (read &WorkspaceRead) focus(view View) !&Project {
 	mut d := read.documents
-	read.load_dependencies(initial) or {
+	read.dependencies(view) or {
 		return Fault{.content_modified, err.msg()}
 	}
-	view := d.project_view(initial.id)!
 	for id, _ in d.lost {
 		if id in d.projects.modules().owners { return lost_document }
 	}
@@ -142,14 +140,15 @@ fn (d &Documents) project_view(id FileId) !View {
 	}
 }
 
-fn (read &WorkspaceRead) load_dependencies(view View) ! {
+fn (read &WorkspaceRead) dependencies(view View) ! {
 	mut d := read.documents
-	if !d.projects.needs_discovery(view)! { return }
+	d.validate(FileAnchor{view.id, view.revision})!
+	if !d.projects.needs_discovery(view.id)! { return }
 	membership := read.membership(view.uri)!
 	if d.projects.install(membership) {
 		d.tokens = TokenCache{ budget: d.tokens.budget, clock: d.tokens.clock }
 	}
-	d.projects.discovered(d.store.view(view.id)!)
+	d.projects.discovered(view.id)
 }
 
 fn (read &WorkspaceRead) membership(uri string) !Membership {
@@ -157,7 +156,7 @@ fn (read &WorkspaceRead) membership(uri string) !Membership {
 	if modules := read.graph.dependencies(uri) {
 		read.load([modules])!
 		inputs := modules.inputs(d.store)!
-		return Membership.from([inputs], read.graph.SourceSelection)
+		return read.graph.SourceSelection.membership([inputs])
 	}
 	loaded := d.discover_file(uri)!
 	membership := Membership.load(mut d.store, loaded)!
@@ -178,32 +177,6 @@ fn (mut d Documents) module_context(uri string) !ModuleGraph {
 	return graph.context(uri) or {
 		return Fault{.request_failed, 'unknown module build context'}
 	}
-}
-
-struct ModuleReach {
-	uri       string
-	direction Reachability
-}
-
-fn (mut d Documents) workspace_project(anchor string, base &Project,
-	reach ?ModuleReach) !&Project {
-	if focus := reach {
-		file := d.store.id(focus.uri) or { FileId(-1) }
-		local := focus.direction == .dependencies
-		if local && base.source(file) != none { return base }
-	}
-	read := d.workspace()!
-	if anchor !in read.graph.files { return base }
-	context := read.graph.context(anchor) or {
-		return Fault{.request_failed, 'ambiguous module build context'}
-	}
-	modules := if focus := reach {
-		context.reachable(focus.uri, focus.direction) or { return base }
-	} else {
-		context.modules
-	}
-	read.load([modules])!
-	return d.build(modules, base)
 }
 
 fn (mut d Documents) build(modules ModuleSet, base ?&Project) !&Project {
@@ -229,11 +202,11 @@ fn (read &WorkspaceRead) stage(uris []string, mut disk DiskChanges) ! {
 	for uri in uris {
 		d.files.poll(0)!
 		if uri in disk { continue }
-		id := d.store.id(uri) or { FileId(-1) }
-		d.synchronized(id)!
+		id := d.store.find(uri, .loaded)
+		if id != none { d.synchronized(id)! }
 		if d.store.disk(id) != none { continue }
 		file := read.files[uri] or { project.CapturedFile{} }
-		if file.disk == none && d.store.is_open(id) { continue }
+		if file.disk == none && id != none { continue }
 		disk[uri] = file.disk or { d.workspace_source.read(uri)! }
 	}
 }
@@ -281,7 +254,7 @@ fn (mut d Documents) refresh_workspace(events []FileEvent) ! {
 		if uri in changes { continue }
 		changes[uri] = none
 		if event.kind == .deleted { continue }
-		if d.store.loaded(uri) != none {
+		if d.store.find(uri, .loaded) != none {
 			changes[uri] = d.workspace_source.read(uri)!
 		} else if graph := d.graph {
 			topology = topology || uri in graph.files
@@ -296,8 +269,7 @@ fn (mut d Documents) refresh_workspace(events []FileEvent) ! {
 		}
 		if topology { continue }
 		mut graph := d.graph or { continue }
-		id := d.store.id(uri) or { FileId(-1) }
-		if d.store.is_open(id) { continue }
+		if d.store.find(uri, .open) != none { continue }
 		slot := lower_bound(graph.local[..graph.warmed], uri)
 		if slot >= graph.warmed { continue }
 		if graph.local[slot] == uri { graph.warmed = slot }

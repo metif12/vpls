@@ -49,12 +49,13 @@ pub fn (c SemanticCapabilities) options() !TokenOptions {
 		return TokenOptions{}
 	}
 	mut types := []string{}
-	mut mapping := []int{len: int(HighlightKind.number) + 1, init: -1}
+	count := int(HighlightKind.number) + 1
+	mut mapping := []?u32{len: count, init: none}
 	for kind, name in token_types {
 		if name !in c.types {
 			continue
 		}
-		mapping[int(kind)] = types.len
+		mapping[int(kind)] = u32(types.len)
 		types << name
 	}
 	mut modifiers := []string{}
@@ -109,7 +110,7 @@ pub:
 
 @[noinit]
 pub struct TokenOptions {
-	types []int
+	types []?u32
 	masks []u32
 pub:
 	provider ?SemanticProvider

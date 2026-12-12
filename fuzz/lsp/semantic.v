@@ -122,31 +122,34 @@ fn (mut files ModuleFiles) imports(enc PositionEncoding) !ImportProgram {
 }
 
 struct ImportRoute {
-	left  int = -1
+	left  ?int
 	right int = 1
 	guard Predicate
 }
 
 fn (r ImportRoute) mutate(world &SemanticWorld) !ImportRoute {
 	choice := rand.intn(4)!
-	if choice == 0 {
+	if r.left != none && choice == 0 {
 		return ImportRoute{ ...r, guard: Predicate.generate(world.arch)! }
 	}
-	if choice == 1 {
+	if r.left != none && choice == 1 {
 		guard := Predicate{'!(${r.guard.text})', !r.guard.active}
 		return ImportRoute{ ...r, guard: guard }
 	}
 	count := world.imports.providers.len
-	left := rand.intn(count + 1)! - 1
+	previous := r.left or { count }
+	next := 1 + rand.intn(count)!
+	index := (previous + next) % (count + 1)
+	left := if index == count { none } else { index }
 	distance := 1 + rand.intn(count - 1)!
-	right := (int_max(0, left) + distance) % count
+	right := (index + distance) % count
 	return ImportRoute{left, right, r.guard}
 }
 
 fn (p ImportProgram) source(route ImportRoute) string {
 	header := p.header
-	if route.left < 0 { return header }
-	left := p.providers[route.left].name
+	slot := route.left or { return header }
+	left := p.providers[slot].name
 	right := p.providers[route.right].name
 	guard := '$if ${route.guard.text} { import ${left} as _ }'
 	return header + guard + ' $else { import ${right} as _ }'
@@ -155,8 +158,8 @@ fn (p ImportProgram) source(route ImportRoute) string {
 fn (p ImportProgram) verify(mut client Client, route ImportRoute) ! {
 	mut definitions := []Location{}
 	mut references := []Location{}
-	slot := if route.guard.active { route.left } else { route.right }
-	if route.left >= 0 {
+	if left := route.left {
+		slot := if route.guard.active { left } else { route.right }
 		target := p.providers[slot].site
 		definitions << target
 		references = [target, p.caller]
@@ -225,7 +228,6 @@ fn (t MutationSequence) validate(size int) ! {
 fn (t MutationSequence) mutate(count int, suffix []int) !MutationSequence {
 	at := rand.intn(t.slots.len)!
 	if suffix.len > 0 {
-		if suffix.any(it < 0) { return error('invalid splice') }
 		mut slots := t.slots[..at + 1].clone()
 		for slot in suffix { slots << slot % count }
 		return MutationSequence{slots, t.context}
@@ -238,7 +240,8 @@ fn (t MutationSequence) mutate(count int, suffix []int) !MutationSequence {
 		2 { slots[at] = rand.intn(count)! }
 		else { rand.shuffle(mut slots)! }
 	}
-	return MutationSequence{slots, t.context}
+	seed := if slots == t.slots { rand.u32() } else { t.context }
+	return MutationSequence{slots, seed}
 }
 
 fn (t MutationSequence) tuple_source(domains []EnumType) []string {
@@ -258,7 +261,7 @@ fn (t MutationSequence) tuple_source(domains []EnumType) []string {
 
 fn (t MutationSequence) check_tuple(mut session SemanticSession) ! {
 	rand.seed([t.context, t.context >> 16])
-	world := session.world
+	world := session.trace.world
 	mut lines := t.tuple_source(world.domains)
 	mut locals := []string{len: t.slots.len, init: 'v${index}'}
 	if rand.intn(2)! == 0 { locals[rand.intn(locals.len)!] = '_' }
@@ -339,15 +342,37 @@ const probe_scalars = [
 	Scalar{'bool', 'true'},
 ]!
 
-struct CallShape {
-	required int
-	actual   int
-	tail     ParameterTail
-	argument Scalar
-	changed  Scalar
+fn (s Scalar) wrap() !Scalar {
+	value := s.literal
+	expr := match rand.intn(5)! {
+		0 { return Scalar{'[]' + s.name, '[${value}]'} }
+		1 { '[${value}][0]' }
+		2 { 'if true { ${value} } else { ${value} }' }
+		3 { "{'key': ${value}}['key']" }
+		else { '(${value})' }
+	}
+	return Scalar{s.name, expr}
 }
 
-fn CallShape.generate() !CallShape {
+fn Scalar.generate() !Scalar {
+	mut value := rand.element(probe_scalars)!
+	for _ in 0 .. rand.intn(4)! { value = value.wrap()! }
+	return value
+}
+
+struct CallShape {
+	required int
+	tail     ParameterTail
+	typ      string
+}
+
+struct CallProbe {
+	initial CallShape
+	changed CallShape
+	args    []Scalar
+}
+
+fn CallProbe.generate() !CallProbe {
 	tail := rand.element([ParameterTail.fixed, .optional, .variadic])!
 	required := rand.intn(5)!
 	maximum := required + int(tail == .optional)
@@ -357,52 +382,49 @@ fn CallShape.generate() !CallShape {
 		2 { required }
 		else { maximum + rand.intn(5)! }
 	}
-	argument := rand.intn(probe_scalars.len)!
-	distance := 1 + rand.intn(probe_scalars.len - 1)!
-	other := (argument + distance) % probe_scalars.len
-	return CallShape{
-		required: required
-		actual:   actual
-		tail:     tail
-		argument: probe_scalars[argument]
-		changed:  probe_scalars[other]
+	typ := Scalar.generate()!
+	other := Scalar.generate()!.name
+	next := if typ.name == other { '[]' + other } else { other }
+	before := CallShape{required, tail, typ.name}
+	after := CallShape{required + 1, tail, next}
+	mut args := []Scalar{len: actual, init: typ}
+	for slot in 0 .. actual {
+		if rand.intn(3)! == 0 { args[slot] = Scalar.generate()! }
 	}
+	return CallProbe{before, after, args}
 }
 
-fn (c CallShape) parameters(extended bool) string {
-	count := c.required + int(extended)
-	typ := if extended { c.changed.name } else { c.argument.name }
-	mut params := []string{len: count, init: 'p${index} ${typ}'}
+fn (c CallShape) parameters() string {
+	typ := c.typ
+	mut params := []string{len: c.required, init: 'p${index} ${typ}'}
 	if c.tail == .optional { params << 'last ?${typ}' }
 	if c.tail == .variadic { params << 'rest ...${typ}' }
 	return params.join(', ')
 }
 
-fn (c CallShape) check(mut issues ProbeIssues, site Range, edited bool) ! {
-	minimum := c.required + int(edited)
+fn (c CallShape) check(mut out ProbeIssues, site Range, args []Scalar) ! {
+	minimum := c.required
 	maximum := minimum + int(c.tail == .optional)
-	actual := c.actual
+	actual := args.len
 	if actual < minimum {
 		message := 'expected at least ${minimum} arguments, got ${actual}'
-		issues.expect(site, 'argument_count', message)!
+		out.expect(site, 'argument_count', message)!
 	}
 	if c.tail != .variadic && actual > maximum {
 		message := 'expected at most ${maximum} arguments, got ${actual}'
-		issues.expect(site, 'argument_count', message)!
+		out.expect(site, 'argument_count', message)!
 	}
-	if !edited { return }
-	width := c.argument.literal.len
-	mut limit := actual
-	if c.tail != .variadic { limit = int_min(limit, maximum) }
 	mut column := site.end.character + 1
-	for slot in 0 .. limit {
-		optional := slot == minimum && c.tail == .optional
-		typ := if optional { '?' + c.changed.name } else { c.changed.name }
-		message := 'expected `${typ}`, got `${c.argument.name}`'
+	for slot, arg in args {
+		if slot >= maximum && c.tail != .variadic { break }
 		start := Position{site.start.line, column}
-		end := Position{start.line, column + width}
-		issues.expect(Range{start, end}, 'type_mismatch', message)!
+		end := Position{start.line, column + arg.literal.len}
 		column = end.character + 2
+		if arg.name == c.typ { continue }
+		optional := slot == minimum && c.tail == .optional
+		typ := if optional { '?' + c.typ } else { c.typ }
+		message := 'expected `${typ}`, got `${arg.name}`'
+		out.expect(Range{start, end}, 'type_mismatch', message)!
 	}
 }
 
@@ -410,7 +432,7 @@ struct DiagnosticProbe {
 	form  ProbeForm
 	name  string
 	range Range
-	call  ?CallShape
+	call  ?CallProbe
 }
 
 const probe_padding = '/*中😀*/ '
@@ -433,9 +455,8 @@ fn (form ProbeForm) emit(mut lines []string, column int) !DiagnosticProbe {
 		lines << if form == .initializer { base + ': 0}' } else { base }
 		return DiagnosticProbe{form, name, range, none}
 	}
-	call := CallShape.generate()!
-	value := call.argument.literal
-	args := []string{len: call.actual, init: value}
+	call := CallProbe.generate()!
+	args := call.args.map(it.literal)
 	lines << base + '(${args.join(', ')})'
 	return DiagnosticProbe{form, name, range, call}
 }
@@ -467,7 +488,8 @@ fn (p DiagnosticProbes) schema(mask u32) string {
 		enabled := mask & (u32(1) << i) != 0
 		if probe.call == none && enabled { fields << '${probe.name} int' }
 		call := probe.call or { continue }
-		params := call.parameters(enabled)
+		signature := if enabled { call.changed } else { call.initial }
+		params := signature.parameters()
 		receiver := if probe.form == .method { '(r Record) ' } else { '' }
 		functions << 'fn ${receiver}${probe.name}(${params}) {}'
 	}
@@ -476,18 +498,25 @@ fn (p DiagnosticProbes) schema(mask u32) string {
 	return fields.join('\n')
 }
 
-type ProbeIssues = []Diagnostic
+struct ProbeIssues {
+	items []Diagnostic
+mut:
+	next int
+}
 
 fn (mut p ProbeIssues) expect(range Range, code string, message string) ! {
-	if p.len == 0 { return error('missing ${message}') }
-	issue := p.pop()
+	issue := p.items[p.next] or { return error('missing ${message}') }
+	p.next++
 	want := Diagnostic{range, 1, 'semantic.' + code, 'vpls', message}
 	if issue == want { return }
 	return error('expected ${message}, got ${json2.encode(issue)}')
 }
 
 fn (p DiagnosticProbe) check(mut issues ProbeIssues, enabled bool) ! {
-	if call := p.call { return call.check(mut issues, p.range, enabled) }
+	if call := p.call {
+		signature := if enabled { call.changed } else { call.initial }
+		return signature.check(mut issues, p.range, call.args)
+	}
 	if enabled { return }
 	message := 'type `Record` has no member `${p.name}`'
 	issues.expect(p.range, 'unknown_member', message)!
@@ -498,12 +527,11 @@ fn ProbeIssues.from(report DiagnosticReport) !ProbeIssues {
 		return error('expected a fresh diagnostic report')
 	}
 	items := report.items or { return error('missing diagnostic items') }
-	return ProbeIssues(items.sorted(b.range.start < a.range.start))
+	return ProbeIssues{ items: items }
 }
 
 fn (issues ProbeIssues) finish() ! {
-	if issues.len == 0 { return }
-	extra := issues[issues.len - 1]
+	extra := issues.items[issues.next] or { return }
 	return error('unexpected ${json2.encode(extra)}')
 }
 

@@ -61,7 +61,7 @@ fn (m SignatureModel) check(header string, labels []string, points []int) ! {
 		site := source.call(offset) or { panic(m.content) }
 		help := snapshot.signature(site) or { panic(m.content) }
 		assert help.signature == header, m.content
-		assert help.active == active, m.content
+		assert help.active == ?u32(u32(active)), m.content
 		assert help.doc_lines() == ['Docs.']
 		assert help.parameters.len == labels.len
 		report := SignatureOptions{ offsets: true }.report(help)
@@ -77,7 +77,10 @@ fn (m SignatureModel) check(header string, labels []string, points []int) ! {
 			assert span.start <= span.end && span.end <= label.len, m.content
 			previous = span.end
 		}
-		assert help.active >= -1 && help.active < help.parameters.len
+		count := help.parameters.len
+		assert (help.active == none) == (count == 0)
+		current := help.active or { continue }
+		assert current < u32(count)
 	}
 }
 

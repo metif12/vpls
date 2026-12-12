@@ -11,29 +11,28 @@ pub:
 	source    string
 	encoding  Encoding = .utf16
 	line_only bool
-	limit     int      = -1
+	limit     ?int
 	kinds     []string = ['region', 'comment', 'imports']
 }
 
-pub fn (m FoldingModel) verify(folds []Folding) {
+pub fn (m FoldingModel) verify(folds []Folding) ! {
 	mut previous := 0
 	mut ends := []int{}
 	for fold in folds {
-		assert fold.start >= previous
-		m.verify_nested(fold, mut ends)
-		previous = fold.start
+		start, end := fold.start, fold.end
+		if start < previous || start >= end || end > m.source.len {
+			return error('invalid folding interval')
+		}
+		if m.source[start] & 0xc0 == 0x80 { return error('fold start') }
+		if end < m.source.len && m.source[end] & 0xc0 == 0x80 {
+			return error('fold end')
+		}
+		for ends.len > 0 && ends.last() <= start { ends.delete_last() }
+		outer := ends[ends.len - 1] or { m.source.len }
+		if end > outer { return error('crossing folds') }
+		ends << end
+		previous = start
 	}
-}
-
-fn (m FoldingModel) verify_nested(fold Folding, mut ends []int) {
-	assert fold.start < fold.end && fold.end <= m.source.len
-	assert m.source[fold.start] & 0xc0 != 0x80
-	assert fold.end == m.source.len || m.source[fold.end] & 0xc0 != 0x80
-	for ends.len > 0 && ends.last() <= fold.start {
-		ends.delete_last()
-	}
-	assert ends.len == 0 || fold.end <= ends.last()
-	ends << fold.end
 }
 
 pub fn (m FoldingModel) report(folds []Folding, payload Payload) ! {
@@ -49,9 +48,7 @@ pub fn (m FoldingModel) report(folds []Folding, payload Payload) ! {
 	if m.line_only {
 		expected = FoldingModel.by_line(expected)
 	}
-	if m.limit >= 0 {
-		expected.trim(m.limit)
-	}
+	if limit := m.limit { expected.trim(limit) }
 	assert payload.decode[[]FoldingRange]()! == expected
 }
 

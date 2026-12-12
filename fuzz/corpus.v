@@ -97,10 +97,18 @@ fn Campaign.reduce[T](input T, width int, failure IError) T {
 	return smallest
 }
 
-fn Campaign.reproduction[T](name string, input T, failure IError) IError {
+fn Campaign.minimize[T](input T, failure IError) T {
 	mut smallest := input
 	for width := int_max(1, input.steps.len / 2); width > 0; width /= 2 {
 		smallest = Campaign.reduce(smallest, width, failure)
+	}
+	return smallest
+}
+
+fn Campaign.reproduction[T](name string, input T, failure IError) IError {
+	mut smallest := Campaign.minimize(input, failure)
+	$if T is EditSequence {
+		smallest.shrink(failure)
 	}
 	file := 'vpls-${name}-${os.getpid()}.json'
 	path := os.join_path(os.temp_dir(), file)

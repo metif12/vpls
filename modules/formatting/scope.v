@@ -23,7 +23,7 @@ pub struct IndentCursor {
 mut:
 	scan    Scanner = Scanner{ source: '' }
 	opens   []Delimiter
-	anchor  int = -1
+	anchor  ?int
 	newline bool
 	format  FormatDirective = .on
 }
@@ -42,17 +42,17 @@ fn (mut ctx IndentCursor) observe(token Token) {
 		return
 	}
 	if kind.is_trivia() { return }
-	if ctx.anchor < 0 || (ctx.newline && !kind.continues_expression()) {
-		ctx.anchor = token.start
-	}
+	if ctx.newline && !kind.continues_expression() { ctx.anchor = none }
+	anchor := ctx.anchor or { token.start }
+	ctx.anchor = anchor
 	ctx.newline = false
 	if close := kind.closer() {
-		ctx.opens << Delimiter{close, ctx.anchor}
-		ctx.anchor = -1
+		ctx.opens << Delimiter{close, anchor}
+		ctx.anchor = none
 		return
 	}
 	match kind {
-		.comma, .semicolon { ctx.anchor = -1 }
+		.comma, .semicolon { ctx.anchor = none }
 		.right_paren, .right_brace, .right_bracket { ctx.close(kind) }
 		.interpolation_end, .string_end { ctx.close(kind) }
 		else {}
@@ -67,7 +67,7 @@ fn (mut ctx IndentCursor) close(kind Kind) {
 		return
 	}
 	ctx.opens.clear()
-	ctx.anchor = -1
+	ctx.anchor = none
 }
 
 fn (mut ctx IndentCursor) advance(prefix string, control Control) bool {

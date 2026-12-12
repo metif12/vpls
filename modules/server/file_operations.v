@@ -28,7 +28,7 @@ fn (mut d Documents) header_edit(plan RenamePlan, versioned bool) !Payload {
 	for uri in uris {
 		d.files.poll(0)!
 		change := plan[uri]
-		id := d.store.loaded(uri) or {
+		id := d.store.find(uri, .loaded) or {
 			d.store.set_disk(uri, change.original)!
 		}
 		view := d.project_view(id)!
@@ -42,7 +42,7 @@ fn (mut d Documents) header_edit(plan RenamePlan, versioned bool) !Payload {
 	return Payload.from(edit)
 }
 
-fn changed_files[T](mut documents Documents, payload Payload) ! {
+fn Documents.paths[T](mut documents Documents, payload Payload) ! {
 	params := payload.decode[T]()!
 	mut entries := EntryPaths{ resolver: documents.workspace_source }
 	uris := $if T is RenameFilesParams {

@@ -1,7 +1,7 @@
 module main
 
 import modules.analysis { Files, Project, Projects, Source }
-import modules.project { Membership, Module }
+import modules.project { Module, SourceSelection }
 import modules.text { Edit }
 import modules.vfs { FileId, Store }
 
@@ -122,7 +122,7 @@ fn (b Benchmark) dependency_validation(size int) ! {
 	outside := store.open('untitled:outside', 1, '')!
 	files := Files.new(store)
 	mut projects := Projects.new(files)
-	projects.install(Membership.from([modules]))
+	projects.install(SourceSelection{}.membership([modules]))
 	original := projects.project(store.view(ids[0])!)!
 	projects.trim()
 	batch := Benchmark{int_max(20, b.iterations / 100)}

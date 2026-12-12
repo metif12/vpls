@@ -49,6 +49,8 @@ pub:
 pub mut:
 	checks []TypeCheck
 mut:
+	guards          []OptionGuard
+	writes          map[int]AssignmentValue
 	argument_sites  []NameSite[ScopeId]
 	local_spans     []NameSite[LocalId]
 	reference_spans []NameSite[ReferenceId]
@@ -138,7 +140,6 @@ fn (mut l BodyLowering) visit(node Element, scope ScopeId,
 		.sql_statement, .sql_clause { l.sql_region(node, scope) }
 		.select_branch { l.select_arm(node, scope) }
 		.asm_constraint { l.assembly_operand(node, scope) }
-		.struct_type, .union_type { l.aggregate(node, scope) }
 		.builtin_expression { l.builtin(node, scope) }
 		.assignment_statement { l.assignment(node, scope) }
 		.argument { l.argument(node, scope) }
@@ -146,9 +147,10 @@ fn (mut l BodyLowering) visit(node Element, scope ScopeId,
 			l.initializer(node, scope)
 		}
 		.lambda_expression { l.lambda(node, scope) }
-		.struct_declaration, .union_declaration, .enum_declaration,
-		.type_declaration, .sum_declaration, .interface_declaration {
-			l.type_declaration(node, scope)
+		.struct_type, .union_type, .struct_declaration, .union_declaration,
+		.enum_declaration, .type_declaration, .sum_declaration,
+		.interface_declaration {
+			l.type_scope(node, scope)
 		}
 		.sql_expression, .sql_body, .comptime_member,
 		.select_expression, .select_body, .lock_expression,
@@ -158,7 +160,7 @@ fn (mut l BodyLowering) visit(node Element, scope ScopeId,
 		.parameter_list, .declaration_parameters, .type_argument,
 		.type_expression, .channel_expression, .defer_statement,
 		.assert_statement, .unsafe_expression, .labeled_statement,
-		.condition_clause, .for_clause, .range_expression,
+		.condition_clause, .for_clause, .range_expression, .guard_binding,
 		.cast_expression, .type_test_expression, .match_body,
 		.match_pattern, .match_patterns, .expression_list,
 		.update_expression, .string_expression,

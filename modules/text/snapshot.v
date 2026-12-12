@@ -16,50 +16,38 @@ pub fn ContentStamp.new(content string) ContentStamp {
 	return ContentStamp(sum64_string(content, 0).hex())
 }
 
-fn (s Source) lines(mut rows []int) {
-	rows.clear()
+fn (s Source) lines() []int {
+	mut rows := []int{}
 	content := s.content
-	if content.len >= piece_copy_bytes && rows.cap == 0 {
+	if content.len >= piece_copy_bytes {
 		rows.ensure_cap(1 + content.count('\n'))
 	}
 	rows << 0
 	if !content.contains_u8(`\r`) {
 		mut start := 0
-		for {
+		for start < content.len {
 			tail := content.substr_unsafe(start, content.len)
 			newline := tail.index_u8(`\n`)
-			if newline < 0 { return }
+			if newline < 0 { break }
 			start += newline + 1
 			rows << start
 		}
+		return rows
 	}
 	for offset, byte in content {
-		if byte == `\n` { rows << offset + 1 }
+		next := offset + 1
+		if byte == `\n` { rows << next }
 		if byte != `\r` { continue }
-		if offset + 1 == content.len || content[offset + 1] != `\n` {
-			rows << offset + 1
-		}
+		if next == content.len || content[next] != `\n` { rows << next }
 	}
+	return rows
 }
 
-@[direct_array_access]
 pub fn Source.new(content string) !Source {
-	mut start := 0
-	for start < content.len {
-		size := int_min(4096, content.len - start)
-		mut end := start + size
-		for end < content.len {
-			if content[end] & 0xc0 != 0x80 { break }
-			end++
-		}
-		part := content.substr_unsafe(start, end)
-		start = end
-		mut high := u8(0)
-		for byte in part { high |= byte }
-		if high < 0x80 || utf8.validate_str(part) { continue }
-		return error('text must be valid UTF-8')
+	if content.is_pure_ascii() || utf8.validate_str(content) {
+		return Source{content}
 	}
-	return Source{content}
+	return error('text must be valid UTF-8')
 }
 
 fn Source.boundary(content string, offset int) ! {
@@ -72,9 +60,7 @@ fn Source.boundary(content string, offset int) ! {
 }
 
 pub fn (s Source) indexed() &Snapshot {
-	mut rows := []int{}
-	s.lines(mut rows)
-	return &Snapshot{s, rows, []}
+	return &Snapshot{s, s.lines(), []}
 }
 
 fn (s Source) inside_crlf(at int) bool {
@@ -118,8 +104,7 @@ pub fn (s &Snapshot) replaced(content string) !&Snapshot {
 	end := s.line(last)
 	if start == 0 && end == s.content.len { return source.indexed() }
 	piece := content.substr_unsafe(start, end + delta)
-	mut middle := []int{}
-	Source{piece}.lines(mut middle)
+	middle := Source{piece}.lines()
 	count := middle.len - int(last < s.line_count())
 	prefix := s.shared_prefix(first)
 	mut rows := []int{len: first + count + s.line_count() - last - prefix.len}

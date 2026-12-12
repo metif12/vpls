@@ -171,11 +171,11 @@ fn (mut d Documents) index_symbols[T](input OutlineSource) !CachedSymbols {
 fn (read &WorkspaceRead) symbols(uri string) !IndexedSymbols {
 	mut d := read.documents
 	d.files.poll(0)!
-	id := d.store.id(uri) or { FileId(-1) }
+	id := d.store.id(uri)
 	mut catalog := &d.symbols
-	if d.store.is_open(id) {
+	if id != none && d.store.is_open(id) {
 		view := d.project_view(id)!
-		rows := d.files.symbols(view)!.items
+		rows := d.files.symbols(view, .full)!.items
 		cursor := view.text.cursor(d.encoding)
 		doc := SymbolDocument{catalog.options, rows, cursor}
 		stamp := if catalog.deferred { d.files.stamp(view) } else { '' }
@@ -203,7 +203,7 @@ fn (read &WorkspaceRead) symbols(uri string) !IndexedSymbols {
 	return value.data
 }
 
-fn (read &WorkspaceRead) input(uri string, id FileId) !OutlineSource {
+fn (read &WorkspaceRead) input(uri string, id ?FileId) !OutlineSource {
 	file := read.files[uri] or { CapturedFile{} }
 	documents := read.documents
 	snapshot := documents.store.disk(id) or {
@@ -211,15 +211,6 @@ fn (read &WorkspaceRead) input(uri string, id FileId) !OutlineSource {
 		text.Snapshot.new(content)!
 	}
 	return OutlineSource{uri, snapshot, file.syntax}
-}
-
-fn (mut s Session) document_symbols(request Call) !Payload {
-	params := request.arguments[lsp.DocumentSymbolParams]()!
-	view := s.documents.view(params.text_document.uri)!
-	rows := s.documents.files.symbols(view)!.items
-	cursor := view.text.cursor(s.documents.encoding)
-	mut report := SymbolDocument{s.outline_options, rows, cursor}
-	return report.encode(view.uri)
 }
 
 fn (mut s Session) workspace_symbols(request Call) !Payload {
@@ -275,8 +266,7 @@ fn (mut s Session) prime_workspace(imports ?View) ! {
 	for cache.warmed < cache.local.len {
 		d.files.poll(0)!
 		uri := cache.local[cache.warmed]
-		id := d.store.id(uri) or { FileId(-1) }
-		if !d.store.is_open(id) { read.symbols(uri)! }
+		if d.store.find(uri, .open) == none { read.symbols(uri)! }
 		cache.warmed++
 	}
 	if view := imports { d.export_request(view.uri)! }

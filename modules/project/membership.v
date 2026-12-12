@@ -33,7 +33,7 @@ pub fn (input &Workspace) graph() !WorkspaceGraph {
 fn (modules ModuleSet) require_sources(store &Store, disk &DiskChanges) ! {
 	for group in modules {
 		for uri in group.files {
-			if uri in disk || store.loaded(uri) != none { continue }
+			if uri in disk || store.find(uri, .loaded) != none { continue }
 			return error('missing workspace source: ${uri}')
 		}
 	}
@@ -98,10 +98,10 @@ pub fn Membership.load(mut store Store, input &Workspace) !Membership {
 	}
 	for modules in input.groups { modules.require_sources(store, disk)! }
 	store.update_disk(disk)!
-	return Membership.from(input.groups.map(it.inputs(store)!), input.selection)
+	return input.selection.membership(input.groups.map(it.inputs(store)!))
 }
 
-pub fn Membership.from(groups []ModuleInputs, selection SourceSelection) Membership {
+pub fn (s SourceSelection) membership(groups []ModuleInputs) Membership {
 	mut owners := map[FileId]ModuleScope{}
 	mut modules := ModuleInputs{}
 	for inputs in groups {
@@ -110,8 +110,8 @@ pub fn Membership.from(groups []ModuleInputs, selection SourceSelection) Members
 		for input in inputs {
 			ModuleScope.claim(input.files, start, end, mut owners)
 		}
-		if groups.len == 1 { return Membership{selection, inputs, owners} }
+		if groups.len == 1 { return Membership{s, inputs, owners} }
 		modules << inputs
 	}
-	return Membership{selection, modules, owners}
+	return Membership{s, modules, owners}
 }

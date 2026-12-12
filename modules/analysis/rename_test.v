@@ -20,7 +20,7 @@ fn test_local_rename_preserves_shadowing_and_nested_captures() {
 	model := LocalModel.new(content)!
 	source := model.project.source(model.id)?
 	point := content.index('value int')?
-	target := source.local(point)?.prepare_rename(model.file) or {
+	target := source.local(point, none)?.prepare_rename(model.file) or {
 		panic('${content}: ${err}')
 	}
 	name := Identifier.new('renamed')!
@@ -53,7 +53,7 @@ fn test_local_rename_rejects_both_directions_of_capture_and_duplicates() {
 		model := LocalModel.new(content)!
 		source := model.project.source(model.id)?
 		point := content.index('value')?
-		target := source.local(point)?.prepare_rename(model.file)!
+		target := source.local(point, none)?.prepare_rename(model.file)!
 		if _ := target.edits(name) {
 			assert false, content
 		}
@@ -73,7 +73,7 @@ fn test_local_rename_allows_disjoint_bindings_and_predeclaration_uses() {
 		model := LocalModel.new(content)!
 		source := model.project.source(model.id)?
 		point := content.index('value')?
-		target := source.local(point)?.prepare_rename(model.file)!
+		target := source.local(point, none)?.prepare_rename(model.file)!
 		ranges := target.edits(name)!
 		model.verify(ranges, name)!
 	}
@@ -95,7 +95,7 @@ fn test_local_rename_refuses_unknown_references_and_opaque_syntax() {
 		model := LocalModel.new(content)!
 		source := model.project.source(model.id)?
 		point := content.index('value')?
-		binding := source.local(point) or { continue }
+		binding := source.local(point, none) or { continue }
 		if _ := binding.prepare_rename(model.file) {
 			assert false, content
 		}
@@ -108,7 +108,7 @@ fn test_local_rename_handles_keyword_escapes_interpolation_and_receivers() {
 	model := LocalModel.new(content)!
 	source := model.project.source(model.id)?
 	point := content.index('@type')?
-	target := source.local(point)?.prepare_rename(model.file) or {
+	target := source.local(point, none)?.prepare_rename(model.file) or {
 		panic('${content}: ${err}')
 	}
 	name := Identifier.new('value')!
@@ -116,7 +116,8 @@ fn test_local_rename_handles_keyword_escapes_interpolation_and_receivers() {
 	assert ranges.len == 2
 	model.verify(ranges, name)!
 	receiver_at := content.index('row Row')?
-	receiver := source.local(receiver_at)?.prepare_rename(model.file)!
+	binding := source.local(receiver_at, none)?
+	receiver := binding.prepare_rename(model.file)!
 	renamed := Identifier.new('self')!
 	assert receiver.edits(renamed)!.len == 2
 	model.verify(receiver.edits(renamed)!, renamed)!
@@ -134,7 +135,7 @@ fn test_local_rename_covers_loop_guard_receive_and_implicit_boundaries() {
 		model := LocalModel.new(content)!
 		source := model.project.source(model.id)?
 		point := content.index('value')?
-		target := source.local(point)?.prepare_rename(model.file)!
+		target := source.local(point, none)?.prepare_rename(model.file)!
 		ranges := target.edits(name)!
 		assert ranges.len == count, content
 		model.verify(ranges, name)!
@@ -145,7 +146,7 @@ fn test_local_rename_rejects_reserved_names_and_implicit_capture() {
 	content := 'fn f(value int) { use([]int{len: 2, init: value + index}) }'
 	model := LocalModel.new(content)!
 	source := model.project.source(model.id)?
-	target := source.local(5)?.prepare_rename(model.file)!
+	target := source.local(5, none)?.prepare_rename(model.file)!
 	for input in ['index', 'int', 'map', 'thread', 'Upper', '_value'] {
 		name := Identifier.new(input)!
 		if _ := target.edits(name) {
@@ -161,14 +162,14 @@ fn test_local_rename_refuses_nonlocals_and_mismatched_text_snapshots() {
 	model := LocalModel.new(content)!
 	source := model.project.source(model.id)?
 	point := content.index('value')?
-	assert source.local(point) == none
+	assert source.local(point, none) == none
 	other := LocalModel.new('fn f(value int) { use(value) }')!
 	other_source := other.project.source(other.id)?
-	if _ := other_source.local(5)?.prepare_rename(model.file) {
+	if _ := other_source.local(5, none)?.prepare_rename(model.file) {
 		assert false
 	}
 	for position in [-1, 0, 10, 1000] {
-		assert other_source.local(position) == none, position.str()
+		assert other_source.local(position, none) == none, position.str()
 	}
 }
 
@@ -177,6 +178,6 @@ fn test_rename_rejects_incomplete_syntax_coverage() {
 	model := LocalModel.new(content)!
 	source := model.project.source(model.id)?
 	outlined := semantic.file(.declarations, model.file.text)!
-	source.local(5)?.prepare_rename(outlined) or { return }
+	source.local(5, none)?.prepare_rename(outlined) or { return }
 	assert false
 }

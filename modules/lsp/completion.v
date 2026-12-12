@@ -141,93 +141,92 @@ fn CompletionAnchor.at(view View, offset int,
 	return CompletionAnchor{file, offset, origin}
 }
 
-fn (c CompletionOptions) named(symbol Candidate, site CompletionSite,
-	range Range) CompletionItem {
+pub struct CompletionFormat {
+	CompletionOptions
+	CompletionSite
+pub:
+	replace Range
+}
+
+fn (f &CompletionFormat) named(symbol Candidate) CompletionItem {
 	name := symbol.name
 	field := symbol.kind == .field
 	mut filter := Identifier.unescape(name)
-	if site.escaped { filter = '@' + filter }
-	bare := field || (symbol.kind == .enum_member && !site.escaped)
+	if f.escaped { filter = '@' + filter }
+	bare := field || (symbol.kind == .enum_member && !f.escaped)
 	label := if bare { name } else { Identifier.escape(name) }
-	key := field && site.suffix == .field
+	key := field && f.suffix == .field
 	spelling := if key { label + ': ' } else { label }
 	return CompletionItem{
 		label:       label
-		kind:        c.kind(symbol.kind)
+		kind:        f.kind(symbol.kind)
 		sort_text:   if key { '0' + name } else { name }
 		filter_text: filter
-		text_edit:   TextEdit{range, spelling}
+		text_edit:   TextEdit{f.replace, spelling}
 	}
 }
 
-fn (mut item CompletionItem) bind(decl Declaration, site CompletionSite,
-	options CompletionOptions) {
-	edit := item.text_edit
-	insert := options.insertion(edit.new_text, site, decl)
-	item.text_edit = TextEdit{edit.range, insert.text}
+fn (f &CompletionFormat) bind(mut item CompletionItem, decl Declaration) {
+	insert := f.edit(item.text_edit.new_text, decl)
+	item.text_edit = insert.TextEdit
 	item.insert_text_format = insert.format
-	deferred := options.detail == .resolve || options.docs == .resolve
+	deferred := f.detail == .resolve || f.docs == .resolve
 	if item.data == none && deferred {
 		view := decl.source.view
 		item.data = CompletionAnchor.at(view, decl.selection.start, none)
 	}
-	item.describe(decl, options, .list)
+	item.describe(decl, f.CompletionOptions, .list)
 }
 
-pub fn (c CompletionOptions) report(found Completions,
-	range Range) CompletionList {
+pub fn (f &CompletionFormat) report(found Completions) CompletionList {
 	mut items := []CompletionItem{cap: found.candidates.len}
-	site := found.CompletionSite
 	for symbol in found.candidates {
-		mut item := c.named(symbol, site, range)
-		if decl := found.declaration(symbol) { item.bind(decl, site, c) }
+		mut item := f.named(symbol)
+		if decl := found.declaration(symbol) { f.bind(mut item, decl) }
 		items << item
 	}
 	return CompletionList{found.incomplete, items}
 }
 
-pub fn (c CompletionOptions) needs_header(offer ImportCandidate,
-	site CompletionSite) bool {
-	if c.detail == .list || c.docs == .list { return true }
-	return site.suffix != .plain && offer.kind == .function
+pub fn (f &CompletionFormat) needs_header(offer ImportCandidate) bool {
+	if f.detail == .list || f.docs == .list { return true }
+	return f.suffix != .plain && offer.kind == .function
 }
 
-pub fn (c CompletionOptions) imported(site CompletionSite, range Range,
-	offer ImportCandidate, decl ?Declaration) CompletionItem {
+pub fn (f &CompletionFormat) imported(offer ImportCandidate,
+	decl ?Declaration) CompletionItem {
 	symbol := Candidate.declared(offer.name, offer.kind, none)
-	base := c.named(symbol, site, range)
+	base := f.named(symbol)
 	path := offer.path
 	mut label := base.label
-	if !c.label_details { label += ' (${path})' }
+	if !f.label_details { label += ' (${path})' }
 	origin := ImportAnchor{offer.ImportTarget, offer.stamp}
 	mut item := CompletionItem{
 		...base
 		label:     label
 		sort_text: '~' + offer.name + ' ' + path
-		text_edit: TextEdit{range, offer.spelling}
-		data:      CompletionAnchor.at(site.view, site.offset, origin)
+		text_edit: TextEdit{f.replace, offer.spelling}
+		data:      CompletionAnchor.at(f.view, f.offset, origin)
 	}
-	if c.label_details { item.label_details = LabelDetails{path} }
-	if decl != none { item.bind(decl, site, c) }
+	if f.label_details { item.label_details = LabelDetails{path} }
+	if decl != none { f.bind(mut item, decl) }
 	return item
 }
 
-pub struct Insertion {
+pub struct ItemEdit {
+	TextEdit
 pub:
-	text   string
 	format ?int
 }
 
-pub fn (c CompletionOptions) insertion(name string, site CompletionSite,
-	declaration ?Declaration) Insertion {
-	plain := Insertion{ text: name }
-	if site.suffix == .plain { return plain }
-	decl := declaration or { return plain }
+pub fn (f &CompletionFormat) edit(name string, decl Declaration) ItemEdit {
+	plain := ItemEdit{TextEdit{f.replace, name}, none}
+	if f.suffix == .plain { return plain }
 	if !decl.item.is_function() { return plain }
 	params := decl.origin.formals
-	if !c.snippets {
+	if !f.snippets {
 		if params.len > 0 { return plain }
-		return Insertion{ text: name + '()' }
+		return ItemEdit{TextEdit{f.replace, name + '()'}, none}
 	}
 	mut snippet := strings.new_builder(name.len + params.len * 12 + 4)
 	snippet.write_string(name)
@@ -243,7 +242,7 @@ pub fn (c CompletionOptions) insertion(name string, site CompletionSite,
 		snippet.write_string('\${${slot + 1}:${label}}')
 	}
 	snippet.write_string(')\$0')
-	return Insertion{snippet.str(), 2}
+	return ItemEdit{TextEdit{f.replace, snippet.str()}, 2}
 }
 
 pub fn (mut i CompletionItem) describe(decl analysis.Declaration,

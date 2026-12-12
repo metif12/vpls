@@ -24,25 +24,20 @@ mut:
 	shape []TypeLayer
 }
 
-fn (mut c ConstantElements) leaf(value Element, infer bool) ?Element {
+fn (mut c ConstantElements) leaf(value Element) ?Element {
+	infer := c.shape.len == 0
 	mut node := value
 	for {
 		if node.kind == .map_entry {
 			node = KeyValue.read(node, .map_entry)?.value
 			continue
 		}
-		if node.kind == .group_expression {
-			node = node.children().only_node()?
-			continue
-		}
+		node = node.ungroup()?
 		list := Collection.read(node) or { break }
 		size := list.shape()?
-		if infer {
-			c.shape << size
-		} else {
-			expected := c.shape[c.path.len] or { return none }
-			if !size.matches(expected)? { return none }
-		}
+		if infer { c.shape << size }
+		expected := c.shape[c.path.len] or { return none }
+		if !infer && size.compare(expected) != .compatible { return none }
 		mut items := list.items
 		node = items.node()?
 		c.path << items
@@ -62,7 +57,7 @@ fn (mut c ConstantElements) sibling() ?Element {
 fn ConstantType.read(declaration Element) ?&ConstantType {
 	mut values := declaration.after(.assign)?
 	mut tree := ConstantElements{}
-	first := tree.leaf(values.only_node()?, true)?
+	first := tree.leaf(values.only_node()?)?
 	shape := TypeShape.from(tree.shape)
 	head := if literal := Literal.from(first) {
 		tree.uniform(literal)?
@@ -78,7 +73,7 @@ fn ConstantType.read(declaration Element) ?&ConstantType {
 fn (mut c ConstantElements) uniform[T](first T) ?ConstantHead {
 	for {
 		value := c.sibling() or { break }
-		leaf := c.leaf(value, false)?
+		leaf := c.leaf(value)?
 		$if T is Literal {
 			if Literal.from(leaf)? != first { return none }
 		} $else {
@@ -103,7 +98,7 @@ fn (mut c ConstantElements) members(first Selector) ?EnumMembers {
 		name := member.name()?.borrowed_text()
 		names[Identifier.unescape(name)] = true
 		value := c.sibling() or { break }
-		member = Selector.cast(c.leaf(value, false)?)?
+		member = Selector.cast(c.leaf(value)?)?
 		qualifier := member.receiver or { continue }
 		if TypeName.nominal(qualifier)? != owner { return none }
 	}

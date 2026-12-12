@@ -64,9 +64,8 @@ pub fn (o SignatureOptions) report(help Signature) SignatureHelp {
 	label := help.signature
 	parameters := o.parameters(help)
 	documentation := o.format.documentation(help.Description)
-	active := if help.active < 0 { ?u32(none) } else { ?u32(u32(help.active)) }
 	signature := SignatureInformation{label, documentation, parameters}
-	return SignatureHelp{[signature], 0, active}
+	return SignatureHelp{[signature], 0, help.active}
 }
 
 fn (o SignatureOptions) parameters(help Signature) []ParameterInformation {

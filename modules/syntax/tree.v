@@ -1,6 +1,7 @@
 module syntax
 
 import modules.sequence { partition_point }
+import modules.text { Change }
 
 pub enum Kind as u8 {
 	token
@@ -209,7 +210,7 @@ pub fn (t &Tree) changed_children(previous &Tree) (Walk, int) {
 	children := t.root().children()
 	prior := previous.root().children()
 	if children.offset != prior.offset { return children, 0 }
-	limit := children.index + children.common(prior, true)
+	limit := children.index + children.common(prior, .identity)
 	mut rest := children
 	for child in children {
 		if child.limit > limit { break }
@@ -220,6 +221,39 @@ pub fn (t &Tree) changed_children(previous &Tree) (Walk, int) {
 	prior_text := previous.source.substr_unsafe(start, end)
 	if shared != prior_text { return children, 0 }
 	return rest, end
+}
+
+@[noinit]
+pub struct Revision {
+pub:
+	start  int
+	before int
+	after  int
+	nodes  Walk
+	tail   ?Walk
+}
+
+pub fn (t &Tree) revision(previous &Tree) Revision {
+	nodes, start := t.changed_children(previous)
+	past, end := previous.source.len, t.source.len
+	whole := Revision{start, past, end, nodes, none}
+	if start >= end || start >= past { return whole }
+	diff := Change.between(previous.source, t.source)
+	mut tail := nodes
+	tail.skip_before(diff.after)
+	if tail.offset < diff.after { tail.next() or { return whole } }
+	tail.node() or { return whole }
+	after := tail.offset
+	before := past - (end - after)
+	if before < start || after == end { return whole }
+	mut old := previous.root().children()
+	old.skip_before(before)
+	if old.offset != before { return whole }
+	count := tail.end - tail.index
+	if count != old.end - old.index { return whole }
+	if tail.common(old, .content) != count { return whole }
+	changed := Walk{ ...nodes, end: tail.index }
+	return Revision{start, before, after, changed, tail}
 }
 
 fn Tree.from(block Packed, source string) &Tree {

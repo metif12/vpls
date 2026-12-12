@@ -123,14 +123,15 @@ pub fn (mut b Builder) build(source string) !&Tree {
 	for index := length - 1; index >= 0; index-- {
 		entry := b.entries.at(index)
 		slot := end - entry.next
-		parent := b.pending[b.pending.len - 1] or { -1 }
+		mut start := 0
+		if b.pending.len > 0 { start = b.pending.last() + 1 }
 		outside := entry.width < 0 || entry.width > remaining
-		if entry.next < 1 || slot <= parent || outside {
+		if entry.next < 1 || slot < start || outside {
 			return error('overlapping syntax nodes')
 		}
 		tree.entries[slot] = b.entries.entries[index]
 		unparsed := entry.kind == .unparsed_body
-		if unparsed && (parent < 0 || tree.at(parent).kind != .block) {
+		if unparsed && (start == 0 || tree.at(start - 1).kind != .block) {
 			return error('unparsed body outside block')
 		}
 		leaf := unparsed || entry.kind == .token

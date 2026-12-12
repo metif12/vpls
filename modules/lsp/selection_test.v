@@ -6,7 +6,7 @@ import json2
 fn test_selection_encoding_preserves_order_and_parent_chains() {
 	outer := Range{Position{0, 0}, Position{2, 1}}
 	inner := Range{Position{1, 2}, Position{1, 5}}
-	ranges := [SelectionRange{outer, -1}, SelectionRange{inner, 0}]
+	ranges := [SelectionRange{outer, none}, SelectionRange{inner, 0}]
 	response := SelectionRanges{ranges, [1, 0, 1]}
 	root := '{"range":${json2.encode(outer)}}'
 	child := '{"range":${json2.encode(inner)},"parent":${root}}'
@@ -16,9 +16,11 @@ fn test_selection_encoding_preserves_order_and_parent_chains() {
 
 fn test_deep_selection_encoding_does_not_recurse() {
 	mut ranges := []SelectionRange{cap: 10000}
+	mut parent := ?int(none)
 	for index in 0 .. 10000 {
 		range := Range{Position{0, index}, Position{1, 10000 - index}}
-		ranges << SelectionRange{range, index - 1}
+		ranges << SelectionRange{range, parent}
+		parent = index
 	}
 	response := SelectionRanges{ranges, [ranges.len - 1]}
 	encoded := response.to_json()

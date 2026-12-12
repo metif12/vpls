@@ -55,6 +55,9 @@ fn test_shape_projections_are_immutable_and_validate_each_layer() {
 	assert address.project(.index)? == address.project(.dereference)?
 	assert address.project(.checked_index)? == address.project(.index)?
 	assert sequence.project(.address)?.project(.index)? == pointer
+	options := shape.prepend(LayerKind.array, 1)
+	assert options.project(.index)? == shape
+	assert options.project(.checked_index)? == sequence
 	assert shape == TypeShape.from(dimensions)
 	assert shape != sequence
 }

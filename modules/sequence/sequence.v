@@ -37,16 +37,13 @@ pub fn deduplicate[T](mut values []T) {
 }
 
 @[inline]
-pub fn coalesce[T](mut parts []T, value T, join fn (T, T) (T, bool)) T {
+pub fn coalesce[T](mut parts []T, value T) T {
 	mut next := value
 	for parts.len > 0 {
-		combined, merged := join(parts[parts.len - 1], next)
-		if !merged {
-			break
-		}
-		parts[parts.len - 1] = T{}
+		last := parts.len - 1
+		next = parts[last].join(next) or { break }
+		parts[last] = T{}
 		parts.delete_last()
-		next = combined
 	}
 	return next
 }

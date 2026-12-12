@@ -5,12 +5,10 @@ import modules.rpc { Payload }
 import modules.text { Change }
 import json2
 
-pub type TokenParams = DocumentParams
-
 pub struct TokenDeltaParams {
+	DocumentParams
 pub:
-	text_document      DocumentIdentifier @[json: 'textDocument'; required]
-	previous_result_id string             @[json: 'previousResultId'; required]
+	previous_result_id string @[json: 'previousResultId'; required]
 }
 
 pub struct TokenWriter {

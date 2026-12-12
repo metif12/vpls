@@ -46,7 +46,7 @@ fn test_capture_and_lambda_views_keep_modifier_and_name_boundaries() {
 		if node.kind !in [Kind.closure_binding, .lambda_parameter] {
 			continue
 		}
-		binding := Binding.cast(node, false)?
+		binding := Binding.cast(node)?
 		name := binding.token.text()
 		names << name
 		if binding.mutable { writable << name }

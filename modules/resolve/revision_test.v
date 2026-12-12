@@ -239,7 +239,8 @@ fn test_resolved_import_retargeting_invalidates_module_inputs() {
 	types := world.type_snapshot(app)
 	assert types.len == 1
 	owner := types[0].owner
-	assert world.alias_type(owner)?.nominal()?.owner.file == left
+	initial := world.alias_type(owner, .resolved)?
+	assert initial.nominal()?.owner.file == left
 	fs.aliases['/app/dep'] = '/app/right'
 	second := discovery.discover(directories: ['/app'])!
 	installed := Membership.load(mut store, second)!
@@ -252,7 +253,8 @@ fn test_resolved_import_retargeting_invalidates_module_inputs() {
 	assert actual == expected
 	assert (actual as Definition).id.owner.file == right
 	assert revised.type_snapshot(app) != types
-	assert revised.alias_type(owner)?.nominal()?.owner.file == right
+	updated := revised.alias_type(owner, .resolved)?
+	assert updated.nominal()?.owner.file == right
 	assert world.lookup(app, 'Item', 'dep') == original
 	reused := revised.refresh([]&hir.Index{})!
 	assert reused.modules.data == revised.modules.data
@@ -343,7 +345,7 @@ fn test_value_queries_validate_module_reads_and_stay_lazy() {
 	revised := world.refresh([updated.index])!
 	assert revised.type_snapshot(FileId(1)).len == 0
 	assert world.type_snapshot(FileId(1)).len == 1
-	assert revised.facts.types.values().all(it.alias == .unchecked)
+	assert revised.facts.types.values().all(it.alias == unchecked_alias)
 	assert revised.facts.members.scopes.len == 0
 }
 
@@ -363,7 +365,7 @@ fn test_member_and_alias_queries_restart_lazily_after_declaration_changes() {
 	before := world.bind_source(app)!.definition_at(point)?
 	members := world.facts.members
 	assert world.facts.types.len == 1
-	assert world.facts.types.values().any(it.alias == .valid)
+	assert world.facts.types.values().any(it.alias is &TypeFact)
 	assert members.scopes.all(it.owner.file == FileId(1))
 	changed := EntryPoint.file.source('struct Changed { field int }')!
 	updated := other_registry.source(changed.tree)!
@@ -414,17 +416,17 @@ fn test_cancelled_alias_validation_does_not_publish_a_negative_result() {
 	before := World.new(inputs, none)!
 	name := before.lookup(FileId(1), 'Alias') as Definition
 	owner := name.id.owner
-	assert before.alias_type(owner) == none
+	assert before.alias_type(owner, .resolved) == none
 	present := EntryPoint.file.source('pub struct Row {}')!
 	updated := lib_registry.source(present.tree)!
 	after := before.refresh([updated.index])!
 	mut token := &Cancellation{}
 	token.cancel()
 	cancelled := World{ ...after, control: Control{ token: token } }
-	assert cancelled.alias_type(owner) == none
-	assert after.alias_type(owner) != none
-	assert before.alias_type(owner) == none
-	assert after.alias_type(owner) != none
+	assert cancelled.alias_type(owner, .resolved) == none
+	assert after.alias_type(owner, .resolved) != none
+	assert before.alias_type(owner, .resolved) == none
+	assert after.alias_type(owner, .resolved) != none
 }
 
 fn test_member_queries_track_method_only_file_membership() {
@@ -475,7 +477,7 @@ fn test_receiver_inference_reads_only_arguments_used_by_the_signature() {
 	world := World.new([Module[&Index]{'app', [source.index]}], none)!
 	index := content.last_index('.x')? + 1
 	lookup := world.member_at(&source, index)?
-	assert lookup.select('x', false).member != none
+	assert lookup.select('x', .resolve).member != none
 	assert world.facts.members.scopes.len == 1
 }
 
@@ -665,11 +667,12 @@ fn test_alias_misses_track_an_absent_owner_file() {
 	cold := World.new(inputs, none)!
 	owner := (cold.lookup(FileId(1), 'Alias') as Definition).id.owner
 	before := World.new([]Module[&hir.Index]{}, none)!
-	assert before.alias_type(owner) == none
+	assert before.alias_type(owner, .resolved) == none
 	after := World.new(inputs, before)!
-	assert after.alias_type(owner)? == cold.alias_type(owner)?
-	assert before.alias_type(owner) == none
-	assert after.alias_type(owner)? == cold.alias_type(owner)?
+	expected := cold.alias_type(owner, .resolved)?
+	assert after.alias_type(owner, .resolved)? == expected
+	assert before.alias_type(owner, .resolved) == none
+	assert after.alias_type(owner, .resolved)? == expected
 }
 
 fn test_old_snapshot_queries_do_not_change_declaration_validation() {
@@ -764,8 +767,9 @@ fn test_retired_alias_cannot_poison_the_current_ordinal() {
 	replaced := original.replace('Leaf', 'Node')
 	current := registry.revise(EntryPoint.file.source(replaced)!.tree)
 	world := World.new([Module[&Index]{'app', [current]}], none)!
-	assert world.alias_type(first.id(1)) == none
-	assert world.alias_type(current.id(1))?.nominal()?.owner == current.id(0)
+	assert world.alias_type(first.id(1), .declared) == none
+	base := world.alias_type(current.id(1), .declared)?
+	assert base.nominal()?.owner == current.id(0)
 }
 
 fn test_new_embedding_inherits_an_invalid_already_loaded_target() {
@@ -827,8 +831,8 @@ fn test_name_query_keeps_receiver_dependencies_and_full_bindings() {
 	last := text.index('.value +')? + 1
 	target := complete.definition_at(last)?.target.symbol
 	assert target.kind == .declaration
-	query := NameQuery{ source: &region, name: 'value' }
-	sites := query.candidates(world)!.names
+	mut query := BindingBuffer{ detail: .names }
+	sites := query.candidates(world, &region, 'value')!.names
 	mut offsets := []int{}
 	for site in sites.values {
 		if site.id.symbol != target { continue }

@@ -13,15 +13,12 @@ mut:
 
 pub fn (mut e TokenEncoder) write(highlight Highlight) ! {
 	kind := e.options.types[int(highlight.kind)] or { return }
-	if kind < 0 {
-		return
-	}
 	flags := e.options.masks[int(highlight.modifiers)]
 	range := highlight.range
 	mut start := range.start
 	for {
 		part, next := e.cursor.segment(start, range.end)!
-		if part != none { e.segment(part, u32(kind), flags)! }
+		if part != none { e.segment(part, kind, flags)! }
 		if next >= range.end { return }
 		start = next
 	}

@@ -39,7 +39,7 @@ fn (f CompletionFilter) collect[T](keys []string, scope T) ?Candidates {
 fn (f CompletionFilter) members(file FileScope, target ModuleName,
 	edit ?ImportSelection) ?Candidates {
 	mut symbols := file.world.symbols(target.slot)?
-	members := ModuleMembers{file, symbols, target.external, edit}
+	members := ModuleMembers{file, symbols, target.visibility, edit}
 	return f.collect(symbols.matching(f.prefix), members)
 }
 
@@ -85,13 +85,13 @@ fn (s ImportSelection) accepts(file FileScope, name string,
 
 struct ModuleMembers {
 	FileScope
-	symbols  &Scope
-	external bool
-	edit     ?ImportSelection
+	symbols    &Scope
+	visibility Visibility
+	edit       ?ImportSelection
 }
 
 fn (m ModuleMembers) candidate(name string) ?Candidate {
-	found := m.symbols.resolve(name, m.external)
+	found := m.symbols.resolve(name, m.visibility)
 	if found !is Definition { return none }
 	if edit := m.edit {
 		if !edit.accepts(m.FileScope, name, found) { return none }
@@ -111,7 +111,7 @@ struct FieldScope {
 
 fn (s RecordFields) scope(file FileScope) FieldScope {
 	arg := s.argument or { return FieldScope{ owner: s.constructor(file) } }
-	binder := s.binder(file.world, edit: arg) or { return FieldScope{} }
+	binder := s.binder(file, none, arg)
 	params := binder.parameters(s.id)
 	owner := if p := params { p.type_at(arg.record) } else { none }
 	return FieldScope{owner, s.arguments(binder.body, params)}
@@ -202,7 +202,7 @@ pub fn (w &World) completions(file FileId, scope CompletionScope,
 	if scope is RecordFields { return scope.candidates(caller, filter) }
 	if scope is Namespace { return scope.candidates(caller, filter) }
 	site := scope as ReferenceCursor
-	binder := site.binder(w)?
+	binder := site.binder(caller, none, none)
 	ref := site.body.reference(site.id)
 	if ref.unqualified() {
 		names := VisibleNames{caller, binder.body.names_at(site.id), none}
@@ -218,7 +218,7 @@ fn (b &BodyBinder) selector_names(ref Reference,
 	}
 	exports := filter.members(b.FileScope, target, none)?
 	globals := b.world.globals(b.module)?
-	global := globals.resolve(target.name, false)
+	global := globals.resolve(target.name, .local)
 	if global !is Definition || global.kind != .global { return exports }
 	typ := b.world.value_type(global.id.owner, none) or { return exports }
 	members := b.members(typ, ref.kind) or { return exports }
@@ -230,13 +230,14 @@ fn (b &BodyBinder) selector_names(ref Reference,
 fn (s VisibleNames) keys(prefix string) []string {
 	mut home := s.world.symbols(s.module) or { return [] }
 	mut keys := []string{}
-	builtin := s.world.imports.bindings[s.module]['builtin'] or { -1 }
+	imports := s.world.imports.bindings[s.module]
+	builtin := if slot := imports['builtin'] { ?int(slot) } else { none }
 	if types := s.types {
 		types.parameter_names(prefix, mut keys)
 	} else {
 		keys << s.global_names(prefix, builtin)
 	}
-	if prefix != '' && builtin >= 0 {
+	if prefix != '' && builtin != none {
 		mut exports := s.world.symbols(builtin) or { return [] }
 		keys << exports.matching(prefix)
 	}
@@ -252,15 +253,16 @@ fn (s VisibleNames) keys(prefix string) []string {
 	return keys
 }
 
-fn (s VisibleNames) global_names(prefix string, builtin int) []string {
+fn (s VisibleNames) global_names(prefix string, builtin ?int) []string {
 	mut visible := s.world.globals(s.module) or { return [] }
 	names := visible.matching(prefix)
-	if prefix != '' || builtin < 0 { return names }
+	if prefix != '' { return names }
+	prelude := builtin or { return names }
 	mut explicit := []string{}
 	for name in names {
 		item := visible.entries[name] or { continue }
 		file := item.id.owner.file
-		if s.world.slots[file].module != builtin { explicit << name }
+		if s.world.slots[file].module != prelude { explicit << name }
 	}
 	return explicit
 }
@@ -337,7 +339,7 @@ pub fn (s CompletionScope) imports(world &World, id FileId) ?ImportSearch {
 	}
 	if s !is ReferenceCursor { return none }
 	site := s as ReferenceCursor
-	body := site.binder(world)?.body
+	body := site.binder(caller, none, none).body
 	ref := body.reference(site.id)
 	visible := VisibleNames{caller, body.names_at(site.id), none}
 	if ref.unqualified() { return ImportSearch{visible, '', false} }

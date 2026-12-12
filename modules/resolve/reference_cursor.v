@@ -29,34 +29,24 @@ pub:
 	selection Span
 }
 
-@[params]
-pub struct CursorOptions {
-pub:
-	edit     ?FieldArgument
-	instance ?&Substitution
-}
-
-fn (s ReferenceCursor) binder(world &World,
-	options CursorOptions) ?BodyBinder {
-	file := world.scope(s.body.owner.file)?
-	query := &ReceiverQuery{ focus: s.id, edit: options.edit }
+fn (s ReferenceCursor) binder(file FileScope, args ?&Substitution,
+	edit ?FieldArgument) BodyBinder {
+	query := &ReceiverQuery{ focus: s.id, edit: edit }
 	context := TypeContext.from(file.index, s.body.owner)
-	args := options.instance
 	binder := BodyBinder{file, s.body, context, query, args, []}
 	return binder.scoped()
 }
 
-pub fn (s ReferenceCursor) called(world &World,
-	options CursorOptions) ?Callable {
-	if s.body.reference(s.id).kind != .callee { return none }
-	s.body.actuals.get(s.id)?
-	binder := s.binder(world, options)?
-	return binder.value(s.id)?.callable()
+pub fn (w &World) call(at ReferenceCursor, args ?&Substitution) ?Callable {
+	if at.body.reference(at.id).kind != .callee { return none }
+	at.body.actuals.get(at.id)?
+	file := w.scope(at.body.owner.file)?
+	return at.binder(file, args, none).value(at.id)?.callable()
 }
 
 pub fn (s MemberSite) symbol(world &World, args &Substitution) ?SymbolId {
-	binder := s.binder(world, instance: args)?
-	return binder.symbol(s.id)
+	file := world.scope(s.body.owner.file)?
+	return s.binder(file, args, none).symbol(s.id)
 }
 
 fn (s ReferenceCursor) parameter(entry hir.LocalEntry, name hir.TypeName,

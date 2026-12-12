@@ -39,7 +39,7 @@ pub fn (c Invocation) name() ?Element {
 struct ArgumentSlots {
 mut:
 	count  int
-	record int = -1
+	record ?int
 	filled bool
 }
 
@@ -64,7 +64,7 @@ fn (mut slots ArgumentSlots) claim(node Element) ?Argument {
 		slots.filled = true
 	}
 	if node.kind == .field_initializer {
-		if slots.record >= 0 { return Argument{slots.record, node} }
+		if record := slots.record { return Argument{record, node} }
 		slots.record = slots.count
 	}
 	slot := slots.count
@@ -137,7 +137,7 @@ fn Call.inside(node Element, offset int) ?Call {
 		}
 		if child.token != .comma { continue }
 		entry = none
-		if active != slots.record { active = slots.count }
+		if slots.record != ?int(active) { active = slots.count }
 	}
 	return Call{call, slots, entry, active}
 }

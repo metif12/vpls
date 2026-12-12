@@ -4,7 +4,7 @@ import modules.testkit.semantic
 import modules.hir
 import modules.resolve { MemberSite }
 import modules.lexer { Identifier }
-import modules.project { Membership, Module }
+import modules.project { Module, SourceSelection }
 import modules.text { Edit }
 import modules.vfs { FileId, Store }
 
@@ -17,7 +17,7 @@ fn test_reference_cache_updates_changed_files_and_preserves_old_results() {
 	mut files := Files.new(store)
 	mut projects := Projects.new(files)
 	inputs := [Module[FileId]{'app', [target, call]}]
-	projects.install(Membership.from([inputs]))
+	projects.install(SourceSelection{}.membership([inputs]))
 	before := projects.project(store.view(target)!)!
 	symbol := before.definition(target, 3)?.target.symbol
 	original := before.declaration_references(symbol)
@@ -329,7 +329,7 @@ fn test_member_instances_follow_body_edits_across_files() {
 	mut files := Files.new(store)
 	mut projects := Projects.new(files)
 	group := Module[FileId]{'app', [file, work, caller]}
-	projects.install(Membership.from([[group]]))
+	projects.install(SourceSelection{}.membership([[group]]))
 	at := types.index('read')?
 	before := projects.project(store.view(file)!)!
 	assert before.references(file, at).items.len == 1
@@ -430,14 +430,14 @@ fn test_file_scoped_references_preserve_the_workspace_result() {
 	mut files := Files.new(store)
 	snapshot := files.snapshot([group], none)!
 	site := snapshot.definition_site(symbol, 3)?
-	hits := snapshot.references_at(symbol, site, first)
+	hits := snapshot.usages(site, first)
 	assert hits.items.map(it.file) == [first]
 	assert snapshot.occurrences == none
 	unread := snapshot.source(second)?.queries
 	assert unread.prepared(hir.BodyId(1)) == none
 	full := snapshot.references(symbol, 3)
 	assert full.items.map(it.file) == [symbol, first, second]
-	cached := snapshot.references_at(symbol, site, second)
+	cached := snapshot.usages(site, second)
 	assert cached == full.in_file(second)
 	assert snapshot.references(symbol, 3) == full
 }

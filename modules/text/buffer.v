@@ -16,18 +16,18 @@ fn (p Piece) content() string {
 	return p.source.content.substr_unsafe(start, end)
 }
 
-fn (p Piece) join(next Piece) (Piece, bool) {
+fn (p Piece) join(next Piece) ?Piece {
 	if voidptr(p.source) == voidptr(next.source) && p.last == next.first {
-		return Piece{p.source, p.first, next.last}, true
+		return Piece{p.source, p.first, next.last}
 	}
 	left, right := p.content(), next.content()
-	if left.len + right.len > piece_copy_bytes { return next, false }
+	if left.len + right.len > piece_copy_bytes { return none }
 	if bits.len_64(u64(left.len)) != bits.len_64(u64(right.len)) {
-		return next, false
+		return none
 	}
 	source := Source{left + right}.indexed()
 	rows := p.last - p.first + next.last - next.first
-	return Piece{source, 0, rows}, true
+	return Piece{source, 0, rows}
 }
 
 type PieceText = []Piece
@@ -36,14 +36,12 @@ fn (t PieceText) point(position Position, encoding Encoding) !EditPoint {
 	if position.line < 0 || position.character < 0 {
 		return error('negative text position')
 	}
-	mut row := position.line
+	mut line := position.line
 	for slot, part in t {
-		count := part.last - part.first
-		if row >= count {
-			row -= count
-			continue
-		}
-		original := Position{part.first + row, position.character}
+		row := part.first + line
+		line = row - part.last
+		if line >= 0 { continue }
+		original := Position{row, position.character}
 		byte := part.source.offset(original, encoding)!
 		return EditPoint{slot, original.line, byte}
 	}
@@ -55,8 +53,7 @@ fn (t PieceText) matches(content string, start EditPoint, end EditPoint) bool {
 	mut consumed := 0
 	for slot in start.slot .. end.slot + 1 {
 		part := t[slot]
-		mut from := start.byte
-		mut to := end.byte
+		mut from, mut to := start.byte, end.byte
 		if slot != start.slot { from = part.source.line(part.first) }
 		if slot != end.slot { to = part.source.line(part.last) }
 		next := consumed + to - from
@@ -102,14 +99,14 @@ fn (t PieceText) splice(from EditPoint, to EditPoint, text Source) EditBuffer {
 	}
 	if count > 0 {
 		piece := Piece{snapshot, 0, count}
-		parts << coalesce(mut parts, piece, Piece.join)
+		parts << coalesce(mut parts, piece)
 	}
 	if to.row + 1 < right.last {
 		piece := Piece{right.source, to.row + 1, right.last}
-		parts << coalesce(mut parts, piece, Piece.join)
+		parts << coalesce(mut parts, piece)
 	}
 	for part in t[to.slot + 1..] {
-		parts << coalesce(mut parts, part, Piece.join)
+		parts << coalesce(mut parts, part)
 	}
 	return parts.bounded()
 }
@@ -133,9 +130,11 @@ fn (t PieceText) bounded() EditBuffer {
 }
 
 fn (t PieceText) publish() &Snapshot {
+	first := t[0]
+	whole := first.first == 0 && first.last == first.source.line_count()
+	if whole && t.len == 1 { return first.source }
 	mut count := 0
 	for part in t { count += part.last - part.first }
-	first := t[0]
 	stable := if first.first == 0 { first.last } else { 0 }
 	prefix := first.source.shared_prefix(stable)
 	mut rows := []int{len: count - prefix.len}

@@ -54,16 +54,16 @@ fn test_symbols_and_semantics_share_declarations_with_exact_static_names() {
 	id := store.open('untitled:shared', 1, content)!
 	view := store.view(id)!
 	mut files := Files.new(store)
-	entries := files.symbols(view, entries_only: true)!
+	entries := files.symbols(view, .entries)!
 	assert entries.items.map(it.name) == ['main']
-	rows := files.symbols(view)!.items
+	rows := files.symbols(view, .full)!.items
 	assert rows.map(it.name) == ['Box', 'Box.new', 'main']
 	selected := rows[1]
 	assert content[selected.selection.start..selected.selection.end] == 'new'
 	memo := files.files[id] or { panic('missing file cache') }
 	assert memo.value.queries == none
 	source := files.source(view)!
-	assert files.symbols(view)!.items.data == rows.data
+	assert files.symbols(view, .full)!.items.data == rows.data
 	assert voidptr(files.source(view)!.index()) == voidptr(source.index())
 }
 
@@ -183,13 +183,17 @@ fn test_declaration_parse_preserves_symbols_and_skips_body_syntax() {
 }
 
 fn test_declaration_parse_recovers_next_function_after_unclosed_body() {
-	content := 'fn broken() { value := 1\nfn next() {}'
-	snapshot := Snapshot.new(content)!
-	full := semantic.file(.file, snapshot)!
-	outline := semantic.file(.declarations, snapshot)!
-	symbols := Outline.read(outline.syntax.tree)!.items
-	assert symbols == Outline.read(full.syntax.tree)!.items
-	assert symbols.map(it.name) == ['broken', 'next']
+	bodies := ['value := 1', '.@[}', 'item. @[broken]']
+	expected := ['broken', 'next']
+	for body in bodies {
+		content := 'fn broken() { ${body}\nfn next() {}'
+		snapshot := Snapshot.new(content)!
+		full := semantic.file(.file, snapshot)!
+		outline := semantic.file(.declarations, snapshot)!
+		symbols := Outline.read(outline.syntax.tree)!.items
+		assert symbols == Outline.read(full.syntax.tree)!.items, body
+		assert symbols.map(it.name) == expected, body
+	}
 }
 
 fn test_declaration_initializers_preserve_closure_signature_facts() {
@@ -223,7 +227,7 @@ fn test_semantic_query_does_not_compute_outline() {
 	files.source(view)!
 	memo := files.files[id] or { panic('missing file cache') }
 	assert memo.value.outline == none
-	assert files.symbols(view)!.items.map(it.name) == ['example']
+	assert files.symbols(view, .full)!.items.map(it.name) == ['example']
 }
 
 fn test_symbol_names_outlive_source_snapshots() {
@@ -302,14 +306,45 @@ fn test_outline_revision_keeps_prefix_and_rebuilds_suffix_parent_ids() {
 	mut store := &Store{}
 	id := store.open('untitled:outline', 1, source)!
 	mut files := Files.new(store)
-	old := files.symbols(store.view(id)!)!
+	old := files.symbols(store.view(id)!, .full)!
 	changed := source + '\nstruct Next { right int }'
 	store.change('untitled:outline', 2, [text.Edit{ text: changed }], .utf16)!
-	updated := files.symbols(store.view(id)!)!
+	updated := files.symbols(store.view(id)!, .full)!
 	cold := parser.EntryPoint.declarations.source(changed)!
 	assert updated.items == Outline.read(cold.tree)!.items
 	assert old.items.last().name == 'left'
 	assert updated.items[updated.items.last().parent].name == 'Next'
+}
+
+fn test_outline_reuses_and_relocates_nested_symbols_after_header_reads() {
+	uri := 'untitled:edits'
+	tail := 'struct Next { child struct { value int } }'
+	before := 'module main\nfn main() { _ = 1 }\nfn keep() {}\n' + tail
+	mut store := &Store{}
+	id := store.open(uri, 1, before)!
+	mut files := Files.new(store)
+	old := files.symbols(store.view(id)!, .full)!
+	sources := [
+		before.replace('1', '2'),
+		before.replace('1', '1000'),
+		before.replace('fn main()', 'fn extra() {}\nfn main()'),
+		before.replace('module main', 'module other'),
+		before,
+	]
+	for slot, source in sources {
+		edits := [text.Edit{ text: source }]
+		store.change(uri, slot + 2, edits, .utf16)!
+		view := store.view(id)!
+		files.imports(view)!
+		current := files.symbols(view, .full)!
+		cold := parser.EntryPoint.declarations.source(source)!
+		expected := Outline.read(cold.tree)!
+		assert current.items == expected.items
+		assert current.entries == expected.entries
+		if slot == 0 {
+			assert current.items.data == old.items.data
+		}
+	}
 }
 
 fn test_runnables_select_concrete_free_functions_from_declaration_headers() {

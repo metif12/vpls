@@ -144,9 +144,10 @@ pub fn (source &Discovery) run_file(uri string) !RunFile {
 		return error('file is excluded from the current build')
 	}
 	directory := DirectoryListing.read(source.fs, os.dir(path))!
-	mut selected := directory.scan(c, false)!
-	c.select_defaults(mut selected.files)
-	for entry in selected.files {
+	mut scan := SourceScan{ config: c }
+	mut selected := scan.files(directory)!
+	c.select_defaults(mut selected)
+	for entry in selected {
 		member := entry.resolve(source.fs) or { continue }
 		if member != path { continue }
 		if test { return error('test file is also a regular module source') }

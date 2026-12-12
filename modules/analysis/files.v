@@ -1,7 +1,7 @@
 module analysis
 
 import modules.task { Cancellation, Control }
-import modules.storage { Cache, CacheEntry }
+import modules.storage { Cache, Retention }
 import modules.hir { Registry, Span }
 import modules.vfs { FileId, Store, View }
 import modules.parser { EntryPoint, Parse, ParseBuffer }
@@ -13,6 +13,9 @@ import modules.project {
 	CapturedSources,
 }
 import modules.text
+import modules.resolve { Diagnostics, SemanticDiagnostic }
+
+type FileEntry = storage.CacheEntry[FileMemo]
 
 struct FileMemo {
 mut:
@@ -21,6 +24,7 @@ mut:
 	view        View
 	header_tree ?&Tree
 	parsed      ?&Parse
+	checked     ?&Diagnostics
 	queries     ?&Regions
 	imports     ?&ImportSummary
 	outline     ?Outline
@@ -43,28 +47,32 @@ fn (m &FileMemo) cache_cost() uint {
 	return bytes + rows + uint(outline.entries.cap) * sizeof(int)
 }
 
-fn (m &FileMemo) symbols(query OutlineQuery) ?Outline {
+fn (m &FileMemo) matches(view View) bool {
+	return voidptr(m.view.text) == voidptr(view.text)
+}
+
+fn (m &FileMemo) symbols(mode OutlineMode) ?Outline {
 	outline := m.outline?
-	if outline.query.entries_only && !query.entries_only { return none }
+	if outline.mode == .entries && mode == .full { return none }
 	return outline
 }
 
 fn (mut m FileMemo) publish(file &Parse) {
-	if mut owner := m.queries {
-		owner.input(file)
+	if mut owner := m.queries { owner.input(file) }
+	if old := m.parsed {
+		if old.tree.source != file.tree.source { m.outline = none }
 	}
 	m.header_tree = none
 	m.parsed = file
 }
 
 fn (m &FileMemo) previous(entry EntryPoint) ?&Parse {
-	if entry == .file {
-		complete := if owner := m.queries { owner.parsed() } else { none }
-		if file := complete { return file }
+	if parsed := m.parsed {
+		full := parsed.entry == .file && entry == .declarations
+		if full || parsed.entry == entry { return parsed }
 	}
-	parsed := m.parsed?
-	full := entry == .declarations && parsed.entry == .file
-	return if full || parsed.entry == entry { parsed } else { none }
+	if entry != .file { return none }
+	return m.queries?.parsed()
 }
 
 @[heap; noinit]
@@ -74,7 +82,7 @@ pub struct Files {
 mut:
 	recency &Cache[FileMemo]   = &Cache[FileMemo]{}
 	bodies  &Cache[RegionMemo] = &Cache[RegionMemo]{}
-	files   map[FileId]&CacheEntry[FileMemo]
+	files   map[FileId]&FileEntry
 	pinned  map[FileId]bool
 	parsing &ParseBuffer = &ParseBuffer{ limit: 1024 * 1024 }
 }
@@ -83,23 +91,27 @@ pub fn Files.new(store &Store) &Files {
 	return &Files{ store: store }
 }
 
-fn (mut d Files) input(view View) &CacheEntry[FileMemo] {
+fn (mut d Files) input(view View) &FileEntry {
 	pinned := view.id in d.pinned || d.store.is_open(view.id)
+	policy := if pinned { Retention.pinned } else { .evictable }
 	mut memo := d.files[view.id] or {
 		registry := Registry{ file: view.id }
 		input := FileMemo{ registry: registry, view: view }
-		created := d.recency.insert(input, pinned: pinned)
+		created := d.recency.insert(input, policy)
 		d.files[view.id] = created
-		created
+		return created
 	}
-	memo.pin(pinned)
+	memo.retain(policy)
 	memo.touch()
-	if voidptr(memo.value.view.text) == voidptr(view.text) { return memo }
-	if mut queries := memo.value.queries { queries.detach() }
+	if view.version == none { memo.value.checked = none }
+	if memo.value.matches(view) { return memo }
+	if mut owner := memo.value.queries { owner.detach(memo.value.imports) }
 	memo.value = FileMemo{
 		view:     view
 		registry: memo.value.registry
 		parsed:   memo.value.parsed
+		outline:  memo.value.outline
+		checked:  memo.value.checked
 	}
 	memo.changed()
 	return memo
@@ -123,33 +135,36 @@ pub fn (mut d Files) parse(view View, entry EntryPoint) !File {
 	return d.parse_cached(mut memo, entry)
 }
 
-@[noinit]
-pub struct Inspection {
-	parsed ?&Parse
-	text   &text.Snapshot
+pub fn (d &Files) changed_at(view View) u64 {
+	entry := d.files[view.id] or { return view.revision }
+	if !entry.value.matches(view) { return view.revision }
+	return entry.value.view.revision
+}
+
+pub struct CheckedFile {
+	File
 pub:
-	changed_at u64
+	issues []SemanticDiagnostic
 }
 
-pub fn (mut d Files) inspect(view View) !Inspection {
-	mut memo := d.input(view)
-	parsed := if view.version != none || memo.value.previous(.file) != none {
-		?&Parse(d.parse_cached(mut memo, .file)!.syntax)
+pub fn (mut d Files) check(view View, base ?&Project) !CheckedFile {
+	mut entry := d.input(view)
+	open := view.version != none
+	file := if open || entry.value.previous(.file) != none {
+		d.parse_cached(mut entry, .file)!
 	} else {
-		none
+		content := view.text.content
+		parsed := d.parsing.source(content, .file, d.Control)!
+		File{view.text, parsed}
 	}
-	return Inspection{parsed, view.text, memo.value.view.revision}
+	snapshot := base or { return CheckedFile{file, []} }
+	result := snapshot.diagnostics(view.id, file, entry.value.checked)!
+	keep := open && file.syntax.clean() && d.parsing.limit > 0
+	entry.value.checked = if keep { result } else { none }
+	return CheckedFile{file, result.issues}
 }
 
-pub fn (i Inspection) file(mut files Files) !File {
-	parsed := i.parsed or {
-		files.parsing.source(i.text.content, .file, files.Control)!
-	}
-	return File{i.text, parsed}
-}
-
-fn (mut d Files) parse_cached(mut memo CacheEntry[FileMemo],
-	entry EntryPoint) !File {
+fn (mut d Files) parse_cached(mut memo FileEntry, entry EntryPoint) !File {
 	d.poll(0)!
 	view := memo.value.view
 	parsed := if previous := memo.value.previous(entry) {
@@ -174,7 +189,7 @@ pub fn (mut d Files) delimiter_fix(view View, range Span) !text.Replacements {
 	key := int(slots == whole)
 	cached := memo.value.repairs[key]
 	if cached.slots == slots { return cached.edits }
-	plan := slots.verify(parsed, mut d.parsing, d.Control)!
+	plan := slots.plan(parsed, mut d)!
 	d.poll(0)!
 	memo.value.repairs[key] = plan
 	memo.changed()
@@ -204,7 +219,7 @@ pub fn (mut d Files) source(view View) !Source {
 pub fn (mut d Files) imports(view View) !&ImportSummary {
 	mut memo := d.input(view)
 	if known := memo.value.imports { return known }
-	tree := d.import_tree(view)!
+	tree := d.header(mut memo)!
 	summary := ImportSummary.read(tree.root())
 	memo.value.imports = summary
 	return summary
@@ -212,13 +227,18 @@ pub fn (mut d Files) imports(view View) !&ImportSummary {
 
 pub fn (mut d Files) import_tree(view View) !&Tree {
 	mut memo := d.input(view)
-	content := view.text.content
-	if header := memo.value.header_tree { return header }
-	if file := memo.value.parsed {
+	return d.header(mut memo)
+}
+
+fn (mut d Files) header(mut memo FileEntry) !&Tree {
+	value := &memo.value
+	if header := value.header_tree { return header }
+	content := value.view.text.content
+	if file := value.parsed {
 		if file.tree.source == content { return file.tree }
 	}
 	parsed := d.parsing.imports(content, d.Control)!
-	if memo.value.parsed == none && parsed.tree.source.len == content.len {
+	if value.parsed == none && parsed.tree.source.len == content.len {
 		memo.value.publish(parsed)
 	} else {
 		memo.value.header_tree = parsed.tree
@@ -229,26 +249,22 @@ pub fn (mut d Files) import_tree(view View) !&Tree {
 
 pub fn (mut d Files) stamp(view View) text.ContentStamp {
 	mut memo := d.input(view)
-	if memo.value.stamp == '' {
-		memo.value.stamp = text.ContentStamp.new(view.text.content)
-	}
+	if memo.value.stamp != '' { return memo.value.stamp }
+	memo.value.stamp = text.ContentStamp.new(view.text.content)
 	return memo.value.stamp
 }
 
-pub fn (mut d Files) symbols(view View, query OutlineQuery) !Outline {
-	d.poll(0)!
-	entry := d.files[view.id] or { d.input(view) }
-	prior := entry.value.outline or { Outline{} }
-	reuse := prior.query == query && prior.items.len > 0
-	previous := if reuse { entry.value.parsed } else { none }
+pub fn (mut d Files) symbols(view View, mode OutlineMode) !Outline {
 	mut memo := d.input(view)
-	if ready := memo.value.symbols(query) { return ready }
-	file := d.parse_cached(mut memo, .declarations)!
-	tree := file.syntax.tree
-	outline := if old := previous {
-		prior.revise(old.tree, tree, d.Control)!
+	prior := memo.value.symbols(mode)
+	old := memo.value.parsed
+	tree := d.parse_cached(mut memo, .declarations)!.syntax.tree
+	scan := SymbolScan{d.Control, mode}
+	outline := if prior != none && old != none {
+		if voidptr(old.tree) == voidptr(tree) { return prior }
+		scan.revise(prior, old.tree, tree)!
 	} else {
-		query.collect(tree.root().children(), [], d.Control)!
+		scan.collect(tree)!
 	}
 	memo.value.outline = outline
 	memo.changed()
@@ -258,7 +274,9 @@ pub fn (mut d Files) symbols(view View, query OutlineQuery) !Outline {
 fn (mut d Files) imports_unchanged(previous Source, view View) !bool {
 	if voidptr(view.text) == voidptr(previous.view.text) { return true }
 	current := d.imports(view)!
-	observed := ImportSummary.read(previous.queries.syntax.tree.root())
+	observed := previous.queries.imports or {
+		ImportSummary.read(previous.queries.syntax.tree.root())
+	}
 	return *current == *observed
 }
 
@@ -272,7 +290,7 @@ pub fn (d &Files) inputs() SourceInputs {
 	}
 }
 
-fn (d &Files) matching_file(uri string, content string) ?&CacheEntry[FileMemo] {
+fn (d &Files) matching_file(uri string, content string) ?&FileEntry {
 	id := d.store.id(uri)?
 	memo := d.files[id] or { return none }
 	file := memo.value.parsed?
@@ -293,13 +311,9 @@ pub fn (d &Files) cached_imports(uri string, content string) ?&ImportSummary {
 pub fn (mut d Files) release(id FileId) {
 	mut memo := d.files[id] or { return }
 	memo.remove()
-	if mut owner := memo.value.queries {
-		owner.detach()
-	}
+	if mut owner := memo.value.queries { owner.detach(memo.value.imports) }
 	d.files.delete(id)
-	if d.files.len == 0 {
-		d.parsing.clear()
-	}
+	if d.files.len == 0 { d.parsing.clear() }
 }
 
 fn (mut d Files) retain(ids map[FileId]bool) {
@@ -331,10 +345,10 @@ fn (mut d Files) pin(ids map[FileId]bool) {
 			d.release(id)
 			continue
 		}
-		entry.pin(open)
+		entry.retain(if open { Retention.pinned } else { .evictable })
 	}
 	for id, _ in ids {
-		if mut entry := d.files[id] { entry.pin(true) }
+		if mut entry := d.files[id] { entry.retain(.pinned) }
 	}
 	d.pinned = ids
 }
@@ -382,7 +396,7 @@ pub fn (mut d Files) disk_outline[T](input OutlineSource, mut output T) ! {
 	memo := d.matching_file(input.uri, content)
 	parsed := if entry := memo {
 		d.poll(0)!
-		if ready := entry.value.symbols(OutlineQuery{}) {
+		if ready := entry.value.symbols(.full) {
 			ready.write(mut output)!
 			return d.poll(0)
 		}
@@ -396,5 +410,6 @@ pub fn (mut d Files) disk_outline[T](input OutlineSource, mut output T) ! {
 		d.parsing.source(content, .declarations, d.Control)!
 	}
 	root := (parsed.tree).root()
-	OutlineQuery{}.visit(root.children(), 0, d.Control, mut output)!
+	scan := SymbolScan{ Control: d.Control }
+	scan.visit(root.children(), 0, mut output)!
 }

@@ -7,7 +7,7 @@ fn test_selection_ranges_share_ancestors_and_keep_request_order() {
 	file := semantic.file(.file, Snapshot.new('fn f(){foo+bar}')!)!
 	selected := file.selections([11, 8, 11, 3])!
 	expected := [
-		Selection{0, 15, -1},
+		Selection{0, 15, none},
 		Selection{3, 4, 0},
 		Selection{6, 15, 0},
 		Selection{7, 14, 2},
@@ -27,10 +27,10 @@ fn test_selection_boundary_bias_whitespace_comments_and_empty_source() {
 	assert selected.ranges[2] == Selection{1, 2, 0}
 	assert selected.ranges[3] == Selection{2, 3, 0}
 	space := semantic.file(.file, Snapshot.new(' \r\n ')!)!
-	assert space.selections([0, 4])!.ranges == [Selection{0, 4, -1}]
+	assert space.selections([0, 4])!.ranges == [Selection{0, 4, none}]
 	empty := semantic.file(.file, Snapshot.new('')!)!
 	assert empty.selections([0, 0])!.leaves == [0, 0]
-	assert empty.selections([0])!.ranges == [Selection{0, 0, -1}]
+	assert empty.selections([0])!.ranges == [Selection{0, 0, none}]
 	comment := semantic.file(.file, Snapshot.new('/*中😀*/\n')!)!
 	comments := comment.selections([3])!
 	leaf := comments.ranges[comments.leaves[0]]
@@ -54,7 +54,8 @@ fn test_deep_selection_paths_use_a_shared_iterative_chain() {
 	selected := file.selections([depth + 7, depth + 7])!
 	assert selected.leaves[0] == selected.leaves[1]
 	assert selected.ranges.len == depth + 3
-	for index, range in selected.ranges {
-		assert range.parent == index - 1
+	assert selected.ranges[0].parent == none
+	for index in 1 .. selected.ranges.len {
+		assert selected.ranges[index].parent? == index - 1
 	}
 }

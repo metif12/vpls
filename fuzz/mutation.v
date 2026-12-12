@@ -1,7 +1,6 @@
 module main
 
 import hash
-import math.bits
 import modules.lexer { Scanner, Token }
 import os
 import rand
@@ -75,8 +74,12 @@ fn (c Campaign) run(suite Suite, corpus string) ! {
 	} else {
 		u64(0)
 	}
-	mut archive := ProjectCorpus{ path: path, build: build }
-	if persistent { archive.restore(mut projects)! }
+	mut archive := ProjectCorpus{
+		path:   path
+		build:  build
+		search: &projects
+	}
+	if persistent { archive.restore()! }
 	restored := projects.seeds.len
 	reparse := suite in [.all, .reparse]
 	if reparse {
@@ -101,16 +104,15 @@ fn (c Campaign) run(suite Suite, corpus string) ! {
 		done := round + 1
 		if done % 10000 != 0 { continue }
 		checkpoint := persistent && done < c.iterations
-		if checkpoint { archive.save(mut projects)! }
+		if checkpoint { archive.save()! }
 		println('completed=${done}')
 	}
-	if persistent { archive.save(mut projects)! }
+	if persistent { archive.save()! }
 	println('${c.iterations} iterations passed; checks=${checks}')
 	if semantic {
 		counts := 'fresh projects=${projects.fresh}; restored=${restored}'
 		mut covered := 0
-		seen := projects.coverage.seen
-		for word in seen { covered += bits.ones_count_64(word) }
+		for seed in projects.seeds { covered += seed.features.len }
 		println('semantic paths=${projects.seeds.len}; ${counts}')
 		println('semantic buckets=${covered}; counters=${execution_size}')
 	}

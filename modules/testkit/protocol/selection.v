@@ -1,6 +1,6 @@
 module protocol
 
-import modules.analysis { Selections }
+import modules.analysis { Selection, Selections }
 import modules.rpc { Payload }
 import modules.syntax { Tree }
 import modules.testkit.text as textkit { Coordinates, TextModel }
@@ -33,25 +33,35 @@ pub fn (m SelectionModel) chain(offset int) []int {
 	return expected
 }
 
-pub fn (m SelectionModel) verify(offsets []int, selected Selections) {
-	assert selected.leaves.len == offsets.len
+pub fn (m SelectionModel) verify(offsets []int, selected Selections) ! {
+	if selected.leaves.len != offsets.len { return error('leaf count') }
 	for index, item in selected.ranges {
-		assert item.start >= 0 && item.start <= item.end
-		assert item.end <= m.tree.source.len
-		assert item.parent >= -1 && item.parent < index
+		valid := item.start >= 0 && item.start <= item.end
+		if !valid || item.end > m.tree.source.len {
+			return error('selection outside document')
+		}
+		if index == 0 && item.parent == none { continue }
+		parent := item.parent or { return error('no parent') }
+		if parent < 0 || parent >= index { return error('bad parent') }
 	}
 	for index, offset in offsets {
-		expected := m.chain(offset)
-		mut parent := selected.leaves[index]
-		for part := expected.len - 2; part >= 0; part -= 2 {
-			assert parent >= 0 && parent < selected.ranges.len
-			item := selected.ranges[parent]
-			assert item.start == expected[part]
-			assert item.end == expected[part + 1]
-			parent = item.parent
-		}
-		assert parent == -1
+		m.verify_leaf(offset, selected.ranges, selected.leaves[index])!
 	}
+}
+
+fn (m SelectionModel) verify_leaf(at int, ranges []Selection, leaf int) ! {
+	expected := m.chain(at)
+	mut slot := leaf
+	for end := expected.len; end > 0; end -= 2 {
+		item := ranges[slot] or { return error('missing selection') }
+		start := expected[end - 2]
+		if item.start != start || item.end != expected[end - 1] {
+			return error('selection extent')
+		}
+		if end == 2 && item.parent == none { return }
+		slot = item.parent or { return error('short selection chain') }
+	}
+	return error('long selection chain')
 }
 
 pub fn (m SelectionModel) report(offsets []int, payload Payload, encoding Encoding) ! {

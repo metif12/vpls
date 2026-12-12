@@ -25,11 +25,15 @@ struct InstanceCall {
 }
 
 struct Expansion {
-	node   int
-	args   ?&Substitution
+	node int
+	args ?&Substitution
+	path ?ExpansionPath
+}
+
+struct ExpansionPath {
+	parent int
+	via    int
 	size   int
-	parent int = -1
-	via    int = -1
 }
 
 struct InstanceGraph {
@@ -59,54 +63,59 @@ fn (mut g InstanceGraph) register(decl Declaration) int {
 	return slot
 }
 
-fn (g &InstanceGraph) growing(next Expansion) bool {
-	if next.parent < 0 { return false }
-	caller := g.work[next.parent].node
-	mut prior := next.parent
-	for prior >= 0 {
+fn (g &InstanceGraph) growing(node int, path ExpansionPath) bool {
+	caller := g.work[path.parent].node
+	mut prior := path.parent
+	for {
 		step := g.work[prior]
-		prior = step.parent
-		if prior < 0 || step.node != next.node { continue }
-		if step.via != next.via || step.size >= next.size { continue }
+		edge := step.path or { return false }
+		prior = edge.parent
+		if step.node != node || edge.via != path.via { continue }
+		if edge.size >= path.size { continue }
 		if g.work[prior].node == caller { return true }
 	}
 	return false
 }
 
-fn (mut g InstanceGraph) follow(edge InstanceCall, parent int,
-	outer ?&Substitution) {
+fn (mut g InstanceGraph) follow(edge InstanceCall, parent ?int) {
 	node := g.nodes[edge.callee]
 	mut binding := node.bindings
-	if parent >= 0 && outer == none {
+	mut outer := ?&Substitution(none)
+	if index := parent { outer = g.work[index].args }
+	if parent != none && outer == none {
 		if binding.external { return }
 		binding.external = true
 		g.work << Expansion{ node: edge.callee }
 		return
 	}
-	call := edge.site.called(g.project.world, instance: outer) or { return }
+	call := g.project.world.call(edge.site, outer) or { return }
 	if call.owner != node.symbol.owner { return }
 	types := call.arguments or { return }
-	if binding.types.any(it.same(types)) { return }
+	if binding.types.any(it.compare(types) == .compatible) { return }
 	size := types.extent() or { return }
-	via := edge.site.id.index
-	step := Expansion{edge.callee, types, size, parent, via}
-	if g.growing(step) { return }
+	mut path := ?ExpansionPath(none)
+	if index := parent {
+		next := ExpansionPath{index, edge.site.id.index, size}
+		if g.growing(edge.callee, next) { return }
+		path = next
+	}
 	binding.types << types
-	g.work << step
+	g.work << Expansion{edge.callee, types, path}
 }
 
 fn (mut g InstanceGraph) calls(body &Body, target int, name string) {
 	p := g.project
 	caller := p.declared(body.owner.symbol()) or { return }
 	owner := g.nodes[target].symbol.owner
+	template := caller.item.is_template()
 	for ref in body.reference_sites.ordered {
 		site := ReferenceCursor.call(body, ref.id, name) or { continue }
 		edge := InstanceCall{site, target}
-		if !caller.item.is_template() {
-			g.follow(edge, -1, none)
+		if !template {
+			g.follow(edge, none)
 			continue
 		}
-		call := site.called(p.world)
+		call := p.world.call(site, none)
 		if call != none && call.owner != owner { continue }
 		slot := g.register(caller)
 		g.nodes[slot].calls << edge
@@ -116,6 +125,14 @@ fn (mut g InstanceGraph) calls(body &Body, target int, name string) {
 fn (mut g InstanceGraph) region(query NamedRegions, region PreparedRegion) {
 	target := g.slots[query.decl.item]
 	for body in region.region.bodies { g.calls(body, target, query.name) }
+}
+
+fn (mut g InstanceGraph) expand(index int) ? {
+	step := g.work[index]
+	for edge in g.nodes[step.node].calls {
+		if g.project.world.control.checkpoint(0) { return none }
+		g.follow(edge, index)
+	}
 }
 
 fn (mut p Project) bindings(owner ItemId) ?&TemplateBindings {
@@ -131,11 +148,7 @@ fn (mut p Project) bindings(owner ItemId) ?&TemplateBindings {
 	}
 	for i := 0; i < g.work.len; i++ {
 		if p.world.control.checkpoint(0) { return none }
-		step := g.work[i]
-		for edge in g.nodes[step.node].calls {
-			if p.world.control.checkpoint(0) { return none }
-			g.follow(edge, i, step.args)
-		}
+		g.expand(i)?
 	}
 	if p.world.control.checkpoint(0) { return none }
 	for node in g.nodes { p.instances[node.item] = node.bindings }

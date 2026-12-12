@@ -122,7 +122,7 @@ struct MemberIndex {
 mut:
 	scopes     []MemberScope
 	slots      map[&Item]int
-	plans      [3]MemberPlan
+	plans      [3]?MemberPlan
 	containers ?&MemberNames
 }
 
@@ -161,8 +161,9 @@ enum Promotion {
 
 fn (mut m MemberIndex) promoted(root int, mode Promotion,
 	control Control) ?[]int {
-	plan := m.plans[int(mode)]
-	if plan.root == root { return plan.slots }
+	if plan := m.plans[int(mode)] {
+		if plan.root == root { return plan.slots }
+	}
 	edges := m.scopes[root].parents?
 	if edges.len == 0 { return []int{} }
 	interfaces := mode != .fields || m.scopes[root].kind == .interface_type
@@ -253,8 +254,9 @@ fn (w &World) scope_names(slot int) ?&MemberNames {
 
 fn (s FileScope) base_scope(nominal Nominal) ?MemberBase {
 	w := s.world
-	typ := w.alias_type(nominal.alias_owner()?)?
-	base := s.member_owner(typ, true)?
+	if nominal.kind != .alias { return none }
+	typ := w.alias_type(nominal.owner, .declared)?
+	base := s.member_owner(typ)?
 	return MemberBase{w.member_scope(base.owner)?, typ.arguments}
 }
 
@@ -265,7 +267,7 @@ enum MemberVisit as u8 {
 }
 
 struct MemberPlan {
-	root  int = -1
+	root  int
 	slots []int
 }
 

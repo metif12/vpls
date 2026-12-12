@@ -7,6 +7,7 @@ import modules.project {
 	BuildConfig,
 	Discovery,
 	Membership,
+	SourceSelection,
 	Module,
 	Workspace,
 }
@@ -699,7 +700,7 @@ fn test_binding_uses_body_prepared_by_lexical_query_after_edit() {
 	after := projects.project(store.view(id)!)!
 	offset := changed.last_index('renamed')?
 	source := after.source(id)?
-	source.local(offset)?
+	source.local(offset, none)?
 	prepared := region_entry(source, offset)?.value.prepared?
 	after.definition(id, offset)?
 
@@ -716,7 +717,7 @@ fn test_project_queries_validate_actual_inputs_and_preserve_old_snapshots() {
 	mut files := Files.new(store)
 	mut projects := Projects.new(files)
 	inputs := [Module[FileId]{'app', [app]}, Module[FileId]{'dep', [dep]}]
-	projects.install(Membership.from([inputs]))
+	projects.install(SourceSelection{}.membership([inputs]))
 	before := projects.project(store.view(app)!)!
 	point := content.index('cell')?
 	link := before.definition(app, point)?
@@ -744,7 +745,7 @@ fn test_local_and_project_queries_share_body_facts() {
 	mut projects := Projects.new(files)
 	point := content.last_index('value')?
 	source := files.source(store.view(id)!)!
-	local := source.local(point)?
+	local := source.local(point, none)?
 	assert projects.projects.len == 0
 	prepared := region_entry(source, point)?.value.prepared?
 	snapshot := projects.project(store.view(id)!)!
@@ -841,7 +842,7 @@ fn test_empty_modules_do_not_determine_project_identity() {
 	mut projects := Projects.new(files)
 	empty := Module[FileId]{'empty', []}
 	root := Module[FileId]{'root', [id]}
-	projects.install(Membership.from([[empty, root]]))
+	projects.install(SourceSelection{}.membership([[empty, root]]))
 	first := projects.project(store.view(id)!)!
 	second := projects.project(store.view(id)!)!
 	assert voidptr(first) == voidptr(second)
@@ -986,7 +987,7 @@ fn test_project_budget_releases_inactive_graphs_and_preserves_snapshots() {
 	mut projects := Projects.new(files)
 	first := [Module[FileId]{'left', [a, left]}]
 	second := [Module[FileId]{'right', [b, right]}]
-	projects.install(Membership.from([first, second]))
+	projects.install(SourceSelection{}.membership([first, second]))
 	files.budget(4096)
 	before := projects.project(store.view(a)!)!
 	parsed := files.cached(left)?
@@ -1023,9 +1024,9 @@ fn test_dependency_focus_keeps_the_open_parent_until_eviction() {
 	files.budget(4096)
 	library := Module[FileId]{'lib', [dep]}
 	parent := [Module[FileId]{'app', [app]}, library]
-	projects.install(Membership.from([parent]))
+	projects.install(SourceSelection{}.membership([parent]))
 	before := projects.project(store.view(app)!)!
-	projects.install(Membership.from([[library]]))
+	projects.install(SourceSelection{}.membership([[library]]))
 	focused := projects.project(store.view(dep)!)!
 	assert focused.source(app) == none
 	projects.trim()
@@ -1067,7 +1068,7 @@ fn test_module_root_changes_retire_previous_input_owners() {
 	mut files := Files.new(store)
 	mut projects := Projects.new(files)
 	base := [Module[FileId]{'app', [app]}]
-	projects.install(Membership.from([base]))
+	projects.install(SourceSelection{}.membership([base]))
 	before := projects.project(store.view(app)!)!
 	point := content.last_index('value')?
 	expected := before.definition(app, point)?
@@ -1075,12 +1076,12 @@ fn test_module_root_changes_retire_previous_input_owners() {
 		uri := 'file:///app/first${index}.v'
 		first := store.set_disk(uri, 'fn extra() {}')!
 		inputs := [Module[FileId]{'app', [first, app]}]
-		projects.install(Membership.from([inputs]))
+		projects.install(SourceSelection{}.membership([inputs]))
 		added := projects.project(store.view(app)!)!
 		assert added.definition(app, point)? == expected
 		assert projects.projects.len == 1
 		store.remove_disk(uri)
-		projects.install(Membership.from([base]))
+		projects.install(SourceSelection{}.membership([base]))
 		removed := projects.project(store.view(app)!)!
 		assert removed.definition(app, point)? == expected
 		assert projects.projects.len == 1
@@ -1103,7 +1104,7 @@ fn test_project_budget_charges_inputs_no_longer_owned_by_files() {
 	right := [Module[FileId]{'right', [b]}, dependency]
 	mut files := Files.new(store)
 	mut projects := Projects.new(files)
-	projects.install(Membership.from([left, right]))
+	projects.install(SourceSelection{}.membership([left, right]))
 	files.budget(64 * 1024)
 	before := projects.project(store.view(a)!)!
 	point := content.index('target')?
@@ -1133,7 +1134,7 @@ fn test_shared_snapshot_candidates_retire_with_their_actual_owner() {
 	library := Module[FileId]{'library', [shared]}
 	one_group := [one, library]
 	two_group := [two, library]
-	membership := Membership.from([one_group, two_group])
+	membership := SourceSelection{}.membership([one_group, two_group])
 	mut files := Files.new(store)
 	mut projects := Projects.new(files)
 	projects.install(membership)
@@ -1146,7 +1147,7 @@ fn test_shared_snapshot_candidates_retire_with_their_actual_owner() {
 	assert a !in projects.projects
 	right_memo := projects.projects[b] or { panic('missing right memo') }
 	assert right_memo.value.query.value.source(shared) != none
-	projects.install(Membership.from([[two]]))
+	projects.install(SourceSelection{}.membership([[two]]))
 	projects.project(store.view(b)!)!
 	right_memo_2 := projects.projects[b] or { panic('missing right memo') }
 	assert right_memo_2.value.query.value.source(shared) == none
@@ -1162,7 +1163,7 @@ fn test_local_query_preserves_inputs_of_the_installed_namespace() {
 	library := Module[FileId]{'library', [dependency]}
 	mut files := Files.new(store)
 	mut projects := Projects.new(files)
-	projects.install(Membership.from([[app, library]]))
+	projects.install(SourceSelection{}.membership([[app, library]]))
 	before := projects.project(store.view(a)!)!
 	parsed := files.cached(dependency)?
 	projects.project(store.view(b)!)!
@@ -1225,7 +1226,7 @@ fn test_closing_a_member_preserves_identity_owned_by_the_open_module() {
 	mut files := Files.new(store)
 	mut projects := Projects.new(files)
 	input := Module[FileId]{'app', [app, dep]}
-	projects.install(Membership.from([[input]]))
+	projects.install(SourceSelection{}.membership([[input]]))
 	before := projects.project(store.view(app)!)!
 	offset := content.index('provided')?
 	binding := before.definition(app, offset) or { panic('member binding') }
@@ -1244,7 +1245,7 @@ fn test_cold_file_eviction_preserves_unrelated_workspace_queries() {
 	mut files := Files.new(store)
 	mut projects := Projects.new(files)
 	modules := [Module[FileId]{'app', [id]}]
-	projects.install(Membership.from([modules]))
+	projects.install(SourceSelection{}.membership([modules]))
 	previous := projects.project(store.view(id)!)!
 	directories := {
 		'/':    ['app', 'dep', 'lib']

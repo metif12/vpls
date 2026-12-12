@@ -1,5 +1,6 @@
 module main
 
+import modules.hir { Surface }
 import modules.lexer { Lexed }
 import modules.parser { EntryPoint, Parse }
 import modules.testkit.syntax { SyntaxModel }
@@ -8,7 +9,13 @@ import rand
 fn Campaign.parse_source(input &Lexed) ! {
 	for entry in [EntryPoint.expression, .type_expression, .file]! {
 		model := SyntaxModel{ input: input, entry: entry }
-		model.check()!
+		parsed := model.check()!
+		if entry != .file { continue }
+		outline := EntryPoint.declarations.parse(input)!
+		revision := Revision{parsed, Surface.lower(parsed.tree)}
+		revision.inspect(outline) or {
+			return EditSequence.save(entry, [input.source], err)
+		}
 	}
 }
 

@@ -8,14 +8,13 @@ import modules.lsp {
 	WorkspaceDocumentReport,
 }
 import modules.rpc { ArrayOutput, Frame, Notification, Payload }
-import modules.resolve { SemanticDiagnostic }
 import modules.project { ModuleSet }
 import modules.task { Control }
 import modules.vfs { FileId, View }
 
-type DiagnosticContext = &Project | &WorkspaceRead
+type ReportScope = &Project | &WorkspaceRead
 
-fn (context DiagnosticContext) project(view View) ?&Project {
+fn (context ReportScope) project(view View) ?&Project {
 	if context is &Project { return context }
 	read := context as &WorkspaceRead
 	if read.graph.membership(view.uri).contexts > 1 { return none }
@@ -33,23 +32,19 @@ fn (mut s Session) diagnostic(request Call) !Payload {
 	return Payload.from(report)
 }
 
-fn (mut d Documents) report(view View, context DiagnosticContext,
+fn (mut d Documents) report(view View, context ReportScope,
 	previous string) !DiagnosticReport {
-	input := d.files.inspect(view)!
 	snapshot := context.project(view)
 	d.files.poll(0)!
 	scope := if context is &Project { 'w' } else { 'd' }
 	revision := if p := snapshot { p.declarations_at } else { u64(0) }
 	structure := d.projects.structure
-	id := '${scope}${int(view.id)}:${input.changed_at}:${revision}:${structure}'
+	changed := d.files.changed_at(view)
+	id := '${scope}${int(view.id)}:${changed}:${revision}:${structure}'
 	if id == previous { return DiagnosticReport.new(id, none) }
-	file := input.file(mut d.files)!
-	issues := if p := snapshot {
-		p.diagnostics(view.id, file)!
-	} else {
-		[]SemanticDiagnostic{}
-	}
-	return DiagnosticReport.full(file, d.encoding, id, issues)
+	file := d.files.check(view, snapshot)!
+	items := lsp.Diagnostic.collect(file, d.encoding)!
+	return DiagnosticReport.new(id, items)
 }
 
 fn (d &Documents) publications(at WorkspaceVersion) ?&DiagnosticPublisher {
@@ -130,10 +125,10 @@ fn (mut s Session) workspace_diagnostics(request Call) !Payload {
 	mut d := &s.documents
 	read := d.workspace()!
 	stream := ReportStream.open(request.RequestContext, params.progress())
-	mut reports := DiagnosticReports{ stream: stream }
+	mut reports := DiagnosticReports{ read: &read, stream: stream }
 	for prior in params.previous { reports.previous[prior.uri] = prior.value }
 	s.refresh.observe(diagnostic_refresh, .workspace | .document)
-	return reports.pull(read)
+	return reports.pull()
 }
 
 const diagnostic_batch_size = 32
@@ -159,13 +154,15 @@ fn (mut s ReportStream) flush(mut items ArrayOutput) ! {
 }
 
 struct DiagnosticReports {
+	read &WorkspaceRead
 mut:
 	stream   ?&ReportStream
 	previous map[string]string
 	items    ArrayOutput
 }
 
-fn (mut r DiagnosticReports) pull(read WorkspaceRead) !Payload {
+fn (mut r DiagnosticReports) pull() !Payload {
+	read := r.read
 	mut d := read.documents
 	graph := read.graph
 	mut groups := [][]string{len: graph.contexts.len}
@@ -184,12 +181,12 @@ fn (mut r DiagnosticReports) pull(read WorkspaceRead) !Payload {
 		uri := d.store.uri(id)!
 		if !graph.local.includes(uri) { individual << uri }
 	}
-	r.collect(individual, &read, mut d)!
+	r.collect(individual, read)!
 	for slot, uris in groups {
 		if uris.len == 0 { continue }
 		modules := graph.contexts[slot].modules
 		snapshot := d.build(modules, none)!
-		r.collect(uris, snapshot, mut d)!
+		r.collect(uris, snapshot)!
 	}
 	empty := DiagnosticReport.new('', [])
 	for uri, _ in r.previous {
@@ -201,12 +198,12 @@ fn (mut r DiagnosticReports) pull(read WorkspaceRead) !Payload {
 	return r.items.finish().field('items')
 }
 
-fn (mut r DiagnosticReports) collect(uris []string, context DiagnosticContext,
-	mut documents Documents) ! {
+fn (mut r DiagnosticReports) collect(uris []string, scope ReportScope) ! {
+	mut documents := r.read.documents
 	for uri in uris {
 		view := documents.view(uri)!
 		key := documents.store.document_uri(view.id)!
-		report := documents.report(view, context, r.previous[key])!
+		report := documents.report(view, scope, r.previous[key])!
 		document := DocumentVersion{key, view.version}
 		r.write(WorkspaceDocumentReport{document, report})!
 		r.previous.delete(key)

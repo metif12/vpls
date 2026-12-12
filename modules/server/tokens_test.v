@@ -77,7 +77,7 @@ fn test_semantic_full_delta_and_range_reconstruct_after_edits() {
 		panic('missing tokens')
 	}
 	cached := memo.value
-	assert cached.result_id == after.result_id
+	assert cached.result_id == after.result_id?
 	stale := tokens_at(mut session, 'full/delta', view.uri,
 		',"previousResultId":${json2.encode(old_id)}')
 	fallback := (stale.outcome as Payload).decode[SemanticTokens]()!
@@ -86,7 +86,8 @@ fn test_semantic_full_delta_and_range_reconstruct_after_edits() {
 
 fn test_tokens_rebind_dependencies_and_reject_lost_sync_on_cache_hit() {
 	mut store := &Store{}
-	lib := store.open('untitled:lib', 1, 'pub struct Item {}')!
+	library := 'pub struct Item {}\nfn helper() { _ = 1 }'
+	lib := store.open('untitled:lib', 1, library)!
 	app := store.open('untitled:app', 1, 'import lib\nfn f(x lib.Item) {}')!
 	mut session := token_session(store)
 	provider := session.documents.workspace_source
@@ -96,8 +97,13 @@ fn test_tokens_rebind_dependencies_and_reject_lost_sync_on_cache_hit() {
 	session.documents.projects.structure++
 	first := tokens_at(mut session, 'full', 'untitled:app', '')
 	before := (first.outcome as Payload).decode[SemanticTokens]()!
+	body := Edit{ text: library.replace('1', '2') }
+	store.change('untitled:lib', 2, [body], .utf16)!
+	repeated := tokens_at(mut session, 'full', 'untitled:app', '')
+	stable := (repeated.outcome as Payload).decode[SemanticTokens]()!
+	assert stable.result_id == before.result_id
 	edit := Edit{ text: 'pub enum Item { one }' }
-	store.change('untitled:lib', 2, [edit], .utf16)!
+	store.change('untitled:lib', 3, [edit], .utf16)!
 	response := tokens_at(mut session, 'full', 'untitled:app', '')
 	after := (response.outcome as Payload).decode[SemanticTokens]()!
 	assert before.data != after.data
@@ -107,7 +113,7 @@ fn test_tokens_rebind_dependencies_and_reject_lost_sync_on_cache_hit() {
 	assert (lost.outcome as RemoteError).code == -32801
 	memo := session.documents.tokens.entries[app] or { panic('missing tokens') }
 	cached := memo.value
-	assert cached.result_id == after.result_id
+	assert cached.result_id == after.result_id?
 	range := Range{Position{}, Position{1, 100}}
 	extra := ',"range":' + json2.encode(range)
 	failed_range := tokens_at(mut session, 'range', 'untitled:app', extra)
@@ -139,7 +145,7 @@ fn test_full_scope_token_ranges_reuse_the_budgeted_semantic_query() {
 			panic('missing tokens')
 		}
 		cached := memo.value
-		assert cached.result_id == complete.result_id
+		assert cached.result_id == complete.result_id?
 		budget := session.documents.tokens.budget
 		session.documents.tokens.budget = 0
 		session.documents.tokens.evict(0)

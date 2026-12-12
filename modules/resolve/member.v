@@ -40,16 +40,17 @@ struct MemberUse {
 	secondary DeclarationKind
 }
 
-fn MemberUse.from(role ReferenceKind, owner NominalKind, instance bool) ?MemberUse {
+fn (r MemberReceiver) use(role ReferenceKind, kind NominalKind) ?MemberUse {
+	instance := r is ValueType
 	field := DeclarationKind.field
 	value := match true {
 		instance { field }
-		owner == .sum_type { DeclarationKind.variant }
+		kind == .sum_type { DeclarationKind.variant }
 		else { DeclarationKind.enum_member }
 	}
 	call := if instance { DeclarationKind.method } else { .function }
 	if role.enum_shorthand() {
-		if owner != .enumeration { return none }
+		if kind != .enumeration { return none }
 		return MemberUse{.selector, value, value}
 	}
 	if role == .type_name && value != .variant { return none }
@@ -184,11 +185,16 @@ fn (s FileScope) members(receiver MemberReceiver,
 		typ = w.bound(head as SymbolId)?
 	}
 	instance := receiver is ValueType
-	owner := s.member_owner(typ, instance)?
-	use := MemberUse.from(role, owner.kind, instance)?
+	owner := if instance {
+		s.member_owner(typ)?
+	} else {
+		if typ.shape.dereferenced().head() != .nominal { return none }
+		typ.nominal()?
+	}
+	use := receiver.use(role, owner.kind)?
 	mut base := w.representation(typ, .receiver)
 	if use.access in [.initializer, .layout] {
-		aggregate := s.member_owner(base?, true)?
+		aggregate := s.member_owner(base?)?
 		if aggregate.kind != .aggregate { return none }
 	}
 	root := w.member_scope(owner.owner)?
@@ -198,11 +204,10 @@ fn (s FileScope) members(receiver MemberReceiver,
 	return MemberLookup{use, w, root, s.module, typ.arguments, reach, base}
 }
 
-fn (s FileScope) member_owner(typ ValueType, instance bool) ?Nominal {
+fn (s FileScope) member_owner(typ ValueType) ?Nominal {
 	shape := typ.shape.dereferenced().head()
 	head := typ.head
 	if shape == .nominal && head is Nominal { return head }
-	if !instance { return none }
 	name := match shape {
 		.nominal {
 			if head is string { head } else { return none }
@@ -213,16 +218,16 @@ fn (s FileScope) member_owner(typ ValueType, instance bool) ?Nominal {
 	}
 	w := s.world
 	builtin := w.imports.bindings[s.module]['builtin'] or { return none }
-	found := w.symbols(builtin)?.resolve(name, true)
+	found := w.symbols(builtin)?.resolve(name, .exported)
 	if found !is Definition || found.kind != .structure { return none }
 	return Nominal.from(found)
 }
 
 fn (w &World) member_at(source &hir.Region, offset int) ?MemberLookup {
-	w.source_scope(source)?
+	file := w.source_scope(source)?
 	body := source.enclosing(hir.Span{offset, offset})?
 	site := ReferenceCursor.at(body, offset)?
-	binder := site.binder(w)?
+	binder := site.binder(file, none, none)
 	return binder.member(body.reference(site.id))
 }
 
@@ -236,14 +241,19 @@ fn (m MemberLookup) enum_type(members hir.EnumMembers) ?ValueType {
 	return base
 }
 
-fn (m MemberLookup) select(name string, offer_method bool) MemberSelection {
+enum MemberIntent {
+	resolve
+	complete
+}
+
+fn (m MemberLookup) select(name string, use MemberIntent) MemberSelection {
 	first := m.find(m.primary, name)
 	if first.member != none || m.primary == m.secondary { return first }
-	allow_method := offer_method && m.secondary == .method
+	allow_method := use == .complete && m.secondary == .method
 	if first.fit != .mismatch && !allow_method { return first }
 	second := m.find(m.secondary, name)
 	if m.access != .type_value || second.member != none { return second }
-	if second.fit != .mismatch && !offer_method { return second }
+	if second.fit != .mismatch && use == .resolve { return second }
 	return m.find(.method, name)
 }
 
@@ -282,7 +292,9 @@ fn (m &MemberLookup) missing(ref hir.Reference) ?MissingMember {
 	file := w.scope(root.owner.file)?
 	item := file.index.item(root.owner)?
 	owner := item.names[0] or { return none }
-	builtin := w.imports.bindings[m.module_id]['builtin'] or { -1 }
+	builtin := w.imports.bindings[m.module_id]['builtin'] or {
+		return MissingMember{owner}
+	}
 	erased := file.module == builtin && owner in ['array', 'map']
 	if erased && m.container() == none {
 		extensions := w.container_methods()?
@@ -352,7 +364,7 @@ fn (m &MemberLookup) enum_methods() []string {
 }
 
 fn (m &MemberLookup) candidate(name string) ?Candidate {
-	selected := m.select(name, true)
+	selected := m.select(name, .complete)
 	if found := selected.member {
 		if found.kind.member_name(name) != name { return none }
 		return Candidate.declared(name, found.kind, found.id)

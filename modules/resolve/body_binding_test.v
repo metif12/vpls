@@ -231,6 +231,9 @@ fn test_array_operations_project_the_actual_element_type() {
 		' next := fn (value Box) Row { return value.«»item }',
 		' [box].map(next)[0].«»score',
 		' next(box).«»score',
+		' entries := map[string]Box{}',
+		' entries.clone().values().first().«»item.«»score',
+		' entries.values().map(it.«»item)[0].«»score',
 		' [box].map(fn (x Box) Row { return x.item })[0].«»score',
 		'}',
 	]

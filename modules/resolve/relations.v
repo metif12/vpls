@@ -113,9 +113,7 @@ pub fn (root HierarchyType) implementations(method ?ItemId) ![]ItemId {
 		w.control.poll(0)!
 		return []
 	}
-	mut target := ?ContractSelection(none)
-	if id := method { target = ContractSelection(id) }
-	return contract.implementations(w.catalog()!, target, [])
+	return contract.implementations(method, [])
 }
 
 pub fn (root HierarchyType) related(direction HierarchyDirection) ![]ItemId {
@@ -173,7 +171,7 @@ fn (root HierarchyType) subtypes() ![]ItemId {
 		children << proof
 		results << scope.owner
 	}
-	results << contract.implementations(types, none, children)!
+	results << contract.implementations(none, children)!
 	return results
 }
 

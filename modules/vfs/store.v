@@ -29,22 +29,22 @@ mut:
 	overlay  ?&Document
 	changed  u64
 	openness u64
-	previous int = -1
-	next     int = -1
+	previous ?int
+	next     ?int
 }
 
-fn (entry &Entry) snapshot(content string) !(&Snapshot, bool) {
+fn (s &Store) snapshot(prior ?FileId, content string) !&Snapshot {
+	id := prior or { return Snapshot.new(content) }
+	entry := &s.files[int(id) - s.base]
 	if disk := entry.disk {
-		if disk.content == content { return disk, false }
+		if disk.content == content { return disk }
 	}
 	if doc := entry.overlay {
-		buffer := doc.buffer
-		if buffer is &Snapshot && buffer.content == content {
-			return buffer, true
-		}
+		view := doc.buffer
+		if view is &Snapshot && view.content == content { return view }
 	}
-	if disk := entry.disk { return disk.replaced(content)!, true }
-	return Snapshot.new(content)!, true
+	if disk := entry.disk { return disk.replaced(content) }
+	return Snapshot.new(content)
 }
 
 @[noinit]
@@ -75,7 +75,7 @@ mut:
 	base        int
 	opened      []FileId
 	revision    u64
-	latest      int = -1
+	latest      ?int
 	cleared_at  u64
 }
 
@@ -90,11 +90,16 @@ pub fn (s &Store) id(uri string) ?FileId {
 	return FileId(s.base + slot)
 }
 
-pub fn (s &Store) loaded(uri string) ?FileId {
-	slot := s.ids[uri] or { return none }
-	entry := &s.files[slot]
-	if entry.disk == none && entry.overlay == none { return none }
-	return FileId(s.base + slot)
+pub enum FileState {
+	loaded
+	open
+}
+
+pub fn (s &Store) find(uri string, state FileState) ?FileId {
+	id := s.id(uri)?
+	entry := &s.files[int(id) - s.base]
+	if entry.overlay != none { return id }
+	return if state == .loaded && entry.disk != none { id } else { none }
 }
 
 pub fn (s &Store) view(id FileId) !View {
@@ -117,8 +122,8 @@ pub fn (s &Store) overlays() map[string]EditBuffer {
 	return texts
 }
 
-pub fn (s &Store) disk(id FileId) ?&Snapshot {
-	return s.entry(id)?.disk
+pub fn (s &Store) disk(id ?FileId) ?&Snapshot {
+	return s.entry(id?)?.disk
 }
 
 pub fn (s &Store) version(id FileId) !i32 {
@@ -157,8 +162,8 @@ pub fn (s &Store) is_open(id FileId) bool {
 }
 
 pub fn (s &Store) visible_revision() u64 {
-	if s.latest < 0 { return s.cleared_at }
-	return s.files[s.latest].changed
+	latest := s.latest or { return s.cleared_at }
+	return s.files[latest].changed
 }
 
 pub fn (s &Store) changes(since u64) Changes {
@@ -179,13 +184,12 @@ fn (mut s Store) record(index int, revision u64) {
 	s.revision = revision
 	mut entry := &s.files[index]
 	entry.changed = revision
-	if s.latest == index { return }
-	before, after := entry.previous, entry.next
-	if before >= 0 { s.files[before].next = after }
-	if after >= 0 { s.files[after].previous = before }
-	entry.previous = -1
+	if s.latest == ?int(index) { return }
+	if before := entry.previous { s.files[before].next = entry.next }
+	if after := entry.next { s.files[after].previous = entry.previous }
+	entry.previous = none
 	entry.next = s.latest
-	if s.latest >= 0 { s.files[s.latest].previous = index }
+	if latest := s.latest { s.files[latest].previous = index }
 	s.latest = index
 }
 
@@ -196,15 +200,17 @@ pub fn (mut s Store) open(path OpenUri, version i32, content string) !FileId {
 	}
 	uri := origin.canonical
 	if uri == '' || origin.editor == '' { return error('empty document URI') }
-	prior, input := s.input(uri)
-	if input.overlay != none { return error('document is already open') }
+	prior := s.id(uri)
+	if prior != none && s.is_open(prior) {
+		return error('document is already open')
+	}
 	aliased := origin.editor != uri
 	if aliased && origin.editor in s.ids {
 		return error('document alias belongs to another input')
 	}
-	snapshot, _ := input.snapshot(content)!
-	slot := s.intern(uri, prior)
-	id := FileId(s.base + slot)
+	snapshot := s.snapshot(prior, content)!
+	id := prior or { s.insert(uri) }
+	slot := int(id) - s.base
 	mut entry := &s.files[slot]
 	entry.overlay = &Document{version, EditBuffer(snapshot), origin.editor}
 	if aliased { s.ids[origin.editor] = slot }
@@ -247,7 +253,9 @@ fn (mut s Store) replace_disk(slot int, snapshot ?&Snapshot, revision u64) {
 	if snapshot == none {
 		if entry.disk == none { return }
 		s.disk_count--
-	} else if entry.disk == none {
+	} else if disk := entry.disk {
+		if voidptr(disk) == voidptr(snapshot) { return }
+	} else {
 		s.disk_count++
 		if !entry.indexed {
 			s.directories.append(entry.uri, slot)
@@ -261,11 +269,11 @@ fn (mut s Store) replace_disk(slot int, snapshot ?&Snapshot, revision u64) {
 
 pub fn (mut s Store) set_disk(uri string, content string) !FileId {
 	if uri == '' { return error('empty document URI') }
-	prior, entry := s.input(uri)
-	snapshot, changed := entry.snapshot(content)!
-	slot := s.intern(uri, prior)
-	if changed { s.replace_disk(slot, snapshot, s.revision + 1) }
-	return FileId(s.base + slot)
+	prior := s.id(uri)
+	snapshot := s.snapshot(prior, content)!
+	id := prior or { s.insert(uri) }
+	s.replace_disk(int(id) - s.base, snapshot, s.revision + 1)
+	return id
 }
 
 pub fn (mut s Store) retain_disk(scope ChangedUris) {
@@ -290,19 +298,11 @@ pub fn (mut s Store) remove_disk(uri string) {
 	s.replace_disk(slot, none, s.revision + 1)
 }
 
-fn (mut s Store) intern(uri string, prior int) int {
-	if prior >= 0 { return prior }
+fn (mut s Store) insert(uri string) FileId {
 	slot := s.files.len
 	s.ids[uri] = slot
 	s.files << Entry{ uri: uri }
-	return slot
-}
-
-const missing_entry = Entry{}
-
-fn (s &Store) input(uri string) (int, &Entry) {
-	slot := s.ids[uri] or { return -1, &missing_entry }
-	return slot, &s.files[slot]
+	return FileId(s.base + slot)
 }
 
 pub fn (mut s Store) reset() {
@@ -321,27 +321,25 @@ fn (s &Store) empty_at(revision u64) Store {
 pub type DiskChanges = map[string]?string
 
 struct DiskUpdate {
-	slot int
-	uri  string
-	text ?&Snapshot
+	uri   string
+	prior ?FileId
+	text  ?&Snapshot
 }
 
 pub fn (mut s Store) update_disk(changes DiskChanges) ! {
 	if '' in changes { return error('empty document URI') }
 	mut updates := []DiskUpdate{}
 	for uri, change in changes {
-		slot, entry := s.input(uri)
-		if change == none && entry.disk != none {
-			updates << DiskUpdate{slot, uri, none}
-		}
-		content := change or { continue }
-		snapshot, changed := entry.snapshot(content)!
-		if changed { updates << DiskUpdate{slot, uri, snapshot} }
+		prior := s.id(uri)
+		if change == none && prior == none { continue }
+		mut next := ?&Snapshot(none)
+		if content := change { next = s.snapshot(prior, content)! }
+		updates << DiskUpdate{uri, prior, next}
 	}
 	revision := s.revision + 1
 	for update in updates {
-		slot := s.intern(update.uri, update.slot)
-		s.replace_disk(slot, update.text, revision)
+		id := update.prior or { s.insert(update.uri) }
+		s.replace_disk(int(id) - s.base, update.text, revision)
 	}
 }
 
@@ -352,14 +350,14 @@ pub:
 	store    &Store
 	since    u64
 mut:
-	index int
+	index ?int
 }
 
 pub fn (mut c Changes) next() ?FileId {
-	if c.index < 0 { return none }
-	entry := &c.store.files[c.index]
+	index := c.index?
+	entry := &c.store.files[index]
 	if entry.changed <= c.since { return none }
-	id := FileId(c.store.base + c.index)
+	id := FileId(c.store.base + index)
 	c.index = entry.next
 	return id
 }

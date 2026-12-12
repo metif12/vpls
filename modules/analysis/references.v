@@ -2,7 +2,7 @@ module analysis
 
 import modules.hir { BodyId, Occurrence, Occurrences, SymbolId }
 import modules.vfs { FileId }
-import modules.resolve { World }
+import modules.resolve { BindingBuffer, BindingFacts, World }
 
 struct ReferenceMemo {
 	symbol  SymbolId
@@ -19,6 +19,7 @@ enum MemberDispatch {
 
 struct ReferenceSearch {
 mut:
+	bindings BindingBuffer = BindingBuffer{ detail: .names }
 	entries  []Occurrence
 	dispatch MemberDispatch
 }
@@ -77,9 +78,18 @@ fn (q NamedRegions) scan[T](file FileId, templates bool, mut visitor T) {
 	}
 }
 
+fn (mut r ReferenceSearch) candidates(query NamedRegions,
+	area PreparedRegion) !BindingFacts {
+	world := query.project.world
+	if cached := area.entry.value.bound {
+		if cached.in_world(world) != none { return cached }
+	}
+	return r.bindings.candidates(world, area.region, query.name)
+}
+
 fn (mut r ReferenceSearch) region(query NamedRegions, area PreparedRegion) {
 	p := query.project
-	facts := area.candidates(query.name, p.world) or { return }
+	facts := r.candidates(query, area) or { return }
 	file := facts.semantics.index.file
 	symbol := query.decl.symbol
 	facts.occurrences(symbol, mut r.entries)

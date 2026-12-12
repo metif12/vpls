@@ -2,7 +2,6 @@ module server
 
 import modules.text { Replacement }
 import modules.analysis {
-	CompletionQuery,
 	Declaration,
 	Project,
 	RenameTarget,
@@ -152,7 +151,7 @@ fn (mut s Session) completion(request Call) !Payload {
 		return Payload.from(s.module_paths(point, path)!)
 	}
 	control := request.Control
-	query := CompletionQuery.at(source, point.offset, control) or {
+	query := source.completion(point.offset, control) or {
 		control.poll(0)!
 		return Payload.from(lsp.CompletionList{})
 	}
@@ -170,7 +169,7 @@ fn (mut s Session) resolve_completion(request Call) !Payload {
 	stale := Fault{.content_modified, 'completion declaration has changed'}
 	offset, control := anchor.offset, d.files.Control
 	decl := if origin := anchor.import_from {
-		at := CompletionQuery.at(source, offset, control) or {
+		at := source.completion(offset, control) or {
 			return stale_import
 		}
 		s.resolve_import(at, origin, mut item)!

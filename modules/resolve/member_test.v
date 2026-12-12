@@ -141,6 +141,93 @@ fn test_unknown_generated_module_names_block_import_alias_fallback() {
 	BindingModel.read(source, library)!
 }
 
+fn test_option_guards_refine_only_reachable_reads_of_the_same_binding() {
+	source := [
+		'struct Box { «=»score int }',
+		'struct Packet { value ?Box }',
+		'struct Pair { mut: left Packet',
+		' right Packet }',
+		'fn replace(mut pair Pair) {',
+		' if pair.left.value == none { return }',
+		' _ = pair.left.value.«»score',
+		' _ = pair.right.value.«?»score',
+		' pair.left = pair.right',
+		' _ = pair.left.value.«?»score',
+		'}',
+		'fn inspect(left Packet, right Packet) {',
+		' if none != (left.value) { _ = left.value.«»score }',
+		' if (left).value != none { _ = left.value.«»score }',
+		' if left.value != none && left.value.«»score > 0 {',
+		'  _ = left.value.«»score',
+		'  _ = right.value.«?»score',
+		' }',
+		' _ = left.value.«?»score',
+		' if right.value == none { return }',
+		' _ = right.value.«»score',
+		' mut packet := left',
+		' if packet.value == none { return }',
+		' _ = packet.value.«»score',
+		' packet = right',
+		' _ = packet.value.«?»score',
+		'}',
+		'fn check(box ?Box, other ?Box) {',
+		' if ((box)) != none { _ = box.«»score }',
+		' if box != none && box.«»score > 0 {',
+		'  _ = box.«»score',
+		'  _ = other.«?»score',
+		' }',
+		' _ = box.«?»score',
+		' if box == none || box.«»score < 1 { return }',
+		' _ = box.«»score',
+		'}',
+		'fn early(box ?Box) {',
+		' if none != box { _ = box.«»score } else { return }',
+		' _ = box.«»score',
+		'}',
+		'@[noreturn]',
+		'fn stop() { for {} }',
+		'fn resume() {}',
+		'fn exits(box ?Box) {',
+		' if box == none { resume() }',
+		' _ = box.«?»score',
+		' if box == none { stop() }',
+		' _ = box.«»score',
+		'}',
+		'fn shadow(box ?Box) {',
+		' stop := resume',
+		' if box == none { stop() }',
+		' _ = box.«?»score',
+		'}',
+		'fn branches(input ?Box) {',
+		' mut box := input',
+		' if mut box != none { box = Box{} } else { resume() }',
+		' _ = box.«?»score',
+		' if mut box != none { box = Box{} } else { stop() }',
+		' _ = box.«»score',
+		'}',
+		'fn writable(input ?Box) {',
+		' mut box := input',
+		' if mut box != none { _ = box.«»score }',
+		' if box == none { return }',
+		' _ = box.«»score',
+		' box = Box{score: box.«»score}',
+		' _ = box.«»score',
+		' box = none',
+		' _ = box.«?»score',
+		' box = input',
+		' if box != none { _ = box.«»score }',
+		' _ = box.«?»score',
+		' if box == none { return }',
+		' _ = box.«»score',
+		'}',
+		'fn nested(box ?Box, skip bool) {',
+		' if skip { return } else if box == none { return }',
+		' _ = box.«?»score',
+		'}',
+	].join('\n')
+	BindingModel.read(source, '')!
+}
+
 fn test_parameter_and_method_receivers_bind_direct_nominal_fields() {
 	library := 'pub struct Record[T] { hidden int\npub:\n«=»value T }'
 	source := 'import lib as api\n' +
@@ -450,12 +537,17 @@ fn test_deep_type_layers_and_recursive_element_members_are_iterative() {
 fn test_checked_indices_do_not_unwrap_optional_elements_twice() {
 	library := 'pub struct Row { pub: value int }'
 	forms := {
-		'rows[0]!.value':                false
-		'rows[0] or { none }.value':     false
-		'rows[0] or { none }?.value':    true
-		"mapped['k']!?.value":           true
-		"mapped['k'] or { none }.value": false
-		'rows[0]?.value':                false
+		'rows[0]!.value':                  true
+		'rows[0]!?.value':                 true
+		'rows[0].value':                   false
+		'rows[0] or { api.Row{} }.value':  true
+		"mapped['k']!.value":              true
+		"mapped['k'] or { return }.value": true
+		'rows[0] or { none }.value':       false
+		'rows[0] or { none }?.value':      true
+		"mapped['k']!?.value":             true
+		"mapped['k'] or { none }.value":   false
+		'rows[0]?.value':                  false
 	}
 	header := 'import lib as api\n' +
 		'fn f(rows []?api.Row, mapped map[string]?api.Row) { '

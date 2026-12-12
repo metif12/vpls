@@ -6,11 +6,15 @@ import modules.lexer { Lexed }
 fn test_outline_fallback_preserves_lookahead_before_local_declarations() {
 	header := 'fn f() {\n first: for { break first }\n '
 	tails := [
+		'k{)}}',
+		'k{]}}',
 		'struct Local { value int }\n',
 		'union Local { value int }\n',
 		'enum Local { one two }\n',
 		'callback := fn () { println(1) }\n',
 		'else { return }\n}\n',
+		'return broken { else { value } }\n}\n',
+		'if flag { fn next() {} }\n}\n',
 	]
 	for tail in tails {
 		content := header + tail
@@ -179,9 +183,14 @@ fn test_revise_preserves_the_grammar_entry_point() {
 	assert_entry_revisions(.type_expression, types)
 }
 
-fn test_leading_edits_cannot_extend_comments_into_reused_declarations() {
+fn test_leading_edits_preserve_lexical_context_at_the_reuse_boundary() {
 	mut revisions := ParseBuffer{}
 	cases := {
+		'#5':                         ';#5'
+		' #4':                        '; #4'
+		'/* inline */#-1':            '#-1'
+		'#!v':                        ' #!v'
+		' #!v':                       '#!v'
 		'// prefix fn first() {}':    '// prefix\nfn first() {}'
 		'// prefixfn first() {}':     '// prefix\nfn first() {}'
 		'// prefix\xccfn first() {}': '// prefix\nfn first() {}'

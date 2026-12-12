@@ -113,9 +113,6 @@ pub fn single_file(content string) !(&Project, FileId) {
 }
 
 pub fn file(entry EntryPoint, snapshot &Snapshot, control Control) !File {
-	mut store := &Store{}
-	id := store.open('untitled:fixture', 1, snapshot.content)!
-	mut files := Files.new(store)
-	if token := control.token { files.cancel_with(token) }
-	return files.parse(store.view(id)!, entry)
+	parsed := entry.source(snapshot.content, control)!
+	return File.from(snapshot, parsed)
 }

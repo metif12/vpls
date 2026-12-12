@@ -200,39 +200,42 @@ fn (dir DirectoryListing) matching_directories(pattern string) ![]string {
 	return paths
 }
 
-struct DirectorySources {
-mut:
-	files    []EntryPath
-	children []string
+enum ScanDepth {
+	directory
+	recursive
 }
 
-fn (d DirectoryListing) scan(config ?BuildConfig,
-	recursive bool) !DirectorySources {
-	mut children := []string{}
+struct SourceScan {
+	config ?BuildConfig
+	depth  ScanDepth
+mut:
+	pending []string
+}
+
+fn (mut s SourceScan) files(dir DirectoryListing) ![]EntryPath {
 	mut files := []EntryPath{}
-	for name in d.entries {
+	for name in dir.entries {
 		mut source := name.ends_with('.v')
-		if build := config { source = build.accepts(name) }
-		descend := recursive && !name.starts_with('.')
+		if build := s.config { source = build.accepts(name) }
+		descend := s.depth == .recursive && !name.starts_with('.')
 		if !source && !descend { continue }
-		entry := d.entry(name) or {
-			if !recursive { return err }
+		entry := dir.entry(name) or {
+			if s.depth == .directory { return err }
 			continue
 		}
 		if source && entry.kind.has(.file) { files << entry }
 		if !descend || !entry.kind.has(.directory) { continue }
-		children << entry.resolve(d.fs) or { continue }
+		s.pending << entry.resolve(dir.fs) or { continue }
 	}
-	return DirectorySources{files, children}
+	return files
 }
 
 pub fn (d DirectoryListing) sources(config BuildConfig) ![]string {
 	mut inventory := SourceInventory{ config: config }
-	inventory.collect(d, false)!
+	inventory.scan(d, .directory)!
 	return inventory.sources()
 }
 
-@[params]
 pub struct SourceSelection {
 	config      ?BuildConfig
 	directories map[string]bool
@@ -262,34 +265,32 @@ fn (i &SourceInventory) sources() []string {
 	return unique.keys()
 }
 
-fn (mut i SourceInventory) collect(listing DirectoryListing,
-	recursive bool) ![]string {
-	i.visited[listing.path] = true
-	mut selected := listing.scan(i.config, recursive)!
-	for entry in i.overlays[listing.path] {
-		if listing.entries.includes(entry.name) { continue }
-		selected.files << entry
-		i.unsaved[LocalPath.uri(entry.path)!] = true
+fn (mut i SourceInventory) scan(root DirectoryListing, depth ScanDepth) ! {
+	mut scan := SourceScan{ config: i.config, depth: depth }
+	i.read(root, mut scan)!
+	for scan.pending.len > 0 {
+		i.control.poll(0)!
+		path := scan.pending.pop()
+		if path in i.visited { continue }
+		dir := DirectoryListing.at(root.fs, path) or { continue }
+		if dir.entries.includes('v.mod') { continue }
+		i.read(dir, mut scan)!
 	}
-	i.config.select_defaults(mut selected.files)
-	i.uris.ensure_cap(i.uris.len + selected.files.len)
-	for entry in selected.files {
-		path := entry.resolve(listing.fs) or { continue }
-		i.uris << LocalPath.uri(path)!
-		i.linked = i.linked || entry.kind.has(.link)
-	}
-	return selected.children
 }
 
-fn (mut i SourceInventory) scan(root DirectoryListing, recursive bool) ! {
-	if root.path in i.visited { return }
-	mut pending := i.collect(root, recursive)!
-	for pending.len > 0 {
-		i.control.poll(0)!
-		path := pending.pop()
-		if path in i.visited { continue }
-		listing := DirectoryListing.at(root.fs, path) or { continue }
-		if listing.entries.includes('v.mod') { continue }
-		pending << i.collect(listing, true)!
+fn (mut i SourceInventory) read(dir DirectoryListing, mut scan SourceScan) ! {
+	i.visited[dir.path] = true
+	mut files := scan.files(dir)!
+	for entry in i.overlays[dir.path] {
+		if dir.entries.includes(entry.name) { continue }
+		files << entry
+		i.unsaved[LocalPath.uri(entry.path)!] = true
+	}
+	i.config.select_defaults(mut files)
+	i.uris.ensure_cap(i.uris.len + files.len)
+	for entry in files {
+		path := entry.resolve(dir.fs) or { continue }
+		i.uris << LocalPath.uri(path)!
+		i.linked = i.linked || entry.kind.has(.link)
 	}
 }

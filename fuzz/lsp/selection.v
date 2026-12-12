@@ -40,33 +40,37 @@ fn Campaign.verify_selections(mut client Client, source string,
 		positions << point.position
 	}
 	selected := file.selections(offsets)!
-	model.verify(offsets, selected)
+	model.verify(offsets, selected)!
 	params := '{"textDocument":{"uri":"untitled:selection"},' +
 		'"positions":${json2.encode(positions)}}'
 	response := client.request('textDocument/selectionRange', params)!
 	model.report(offsets, response.outcome as Payload, encoding)!
 }
 
+fn (d DocumentCheck) selections() !int {
+	source := d.text.content
+	mut offsets := [source.len, 0]
+	for part in 1 .. 8 {
+		mut at := source.len * part / 8
+		for at > 0 && source[at] & 0xc0 == 0x80 { at-- }
+		offsets << at
+	}
+	model := SelectionModel{d.syntax.tree}
+	selected := d.File.selections(offsets)!
+	model.verify(offsets, selected)!
+	for span in selected.ranges {
+		d.text.range(span.start, span.end, .utf16)!
+	}
+	return selected.ranges.len
+}
+
 fn (paths Corpus) selections() ! {
 	mut total := 0
 	for path in paths {
 		file := semantic.file(.file, Snapshot.new(os.read_file(path)!)!)!
-		scalars := TextModel{file.text.content}
-		boundaries := scalars.boundaries(.utf8)
-		mut offsets := [file.text.content.len, 0]
-		for part in 1 .. 8 {
-			slot := (boundaries.len - 1) * part / 8
-			offsets << boundaries[slot].offset
-		}
-		model := SelectionModel{file.syntax.tree}
-		selected := file.selections(offsets)!
-		model.verify(offsets, selected)
-		for range in selected.ranges {
-			file.text.position(range.start, .utf16)!
-			file.text.position(range.end, .utf16)!
-		}
-		total += selected.ranges.len
-		println('file\t${path}\t${selected.ranges.len}')
+		count := DocumentCheck{file}.selections()!
+		total += count
+		println('file\t${path}\t${count}')
 	}
 	println('files=${paths.len}; ranges=${total}')
 }

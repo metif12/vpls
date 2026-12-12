@@ -82,7 +82,8 @@ fn (mut r ModuleRelocation) index(input WorkspaceInputs) ! {
 			if os.is_not_exist(err) { continue }
 			return err
 		}
-		for entry in listing.scan(none, false)!.files {
+		mut scan := SourceScan{}
+		for entry in scan.files(listing)! {
 			if entry.kind == .file { files[entry.path] = true }
 		}
 	}

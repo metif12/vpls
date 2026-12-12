@@ -10,16 +10,18 @@ fn (v &CachedBytes) cache_cost() uint {
 
 fn test_pin_and_mutation_keep_reclaimable_cost_and_recency_consistent() {
 	mut cache := &Cache[CachedBytes]{}
-	mut first := cache.insert(CachedBytes{[]u8{len: 512}})
-	mut second := cache.insert(CachedBytes{[]u8{len: 1024}})
+	small := CachedBytes{[]u8{len: 512}}
+	large := CachedBytes{[]u8{len: 1024}}
+	mut first := cache.insert(small, .evictable)
+	mut second := cache.insert(large, .evictable)
 	assert cache.cost == 1538
-	first.pin(true)
+	first.retain(.pinned)
 	assert cache.cost == 1025
 	assert voidptr(cache.oldest?) == voidptr(second)
 	first.value = CachedBytes{[]u8{len: 2048}}
 	first.changed()
 	assert cache.cost == 1025
-	first.pin(false)
+	first.retain(.evictable)
 	assert cache.cost == 3074
 	assert voidptr(cache.latest?) == voidptr(first)
 	second.remove()
@@ -27,7 +29,7 @@ fn test_pin_and_mutation_keep_reclaimable_cost_and_recency_consistent() {
 	assert cache.cost == 0
 	assert cache.oldest == none && cache.latest == none
 	first.changed()
-	first.pin(false)
+	first.retain(.evictable)
 	first.touch()
 	assert cache.cost == 0
 	assert cache.oldest == none && cache.latest == none

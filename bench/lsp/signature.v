@@ -66,7 +66,8 @@ fn (b Benchmark) signature_help_size(size int) ! {
 	for sampling.next() {
 		site := source.call(point) or { panic('missing call') }
 		help := snapshot.signature(site) or { panic('missing call') }
-		checksum += u64(help.active + help.parameters.len)
+		active := help.active or { panic('missing active parameter') }
+		checksum += u64(active) + u64(help.parameters.len)
 	}
 	sampling.report('signature/${size}/query')
 	println('signature/${size}/query checksum=${checksum}')

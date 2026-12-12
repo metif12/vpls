@@ -1,7 +1,15 @@
 module server
 
 import modules.formatting { DocumentFormatter }
-import modules.lsp { NavigationCapabilities, ServerCapabilities }
+import modules.lsp {
+	FoldingRange,
+	SymbolDocument,
+	DocumentParams,
+	DocumentRangeParams,
+	NavigationCapabilities,
+	ServerCapabilities,
+	TokenDeltaParams,
+}
 import modules.rpc {
 	Fault,
 	Message,
@@ -181,15 +189,15 @@ type RequestHandler = fn (mut Session, Call) !Payload
 const request_handlers = map[string]RequestHandler{
 	'textDocument/diagnostic':           Session.diagnostic
 	'workspace/diagnostic':              Session.workspace_diagnostics
-	'textDocument/documentSymbol':       Session.document_symbols
+	'textDocument/documentSymbol':       Session.structure[SymbolDocument]
 	'workspace/willRenameFiles':         Session.will_rename_files
 	'workspace/symbol':                  Session.workspace_symbols
 	'workspaceSymbol/resolve':           Session.resolve_symbol
 	'textDocument/selectionRange':       Session.selection_ranges
-	'textDocument/foldingRange':         Session.folding_ranges
-	'textDocument/semanticTokens/full':  Session.token_report
-	token_range_method:                  Session.token_report
-	token_delta_method:                  Session.token_report
+	'textDocument/foldingRange':         Session.structure[FoldingRange]
+	'textDocument/semanticTokens/full':  Session.tokens[DocumentParams]
+	token_range_method:                  Session.tokens[DocumentRangeParams]
+	token_delta_method:                  Session.tokens[TokenDeltaParams]
 	'textDocument/hover':                Session.hover
 	'completionItem/resolve':            Session.resolve_completion
 	'textDocument/completion':           Session.completion

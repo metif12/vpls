@@ -29,7 +29,8 @@ pub fn (m DiagnosticModel) verify(report DiagnosticReport) ! {
 	items := report.items or { return error('expected diagnostics') }
 	local := LocalModel.new(m.source)!
 	parsed := local.file.syntax
-	issues := local.project.diagnostics(local.id, local.file)!
+	checked := local.project.diagnostics(local.id, local.file, none)!
+	issues := checked.issues
 	syntax_count := parsed.lexical.len + parsed.diagnostics.len
 	if items.len != syntax_count + issues.len {
 		counts := '${syntax_count} syntax and ${issues.len} semantic'

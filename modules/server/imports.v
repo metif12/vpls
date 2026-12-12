@@ -16,6 +16,7 @@ import modules.analysis {
 import modules.hir { Span }
 import modules.lsp {
 	CodeAction,
+	CompletionFormat,
 	CompletionItem,
 	CompletionList,
 	ImportAnchor,
@@ -91,7 +92,7 @@ fn (mut r ImportRequest) resolver() !ImportLookup {
 
 fn (mut d Documents) export_file(uri string,
 	mut buffer ParseBuffer) !ExportFile {
-	if id := d.store.loaded(uri) {
+	if id := d.store.find(uri, .loaded) {
 		view := d.project_view(id)!
 		if !view.text.content.contains('pub') {
 			header := d.files.imports(view)!
@@ -258,31 +259,35 @@ fn (mut d Documents) import_candidates(query ImportQuery,
 	return items
 }
 
+fn (s &Session) completion_format(at CompletionQuery) !CompletionFormat {
+	span := at.range
+	snapshot := at.view.text
+	range := snapshot.range(span.start, span.end, s.documents.encoding)!
+	return CompletionFormat{s.completion_options, at.CompletionSite, range}
+}
+
 fn (mut s Session) completions(at CompletionQuery) !CompletionList {
 	mut d := &s.documents
-	span := at.range
-	range := at.view.text.range(span.start, span.end, d.encoding)!
-	options := s.completion_options
+	format := s.completion_format(at)!
 	snapshot := d.project(at.view) or {
 		d.files.poll(0)!
 		local := at.complete(none, completion_limit)!
 		if local.candidates.len == 0 { return err }
-		return options.report(local, range)
+		return format.report(local)
 	}
 	found := at.complete(snapshot, completion_limit)!
-	mut list := options.report(found, range)
-	if !options.auto_import { return list }
+	mut list := format.report(found)
+	if !format.auto_import { return list }
 	query := at.imports(snapshot, .suggest) or { return list }
 	limit := completion_limit - list.items.len
 	offers := d.import_candidates(query, limit + 1)!
 	list.is_incomplete = list.is_incomplete || offers.len > limit
-	site := at.CompletionSite
 	for offer in offers[..int_min(limit, offers.len)] {
 		mut decl := ?Declaration(none)
-		if options.needs_header(offer, site) {
+		if format.needs_header(offer) {
 			decl = d.exported(offer.Export) or { continue }
 		}
-		list.items << options.imported(site, range, offer, decl)
+		list.items << format.imported(offer, decl)
 	}
 	return list
 }
@@ -313,16 +318,11 @@ fn (mut s Session) resolve_import(at CompletionQuery, origin ImportAnchor,
 	if entry.stamp != origin.stamp { return stale_import }
 	offer := request.candidate(query, entry) or { return stale_import }
 	decl := d.exported(entry)!
-	span := query.range
-	document := query.view.text
-	range := document.range(span.start, span.end, d.encoding)!
-	options := s.completion_options
-	site := at.CompletionSite
-	insert := options.insertion(offer.spelling, site, decl)
-	expected := TextEdit{range, insert.text}
+	format := s.completion_format(at)!
+	expected := format.edit(offer.spelling, decl).TextEdit
 	if item.text_edit != expected { return stale_import }
 	edit := query.edit(offer) or { return decl }
-	extra := document.range(edit.start, edit.end, d.encoding)!
+	extra := at.view.text.range(edit.start, edit.end, d.encoding)!
 	item.extra_edits = [TextEdit{extra, edit.text}]
 	return decl
 }

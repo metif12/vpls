@@ -63,6 +63,7 @@ fn Campaign.command(name string, args []string) ! {
 		return
 	}
 	match name {
+		'--replay-reparse' { EditSequence.replay(path)! }
 		'--replay-semantic' { SemanticTrace.replay(path)! }
 		'--replay-workspace' { WorkspacePlan.replay(path)! }
 		'--replay-source' { Campaign.inspect_source(os.read_file(path)!) }

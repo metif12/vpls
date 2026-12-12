@@ -2,7 +2,7 @@ module analysis
 
 import modules.text { Replacement, Replacements }
 import modules.hir { Span }
-import modules.parser { Diagnostic, Diagnostics, Parse, ParseBuffer }
+import modules.parser { Diagnostic, Diagnostics, Parse }
 import modules.sequence { partition_point }
 import modules.task { Control }
 
@@ -26,26 +26,31 @@ struct DelimiterPlan {
 
 const no_delimiters = &DelimiterPlan{}
 
-fn (slots DiagnosticSlots) verify(parsed &Parse, mut buffer ParseBuffer,
-	control Control) !&DelimiterPlan {
-	source := parsed.tree.source
-	mut patch := DelimiterCheck{}
-	for slot in slots.first .. slots.end {
-		control.poll(slot)!
-		issue := parsed.diagnostics[slot]
+fn (s DiagnosticSlots) plan(file &Parse, mut files Files) !&DelimiterPlan {
+	source := file.tree.source
+	mut patch := DelimiterCheck{
+		before:  file.Diagnostics
+		control: files.Control
+	}
+	for slot in s.first .. s.end {
+		files.poll(slot)!
+		issue := file.diagnostics[slot]
 		fix := DelimiterCheck.insertion(issue, source) or { continue }
 		patch.edits << fix
 		patch.indices << slot
 	}
-	if patch.edits.len == 0 { return &DelimiterPlan{ slots: slots } }
+	if patch.edits.len == 0 { return &DelimiterPlan{ slots: s } }
 	content := patch.edits.apply(source)!
-	revised := buffer.read[Diagnostics](content, .file, control)!
-	valid := patch.preserves(parsed.Diagnostics, revised, control)!
-	if !valid { return &DelimiterPlan{ slots: slots } }
-	return &DelimiterPlan{slots, patch.edits}
+	mut buffer := files.parsing
+	revised := buffer.read[Diagnostics](content, .file, files.Control)!
+	valid := patch.preserves(revised)!
+	if !valid { return &DelimiterPlan{ slots: s } }
+	return &DelimiterPlan{s, patch.edits}
 }
 
 struct DelimiterCheck {
+	before  Diagnostics
+	control Control
 mut:
 	edits   Replacements
 	indices []int
@@ -83,14 +88,14 @@ fn (d &DelimiterCheck) relocate[T](issue T) T {
 	return T{ ...issue, start: start, end: end }
 }
 
-fn (d &DelimiterCheck) preserves(before &Diagnostics, after &Diagnostics,
-	control Control) !bool {
+fn (d &DelimiterCheck) preserves(after &Diagnostics) !bool {
+	before := d.before
 	issues := before.diagnostics
 	if after.diagnostics.len != issues.len - d.indices.len { return false }
 	if after.lexical.len != before.lexical.len { return false }
 	mut fixed := 0
 	for i, old in issues {
-		control.poll(i)!
+		d.control.poll(i)!
 		if fixed < d.indices.len && d.indices[fixed] == i {
 			fixed++
 			continue
@@ -98,7 +103,7 @@ fn (d &DelimiterCheck) preserves(before &Diagnostics, after &Diagnostics,
 		if after.diagnostics[i - fixed] != d.relocate(old) { return false }
 	}
 	for i, old in before.lexical {
-		control.poll(i)!
+		d.control.poll(i)!
 		if after.lexical[i] != d.relocate(old) { return false }
 	}
 	return true

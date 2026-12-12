@@ -95,15 +95,20 @@ pub enum Unresolved {
 	incomplete
 }
 
+enum Visibility {
+	local
+	exported
+}
+
 struct ModuleName {
-	name     string
-	slot     int
-	external bool
+	name       string
+	slot       int
+	visibility Visibility
 }
 
 fn (m ModuleName) member(world &World, name string) Resolution {
 	scope := world.symbols(m.slot) or { return incomplete_scope }
-	return scope.resolve(name, m.external)
+	return scope.resolve(name, m.visibility)
 }
 
 pub type Resolution = Definition | ModuleName | Unresolved
@@ -149,8 +154,10 @@ fn (mut s Scope) include(index &Index) {
 	}
 }
 
-fn (d Definition) visible(external bool) Resolution {
-	if external && !d.modifiers.has(.exported) { return missing_name }
+fn (d Definition) visible(visibility Visibility) Resolution {
+	if visibility == .exported && !d.modifiers.has(.exported) {
+		return missing_name
+	}
 	if d.modifiers.has(.conditional) { return incomplete_scope }
 	return d
 }
@@ -162,20 +169,22 @@ fn (mut s Scope) append(name string, definition Definition) {
 		return
 	}
 	mut binding := s.duplicates[key] or {
-		ModuleBinding{first.visible(false), first.visible(true)}
+		ModuleBinding{first.visible(.local), first.visible(.exported)}
 	}
-	binding.local = binding.local.merge(definition.visible(false))
-	binding.exported = binding.exported.merge(definition.visible(true))
+	binding.local = binding.local.merge(definition.visible(.local))
+	public := definition.visible(.exported)
+	binding.exported = binding.exported.merge(public)
 	s.duplicates[key] = binding
 }
 
-fn (s &Scope) resolve(name string, external bool) Resolution {
+fn (s &Scope) resolve(name string, visibility Visibility) Resolution {
 	if !s.complete { return incomplete_scope }
 	if binding := s.duplicates[name] {
-		return if external { binding.exported } else { binding.local }
+		if visibility == .local { return binding.local }
+		return binding.exported
 	}
 	found := s.entries[name] or { return missing_name }
-	return found.visible(external)
+	return found.visible(visibility)
 }
 
 fn (mut s Scope) matching(prefix string) []string {
@@ -196,7 +205,7 @@ fn (s &Scope) declared_type(index &Index, slot int) ?Nominal {
 	if item.modifiers.has(.incomplete) { return none }
 	if item.parameters?.names.len != 0 { return none }
 	name := Identifier.unescape(item.names[0])
-	decl := s.resolve(name, false)
+	decl := s.resolve(name, .local)
 	owner := index.id(slot)
 	if decl !is Definition || decl.id.owner != owner { return none }
 	return Nominal{owner, kind}
@@ -212,7 +221,7 @@ fn (file FileScope) lookup(name string) Resolution {
 	binding := file.binding(name)
 	if binding != missing_name && binding !is ModuleName { return binding }
 	scope := file.world.globals(file.module) or { return incomplete_scope }
-	found := scope.resolve(name, false)
+	found := scope.resolve(name, .local)
 	return if found == missing_name { binding } else { found }
 }
 
@@ -234,7 +243,7 @@ fn (file FileScope) binding(name string) Resolution {
 	if found is Unresolved && found != .missing { return found }
 	mut qualifier := missing_name
 	if surface.module_name == name {
-		qualifier = ModuleName{name, file.module, false}
+		qualifier = ModuleName{name, file.module, .local}
 	}
 	for slot in surface.aliases[name] {
 		edge := surface.imports[slot]
@@ -268,12 +277,12 @@ fn (file FileScope) module_for(edge &hir.Import) Resolution {
 	slot := file.world.imports.bindings[file.module][edge.path] or {
 		return incomplete_scope
 	}
-	return ModuleName{edge.alias, slot, true}
+	return ModuleName{edge.alias, slot, .exported}
 }
 
 fn (file FileScope) select(name string, imported Resolution) Resolution {
 	scope := file.world.symbols(file.module) or { return incomplete_scope }
-	home := scope.resolve(name, false)
+	home := scope.resolve(name, .local)
 	if imported !is Definition { return home.merge(imported) }
 	if !imported.importable() { return home }
 	if home !is Definition { return home.merge(imported) }

@@ -39,15 +39,16 @@ fn Campaign.folding_ranges() ! {
 	expected.sort(a.start < b.start)
 	encoding := rand.element(position_encodings)!
 	line_only := rand.intn(2)! == 0
-	limit := rand.intn(10)! - 1
+	budget := rand.intn(10)!
+	limit := if budget > 0 { ?int(budget - 1) } else { none }
 	kinds := ['region', 'comment', 'imports'][..rand.intn(4)!]
 	options := '{"general":{"positionEncodings":["${encoding.wire}"]},' +
 		'"textDocument":{"foldingRange":{"lineFoldingOnly":${line_only},' +
 		'"foldingRangeKind":{"valueSet":${json2.encode(kinds)}}'
-	raw := if limit < 0 {
-		options + '}}}'
+	raw := if count := limit {
+		options + ',"rangeLimit":${count}}}}'
 	} else {
-		options + ',"rangeLimit":${limit}}}}'
+		options + '}}}'
 	}
 	mut client := Client.initialize(raw)!
 	model := FoldingModel{source, encoding.units, line_only, limit, kinds}
@@ -65,7 +66,7 @@ fn Campaign.check_folding(mut client Client, model FoldingModel,
 	file := semantic.file(.file, Snapshot.new(model.source)!)!
 	folds := file.folds()!
 	assert folds == expected
-	model.verify(folds)
+	model.verify(folds)!
 	uri := 'untitled:fold'
 	if version == 1 {
 		client.open(uri, version, model.source)!
@@ -77,24 +78,22 @@ fn Campaign.check_folding(mut client Client, model FoldingModel,
 	model.report(expected, response.outcome as Payload)!
 }
 
+fn (d DocumentCheck) folds() ![]Folding {
+	folds := d.File.folds()!
+	model := FoldingModel{ source: d.text.content }
+	model.verify(folds)!
+	for fold in folds { d.text.range(fold.start, fold.end, .utf16)! }
+	return folds
+}
+
 fn (paths Corpus) folds() ! {
 	mut total := 0
 	for path in paths {
-		total += Campaign.inspect_folding_file(path)!
+		file := semantic.file(.file, Snapshot.new(os.read_file(path)!)!)!
+		folds := DocumentCheck{file}.folds()!
+		assert file.folds()! == folds
+		total += folds.len
+		println('file\t${path}\t${folds.len}')
 	}
 	println('files=${paths.len}; folds=${total}')
-}
-
-fn Campaign.inspect_folding_file(path string) !int {
-	file := semantic.file(.file, Snapshot.new(os.read_file(path)!)!)!
-	folds := file.folds()!
-	model := FoldingModel{ source: file.text.content }
-	model.verify(folds)
-	for fold in folds {
-		file.text.position(fold.start, .utf16)!
-		file.text.position(fold.end, .utf16)!
-	}
-	assert file.folds()! == folds
-	println('file\t${path}\t${folds.len}')
-	return folds.len
 }

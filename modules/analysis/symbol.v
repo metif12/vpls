@@ -27,11 +27,11 @@ pub:
 	parent    int = -1
 }
 
-fn Symbol.declared(node syntax.Element, kind DeclarationKind,
-	name ast.Name, scope SymbolScope) Symbol {
+fn (s SymbolScope) declared(node syntax.Element, name ast.Name,
+	kind DeclarationKind) Symbol {
 	method := kind == .method && name.syntax.kind == .declaration_name
 	start := if method { name.last.start } else { name.start }
-	direct := scope.direct && name.start == name.last.start
+	direct := s.direct && name.start == name.last.start
 	spelling := name.borrowed_text()
 	return Symbol{
 		role:      DeclarationRole.of(node, spelling, direct)
@@ -40,44 +40,45 @@ fn Symbol.declared(node syntax.Element, kind DeclarationKind,
 		start:     node.start
 		end:       node.end
 		selection: Span{start, name.last.end}
-		parent:    scope.parent
+		parent:    s.parent
 	}
 }
 
-@[params]
-pub struct OutlineQuery {
-pub:
-	entries_only bool
+pub enum OutlineMode {
+	full
+	entries
 }
 
-fn (q OutlineQuery) visit[T](walk Walk, start int, control Control,
-	mut output T) ! {
+struct SymbolScan {
+	Control
+	mode OutlineMode
+}
+
+fn (q SymbolScan) visit[T](walk Walk, start int, mut output T) ! {
 	root := SymbolScope{-1, true, walk}
 	mut scopes := [root]
 	mut count, mut steps := start, 0
+	entries := q.mode == .entries
 	for scopes.len > 0 {
-		control.poll(steps)!
+		q.poll(steps)!
 		steps++
 		last := scopes.len - 1
 		node := scopes[last].walk.node() or {
 			scopes.delete_last()
 			continue
 		}
-		if q.entries_only && node.kind != .function_declaration { continue }
+		if entries && node.kind != .function_declaration { continue }
 		parent := scopes[last].parent
-		if !q.entries_only && SymbolScope.container(node.kind) {
+		if !entries && SymbolScope.container(node.kind) {
 			scopes << SymbolScope{parent, false, node.children()}
 			continue
 		}
-		kind := if q.entries_only {
-			DeclarationKind.function
-		} else {
-			DeclarationKind.of(node) or { continue }
-		}
+		mut kind := DeclarationKind.function
+		if !entries { kind = DeclarationKind.of(node) or { continue } }
 		first := count
 		for name in ast.Children.new[ast.Name](node) {
-			row := Symbol.declared(node, kind, name, scopes[last])
-			if q.entries_only && row.role !in [.program, .test] { break }
+			row := scopes[last].declared(node, name, kind)
+			if entries && row.role !in [.program, .test] { break }
 			output.write(row)!
 			count++
 		}
@@ -89,18 +90,27 @@ fn (q OutlineQuery) visit[T](walk Walk, start int, control Control,
 
 @[noinit]
 pub struct Outline {
-	query OutlineQuery
+	mode OutlineMode
 pub:
 	items   []Symbol
 	entries []int
 }
 
-fn (row Symbol) before_selection(offset int) bool {
-	return row.selection.start < offset
+fn (row Symbol) shifted(bytes int, slots int) Symbol {
+	parent := if row.parent < 0 { row.parent } else { row.parent + slots }
+	return Symbol{
+		...row
+		start:     row.start + bytes
+		end:       row.end + bytes
+		selection: row.selection.shift(bytes)
+		parent:    parent
+	}
 }
 
 pub fn (o Outline) at(offset int) ?Symbol {
-	slot := partition_point(o.items, offset, Symbol.before_selection)
+	slot := partition_point(o.items, offset, fn (row Symbol, at int) bool {
+		return row.selection.start < at
+	})
 	row := o.items[slot] or { return none }
 	return if row.selection.start == offset { row } else { none }
 }
@@ -109,28 +119,48 @@ fn (o Outline) write[T](mut output T) ! {
 	for row in o.items { output.write(row)! }
 }
 
-fn (prior Outline) revise(previous &Tree, tree &Tree, control Control) !Outline {
-	walk, end := tree.changed_children(previous)
-	before_end := fn (row Symbol, limit int) bool { return row.start < limit }
-	count := partition_point(prior.items, end, before_end)
-	return prior.query.collect(walk, prior.items[..count], control)
+fn (q SymbolScan) revise(old Outline, before &Tree, tree &Tree) !Outline {
+	if old.mode != q.mode { return q.collect(tree) }
+	if before.root().module_name() != tree.root().module_name() {
+		return q.collect(tree)
+	}
+	change := tree.revision(before)
+	earlier := fn (row Symbol, at int) bool { return row.start < at }
+	first := partition_point(old.items, change.start, earlier)
+	last := partition_point(old.items, change.before, earlier)
+	mut patch := SymbolRows{}
+	q.visit(change.nodes, first, mut patch)!
+	shift := change.after - change.before
+	if shift == 0 && old.items[first..last] == patch { return old }
+	delta := first + patch.len - last
+	mut rows := SymbolRows{ cap: old.items.len + delta }
+	rows << old.items[..first]
+	rows << patch
+	for slot, row in old.items[last..] {
+		q.poll(slot)!
+		rows << row.shifted(shift, delta)
+	}
+	return rows.finish(q.mode)
 }
 
 pub fn Outline.read(tree &Tree, control Control) !Outline {
-	return OutlineQuery{}.collect(tree.root().children(), [], control)
+	return SymbolScan{ Control: control }.collect(tree)
 }
 
-fn (q OutlineQuery) collect(walk Walk, prefix []Symbol,
-	control Control) !Outline {
-	count := if q.entries_only { 0 } else { walk.count_nodes(control) }
-	mut rows := SymbolRows{ cap: count + prefix.len }
-	rows << prefix
-	q.visit(walk, prefix.len, control, mut rows)!
+fn (q SymbolScan) collect(tree &Tree) !Outline {
+	walk := tree.root().children()
+	mut rows := SymbolRows{}
+	if q.mode == .full { rows.ensure_cap(walk.count_nodes(q.Control)) }
+	q.visit(walk, 0, mut rows)!
+	return rows.finish(q.mode)
+}
+
+fn (rows SymbolRows) finish(mode OutlineMode) Outline {
 	mut entries := []int{}
 	for i, row in rows {
 		if row.role in [.program, .test] { entries << i }
 	}
-	return Outline{q, rows, entries}
+	return Outline{mode, rows, entries}
 }
 
 type SymbolRows = []Symbol

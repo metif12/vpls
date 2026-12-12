@@ -3,7 +3,7 @@ module analysis
 import modules.testkit.tokens
 import modules.testkit.semantic
 import modules.vfs { FileId, Store }
-import modules.project { Membership, Module }
+import modules.project { Module, SourceSelection }
 import modules.parser { EntryPoint }
 import modules.text { EditBuffer, Edit, Snapshot }
 import modules.hir { Registry, Span }
@@ -180,7 +180,7 @@ fn test_cache_budget_releases_closed_inputs_without_invalidating_results() {
 	files.budget(1)
 	projects.project(store.view(active)!)!
 	before := files.parse(store.view(cold)!, .declarations)!
-	rows := files.symbols(store.view(cold)!)!.items
+	rows := files.symbols(store.view(cold)!, .full)!.items
 	assert files.trim() == ['file:///cold.v']
 	assert files.cached(cold) == none
 	assert files.cached(active) != none
@@ -201,7 +201,7 @@ fn test_budget_evicts_prepared_bodies_before_binding() {
 	snapshot := projects.project(store.view(id)!)!
 	point := content.last_index('value')?
 	source := snapshot.source(id)?
-	expected := source.local(point)?.link
+	expected := source.local(point, none)?.link
 	point_id := source.query_id(Span{point, point})!
 	query := source.queries.cached(point_id)?
 	assert query.value.prepared != none
@@ -209,7 +209,7 @@ fn test_budget_evicts_prepared_bodies_before_binding() {
 	files.budget(0)
 	assert projects.trim().len == 0
 	assert source.queries.slots.len == 0
-	assert source.local(point)?.link == expected
+	assert source.local(point, none)?.link == expected
 	assert query.value.prepared != none
 }
 
@@ -226,13 +226,13 @@ fn test_body_budget_does_not_charge_shared_file_storage() {
 		snapshot := projects.project(view)!
 		point := content.last_index('value')?
 		source := snapshot.source(id)?
-		expected := source.local(point)?.link
+		expected := source.local(point, none)?.link
 		region := Span{point, point}
 		key := source.query_id(region)!
 		before := source.queries.cached(key)?.value.prepared?
 		files.budget(64 * 1024)
 		assert projects.trim().len == 0
-		assert source.local(point)?.link == expected
+		assert source.local(point, none)?.link == expected
 		after := source.queries.cached(key)?.value.prepared?
 		assert voidptr(before) == voidptr(after)
 	}
@@ -247,10 +247,10 @@ fn test_empty_body_queries_still_consume_cache_budget() {
 	files.parse(view, .file)!
 	snapshot := projects.project(view)!
 	source := snapshot.source(id)?
-	assert source.local(3) == none
+	assert source.local(3, none) == none
 	assert source.queries.slots.len == 1
 	point := source.view.text.content.index_u8(`{`)
-	assert source.local(point) == none
+	assert source.local(point, none) == none
 	assert source.queries.slots.len == 2
 	point_id := source.query_id(Span{point, point})!
 	assert source.queries.cached(point_id)?.value.prepared != none
@@ -272,8 +272,8 @@ fn test_body_budget_evicts_old_regions_without_discarding_hot_regions() {
 	first := content.index('use(seed)')? + 4
 	second := content.last_index('use(seed)')? + 4
 	source := snapshot.source(id)?
-	source.local(first)?
-	source.local(second)?
+	source.local(first, none)?
+	source.local(second, none)?
 	first_id := source.query_id(Span{first, first})!
 	mut latest := source.queries.cached(first_id)?
 	retained := latest.value.prepared?
@@ -297,7 +297,7 @@ fn test_body_accounting_rechecks_released_declaration_owners() {
 	mut files := Files.new(store)
 	mut projects := Projects.new(files)
 	inputs := [Module[FileId]{'app', [app]}, Module[FileId]{'lib', [lib]}]
-	projects.install(Membership.from([inputs]))
+	projects.install(SourceSelection{}.membership([inputs]))
 	before := projects.project(store.view(app)!)!
 	point := content.last_index('value')?
 	expected := before.definition(app, point)?
@@ -331,7 +331,7 @@ fn test_bulk_retirement_removes_every_unreachable_file_and_body() {
 	source := before.source(id)?
 	for slot in 0 .. source.index().surface.items.len {
 		origin := source.index().surface.origins[slot]
-		source.local(origin.range.end - 3)
+		source.local(origin.range.end - 3, none)
 	}
 	assert source.queries.slots.len == 100
 	store.change(uri, 2, [Edit{ text: 'fn keep() {}' }], .utf16)!
@@ -368,16 +368,16 @@ fn test_cold_file_budget_preserves_recent_queries_that_fit() {
 	mut files := Files.new(store)
 	first := store.view(a)!
 	other := store.view(b)!
-	expected := files.symbols(first)!.items
-	files.symbols(other)!
+	expected := files.symbols(first, .full)!.items
+	files.symbols(other, .full)!
 	files.trim()
-	assert files.symbols(first)!.items.data == expected.data
+	assert files.symbols(first, .full)!.items.data == expected.data
 	memo := files.files[a] or { panic('missing cached file') }
 	files.budget(memo.value.cache_cost())
 	assert files.trim() == [other.uri]
 	assert files.cached(a) != none
 	assert files.cached(b) == none
-	assert files.symbols(first)!.items.data == expected.data
+	assert files.symbols(first, .full)!.items.data == expected.data
 }
 
 fn test_cold_file_budget_reaccounts_previously_pinned_inputs() {
@@ -385,18 +385,18 @@ fn test_cold_file_budget_reaccounts_previously_pinned_inputs() {
 	id := store.set_disk('file:///retained.v', 'fn retained() {}')!
 	mut files := Files.new(store)
 	view := store.view(id)!
-	expected := files.symbols(view)!.items
+	expected := files.symbols(view, .full)!.items
 	files.trim()
 	files.budget(0)
 	files.pin({
 		id: true
 	})
 	assert files.trim().len == 0
-	assert files.symbols(view)!.items.data == expected.data
+	assert files.symbols(view, .full)!.items.data == expected.data
 	files.pin(map[FileId]bool{})
 	assert files.trim() == [view.uri]
 	assert files.cached(id) == none
-	assert files.symbols(view)!.items == expected
+	assert files.symbols(view, .full)!.items == expected
 }
 
 fn test_cold_file_order_survives_deferred_accounting_and_pinning() {
@@ -405,7 +405,7 @@ fn test_cold_file_order_survives_deferred_accounting_and_pinning() {
 	b := store.set_disk('file:///b.v', 'fn b() {}')!
 	c := store.set_disk('file:///c.v', 'fn c() {}')!
 	mut files := Files.new(store)
-	for id in [a, b, c, a] { files.symbols(store.view(id)!)! }
+	for id in [a, b, c, a] { files.symbols(store.view(id)!, .full)! }
 	files.pin({
 		c: true
 	})
@@ -416,7 +416,7 @@ fn test_cold_file_order_survives_deferred_accounting_and_pinning() {
 	files.pin(map[FileId]bool{})
 	assert files.trim() == ['file:///c.v']
 	assert files.len() == 0
-	files.symbols(store.view(a)!)!
+	files.symbols(store.view(a)!, .full)!
 	assert files.trim() == ['file:///a.v']
 }
 
@@ -583,7 +583,7 @@ fn test_syntax_queries_create_semantic_owners_only_when_needed() {
 	id := store.open('untitled:lazy-owner', 1, 'fn first() {}')!
 	mut files := Files.new(store)
 	view := store.view(id)!
-	assert files.symbols(view)!.items[0].name == 'first'
+	assert files.symbols(view, .full)!.items[0].name == 'first'
 	declarations := files.cached(id)?
 	memo := files.files[id] or { panic('missing file cache') }
 	assert memo.value.queries == none
@@ -632,7 +632,7 @@ fn test_shared_parse_inputs_are_charged_and_evicted_without_lowering() {
 	assert source.queries.slots.len == 0
 	assert files.bodies.cost == 0
 	assert file.syntax.tree.source == content
-	assert source.local(content.last_index('value')?) != none
+	assert source.local(content.last_index('value')?, none) != none
 }
 
 fn test_shared_parse_reads_keep_the_used_root_query_recent() {

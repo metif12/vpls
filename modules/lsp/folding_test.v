@@ -4,14 +4,14 @@ import json2
 
 fn test_folding_capabilities_normalize_kinds_and_optional_limit() {
 	defaults := FoldingCapabilities{}.options()!
-	assert defaults.limit == -1
+	assert defaults.limit == none
 	assert !defaults.line_only
 	assert defaults.kind(.comment)? == 'comment'
 	raw := '{"lineFoldingOnly":true,"rangeLimit":3,' +
 		'"foldingRangeKind":{"valueSet":["comment","custom"]}}'
 	capabilities := json2.decode[FoldingCapabilities](raw, strict: true)!
 	options := capabilities.options()!
-	assert options.limit == 3 && options.line_only
+	assert options.limit? == 3 && options.line_only
 	assert options.kind(.comment)? == 'comment'
 	assert options.kind(.region) == none
 	assert options.kind(.imports) == none
@@ -25,7 +25,7 @@ fn test_folding_limit_requires_a_nonnegative_protocol_integer() {
 		assert false, limit
 	}
 	zero := json2.decode[FoldingCapabilities]('{"rangeLimit":0}')!
-	assert zero.options()!.limit == 0
+	assert zero.options()!.limit? == 0
 }
 
 fn test_folding_wire_omits_unavailable_characters_and_kinds() {

@@ -19,13 +19,13 @@ pub:
 	mutable bool
 }
 
-pub fn Binding.cast(node Element, initial_mut bool) ?Binding {
+pub fn Binding.cast(node Element) ?Binding {
 	mut name := node
 	if node.kind == .guard_binding { name = node.children().only_node()? }
 	if name.kind !in binding_kinds { return none }
 	mut words := name.children()
 	mut token := words.part()?
-	mut mutable := initial_mut || node.kind == .guard_binding
+	mut mutable := node.kind == .guard_binding
 	if token.token == .kw_mut {
 		mutable = true
 		token = words.part()?
@@ -62,7 +62,8 @@ pub fn (mut b Bindings) next() ?Binding {
 		if child.kind == .token { continue }
 		mutable := b.mutable
 		b.mutable = false
-		if name := Binding.cast(child, mutable) { return name }
+		name := Binding.cast(child) or { continue }
+		return Binding{name.token, mutable || name.mutable}
 	}
 }
 
@@ -83,7 +84,8 @@ pub fn VariantPattern.cast(list Element) ?VariantPattern {
 	arg := children.only_node()?
 	mutable := arg.kind == .argument && arg.after(.kw_mut) != none
 	name := if mutable { arg.children().only_node()? } else { arg }
-	payload := Binding.cast(name, mutable)?
+	bound := Binding.cast(name)?
+	payload := Binding{bound.token, mutable || bound.mutable}
 	return VariantPattern{owner, selector.name()?, payload}
 }
 
@@ -168,7 +170,7 @@ pub fn (a Assignment) layout(control Control) ?BindingLayout {
 	for {
 		if control.checkpoint(count) { return none }
 		target := left.node() or { break }
-		if names { Binding.cast(target, false)? }
+		if names { Binding.cast(target)? }
 		count++
 	}
 	width := a.values.count_nodes(control)
@@ -189,7 +191,7 @@ pub fn (a Assignment) layout(control Control) ?BindingLayout {
 }
 
 pub fn (a Assignment) value() ?Element {
-	Binding.cast(a.targets.only_node()?, false)?
+	Binding.cast(a.targets.only_node()?)?
 	return a.values.only_node()
 }
 
@@ -200,7 +202,8 @@ pub fn (a Assignment) receive() ?Binding {
 	if parts.token()?.token != .arrow { return none }
 	channel := parts.only_node()?
 	if channel.kind in [.missing, .error] { return none }
-	return Binding.cast(a.targets.only_node()?, a.targets.mutable)
+	target := Binding.cast(a.targets.only_node()?)?
+	return Binding{target.token, a.targets.mutable || target.mutable}
 }
 
 @[noinit]
@@ -275,10 +278,12 @@ pub:
 }
 
 pub fn NamePath.cast(node Element) ?NamePath {
-	match node.kind {
-		.name, .named_type, .qualified_type {}
-		.member_expression {}
-		else { return none }
+	if node.kind in [.name, .guard_binding] {
+		binding := Binding.cast(node)?
+		return NamePath{ root: binding.token }
+	}
+	if node.kind !in [.named_type, .qualified_type, .member_expression] {
+		return none
 	}
 	mut root := node
 	mut members := []Element{}
@@ -293,6 +298,19 @@ pub fn NamePath.cast(node Element) ?NamePath {
 	}
 	if word || !root.token.is_binding_name() { return none }
 	return NamePath{root, members}
+}
+
+pub fn NamePath.access(node Element) ?NamePath {
+	mut value := node.ungroup()?
+	mut members := []Element{}
+	for value.kind == .member_expression {
+		field := Selector.cast(value)?
+		members << field.name()?
+		value = field.receiver?.ungroup()?
+	}
+	root := Binding.cast(value)?
+	members.reverse_in_place()
+	return NamePath{root.token, members}
 }
 
 pub fn (p NamePath) terminal() Element {

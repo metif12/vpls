@@ -20,7 +20,12 @@ enum OperandKind as u8 {
 	stored
 }
 
-@[params]
+pub struct Refinement {
+pub:
+	call  ?ReferenceId
+	value ?ValueOrigin
+}
+
 pub struct ReferenceUse {
 	slot   int
 	source OperandKind
@@ -51,12 +56,14 @@ pub struct Reference {
 	ReferenceUse
 	InternedName = unnamed
 pub:
-	scope ScopeId
+	scope      ScopeId
+	refinement ?&Refinement
 }
 
 pub fn (a Reference) == (other Reference) bool {
 	if a.ReferenceUse != other.ReferenceUse { return false }
-	return a.scope == other.scope && a.name == other.name
+	if a.scope != other.scope { return false }
+	return a.name == other.name && a.refinement == other.refinement
 }
 
 pub fn (r Reference) identifier() string {

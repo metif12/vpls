@@ -183,6 +183,126 @@ fn test_semantic_diagnostics_compare_values_and_refresh_imported_signatures() {
 	assert current.items?.map(it.range.start.line) == [4, 6, 7, 9]
 }
 
+fn test_assignments_follow_aliases_and_preserve_container_types() {
+	source := [
+		'type Count = int',
+		'type Counts = []Count',
+		'type Reply = ?Count',
+		'struct Parent { value int }',
+		'struct Child { Parent }',
+		'struct Box[T] { item T }',
+		'fn accept(parent Parent) {}',
+		'fn check(child Child, values map[string]Counts) {',
+		' accept(child)',
+		' _ = values.values().first().first()',
+		'}',
+		'fn alias(value []int) Counts { return value }',
+		'fn widen(value int) f64 { return value }',
+		'fn generic[T](value T) bool { return value }',
+		'fn keys(value map[string]int) []string { return value.keys() }',
+		'fn fixed_ok(value [2]int) []int { return value }',
+		'fn guarded(value ?int) int {',
+		' if value != none { return value }',
+		' return 0',
+		'}',
+		'fn nested(value [][]string) []Counts { return value }',
+		'fn reply(value ?string) Reply { return value }',
+		'fn fixed(value [3]int) [2]int { return value }',
+		'fn fixed_bad(value [2]string) []int { return value }',
+		'fn mapped(value map[int]bool) map[int]int { return value }',
+		'fn parent(value Child) Parent { return value }',
+		'fn numeric(value []int) []f64 { return value }',
+		'fn wrapped(value []int) []?int { return value }',
+		'fn unwrapped(value []?int) []int { return value }',
+		'fn boxed(value Box[int]) Box[string] { return value }',
+		'fn keys_bad(value map[int]bool) []string { return value.keys() }',
+	].join('\n')
+	mut client := Client.start('utf-16')!
+	client.open('untitled:types', 1, source)!
+	doc := '{"textDocument":{"uri":"untitled:types"}}'
+	report := client.result[DiagnosticReport](protocol.pull_method, doc)!
+	items := report.items?
+	expected := [
+		'expected `[]Counts`, got `[][]string`',
+		'expected `Reply`, got `?string`',
+		'expected `[2]int`, got `[3]int`',
+		'expected `[]int`, got `[2]string`',
+		'expected `map[int]int`, got `map[int]bool`',
+		'expected `Parent`, got `Child`',
+		'expected `[]f64`, got `[]int`',
+		'expected `[]?int`, got `[]int`',
+		'expected `[]int`, got `[]?int`',
+		'expected `Box[string]`, got `Box[int]`',
+		'expected `[]string`, got `[]int`',
+	]
+	assert items.all(it.code == 'semantic.type_mismatch')
+	assert items.map(it.message) == expected
+}
+
+fn test_optional_values_follow_branches_and_short_circuit_guards() {
+	source := [
+		'fn take(value int) bool { return value > 0 }',
+		'fn maybe() ?int { return 1 }',
+		'fn check(value ?int) int {',
+		' if value != none && take(value) { return value }',
+		' take(value)',
+		' return value',
+		'}',
+		'fn early(value ?int) int {',
+		' if value == none || take(value) { return 0 }',
+		' return value',
+		'}',
+		'fn repeated() int {',
+		' value := maybe()',
+		' if value != none { take(value) }',
+		' return value',
+		'}',
+		'fn direct() int { return maybe() }',
+		'fn checked(items []?int) int { return items[0] or { 0 } }',
+	].join('\n')
+	mut client := Client.start('utf-16')!
+	client.open('untitled:option', 1, source)!
+	doc := '{"textDocument":{"uri":"untitled:option"}}'
+	report := client.result[DiagnosticReport](protocol.pull_method, doc)!
+	items := report.items?
+	assert items.map(it.range.start.line) == [4, 5, 14, 16]
+	assert items.all(it.message == 'expected `int`, got `?int`')
+}
+
+fn test_diagnostic_edits_reuse_only_unchanged_declarations() {
+	mut client := Client.start('utf-16')!
+	uri := 'untitled:incremental'
+	header := 'struct Box { value int }'
+	first := 'fn first(box ?Box) int {'
+	body := ' if box != none { return box.missing }'
+	last := 'fn last() int { return true }'
+	middle := 'fn middle() {}'
+	lines := [header, first, body, ' return 0', '}', middle, last]
+	source := lines.join('\n')
+	client.open(uri, 1, source)!
+	initial := client.pull(uri, none)!
+	assert initial.items?.map(it.range.start.line) == [2, 6]
+	assert initial.items?[0].code == 'semantic.unknown_member'
+	assert client.pull(uri, none)! == initial
+	edited := source.replace('return true', 'return 1')
+	client.change(uri, 2, edited)!
+	after := client.pull(uri, none)!
+	assert after.items? == initial.items?[..1]
+	client.change(uri, 3, edited.replace('missing', 'value'))!
+	assert client.pull(uri, none)!.items?.len == 0
+	client.change(uri, 4, source)!
+	assert client.pull(uri, none)!.items? == initial.items?
+	replacement := " _ = '😀'\n if box != none { return box.value }"
+	shifted := source.replace(body, replacement)
+	client.change(uri, 5, shifted)!
+	tail := client.pull(uri, none)!.items?
+	assert tail.len == 1
+	assert tail[0].range.start == Position{7, 23}
+	assert tail[0].message == initial.items?[1].message
+	client.change(uri, 6, shifted.replace('last() int', 'last() bool'))!
+	assert client.pull(uri, none)!.items?.len == 0
+}
+
 fn test_parallel_assignment_checks_each_destination() {
 	source := [
 		'fn f() {',

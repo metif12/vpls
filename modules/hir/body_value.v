@@ -20,6 +20,7 @@ pub enum ValueUse as u8 {
 	option
 	result
 	unwrap
+	optional_fallback
 	checked_index
 	iteration
 }
@@ -100,6 +101,7 @@ fn (mut l BodyLowering) project(origin ValueOrigin,
 	if use == .identity { return origin }
 	last := origin.end - 1
 	previous := l.projections[last] or { ValueUse.invalid }
+	if previous == .checked_index && use == .option { return origin }
 	indexed := !origin.plain() && previous in [.index, .application]
 	indexed_use := match use {
 		.option { ValueUse.invalid }
@@ -173,10 +175,36 @@ const contextual_values = [
 	.map_expression,
 ]!
 
+fn (l &BodyLowering) write_target(hint ExpectedType) ?ReferenceId {
+	if l.guards.len == 0 || hint.elements > 0 { return none }
+	source := hint.source
+	if source !is ValueOrigin { return none }
+	origin := source as ValueOrigin
+	id := origin.direct_reference()?
+	return if l.references[id.index].kind == .write { id } else { none }
+}
+
+fn (mut l BodyLowering) check(sink ExpectedValue, value ValueInput) {
+	if value !is ValueOrigin { return }
+	actual := value as ValueOrigin
+	if l.check_types {
+		l.checks << TypeCheck{sink.range, sink.expected, actual}
+	}
+	if id := l.write_target(sink.expected) {
+		end := sink.range.end
+		proof := &Refinement{ value: actual }
+		l.writes[id.index] = AssignmentValue{end, proof}
+	} else if !l.check_types {
+		return
+	}
+	l.required.include(actual.root)
+}
+
 fn (mut l BodyLowering) expected_value(node Element, scope ScopeId,
 	hint ExpectedType) {
 	token := Selector.implicit(node)
-	if !l.check_types && token == none && node.kind !in contextual_values {
+	plain := token == none && node.kind !in contextual_values
+	if plain && !l.check_types && l.write_target(hint) == none {
 		l.visit(node, scope, .value)
 		return
 	}
@@ -342,7 +370,8 @@ fn (r ResultBindings) bind(value ValueInput, scope ScopeId,
 		if r.check != none { lowering.binding_values.trim(r.slots.start) }
 	}
 	if value !is ValueOrigin { return }
-	if r.check != none && !lowering.check_types { return }
+	check := lowering.check_types || lowering.guards.len > 0
+	if r.check != none && !check { return }
 	first := lowering.evidence.len
 	lowering.evidence << value
 	input := Span{first, first + 1}
@@ -359,9 +388,8 @@ fn (r ResultBindings) bind(value ValueInput, scope ScopeId,
 		want := target as ValueOrigin
 		actual := lowering.formula(formula, scope)
 		lowering.required.include(want.root)
-		lowering.required.include(actual.root)
 		expected := ExpectedType{ source: want }
-		lowering.checks << TypeCheck{range, expected, actual}
+		lowering.check(ExpectedValue{range, expected}, actual)
 	}
 }
 
@@ -482,13 +510,7 @@ fn (mut l BodyLowering) deliver(target ValueTarget, scope ScopeId,
 		}
 		BindingSlot { l.binding_values[int(sink)] = value }
 		ResultBindings { sink.bind(value, scope, mut l) }
-		ExpectedValue {
-			if !l.check_types || value !is ValueOrigin { return }
-			actual := value as ValueOrigin
-			l.required.include(actual.root)
-			check := TypeCheck{sink.range, sink.expected, actual}
-			l.checks << check
-		}
+		ExpectedValue { l.check(sink, value) }
 	}
 }
 
@@ -498,9 +520,7 @@ fn (mut l BodyLowering) projection(input Operand, scope ScopeId) ?Operand {
 		return Operand{ ...input, node: node.children().only_node()? }
 	}
 	if node.kind == .or_expression {
-		child := l.handler(node, scope)?
-		l.value_steps << ValueUse.unwrap
-		return Operand{ node: child }
+		return l.handler(node, scope)
 	}
 	mut use := ValueUse.from(node)?
 	mut children := node.children()
@@ -574,7 +594,7 @@ fn (mut l BodyLowering) operand(input Operand, run &ValueRun) ValueInput {
 			continue
 		}
 		name := NamePath.cast(parent) or { return unknown }
-		root := l.path_part(name.root, scope, kind: .value)
+		root := l.path_part(name.root, scope, ReferenceUse{})
 		use := l.direct_member(root, current.role, .path)
 		id := l.path_part(member.site, scope, use)
 		return ValueOrigin{ root: id }

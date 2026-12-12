@@ -31,7 +31,9 @@ fn Campaign.local_rename() ! {
 	source := model.project.source(model.id) or {
 		return error('missing source')
 	}
-	binding := source.local(declaration) or { return error('missing local') }
+	binding := source.local(declaration, none) or {
+		return error('missing local')
+	}
 	target := binding.prepare_rename(model.file)!
 	ranges := target.edits(name) or {
 		assert conflict, '${content}\n${err}'
@@ -57,7 +59,7 @@ fn Campaign.rename_mutation(content string, name Identifier) ! {
 		return error('missing source')
 	}
 	point := mutated.index('value') or { return }
-	binding := source.local(point) or { return }
+	binding := source.local(point, none) or { return }
 	target := binding.prepare_rename(model.file) or {
 		return
 	}

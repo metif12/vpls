@@ -43,17 +43,19 @@ pub fn (p &Pages[T]) update(mut writes []PageWrite[T]) !Pages[T] {
 	if writes.len == 0 { return *p }
 	if writes.len > 1 { writes.sort(a.slot < b.slot) }
 	mut blocks := p.blocks.clone()
-	mut previous := -1
-	for write in writes {
+	mut boundary := 0
+	for index, write in writes {
 		slot := write.slot
 		if slot < 0 || slot >= p.len { return error('unknown slot') }
-		if slot == previous { return error('duplicate slot') }
+		if index > 0 && slot == writes[index - 1].slot {
+			return error('duplicate slot')
+		}
 		block := slot / page_size
-		if previous < 0 || previous / page_size != block {
+		if slot >= boundary {
 			blocks[block] = &Page[T]{ values: p.blocks[block].values }
+			boundary = (block + 1) * page_size
 		}
 		blocks[block].values[slot % page_size] = write.value
-		previous = slot
 	}
 	return Pages[T]{blocks, p.len}
 }

@@ -36,7 +36,7 @@ fn test_signature_keeps_old_snapshots_and_matches_fresh_analysis_after_edits() {
 	assert warm.signature == old.signature.replace('second T', '  next T')
 	assert warm.parameters[1].name.text(warm.signature) == 'next'
 	assert old.parameters[1].name.text(old.signature) == 'second'
-	assert warm.active == 1
+	assert warm.active? == 1
 	updated_name := changed.last_index('read')?
 	new_identity := after.definition(id, updated_name)?.target.symbol
 	assert identity == new_identity
@@ -48,5 +48,5 @@ fn test_signature_keeps_old_snapshots_and_matches_fresh_analysis_after_edits() {
 	assert result.parameters == warm.parameters
 	assert result.doc_lines() == warm.doc_lines()
 	assert old.doc_lines() == ['Original.']
-	assert before.signature(previous_call)?.active == 1
+	assert before.signature(previous_call)?.active? == 1
 }

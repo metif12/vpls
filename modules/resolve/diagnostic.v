@@ -3,16 +3,18 @@ module resolve
 import modules.ast { ImportPath }
 import modules.hir {
 	BodyLowering,
+	Compatibility,
 	DeclarationHeader,
 	HeaderRefs,
 	ItemId,
 	ReferenceId,
 	Span,
-	TypeClass,
+	TypeCheck,
+	ArgumentSlot,
 }
 import modules.vfs { FileId }
 import modules.project { ResolvedModule }
-import modules.syntax { Element }
+import modules.syntax { Element, Tree }
 import modules.lexer { Identifier }
 
 pub enum DiagnosticCode {
@@ -39,49 +41,90 @@ pub:
 struct DiagnosticQuery {
 	TypeLabels
 mut:
+	bodies   BodyLowering
+	covered  hir.BodyRanges
 	damaged  []Span
 	bindings BindingBuffer
-	bodies   BodyLowering
 	issues   []SemanticDiagnostic
 }
 
-pub fn (w &World) diagnostics(file FileId, root Element,
-	mut damaged []Span) ![]SemanticDiagnostic {
-	labels := w.type_labels(file) or {
-		return error('diagnostic source missing')
-	}
-	damaged.sort(a.start > b.start)
-	mut query := DiagnosticQuery{
-		TypeLabels: labels
-		damaged:    damaged
-		bodies:     BodyLowering.checking(w.control)
-	}
-	labels.index.walk(root, w.control, mut query)!
-	query.issues.sort(a.start < b.start)
-	return query.issues
+@[heap; noinit]
+pub struct Diagnostics {
+	declarations &DeclarationKey
+	file         FileId
+	tree         &Tree
+pub:
+	issues []SemanticDiagnostic
 }
 
-fn (mut d DiagnosticQuery) visit(header DeclarationHeader, owner ItemId) !Span {
-	node := header.syntax
+fn (d &Diagnostics) revise(tree &Tree) (Span, []SemanticDiagnostic) {
+	change := tree.revision(d.tree)
+	offset := change.after - change.before
+	mut issues := []SemanticDiagnostic{cap: d.issues.len}
+	for issue in d.issues {
+		if issue.start < change.start { issues << issue }
+		if issue.start < change.before { continue }
+		range := issue.Span.shift(offset)
+		issues << SemanticDiagnostic{range, issue.code, issue.message}
+	}
+	return Span{change.start, change.after}, issues
+}
+
+pub fn (world &World) diagnostics[T](file FileId, parsed &T,
+	previous ?&Diagnostics) !&Diagnostics {
+	world.control.poll(0)!
+	key := world.facts.declarations
+	tree := parsed.tree
+	mut span := Span{0, tree.source.len}
+	mut issues := []SemanticDiagnostic{}
+	if prior := previous {
+		same := voidptr(key) == voidptr(prior.declarations)
+		ready := same && file == prior.file && parsed.clean()
+		if ready && voidptr(tree) == voidptr(prior.tree) { return prior }
+		if ready { span, issues = prior.revise(tree) }
+	}
+	labels := world.type_labels(file) or {
+		return error('diagnostic source missing')
+	}
+	mut query := DiagnosticQuery{
+		TypeLabels: labels
+		bodies:     BodyLowering.checking(world.control)
+		issues:     issues
+	}
+	for issue in parsed.lexical {
+		query.damaged << Span{issue.start, issue.end}
+	}
+	for issue in parsed.diagnostics {
+		query.damaged << Span{issue.start, issue.end}
+	}
+	query.damaged.sort(a.start > b.start)
+	labels.index.walk(tree.root(), world.control, mut query, span)!
+	query.issues.sort(a.start < b.start)
+	return &Diagnostics{key, file, tree, query.issues}
+}
+
+fn (mut d DiagnosticQuery) visit(decl DeclarationHeader, owner ItemId) ! {
+	node := decl.syntax
+	if d.covered.covers(node.start) { return }
 	for d.damaged.len > 0 {
 		next := d.damaged.last()
 		if next.start > node.end { break }
-		if next.end >= node.start { return Span{} }
+		if next.end >= node.start { return }
 		d.damaged.delete_last()
 	}
-	item := d.index.item(owner) or { return Span{} }
-	if item.modifiers.has(.conditional) { return Span{} }
+	item := d.index.item(owner) or { return }
+	if item.modifiers.has(.conditional) { return }
 	if issue := d.missing_module(node, item) {
 		d.issues << issue
-		return Span{}
+		return
 	}
 	context := TypeContext.from(d.index, owner)
-	if context != none { d.header(header, context) }
-	body := d.bodies.body(node, owner) or { return Span{} }
+	if context != none { d.header(decl, context) }
+	body := d.bodies.body(node, owner) or { return }
 	binder := d.bindings.binder(d.FileScope, body, context)
 	d.check_global_shadows(body)!
 	d.check(binder)!
-	return body.range
+	d.covered << body.range
 }
 
 fn (mut d DiagnosticQuery) check_global_shadows(body &hir.Body) ! {
@@ -94,7 +137,7 @@ fn (mut d DiagnosticQuery) check_global_shadows(body &hir.Body) ! {
 		local := body.local(site.id)
 		if local.kind in [.capture, .contextual, .implicit] { continue }
 		if local.kind in [.type_name, .type_parameter] { continue }
-		if globals.resolve(local.name, false) !is Definition { continue }
+		if globals.resolve(local.name, .local) !is Definition { continue }
 		message := 'variable `${local.name}` shadows a global variable'
 		range := site.selection
 		d.issues << SemanticDiagnostic{range, .shadowed_global, message}
@@ -134,15 +177,26 @@ fn (mut d DiagnosticQuery) check(binder BodyBinder) ! {
 		issue := binder.issue(id) or { continue }
 		d.issues << issue
 	}
-	for check in d.bodies.checks {
-		expected := binder.expected_type(check.expected) or { continue }
-		actual := binder.instance(check.actual) or { continue }
-		if !d.world.incompatible(expected, actual) { continue }
-		want := d.format(expected) or { continue }
-		got := d.format(actual) or { continue }
-		message := 'expected `${want}`, got `${got}`'
-		d.issues << SemanticDiagnostic{check.range, .type_mismatch, message}
+	for slot, check in d.bodies.checks {
+		d.world.control.poll(slot)!
+		issue := d.assignment(binder, check) or { continue }
+		d.issues << issue
 	}
+}
+
+fn (mut d DiagnosticQuery) assignment(binder &BodyBinder,
+	check TypeCheck) ?SemanticDiagnostic {
+	expected := binder.expected_type(check.expected)?
+	actual := binder.instance(check.actual)?
+	hint := check.expected
+	direct := hint.source is ArgumentSlot && hint.elements == 0
+	mode := if direct { AssignmentMode.argument } else { .value }
+	pair := TypePair{expected, actual}
+	if pair.assign(binder.world, mode) != .mismatch { return none }
+	want := d.format(expected)?
+	got := d.format(actual)?
+	message := 'expected `${want}`, got `${got}`'
+	return SemanticDiagnostic{check.range, .type_mismatch, message}
 }
 
 fn (missing MissingName) diagnostic(name string, range Span) SemanticDiagnostic {
@@ -193,19 +247,20 @@ fn (b &BodyBinder) issue(id ReferenceId) ?SemanticDiagnostic {
 	inputs := b.body.actuals.get(id)?
 	args := b.body.arguments(inputs.range)
 	count := args.len
-	expected := callee.nearest_arity(b.world, count)?
-	if expected == count { return none }
+	expected := callee.arity_violation(b.world, count)?
 	if args.any(it is hir.InputKind && it == .spread) { return none }
 	bound := if count < expected { 'at least' } else { 'at most' }
 	message := 'expected ${bound} ${expected} arguments, got ${count}'
 	return SemanticDiagnostic{range, .argument_count, message}
 }
 
-fn (call MemberReceiver) nearest_arity(world &World, count int) ?int {
+fn (call MemberReceiver) arity_violation(world &World, count int) ?int {
 	if call is TypedCall {
-		if call.input == .unknown { return none }
-		if call.input == .comparison { return int_min(count, 1) }
-		return int(call.input != .empty)
+		input := call.input
+		if input == .unknown { return none }
+		optional := input == .comparison && count == 0
+		expected := int(input != .empty && !optional)
+		return if count == expected { none } else { expected }
 	}
 	if call !is Callable { return none }
 	params := call.parameters(world)?
@@ -213,66 +268,91 @@ fn (call MemberReceiver) nearest_arity(world &World, count int) ?int {
 	formals := item.formals
 	declared := formals.len + int(call.unbound)
 	if count == declared || item.modifiers.has(.incomplete) { return none }
-	variadic := formals.len > 0 && formals.last().passing == .variadic
-	if count > declared { return if variadic { count } else { declared } }
+	if count > declared {
+		variadic := formals.len > 0 && formals.last().passing == .variadic
+		return if variadic { none } else { declared }
+	}
 	for end := declared; end > count; end-- {
-		if params.required(params.at(end - 1)?) { return end }
+		formal := params.at(end - 1)?
+		presence := params.presence(formal) or { continue }
+		if presence == .required { return end }
 	}
-	return count
+	return none
 }
 
-fn (e TypeEnvironment) required(formal hir.Formal) bool {
-	if formal.passing == .variadic { return false }
-	hint := formal.typ or { return false }
-	value := e.instantiate(hint) or { return false }
-	typ := e.world.representation(value, .value) or { return false }
-	layer := typ.shape.head()
-	if layer != .nominal { return layer != .optional }
-	head := typ.nominal() or { return true }
-	file := e.world.scope(head.owner.file) or { return false }
-	item := file.index.item(head.owner) or { return false }
-	return !item.modifiers.has(.options)
+enum ParameterPresence {
+	required
+	optional
 }
 
-fn (typ ValueType) value_class() TypeClass {
-	if typ.shape.head() != .nominal { return .opaque }
-	head := typ.head
-	if head is Nominal {
-		return match head.kind {
-			.aggregate { TypeClass.aggregate }
-			.enumeration { .enumeration }
-			else { .opaque }
-		}
+fn (e TypeEnvironment) presence(formal hir.Formal) ?ParameterPresence {
+	if formal.passing == .variadic { return .optional }
+	value := e.instantiate(formal.typ?)?
+	typ := e.world.representation(value, .value)?
+	match typ.shape.head() {
+		.optional { return .optional }
+		.nominal {}
+		else { return .required }
 	}
-	if head !is string { return .opaque }
-	kind := TypeClass.builtin(head) or { return .opaque }
-	return if kind == .character { TypeClass.integer } else { kind }
+	head := typ.nominal() or { return .required }
+	file := e.world.scope(head.owner.file)?
+	item := file.index.item(head.owner)?
+	return if item.modifiers.has(.options) { .optional } else { .required }
 }
 
-fn (w &World) incompatible(expected ValueType, actual ValueType) bool {
-	mut want := w.representation(expected, .value) or { return false }
-	mut got := w.representation(actual, .value) or { return false }
+enum AssignmentMode {
+	value
+	argument
+	element
+}
+
+fn (p TypePair) assign(world &World, mode AssignmentMode) Compatibility {
+	mut want := p.left
+	mut got := p.right
+	mut use := mode
 	for {
+		want = world.representation(want, .value) or { return .unknown }
+		got = world.representation(got, .value) or { return .unknown }
 		layer := want.shape.head()
 		other := got.shape.head()
-		if layer == .fallible && got.nominal() != none { return false }
-		use := match layer {
-			.optional, .fallible { hir.ValueUse.unwrap }
-			.array { hir.ValueUse.index }
-			else { break }
+		if layer == .nominal && other == .nominal { break }
+		fallible := layer == .fallible && other == .nominal
+		if fallible && got.head is Nominal { return .unknown }
+		wrapped := layer in [.optional, .fallible]
+		if use == .element && layer != other { break }
+		if wrapped && layer != other {
+			want = want.project(.unwrap) or { return .unknown }
+			continue
 		}
-		if use == .index && other != layer { break }
-		want = want.project(use) or { return false }
-		if other == layer { got = got.project(use) or { return false } }
+		if layer == .array && other == .fixed_array {
+			got = got.project(.slice) or { return .unknown }
+			continue
+		}
+		if layer != other || layer == .reference { break }
+		mut left, mut right := want.shape, got.shape
+		fit := left.align(mut right)
+		if fit != .compatible { return fit }
+		want = ValueType{ ...want, shape: left }
+		got = ValueType{ ...got, shape: right }
+		if !wrapped { use = .element }
 	}
+	return TypePair{want, got}.classify(world, use)
+}
+
+fn (p TypePair) classify(world &World, mode AssignmentMode) Compatibility {
+	want, got := p.left, p.right
+	plain := want.shape.head() == .nominal && got.shape.head() == .nominal
+	if plain && want.head == got.head { return p.arguments() }
 	left, right := want.value_class(), got.value_class()
-	if left == .floating && right == .integer { return false }
-	if want.shape.head() == .array { return right !in [.opaque, .aggregate] }
-	if got.shape.head() == .array { return left !in [.opaque, .aggregate] }
-	if left == .opaque || right == .opaque { return false }
-	if left != right { return true }
-	if left == .enumeration { return want.head != got.head }
-	if left != .aggregate || want.head == got.head { return false }
-	base := want.nominal() or { return false }
-	return !w.embeds(got, base)
+	if left == .opaque || right == .opaque { return .unknown }
+	if mode == .argument && left == .aggregate {
+		return p.embedding(world)
+	}
+	numeric := match left {
+		.integer { right == .integer }
+		.floating { right in [.integer, .floating] }
+		else { false }
+	}
+	allowed := numeric && mode != .element
+	return if allowed { .compatible } else { .mismatch }
 }

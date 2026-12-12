@@ -71,7 +71,7 @@ fn (mut s Scanner) scan() Kind {
 			s.offset++
 			return .string_start
 		}
-		`\`` { return s.literal(s.offset, false) }
+		`\`` { return s.literal(s.offset) }
 		`{`, `}` { return s.brace() }
 		0xef, `.`, `@`, `/`, `#` {}
 		else { return s.punctuation() }
@@ -97,7 +97,7 @@ fn (mut s Scanner) identifier() Kind {
 	if quote !in [`'`, `"`] {
 		return Kind.word(word)
 	}
-	if word in ['r', 'c'] { return s.literal(start, word == 'r') }
+	if word in ['r', 'c'] { return s.literal(start) }
 	if word == 'js' {
 		frame := Frame{ mode: .quoted, start: start, quote: quote }
 		s.frames << frame
@@ -236,7 +236,8 @@ fn (mut s Scanner) string_part(quote u8) Kind {
 	return .string_text
 }
 
-fn (mut s Scanner) literal(start int, raw bool) Kind {
+fn (mut s Scanner) literal(start int) Kind {
+	raw := s.source[start] == `r`
 	quote := s.source[s.offset]
 	s.offset++
 	mode := if raw { Quoting.raw } else { .escaped }

@@ -42,7 +42,7 @@ fn project_completions(marked string, limit int) !Completions {
 	at := marked.index('|') or { return error('missing cursor') }
 	model := LocalModel.new(marked.replace('|', ''))!
 	source := model.project.source(model.id) or { return error(marked) }
-	query := CompletionQuery.at(source, at) or { return error(marked) }
+	query := source.completion(at) or { return error(marked) }
 	return query.complete(model.project, limit)
 }
 
@@ -58,7 +58,7 @@ fn test_global_and_module_completions_share_the_selector_budget() {
 	editor, snapshot := ProjectEditor.open(content, library)!
 	at := content.index('touch()')?
 	source := snapshot.source(editor.app)?
-	query := CompletionQuery.at(source, at)?
+	query := source.completion(at)?
 	all := query.complete(snapshot, 8)!
 	names := ['Worker', 'number', 'ping', 'touch']
 	assert all.candidates.map(it.name) == names
@@ -68,7 +68,7 @@ fn test_global_and_module_completions_share_the_selector_budget() {
 	assert some.candidates.map(it.name) == names[..2]
 	assert some.incomplete
 	prefix := content.index('worker')? + 3
-	bare := CompletionQuery.at(source, prefix)?
+	bare := source.completion(prefix)?
 	assert bare.complete(snapshot, 1)!.candidates.map(it.name) == ['worker']
 }
 

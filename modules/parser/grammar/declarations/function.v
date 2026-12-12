@@ -67,7 +67,7 @@ fn (mut p Parser) function_body(node Node) Dispatch {
 		return statement_block
 	}
 	marker := p.open()
-	end := p.block_end() or {
+	end := p.flat_block_end() or {
 		body := &OutlineBody{p.builder.mark_body(), p.diagnostics.len}
 		return Sequence{ marker: marker, kind: .block, outline: body }
 	}
@@ -83,22 +83,16 @@ struct OutlineBody {
 	issues int
 }
 
-fn (p TokenCursor) block_end() ?int {
+fn (p TokenCursor) flat_block_end() ?int {
 	mut scan := p
-	mut depth := 1
-	mut qualified := false
 	for slot in p.cursor .. p.input.kinds.len {
 		if p.input.control.checkpoint(slot) { return none }
 		kind := p.input.kinds[slot]
-		if kind == .eof { return none }
-		if kind.is_trivia() { continue }
-		if kind == .right_brace && depth == 1 { return slot }
+		if kind in [.eof, .left_brace] { return none }
+		if kind == .right_brace { return slot }
+		if !kind.is_keyword() && kind != .attribute_start { continue }
 		scan.cursor = slot
-		keyword := kind.is_keyword() || kind == .attribute_start
-		check := depth == 1 && !qualified && keyword
-		if check && scan.block_boundary() { return none }
-		qualified = kind == .dot
-		depth += int(kind == .left_brace) - int(kind == .right_brace)
+		if scan.block_boundary() { return none }
 	}
 	return none
 }

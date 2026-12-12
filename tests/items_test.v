@@ -58,8 +58,7 @@ fn test_declaration_snapshot_matches_a_fresh_analysis_after_edits() {
 		warm := registry.revise(file.syntax.tree)
 		mut fresh := Registry{ file: id }
 		cold := fresh.revise(file.syntax.tree)
-		semantic.ItemModel.compare(warm.surface, cold.surface)
-		assert warm.surface.origins == cold.surface.origins
+		semantic.ItemModel.compare(warm.surface, cold.surface)!
 		again := registry.revise(file.syntax.tree)
 		assert again.same_declarations(warm)
 	}

@@ -3,24 +3,58 @@ module server
 import modules.analysis { File, Folding }
 import modules.lsp {
 	FoldingRange,
-	FoldingRangeParams,
+	DocumentParams,
+	FileAnchor,
+	SymbolDocument,
 	SelectionRange,
 	SelectionRangeParams,
 	SelectionRanges,
 }
 import modules.rpc { ArrayOutput, Payload }
 
+struct StructureReports {
+	anchor ?FileAnchor
+mut:
+	symbols ?Payload
+	folds   ?Payload
+}
+
+fn Session.structure[T](mut session Session, request Call) !Payload {
+	params := request.arguments[DocumentParams]()!
+	mut documents := &session.documents
+	view := documents.view(params.text_document.uri)!
+	request.poll(0)!
+	anchor := FileAnchor{view.id, documents.files.changed_at(view)}
+	if documents.structure.anchor != ?FileAnchor(anchor) {
+		documents.structure = StructureReports{ anchor: anchor }
+	}
+	mut cached := &documents.structure
+	$if T is lsp.FoldingRange {
+		if report := cached.folds { return report }
+		file := documents.files.parse(view, .file)!
+		payload := session.folding_ranges(file)!
+		if view.version != none { cached.folds = payload }
+		return payload
+	} $else {
+		if report := cached.symbols { return report }
+		rows := documents.files.symbols(view, .full)!.items
+		cursor := view.text.cursor(documents.encoding)
+		mut output := SymbolDocument{session.outline_options, rows, cursor}
+		payload := output.encode(view.uri)!
+		if view.version != none { cached.symbols = payload }
+		return payload
+	}
+}
+
 fn (mut s Session) analysis(uri string) !File {
 	view := s.documents.view(uri)!
 	return s.documents.files.parse(view, .file)
 }
 
-fn (mut s Session) folding_ranges(request Call) !Payload {
-	params := request.arguments[FoldingRangeParams]()!
-	file := s.analysis(params.text_document.uri)!
+fn (s &Session) folding_ranges(file File) !Payload {
 	limit := s.fold_options.limit
 	mut output := ArrayOutput{}
-	if limit == 0 { return output.finish() }
+	if limit == ?int(0) { return output.finish() }
 	mut count := 0
 	mut pending := FoldingRange{}
 	for fold in file.folds()! {
@@ -29,14 +63,10 @@ fn (mut s Session) folding_ranges(request Call) !Payload {
 		same := count > 0 && pending.start_line == item.start_line
 		merge := same && s.fold_options.line_only
 		if merge && item.end_line <= pending.end_line { continue }
-		if merge {
-			pending = item
-			continue
-		}
-		if count == limit { break }
-		if count > 0 { output.write(pending) }
+		if !merge && limit == ?int(count) { break }
+		if !merge && count > 0 { output.write(pending) }
 		pending = item
-		count++
+		count += int(!merge)
 	}
 	if count > 0 { output.write(pending) }
 	return output.finish()
@@ -44,8 +74,8 @@ fn (mut s Session) folding_ranges(request Call) !Payload {
 
 fn (s &Session) folding_range(file &File, fold Folding) !FoldingRange {
 	encoding := s.documents.encoding
-	start := file.text.position(fold.start, encoding)!
-	end := file.text.position(fold.end, encoding)!
+	range := file.text.range(fold.start, fold.end, encoding)!
+	start, end := range.start, range.end
 	kind := s.fold_options.kind(fold.kind)
 	lines := s.fold_options.line_only
 	boundary := fold.kind == .region || end.character == 0

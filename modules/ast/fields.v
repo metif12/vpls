@@ -90,7 +90,7 @@ fn (c TokenCursor) labels(children Walk, control Control) ?SortedStrings {
 }
 
 fn (c TokenCursor) argument_key(call Call) ?FieldArgument {
-	index := if call.record < 0 { call.argument } else { call.record }
+	index := call.record or { call.argument }
 	entry := call.entry or { return FieldArgument{index, call.count} }
 	if entry.kind == .name {
 		if entry.start != c.token.start { return none }

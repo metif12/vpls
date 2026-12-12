@@ -225,7 +225,7 @@ pub fn (w &World) import_path(file FileId, target FileId) ?string {
 fn (w &World) imported(caller int, path string, name string) Resolution {
 	target := w.imports.bindings[caller][path] or { return incomplete_scope }
 	scope := w.symbols(target) or { return incomplete_scope }
-	return scope.resolve(name, true)
+	return scope.resolve(name, .exported)
 }
 
 pub fn (w &World) import_file(file FileId, path string) ?FileId {
@@ -234,11 +234,6 @@ pub fn (w &World) import_file(file FileId, path string) ?FileId {
 	group := w.modules[target]
 	if group.start == group.end { return none }
 	return w.ids[group.start]
-}
-
-fn (w &World) unqualified(file FileId, name string) Resolution {
-	scope := w.scope(file) or { return incomplete_scope }
-	return scope.unqualified(Identifier.unescape(name))
 }
 
 fn (w &World) symbols(slot int) ?&Scope {

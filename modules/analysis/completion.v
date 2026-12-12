@@ -76,7 +76,13 @@ enum Hole {
 
 type Anchor = FieldSlot | Hole | int | resolve.Namespace
 
-fn Anchor.at(root Element, cursor TokenCursor, control Control) ?Anchor {
+struct CompletionInput {
+	Source
+	root    Element
+	control Control
+}
+
+fn (s CompletionInput) anchor(cursor TokenCursor) ?Anchor {
 	token := cursor.token
 	interior := token.start < cursor.offset && cursor.offset < token.end
 	blocked := match token.token {
@@ -89,7 +95,7 @@ fn Anchor.at(root Element, cursor TokenCursor, control Control) ?Anchor {
 	dots := token.token in [.range, .ellipsis]
 	half_dot := dots && cursor.offset == token.start + 1
 	if blocked && !half_dot { return none }
-	mut walk := root.walk()
+	mut walk := s.root.walk()
 	mut site := ?Anchor(none)
 	mut condition := false
 	closed := token.token == .right_brace && cursor.offset == token.end
@@ -105,7 +111,7 @@ fn Anchor.at(root Element, cursor TokenCursor, control Control) ?Anchor {
 		if closed && kind == .struct_expression {
 			if node.trimmed_end() == cursor.offset { return none }
 		}
-		if fields := cursor.fields(node, control) { return fields }
+		if fields := cursor.fields(node, s.control) { return fields }
 		if anchor := Anchor.from(node, cursor.offset) { site = anchor }
 	}
 	if condition { return none }
@@ -148,13 +154,13 @@ fn Anchor.from(node Element, at int) ?Anchor {
 	return none
 }
 
-fn CompletionSuffix.after(root Element, cursor TokenCursor,
+fn (s CompletionInput) suffix(cursor TokenCursor,
 	scope CompletionScope) CompletionSuffix {
 	if scope is ImportSelection { return .plain }
 	mut next := cursor.token.token
 	at_end := cursor.offset == cursor.token.end
 	if next.is_word() || next.is_trivia() || at_end {
-		mut rest := root.walk()
+		mut rest := s.root.walk()
 		rest.skip_children(cursor.token)
 		next = if token := rest.token() { token.token } else { .eof }
 	}
@@ -171,24 +177,27 @@ pub:
 	prefix string
 }
 
-pub fn CompletionQuery.at(source Source, offset int,
-	control Control) ?CompletionQuery {
-	point := Span{offset, offset}
-	root := source.region(point, control) or { return none }
-	cursor := TokenCursor.at(root, offset)?
+pub fn (s Source) completion(at int, control Control) ?CompletionQuery {
+	root := s.region(Span{at, at}, control) or { return none }
+	input := CompletionInput{s, root, control}
+	return input.at(at)
+}
+
+fn (s CompletionInput) at(offset int) ?CompletionQuery {
+	cursor := TokenCursor.at(s.root, offset)?
 	token := cursor.token
 	word := token.token.is_word()
-	range := if word { Span{token.start, token.end} } else { point }
-	anchor := Anchor.at(root, cursor, control)?
-	scope := source.completion_scope(root, range, anchor, control)?
+	mut range := Span{offset, offset}
+	if word { range = Span{token.start, token.end} }
+	anchor := s.anchor(cursor)?
+	scope := s.scope(range, anchor)?
 	escaped := word && token.tree.source[range.start] == `@`
-	suffix := CompletionSuffix.after(root, cursor, scope)
-	site := CompletionSite{source.view, offset, range, escaped, suffix}
+	suffix := s.suffix(cursor, scope)
+	site := CompletionSite{s.view, offset, range, escaped, suffix}
 	return CompletionQuery{site, scope, cursor.prefix()}
 }
 
-fn (s Source) completion_scope(root Element, range Span, anchor Anchor,
-	control Control) ?CompletionScope {
+fn (s CompletionInput) scope(range Span, anchor Anchor) ?CompletionScope {
 	if anchor is Namespace { return anchor }
 	if anchor is Hole && anchor == .import_name {
 		at := range.start - 1
@@ -199,10 +208,9 @@ fn (s Source) completion_scope(root Element, range Span, anchor Anchor,
 		return ImportSelection{source, name}
 	}
 	if anchor is Hole && anchor == .member {
-		cursor := s.recover_completion(range, control)?
-		return cursor
+		return CompletionScope(s.recover(range)?)
 	}
-	prepared := s.prepare(root, control) or { return none }
+	prepared := s.prepare(s.root, s.control) or { return none }
 	body := prepared.region.enclosing(range)?
 	if anchor is FieldSlot {
 		owner := ReferenceCursor.at(body, anchor.owner)?
@@ -210,12 +218,11 @@ fn (s Source) completion_scope(root Element, range Span, anchor Anchor,
 	}
 	if anchor is int { return ReferenceCursor.at(body, anchor) }
 	if site := ReferenceCursor.at(body, range.start) { return site }
-	if site := s.recover_completion(range, control) { return site }
+	if site := s.recover(range) { return site }
 	return Namespace{}
 }
 
-fn (s Source) recover_completion(range Span,
-	control Control) ?ReferenceCursor {
+fn (s CompletionInput) recover(range Span) ?ReferenceCursor {
 	index := s.index()
 	id := s.query_id(range) or { return none }
 	origin := index.surface.region_origin(int(id) - 1)?.range
@@ -224,9 +231,10 @@ fn (s Source) recover_completion(range Span,
 	right := text.substr_unsafe(range.end, origin.end)
 	input := [left, right].join('completion')
 	mut buffer := s.queries.parsing
-	parsed := buffer.source(input, .file, control) or { return none }
+	parsed := buffer.source(input, .file, s.control) or { return none }
 	at := range.start - origin.start
-	body := index.fragment_body(parsed.tree.root(), origin.start, at, control)?
+	root := parsed.tree.root()
+	body := index.fragment_body(root, origin.start, at, s.control)?
 	return ReferenceCursor.at(body, at)
 }
 
@@ -235,7 +243,7 @@ pub fn (source Source) completions(offset int, limit int,
 	control.poll(0)!
 	source.view.text.position(offset, .utf8)!
 	if limit <= 0 { return error('completion limit must be positive') }
-	query := CompletionQuery.at(source, offset, control) or {
+	query := source.completion(offset, control) or {
 		control.poll(0)!
 		span := Span{offset, offset}
 		site := CompletionSite{
@@ -248,11 +256,11 @@ pub fn (source Source) completions(offset int, limit int,
 	return query.complete(none, limit)
 }
 
-pub fn (q CompletionQuery) complete(project ?&Project,
+pub fn (q CompletionQuery) complete(base ?&Project,
 	limit int) !Completions {
 	if limit <= 0 { return error('completion limit must be positive') }
 	filter := CompletionFilter{ prefix: q.prefix, limit: limit }
-	snapshot := project or {
+	snapshot := base or {
 		local := q.scope.locals(filter)
 		return Completions{local, q.CompletionSite, none}
 	}
@@ -274,15 +282,14 @@ pub fn (s Source) import_targets(selection Span,
 	word := path.token
 	if !word.token.is_word() || selection.end > word.end { return [] }
 	mut queries := []CompletionQuery{cap: 2}
-	direct := CompletionQuery.at(s, word.end, control)
-	if direct != none { queries << direct }
+	input := CompletionInput{s, root, control}
+	if direct := input.at(word.end) { queries << direct }
 	mut rest := root.walk()
 	rest.skip_children(word)
 	dot := rest.token() or { return queries }
 	if dot.token != .dot { return queries }
 	member := rest.token() or { return queries }
 	if !member.token.is_word() { return queries }
-	qualified := CompletionQuery.at(s, member.end, control)
-	if qualified != none { queries << qualified }
+	if qualified := input.at(member.end) { queries << qualified }
 	return queries
 }

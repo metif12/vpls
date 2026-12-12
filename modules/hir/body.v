@@ -146,7 +146,7 @@ fn (mut l BodyLowering) build(owner ItemId, range Span) &Body {
 		l.scopes[site.id.index].argument = calls.len
 		calls << call.id
 	}
-	mut body := &Body{
+	mut body := Body{
 		shorthand:       calls
 		BodyDetails:     l.BodyDetails
 		local_sites:     SiteRanges.indexed(mut l.local_spans)
@@ -154,10 +154,10 @@ fn (mut l BodyLowering) build(owner ItemId, range Span) &Body {
 		owner:           owner
 		range:           range
 		names:           LocalNames.from(l.locals)
-		inputs:          l.required.resolve(&l.BodyDetails)
 	}
 	body.bind_captures()
-	return body
+	for guard in l.guards { l.apply(guard, mut body) }
+	return &Body{ ...body, inputs: l.required.resolve(&l.BodyDetails) }
 }
 
 fn (mut body Body) bind_captures() {
@@ -206,7 +206,7 @@ pub:
 
 pub fn (b &Body) argument_site(local Local) ?ArgumentSite {
 	if local.kind != .contextual { return none }
-	slot := b.scopes[local.scope.index].argument
+	slot := b.scopes[local.scope.index].argument?
 	rule := b.bindings[slot] or { ArgumentBinding.unknown }
 	return ArgumentSite{slot, rule}
 }
@@ -390,7 +390,7 @@ fn SiteRanges.indexed[T](mut sites []NameSite[T]) SiteRanges[T] {
 	if !NameSite.order(mut sites) && width == sites.len {
 		return SiteRanges[T]{ first: first, ordered: sites }
 	}
-	mut slots := []int{len: width, init: -1}
+	mut slots := []int{len: width}
 	for slot, site in sites { slots[site.id.index - first] = slot }
 	return SiteRanges[T]{first, slots, sites}
 }
@@ -399,7 +399,7 @@ pub fn (s &SiteRanges[T]) selection(id T) ?Span {
 	index := id.index - s.first
 	slot := s.slots[index] or { index }
 	site := s.ordered[slot] or { return none }
-	return site.selection
+	return if site.id.index == id.index { site.selection } else { none }
 }
 
 pub fn (s &SiteRanges[T]) at(offset int) ?NameSite[T] {

@@ -10,13 +10,24 @@ pub:
 	tree &Tree
 }
 
-pub fn ItemModel.compare(left Surface, right Surface) {
-	assert left.items == right.items
-	assert left.top_names == right.top_names
-	assert left.imports_complete == right.imports_complete
-	assert left.imports.len == right.imports.len
+pub fn ItemModel.compare(left Surface, right Surface) ! {
+	if left.module_name != right.module_name { return error('module') }
+	if left.items != right.items { return error('declaration items') }
+	if left.origins != right.origins { return error('origins') }
+	if left.templates != right.templates { return error('templates') }
+	if left.aliases != right.aliases { return error('import aliases') }
+	if left.selected != right.selected { return error('import selection') }
+	if left.globals != right.globals { return error('globals') }
+	if left.container_methods != right.container_methods {
+		return error('container methods')
+	}
+	if left.top_names != right.top_names { return error('top names') }
+	if left.imports_complete != right.imports_complete {
+		return error('import completeness')
+	}
+	if left.imports.len != right.imports.len { return error('imports') }
 	for slot, edge in left.imports {
-		assert *edge == *right.imports[slot]
+		if *edge != *right.imports[slot] { return error('import target') }
 	}
 }
 
@@ -89,11 +100,10 @@ fn (m ItemModel) spelling(span Span) string {
 pub fn (m ItemModel) identities(surface Surface) !&Index {
 	mut registry := Registry{ file: FileId(0) }
 	first := registry.revise(m.tree)
-	ItemModel.compare(first.surface, surface)
+	ItemModel.compare(first.surface, surface)!
 	second := registry.revise(m.tree)
 	assert first.same_declarations(second)
-	ItemModel.compare(first.surface, second.surface)
-	assert first.surface.origins == second.surface.origins
+	ItemModel.compare(first.surface, second.surface)!
 	mut seen := map[string]bool{}
 	for slot in 0 .. first.surface.items.len {
 		id := first.id(slot)

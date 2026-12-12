@@ -79,7 +79,12 @@ pub fn (w Walk) replace(source string, replacement Element) !&Tree {
 	return Tree.compact(mut segments, source)
 }
 
-fn (w Walk) common(other Walk, identity bool) int {
+enum Comparison {
+	identity
+	content
+}
+
+fn (w Walk) common(other Walk, by Comparison) int {
 	count := int_min(w.end - w.index, other.end - other.index)
 	mut cursor := 0
 	for cursor < count {
@@ -87,8 +92,8 @@ fn (w Walk) common(other Walk, identity bool) int {
 		b := other.tree.chunk(other.index + cursor)
 		available := int_min(a.end - a.begin, b.end - b.begin)
 		size := int_min(count - cursor, available)
-		if identity && !a.shared(b) { break }
-		if !identity && !a.same(b, size) { break }
+		if by == .identity && !a.shared(b) { break }
+		if by == .content && !a.same(b, size) { break }
 		cursor += size
 	}
 	return cursor
@@ -116,22 +121,22 @@ pub fn (mut w Walk) skip_children(node Element) {
 	w.offset = node.end
 }
 
-pub fn (mut w Walk) skip_before(offset int) {
+pub fn (mut w Walk) skip_siblings(offset int) {
 	for w.index < w.end {
-		if w.offset >= offset {
-			return
-		}
 		entry := w.tree.entry(w.index)
 		end := w.offset + entry.width
-		if end <= offset {
-			w.index += entry.next
-			w.offset = end
-			continue
-		}
-		leaf := entry.kind in [.token, .unparsed_body]
-		if !w.deep || leaf {
-			return
-		}
+		if end > offset { return }
+		w.index += entry.next
+		w.offset = end
+	}
+}
+
+pub fn (mut w Walk) skip_before(offset int) {
+	for w.offset < offset {
+		w.skip_siblings(offset)
+		if !w.deep || w.offset >= offset || w.index == w.end { return }
+		kind := w.tree.entry(w.index).kind
+		if kind in [.token, .unparsed_body] { return }
 		w.index++
 	}
 }
@@ -149,15 +154,11 @@ pub fn (mut w Walk) at_offset(start int, kind Kind) ?Element {
 }
 
 pub fn (mut w Walk) enclosing(start int, end int) ?Element {
-	for {
-		node := w.next()?
-		if start < node.start || start >= node.end || end > node.end {
-			continue
-		}
-		w = node.children()
-		return node
-	}
-	return none
+	w.skip_siblings(start)
+	node := w.next()?
+	if start < node.start || end > node.end { return none }
+	w = node.children()
+	return node
 }
 
 enum ElementClass as u8 {

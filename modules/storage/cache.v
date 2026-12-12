@@ -8,15 +8,14 @@ pub mut:
 	cost   uint
 }
 
-@[params]
-pub struct Retention {
-pub:
-	pinned bool
+pub enum Retention {
+	evictable
+	pinned
 }
 
-pub fn (mut c Cache[T]) insert(value T, retention Retention) &CacheEntry[T] {
-	mut entry := &CacheEntry[T]{ owner: c, value: value, state: .pinned }
-	entry.pin(retention.pinned)
+pub fn (mut c Cache[T]) insert(value T, policy Retention) &CacheEntry[T] {
+	mut entry := &CacheEntry[T]{ owner: c, value: value }
+	entry.retain(policy)
 	return entry
 }
 
@@ -52,37 +51,31 @@ fn (mut c Cache[T]) unlink(mut entry CacheEntry[T]) {
 	entry.next = none
 }
 
-enum EntryState {
-	linked
-	pinned
-	removed
-}
-
 @[heap; noinit]
 pub struct CacheEntry[T] {
 	owner &Cache[T]
 mut:
 	previous ?&storage.CacheEntry[T]
 	next     ?&storage.CacheEntry[T]
-	state    EntryState
+	policy   ?Retention = Retention.pinned
 	cost     uint
 pub mut:
 	value T
 }
 
 pub fn (mut e CacheEntry[T]) changed() {
-	if e.state != .linked { return }
+	if e.policy != ?Retention(.evictable) { return }
 	mut cache := e.owner
 	cost := e.value.cache_cost()
 	cache.cost = cache.cost - e.cost + cost
 	e.cost = cost
 }
 
-pub fn (mut e CacheEntry[T]) pin(pinned bool) {
-	state := if pinned { EntryState.pinned } else { .linked }
-	if e.state in [state, .removed] { return }
+pub fn (mut e CacheEntry[T]) retain(policy Retention) {
+	current := e.policy or { return }
+	if current == policy { return }
 	mut cache := e.owner
-	if pinned {
+	if policy == .pinned {
 		cache.cost -= e.cost
 		cache.unlink(mut e)
 	} else {
@@ -90,20 +83,16 @@ pub fn (mut e CacheEntry[T]) pin(pinned bool) {
 		cache.cost += e.cost
 		cache.link(mut e)
 	}
-	e.state = state
+	e.policy = policy
 }
 
 pub fn (mut e CacheEntry[T]) remove() {
-	mut owner := e.owner
-	if e.state == .linked {
-		owner.unlink(mut e)
-		owner.cost -= e.cost
-	}
-	e.state = .removed
+	e.retain(.pinned)
+	e.policy = none
 }
 
 pub fn (mut e CacheEntry[T]) touch() {
-	if e.state != .linked || e.next == none { return }
+	if e.policy != ?Retention(.evictable) || e.next == none { return }
 	mut owner := e.owner
 	owner.unlink(mut e)
 	owner.link(mut e)

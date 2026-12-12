@@ -152,13 +152,14 @@ fn ColorLiteral.read(node Element) ?ColorLiteral {
 }
 
 struct FileColors {
-	file  FileId = FileId(-1)
+	file  FileId
 	items []ColorLiteral
 }
 
 pub fn (mut p Project) colors(file FileId, sites ColorIndex) ![]ColorLiteral {
-	if sites.selection == none && p.file_colors.file == file {
-		return p.file_colors.items
+	cached := p.file_colors
+	if cached != none && cached.file == file && sites.selection == none {
+		return cached.items
 	}
 	source := p.source(file) or { return error('color source missing') }
 	regions := source.queries.syntax.tree.walk()

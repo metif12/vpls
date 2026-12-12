@@ -232,6 +232,10 @@ pub:
 	end   int
 }
 
+pub fn (s Span) shift(offset int) Span {
+	return Span{s.start + offset, s.end + offset}
+}
+
 pub fn (s Span) contains(other Span) bool {
 	return s.start <= other.start && other.start < s.end && other.end <= s.end
 }
@@ -393,13 +397,9 @@ pub fn (s &Surface) region_node(id BodyId, mut walk Walk) ?Element {
 	return if node.end == span.end { node } else { none }
 }
 
-fn (s &Surface) partition(offset int, inclusive bool) int {
-	key := [offset, int(inclusive)]!
-	origins := s.origins
-	return partition_point(origins, key, fn (item Origin, bound [2]int) bool {
-		point := item.range.start
-		return point < bound[0] || (bound[1] != 0 && point == bound[0])
-	})
+fn (s &Surface) first_at(offset int) int {
+	before := fn (row Origin, at int) bool { return row.range.start < at }
+	return partition_point(s.origins, offset, before)
 }
 
 pub fn Surface.lower(tree &Tree) Surface {
@@ -419,13 +419,27 @@ pub fn Surface.lower(tree &Tree) Surface {
 }
 
 pub fn (s &Surface) revise(before &Tree, after &Tree) Surface {
-	walk, end := after.changed_children(before)
-	root := Scope{ parent: -1, walk: walk }
-	start := s.partition(end, false)
+	if before.source == after.source { return *s }
+	change := after.revision(before)
+	start := s.first_at(change.start)
 	mut lowering := Lowering{ start: start }
-	lowering.walk(root)
-	origins := lowering.revised(s.origins, lowering.origins)
-	items := lowering.revised(s.items, lowering.items)
+	lowering.walk(Scope{ parent: -1, walk: change.nodes })
+	boundary := change.before
+	mut stop := s.first_at(boundary + int(change.tail == none))
+	aligned := start + lowering.items.len == stop
+	past := s.origins.len
+	missing := stop < past && s.origins[stop].range.end == boundary
+	if change.tail != none && (!aligned || missing) {
+		lowering.walk(Scope{ parent: -1, walk: change.tail })
+		stop = past
+	}
+	items := lowering.revised(s.items, lowering.items, stop)
+	shift := change.after - boundary
+	if shift != 0 && stop < past {
+		lowering.relocate(s.origins[stop..], shift)
+		stop = past
+	}
+	origins := lowering.revised(s.origins, lowering.origins, stop)
 	name := after.root().module_name()
 	same_items := items.data == s.items.data && items.len == s.items.len
 	if same_items && name == s.module_name {

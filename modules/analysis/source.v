@@ -14,8 +14,6 @@ import modules.text { Encoding, Range }
 import modules.vfs { FileId, View }
 import modules.resolve { World, SourceBindings }
 
-type RegionTarget = Span | syntax.Element
-
 @[noinit]
 pub struct Source {
 	queries &Regions @[required]
@@ -43,20 +41,23 @@ fn (s Source) revise(content string, control Control) !Source {
 	return Source{queries, view}
 }
 
+type RegionTarget = hir.BodyId | Span | syntax.Element
+
 fn (s Source) query_id(target RegionTarget) !BodyId {
+	if target is Element && target.kind == .root { return BodyId(0) }
+	range := match target {
+		BodyId { return target }
+		Element { Span{target.start, target.end} }
+		Span { target }
+	}
 	length := s.view.text.content.len
-	start, end := target.start, target.end
+	start, end := range.start, range.end
 	if start < 0 || end < start || end > length {
 		return error('query range outside source')
 	}
-	whole := match target {
-		Element { target.kind == .root }
-		Span { start == 0 && end == length }
-	}
-	if whole { return BodyId(0) }
+	if target is Span && start == 0 && end == length { return BodyId(0) }
 	at := if start == length && start > 0 { start - 1 } else { start }
-	index := s.index()
-	owner := index.owner(Span{at, end}) or { return BodyId(0) }
+	owner := s.index().owner(Span{at, end}) or { return BodyId(0) }
 	return owner.body
 }
 
@@ -110,32 +111,26 @@ mut:
 	project(view View) !&Project
 }
 
-@[params]
-pub struct LocalLookup {
-pub:
-	control  Control
-	projects ?LocalProjects
-}
-
-pub fn (source Source) local(offset int, lookup LocalLookup) ?Resolved {
-	if lookup.control.checkpoint(0) { return none }
+pub fn (s Source) local(offset int, projects ?LocalProjects,
+	control Control) ?Resolved {
+	if control.checkpoint(0) { return none }
 	point := Span{offset, offset}
-	index := source.index()
+	index := s.index()
 	owner := index.owner(point)?
 	if index.declaration_at(owner.item, point) != none { return none }
-	if source.header(owner.item, point) != none { return none }
-	prepared := source.prepare(point, lookup.control) or { return none }
+	if s.header(owner.item, point) != none { return none }
+	prepared := s.prepare(owner.body, control) or { return none }
 	mut body := hir.Body.at(prepared.region.bodies, owner.item) or {
 		prepared.region.enclosing(point)?
 	}
-	if body.shorthand.len > 0 && lookup.projects != none {
-		mut provider := lookup.projects?
-		project := provider.project(source.view) or { return none }
+	if body.shorthand.len > 0 && projects != none {
+		mut provider := projects
+		project := provider.project(s.view) or { return none }
 		body = project.world.argument_scope(body)?
 	}
 	local := body.definition_at(offset)?
 	if body.local(local.site.id).kind == .type_parameter { return none }
-	return Resolved{local, source}
+	return Resolved{local, s}
 }
 
 pub fn (s Source) range(span Span, encoding Encoding) !Range {
@@ -158,15 +153,13 @@ fn (s Source) header(owner ItemId, point Span) ?HeaderReference {
 	return HeaderReference{index, owner, site.selection, site.id}
 }
 
-fn (source Source) prepare(selection RegionTarget, control Control) !PreparedRegion {
-	control.poll(0)!
-	key := source.query_id(selection)!
-	if ready := source.queries.prepared(key) { return ready }
-	node := match selection {
-		Element { selection }
-		Span { source.expand(source.select_region(key), control)! }
-	}
-	return source.lower(node, control)
+fn (s Source) prepare(site RegionTarget, check Control) !PreparedRegion {
+	check.poll(0)!
+	key := s.query_id(site)!
+	if ready := s.queries.prepared(key) { return ready }
+	if site is Element { return s.lower(site, check) }
+	node := s.select_region(key)
+	return s.lower(s.expand(node, check)!, check)
 }
 
 fn (s Source) prepare_body(id BodyId, mut walk Walk,
@@ -178,18 +171,25 @@ fn (s Source) prepare_body(id BodyId, mut walk Walk,
 	return s.lower(s.expand(node, control)!, control)
 }
 
-fn (source Source) lower(node Element, control Control) !PreparedRegion {
-	mut owner := source.queries
-	epoch := owner.epoch_of(node)
-	lowered := owner.lower(node, epoch, control)!
-	control.poll(0)!
-	mut queries := owner.query(lowered.id)
-	queries.value.epoch = epoch
-	queries.value.prepared = &lowered
-	queries.value.bound = none
-	queries.changed()
-	if lowered.id == 0 && owner.slots.len > 1 { owner.discard(BodyId(0)) }
-	return PreparedRegion{&lowered, queries}
+fn (s Source) lower(node Element, control Control) !PreparedRegion {
+	mut owner := s.queries
+	parse := owner.parsed()
+	full := parse != none && voidptr(parse.tree) == voidptr(node.tree)
+	epoch := if full { owner.epoch } else { u64(0) }
+	mut work := hir.BodyLowering{ control: control }
+	previous := if full && node.kind == .root && owner.slots.len > 1 {
+		owner.bodies(epoch, control)!
+	} else {
+		map[int]&hir.Body{}
+	}
+	region := work.region(s.index(), node, previous)!
+	mut entry := owner.query(region.id)
+	entry.value.epoch = epoch
+	entry.value.prepared = &region
+	entry.value.bound = none
+	entry.changed()
+	if region.id == 0 && owner.slots.len > 1 { owner.discard(BodyId(0)) }
+	return PreparedRegion{&region, entry}
 }
 
 fn (source Source) bind(target RegionTarget, world &World) !SourceBindings {

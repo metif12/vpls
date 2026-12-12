@@ -1,6 +1,6 @@
 module server
 
-import modules.analysis { Outline, Symbol }
+import modules.analysis { Outline, OutlineMode, Symbol }
 import modules.hir { DeclarationRole }
 import modules.lsp {
 	CodeLens,
@@ -89,8 +89,9 @@ fn (mut s Session) code_lenses(request Call) !Payload {
 	}
 	mut d := &s.documents
 	view := d.view(params.text_document.uri)!
-	entries_only := s.lenses.locations == ''
-	outline := d.files.symbols(view, entries_only: entries_only)!
+	all := s.lenses.locations != ''
+	mode := if all { OutlineMode.full } else { .entries }
+	outline := d.files.symbols(view, mode)!
 	file := s.file_lenses(view, outline.entries.len > 0)
 	report := file.encode(outline, mut d)!
 	s.refresh.observe(lens_refresh, .document)
@@ -105,7 +106,7 @@ fn (mut s Session) resolve_lens(request Call) !Payload {
 	mut d := &s.documents
 	view := d.snapshot(data.source)!
 	offset := view.text.offset(range.start, d.encoding) or { return invalid }
-	outline := d.files.symbols(view)!
+	outline := d.files.symbols(view, .full)!
 	row := outline.at(offset) or { return invalid }
 	file := s.file_lenses(view, row.role == .test)
 	if !file.offers(row, data.kind) { return invalid }
@@ -117,7 +118,7 @@ fn (mut s Session) resolve_lens(request Call) !Payload {
 		.implementation { point.implementations[Location]()! }
 		.reference {
 			query := point.resolve()!
-			query.references(false)!
+			query.references(.uses)!
 		}
 	}
 	targets := LensLocations{document.uri, range.start, hits}
@@ -141,7 +142,7 @@ fn (mut d Documents) run_plan(anchor RunnableAnchor) !lsp.RunPlan {
 	run := d.workspace_source.run_file(view.uri) or {
 		return Fault{.request_failed, err.msg()}
 	}
-	outline := d.files.symbols(view, entries_only: true)!
+	outline := d.files.symbols(view, .entries)!
 	invalid := Fault{.invalid_params, 'invalid runnable target'}
 	row := outline.at(anchor.offset) or { return invalid }
 	if row.role != DeclarationRole.entry(run.mode) { return invalid }

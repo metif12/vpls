@@ -1,7 +1,7 @@
 module analysis
 
 import modules.ast { Argument, Call, Invocation }
-import modules.hir { Origin, ParameterSite, Span, SymbolId }
+import modules.hir { Occurrence, Origin, ParameterSite, Span, SymbolId }
 import modules.task { Control }
 import modules.text
 import modules.resolve { BindingSites, InferredType, TypeLabels }
@@ -26,7 +26,7 @@ pub struct Signature {
 	Description
 pub:
 	parameters []ParameterSite
-	active     int
+	active     ?u32
 }
 
 pub fn (mut p Project) signature(site CallSite) ?Signature {
@@ -39,7 +39,10 @@ pub fn (mut p Project) signature(site CallSite) ?Signature {
 	if !decl.item.is_function() { return none }
 	parameters := decl.origin.formals
 	description := decl.describe(.header)
-	active := int_min(site.argument, parameters.len - 1)
+	mut active := ?u32(none)
+	if parameters.len > 0 {
+		active = u32(int_min(site.argument, parameters.len - 1))
+	}
 	return Signature{description, parameters, active}
 }
 
@@ -209,13 +212,9 @@ pub fn (h CallHierarchy) outgoing() ![]CallGroup {
 
 pub fn (h CallHierarchy) incoming() ![]CallGroup {
 	found := h.project.declaration_references(h.symbol)
-	control := h.project.world.control
-	control.poll(0)!
+	h.project.world.control.poll(0)!
 	mut callers := []CallGroup{}
-	for file in found.by_file() {
-		source := h.project.source(file[0].file) or { continue }
-		source.collect_callers(file, control, mut callers)!
-	}
+	for group in found.by_file() { h.collect(group, mut callers)! }
 	return callers
 }
 
@@ -227,9 +226,10 @@ pub mut:
 	sites []Span
 }
 
-fn (s Source) collect_callers(uses []hir.Occurrence, control Control,
-	mut callers []CallGroup) ! {
-	index := s.index()
+fn (h CallHierarchy) collect(uses []Occurrence, mut callers []CallGroup) ! {
+	source := h.project.source(uses[0].file) or { return }
+	control := h.project.world.control
+	index := source.index()
 	mut enclosing := Span{}
 	for i, use in uses {
 		control.poll(i)!
@@ -239,9 +239,9 @@ fn (s Source) collect_callers(uses []hir.Occurrence, control Control,
 			continue
 		}
 		owner := index.owner(use.range) or { continue }
-		caller := s.declaration(owner.item.ordinal, 0) or { continue }
+		caller := source.declaration(owner.item.ordinal, 0) or { continue }
 		if !caller.item.is_function() { continue }
 		enclosing = caller.range
-		callers << CallGroup{caller, s.view.text, [use.range]}
+		callers << CallGroup{caller, source.view.text, [use.range]}
 	}
 }

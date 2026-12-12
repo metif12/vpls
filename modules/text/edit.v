@@ -10,14 +10,20 @@ pub:
 	after  int
 }
 
+enum Edge {
+	prefix
+	suffix
+}
+
 pub fn Change.between(before string, after string) Change {
 	limit := int_min(before.len, after.len)
-	start := Change.common(before, after, limit, false)
-	shared := Change.common(before, after, limit - start, true)
+	start := Edge.prefix.common(before, after, limit)
+	shared := Edge.suffix.common(before, after, limit - start)
 	return Change{start, before.len - shared, after.len - shared}
 }
 
-fn Change.common(before string, after string, limit int, suffix bool) int {
+fn (edge Edge) common(before string, after string, limit int) int {
+	suffix := edge == .suffix
 	mut matched, mut end := 0, limit
 	for matched < end {
 		middle := matched + (end - matched + 1) / 2

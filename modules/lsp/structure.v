@@ -6,8 +6,6 @@ import modules.text { Range }
 import modules.analysis { FoldingKind }
 import strings
 
-pub type FoldingRangeParams = DocumentParams
-
 pub struct FoldingCapabilities {
 	limit ?string @[json: 'rangeLimit'; raw]
 pub:
@@ -16,10 +14,9 @@ pub:
 }
 
 pub fn (c FoldingCapabilities) options() !FoldingOptions {
-	limit := if raw := c.limit {
-		Integer.unsigned(raw, 'folding rangeLimit')!
-	} else {
-		-1
+	mut limit := ?int(none)
+	if raw := c.limit {
+		limit = Integer.unsigned(raw, 'folding rangeLimit')!
 	}
 	defaults := FoldingOptions{ line_only: c.line_only, limit: limit }
 	kinds := c.kinds or { return defaults }
@@ -36,7 +33,7 @@ pub struct FoldingOptions {
 	kinds u8 = max_u8
 pub:
 	line_only bool
-	limit     int = -1
+	limit     ?int
 }
 
 pub fn (o FoldingOptions) kind(value FoldingKind) ?string {
@@ -61,7 +58,7 @@ pub:
 pub struct SelectionRange {
 pub:
 	range  Range
-	parent int = -1
+	parent ?int
 }
 
 pub struct SelectionRanges {
@@ -86,15 +83,13 @@ pub fn (s SelectionRanges) to_json() string {
 fn (s SelectionRanges) write(mut output strings.Builder, leaf int) {
 	mut index := leaf
 	mut depth := 0
-	for index >= 0 {
+	for {
 		item := s.ranges[index]
 		output.write_string('{"range":')
 		json2.encode_append(item.range, mut output)
-		index = item.parent
 		depth++
-		if index >= 0 {
-			output.write_string(',"parent":')
-		}
+		index = item.parent or { break }
+		output.write_string(',"parent":')
 	}
 	for _ in 0 .. depth {
 		output.write_u8(`}`)

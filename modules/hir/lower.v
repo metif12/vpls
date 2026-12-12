@@ -87,13 +87,40 @@ fn (mut l Lowering) walk(root Scope) {
 	}
 }
 
-fn (l &Lowering) revised[T](before []T, suffix []T) []T {
-	tail := before[l.start..]
-	if tail == suffix { return before }
-	if l.start == 0 { return suffix }
-	mut result := []T{cap: l.start + suffix.len}
+fn (mut l Lowering) relocate(tail []Origin, offset int) {
+	l.spans.ensure_cap(l.spans.len + tail.len)
+	l.origins.ensure_cap(l.origins.len + tail.len)
+	for row in tail {
+		first := l.spans.len
+		for site in row.sites { l.spans << site.shift(offset) }
+		spans := l.spans
+		l.origins << row.shifted(spans[first..], offset)
+	}
+}
+
+fn (o Origin) shifted(sites []Span, offset int) Origin {
+	header := o.signature
+	full := header.with_members + offset
+	signature := SignatureSpan{header.Span.shift(offset), full}
+	mut docs := o.documentation
+	if docs.end > 0 { docs = docs.shift(offset) }
+	return Origin{
+		...o
+		sites:         sites
+		range:         o.range.shift(offset)
+		signature:     signature
+		documentation: docs
+	}
+}
+
+fn (l &Lowering) revised[T](before []T, patch []T, stop int) []T {
+	if before[l.start..stop] == patch { return before }
+	if l.start == 0 && stop == before.len { return patch }
+	size := before.len - stop + l.start + patch.len
+	mut result := []T{cap: size}
 	result << before[..l.start]
-	result << suffix
+	result << patch
+	result << before[stop..]
 	return result
 }
 

@@ -1,10 +1,12 @@
 module main
 
 import modules.lsp { Location }
+import modules.testkit.protocol { Client }
 import modules.text { Position, Range }
 import rand
 
 const scope_document = 'file:///scope/main.v'
+const optional_box_error = 'expected `ScopeBox`, got `?ScopeBox`'
 const scope_names = ['a', 'b', 'it']!
 const comparisons = ['sort', 'sorted']
 const predicates = ['map', 'filter', 'any', 'all', 'count']
@@ -38,9 +40,10 @@ enum ScopeBinding {
 	missing
 	missing_member
 	predicate
+	optional
 }
 
-type Binding = CallShape | Range | ScopeBinding
+type Expect = CallProbe | Range | ScopeBinding
 
 struct ScopeCall {
 	prefix string
@@ -51,14 +54,14 @@ struct ScopeCall {
 struct ScopeUse {
 	name string
 	site Range
-	bind Binding
+	bind Expect
 }
 
 struct ScopeProgram {
 mut:
 	lines []string = ['module main']
 	uses  []ScopeUse
-	outer map[string]Binding
+	outer map[string]Expect
 }
 
 fn MutationSequence.pipeline() !MutationSequence {
@@ -76,13 +79,104 @@ fn ScopeProgram.generate(plan MutationSequence) !ScopeProgram {
 	field := program.word('score', ' int }', none)
 	program.lines << 'struct Holder { item ScopeBox }'
 	program.lines << 'fn keep(box ScopeBox) ScopeBox { return box }'
+	program.guarded(field)!
+	program.fields(field)!
 	program.calls()!
 	program.pipeline(plan.slots, field)!
 	program.lines << '}'
 	return program
 }
 
-fn (mut p ScopeProgram) word(name string, end string, use ?Binding) Range {
+fn (mut p ScopeProgram) optional(value string) {
+	p.lines << '_ = keep('
+	p.word(value, ')', Expect(ScopeBinding.optional))
+}
+
+fn (mut p ScopeProgram) fields(field Range) ! {
+	depth := rand.intn(4)!
+	p.lines << 'struct Packet0 { mut: value ?ScopeBox }'
+	for level in 0 .. depth {
+		p.lines << 'struct Packet${level + 1} { mut: inner Packet${level} }'
+	}
+	typ := 'Packet${depth}'
+	p.lines << 'fn inspect(left ${typ}, right ${typ}) {'
+	mut objects := ['left', 'right']
+	rand.shuffle(mut objects)!
+	member := '.inner'.repeat(depth) + '.value'
+	path := objects[0] + member
+	other := objects[1] + member
+	grouped := '(' + objects[0] + ')' + member
+	subject := rand.element([path, '(${path})', grouped])!
+	test := rand.element([subject + ' != none', 'none != ' + subject])!
+	p.lines << 'if ' + test + ' && ' + path + '.'
+	p.word('score', ' > 0 {', Expect(field))
+	p.lines << '_ = keep(' + path + ')'
+	p.optional(other)
+	p.lines << '}'
+	p.optional(path)
+	value := 'packet' + member
+	parent := '.inner'.repeat(rand.intn(depth + 1)!)
+	p.lines << 'mut packet := ' + objects[0]
+	p.lines << 'if ${value} == none { return }'
+	p.lines << '${value} = keep(${value})'
+	p.lines << '_ = keep(${value})'
+	p.lines << 'packet' + parent + ' = ' + objects[1] + parent
+	p.optional(value)
+	p.lines << '}'
+}
+
+fn (mut p ScopeProgram) guarded(field Range) ! {
+	p.lines << '@[noreturn]'
+	p.lines << 'fn halt() { for {} }'
+	p.lines << 'fn resume() {}'
+	p.lines << 'fn probe(input ?ScopeBox, other ?ScopeBox) {'
+	p.lines << 'mut box := input'
+	fallback := rand.element(['return', 'halt()', 'resume()', '_ = 0'])!
+	exits := fallback in ['return', 'halt()']
+	present := rand.intn(2)! == 0
+	op := if present { ' != ' } else { ' == ' }
+	subject := rand.element(['box', '(box)', '((box))'])!
+	mut sides := [subject, 'none']
+	rand.shuffle(mut sides)!
+	writable := sides.first() == 'box' && rand.intn(2)! == 0
+	prefix := if writable { 'if mut ' } else { 'if ' }
+	test := prefix + sides.join(op)
+	join := if present { ' && ' } else { ' || ' }
+	if rand.intn(2)! == 0 {
+		p.lines << test + join + 'box.'
+		p.word('score', ' > 0 {', Expect(field))
+	} else {
+		p.lines << test + ' {'
+	}
+	if !present { p.lines << fallback + ' } else {' }
+	if writable && rand.intn(2)! == 0 { p.lines << 'box = keep(box)' }
+	p.lines << '_ = keep(box).'
+	p.word('score', '', Expect(field))
+	p.lines << '_ = box.'
+	p.word('missing', '', Expect(ScopeBinding.missing_member))
+	p.lines << if present { '} else { ' + fallback + ' }' } else { '}' }
+	if exits {
+		p.lines << 'box = keep(box)'
+		p.lines << '_ = box.'
+		p.word('score', '', Expect(field))
+		p.lines << rand.element(['box = none', 'box = other'])!
+	}
+	p.optional('box')
+	p.optional('other')
+	for _ in 0 .. rand.intn(4)! {
+		p.lines << rand.element(['box = other', 'box = input'])!
+		guard := rand.element(['if ', 'if mut '])!
+		p.lines << guard + 'box != none {'
+		p.lines << '_ = box.'
+		p.word('score', '', Expect(field))
+		p.lines << '_ = keep(box)'
+		p.lines << '}'
+		p.optional('box')
+	}
+	p.lines << '}'
+}
+
+fn (mut p ScopeProgram) word(name string, end string, use ?Expect) Range {
 	row := p.lines.len - 1
 	column := p.lines[row].len
 	p.lines[row] += name + end
@@ -136,10 +230,10 @@ fn (mut p ScopeProgram) calls() ! {
 
 fn (mut p ScopeProgram) read(name string, locals []string, tail string) {
 	if name in locals {
-		p.word(name, tail, Binding(ScopeBinding.implicit))
+		p.word(name, tail, Expect(ScopeBinding.implicit))
 		return
 	}
-	bind := p.outer[name] or { Binding(ScopeBinding.missing) }
+	bind := p.outer[name] or { Expect(ScopeBinding.missing) }
 	p.word(name, tail, bind)
 }
 
@@ -154,9 +248,9 @@ fn (mut p ScopeProgram) pipeline(slots []int, field Range) ! {
 	tail := if predicate { ' > 0)' } else { '' }
 	p.lines << '_ = rows' + last + '.'
 	if rand.intn(2)! == 0 {
-		p.word('score', tail, Binding(field))
+		p.word('score', tail, Expect(field))
 	} else {
-		p.word('missing', tail, Binding(ScopeBinding.missing_member))
+		p.word('missing', tail, Expect(ScopeBinding.missing_member))
 	}
 	p.arguments()!
 }
@@ -165,45 +259,50 @@ fn (mut p ScopeProgram) arguments() ! {
 	method := rand.element(['first', 'last', 'map', 'filter'])!
 	required := int(method in ['map', 'filter'])
 	count := rand.intn(3)!
-	probe := CallShape{ required: required, actual: count }
+	shape := CallShape{ required: required, typ: 'bool' }
+	args := []Scalar{len: count, init: Scalar{'bool', 'true'}}
+	probe := CallProbe{shape, shape, args}
 	p.lines << '_ = rows.'
-	args := []string{len: count, init: 'true'}
-	p.word(method, '(' + args.join(', ') + ')', Binding(probe))
+	values := args.map(it.literal).join(', ')
+	p.word(method, '(${values})', Expect(probe))
 	check := rand.element(['all', 'count', 'any', 'filter'])!
 	p.lines << '_ = rows.' + check + '('
-	p.word('it.score', ')', Binding(ScopeBinding.predicate))
+	p.word('it.score', ')', Expect(ScopeBinding.predicate))
 }
 
 fn (p ScopeProgram) check(mut session SemanticSession) ! {
 	session.update(scope_document, p.lines.join('\n'))!
 	report := session.client.pull(scope_document, none)!
 	mut issues := ProbeIssues.from(report)!
-	probe := NavigationCheck.definition
-	for read in p.uses {
-		bind := read.bind
-		read.verify(mut issues)!
-		if bind is CallShape { continue }
-		if bind == Binding(ScopeBinding.predicate) { continue }
-		site := Location{scope_document, read.site}
-		mut targets := []Location{}
-		if bind is Range { targets << Location{scope_document, bind} }
-		probe.verify(mut session.client, site, targets)!
-	}
+	for read in p.uses { read.verify(mut session.client, mut issues)! }
 	issues.finish()!
 }
 
-fn (r ScopeUse) verify(mut issues ProbeIssues) ! {
+fn (r ScopeUse) verify(mut client Client, mut issues ProbeIssues) ! {
 	bind := r.bind
-	if bind is CallShape { return bind.check(mut issues, r.site, false) }
-	if bind !is ScopeBinding || bind == .implicit { return }
-	if bind == .predicate {
-		message := 'expected `bool`, got `int`'
-		return issues.expect(r.site, 'type_mismatch', message)
+	if bind is CallProbe {
+		return bind.initial.check(mut issues, r.site, bind.args)
 	}
-	if bind == .missing {
-		message := 'unknown name `${r.name}`'
-		return issues.expect(r.site, 'unknown_name', message)
+	if bind is ScopeBinding {
+		r.diagnose(bind, mut issues)!
+		if bind in [.predicate, .optional] { return }
 	}
-	message := 'type `ScopeBox` has no member `${r.name}`'
-	issues.expect(r.site, 'unknown_member', message)!
+	mut targets := []Location{}
+	if bind is Range { targets << Location{scope_document, bind} }
+	site := Location{scope_document, r.site}
+	NavigationCheck.definition.verify(mut client, site, targets)!
+}
+
+fn (r ScopeUse) diagnose(kind ScopeBinding, mut issues ProbeIssues) ! {
+	name := r.name
+	code, message := match kind {
+		.implicit { return }
+		.predicate { 'type_mismatch', 'expected `bool`, got `int`' }
+		.optional { 'type_mismatch', optional_box_error }
+		.missing { 'unknown_name', 'unknown name `${name}`' }
+		.missing_member {
+			'unknown_member', 'type `ScopeBox` has no member `${name}`'
+		}
+	}
+	issues.expect(r.site, code, message)!
 }

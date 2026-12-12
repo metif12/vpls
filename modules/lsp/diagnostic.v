@@ -1,10 +1,10 @@
 module lsp
 
-import modules.text { Range, Encoding, Snapshot }
+import modules.text { Range, Encoding, PositionCursor }
 import json2
 import modules.rpc { Frame, Id, Notification }
 import modules.resolve
-import modules.analysis { File }
+import modules.analysis { CheckedFile }
 
 pub const diagnostic_identifier = 'vpls'
 pub const publish_diagnostics = 'textDocument/publishDiagnostics'
@@ -97,19 +97,17 @@ pub fn DiagnosticReport.new(id string, items ?[]Diagnostic) DiagnosticReport {
 	return DiagnosticReport{kind, id, items}
 }
 
-pub fn DiagnosticReport.full(file &File, encoding Encoding, id string,
-	semantic []resolve.SemanticDiagnostic) !DiagnosticReport {
+pub fn Diagnostic.collect(file &CheckedFile, enc Encoding) ![]Diagnostic {
+	semantic := file.issues
 	count := file.syntax.lexical.len + file.syntax.diagnostics.len
-	mut items := []Diagnostic{cap: count + semantic.len}
-	report := DiagnosticSource{file.text, encoding}
-	report.append('lexer', file.syntax.lexical, mut items)!
-	report.append('parser', file.syntax.diagnostics, mut items)!
-	for issue in semantic {
-		range := file.text.range(issue.start, issue.end, encoding)!
-		code := 'semantic.${issue.code}'
-		items << Diagnostic{ range: range, code: code, message: issue.message }
+	mut report := DiagnosticSource{
+		cursor: file.text.cursor(enc)
+		items:  []Diagnostic{cap: count + semantic.len}
 	}
-	return DiagnosticReport.new(id, items)
+	report.append('lexer', file.syntax.lexical)!
+	report.append('parser', file.syntax.diagnostics)!
+	report.append('semantic', semantic)!
+	return report.items
 }
 
 pub struct WorkspaceDocumentReport {
@@ -118,14 +116,20 @@ pub struct WorkspaceDocumentReport {
 }
 
 struct DiagnosticSource {
-	text     &Snapshot
-	encoding Encoding
+mut:
+	cursor PositionCursor @[required]
+	items  []Diagnostic
 }
 
-fn (s DiagnosticSource) append[T](domain string, issues []T, mut items []Diagnostic) ! {
+fn (mut s DiagnosticSource) append[T](domain string, issues []T) ! {
 	for issue in issues {
 		code := '${domain}.${issue.code}'
-		range := s.text.range(issue.start, issue.end, s.encoding)!
-		items << Diagnostic{ range: range, code: code, message: issue.message() }
+		range := s.cursor.range_at(issue.start, issue.end)!
+		message := $if T is resolve.SemanticDiagnostic {
+			issue.message
+		} $else {
+			issue.message()
+		}
+		s.items << Diagnostic{ range: range, code: code, message: message }
 	}
 }

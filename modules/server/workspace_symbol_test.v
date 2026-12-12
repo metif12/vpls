@@ -138,14 +138,15 @@ fn test_workspace_symbol_index_replaces_only_changed_rows() {
 	session.documents.projects.structure++
 	query := ''
 	assert protocol.symbols(mut session, query)!.len == 2
-	rows := session.documents.files.symbols(store.view(stable)!)!.items
+	mut files := session.documents.files
+	rows := files.symbols(store.view(stable)!, .full)!.items
 	for version in 2 .. 100 {
 		edit := Edit{ text: 'struct Version${version} {}' }
 		store.change('untitled:changes', version, [edit], .utf16)!
 		items := protocol.symbols(mut session, query)!
 		assert items.map(it.name) == ['Stable', 'Version${version}']
 		assert session.documents.files.len() == 2
-		reused := session.documents.files.symbols(store.view(stable)!)!.items
+		reused := files.symbols(store.view(stable)!, .full)!.items
 		assert rows.data == reused.data
 	}
 }
@@ -175,7 +176,7 @@ fn test_symbol_index_retires_removed_payloads() {
 	mut session := Session.new(store, session_workspace)
 	view := store.view(id)!
 	for _ in 0 .. 100 {
-		session.documents.files.symbols(view)!
+		session.documents.files.symbols(view, .full)!
 		assert session.documents.files.len() == 1
 		session.documents.files.release(id)
 		assert session.documents.files.len() == 0

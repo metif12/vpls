@@ -15,11 +15,11 @@ mut:
 }
 
 @[inline]
-fn (e NativeEntry) encode() (u64, bool) {
+fn (e NativeEntry) encode() ?u64 {
+	extent := u64(e.width) | u64(e.next)
+	if extent > compact_limit { return none }
 	tags := u64(e.kind) | u64(e.token) << 8
-	fits := u64(e.width) <= u64(compact_limit)
-		&& u64(e.next) <= u64(compact_limit)
-	return tags | u64(e.width) << 16 | u64(e.next) << 40, fits
+	return tags | u64(e.width) << 16 | u64(e.next) << 40
 }
 
 @[inline]
@@ -47,10 +47,7 @@ fn (p &Packed) at(index int) NativeEntry {
 
 @[inline]
 fn (mut p Packed) encode(value NativeEntry) u64 {
-	packed, fits := value.encode()
-	if fits {
-		return packed
-	}
+	if packed := value.encode() { return packed }
 	index := p.overflow.len
 	p.overflow << value
 	return u64(index) << 8 | u64(max_u8)
@@ -112,7 +109,7 @@ fn (s &Segment) append(mut segments []Segment) {
 	if s.begin == s.end {
 		return
 	}
-	next := coalesce(mut segments, *s, Segment.join)
+	next := coalesce(mut segments, *s)
 	mut offset := 0
 	if segments.len > 0 {
 		last := segments[segments.len - 1]
@@ -121,24 +118,20 @@ fn (s &Segment) append(mut segments []Segment) {
 	segments << Segment{ ...next, offset: offset }
 }
 
-fn (s Segment) join(other Segment) (Segment, bool) {
+fn (s Segment) join(other Segment) ?Segment {
 	same_block := s.block.entries.data == other.block.entries.data
 	if same_block && s.end == other.begin {
-		return Segment{ ...s, end: other.end }, true
+		return Segment{ ...s, end: other.end }
 	}
 	left := bits.len_64(u64(s.end - s.begin))
 	right := bits.len_64(u64(other.end - other.begin))
-	if left != right {
-		return other, false
-	}
-	if !s.is_lexical() || !other.is_lexical() {
-		return other, false
-	}
+	if left != right { return none }
+	if !s.is_lexical() || !other.is_lexical() { return none }
 	length := s.end - s.begin + other.end - other.begin
 	mut block := Packed{ entries: []u64{cap: length} }
 	s.append_entries(mut block)
 	other.append_entries(mut block)
-	return Segment{block, 0, length, s.offset}, true
+	return Segment{block, 0, length, s.offset}
 }
 
 fn (s &Segment) is_lexical() bool {

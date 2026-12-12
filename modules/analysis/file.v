@@ -5,7 +5,7 @@ import modules.lexer { Kind }
 import modules.hir { Span }
 import modules.vfs { FileId }
 import modules.parser { Parse }
-import modules.resolve { SemanticDiagnostic }
+import modules.resolve { Diagnostics }
 import modules.text { Snapshot }
 
 @[noinit]
@@ -15,23 +15,56 @@ pub:
 	syntax &Parse
 }
 
-pub fn (p &Project) diagnostics(id FileId, file &File) ![]SemanticDiagnostic {
+pub fn File.from(snapshot &Snapshot, parsed &Parse) !File {
+	if snapshot.content != parsed.tree.source {
+		return error('syntax does not match document')
+	}
+	return File{snapshot, parsed}
+}
+
+pub fn (p &Project) diagnostics(id FileId, file &File,
+	previous ?&Diagnostics) !&Diagnostics {
 	source := p.source(id) or { return error('diagnostic source missing') }
 	if voidptr(file.text) != voidptr(source.view.text) {
 		return error('diagnostic source changed')
 	}
-	mut damaged := file.syntax.lexical.map(Span{it.start, it.end})
-	damaged << file.syntax.diagnostics.map(Span{it.start, it.end})
-	return p.world.diagnostics(id, file.syntax.tree.root(), mut damaged)
+	return p.world.diagnostics(id, file.syntax, previous)
 }
 
 pub fn (f &File) folds() ![]Folding {
-	mut query := FoldQuery{ text: f.text }
-	for node in f.syntax.tree.walk() { query.visit(node)! }
-	query.imports.finish(mut query.items)
-	query.comments.finish(mut query.items)
-	if query.items.len > 1 { query.items.sort(a.start < b.start) }
-	return query.items
+	mut walk := f.syntax.tree.walk()
+	mut imports := Folding{ kind: .imports }
+	mut comments := Folding{ kind: .comment }
+	mut items := []Folding{}
+	mut next := 0
+	for {
+		node := walk.next() or { break }
+		if node.kind == .import_declaration {
+			imports.push(node, mut items)
+			continue
+		}
+		if node.token == .line_comment {
+			comments.push(node, mut items)
+			continue
+		}
+		plain := node.token !in [.block_comment, .raw_string]
+		if node.kind == .token && plain { continue }
+		if node.start >= next { next = f.text.next_line(node.start)! }
+		single := node.end <= next
+		if single && !node.borrowed_text().contains_u8(`/`) {
+			walk.skip_children(node)
+			continue
+		}
+		if node.end < next { continue }
+		item := Folding.from(node) or { continue }
+		mut line := next
+		if item.start >= line { line = f.text.next_line(item.start)! }
+		if item.end >= line { items << item }
+	}
+	imports.finish(mut items)
+	comments.finish(mut items)
+	if items.len > 1 { items.sort(a.start < b.start) }
+	return items
 }
 
 fn (f &File) rename_region(span Span) !Element {
@@ -59,18 +92,15 @@ pub fn (f &File) selections(offsets []int) !Selections {
 		points << SelectionPoint{at, i}
 	}
 	if !ordered { points.sort(a.offset < b.offset) }
-	mut ranges := [Selection{root.start, root.end, -1}]
+	mut ranges := [Selection{root.start, root.end, none}]
 	mut leaves := []int{len: points.len}
 	mut walk := root.walk()
 	mut at, mut parent := 0, 0
 	for at < points.len {
+		walk.skip_siblings(points[at].offset)
 		node := walk.next() or { break }
-		if node.end <= points[at].offset {
-			walk.skip_children(node)
-			continue
-		}
 		for node.start >= ranges[parent].end {
-			parent = ranges[parent].parent
+			parent = ranges[parent].parent or { break }
 		}
 		outer := ranges[parent]
 		distinct := node.start != outer.start || node.end != outer.end
@@ -92,7 +122,7 @@ pub struct Selection {
 pub:
 	start  int
 	end    int
-	parent int = -1
+	parent ?int
 }
 
 pub struct Selections {
@@ -138,17 +168,18 @@ fn Folding.from(node Element) ?Folding {
 		return Folding{start, end, .region}
 	}
 	if node.kind == .token { return none }
-	mut opening := -1
+	mut opening := ?int(none)
 	mut closing := Kind.eof
 	if node.kind == .asm_expression {
 		first := node.lookup(.asm_body)?.lookup(.token)?
 		if first.token != .left_brace { return none }
-		opening, closing = first.end, .right_brace
+		opening = first.end
+		closing = .right_brace
 	}
 	mut tokens := node.children()
 	for {
 		child := tokens.token() or { return none }
-		if opening >= 0 && child.token == closing {
+		if opening != none && child.token == closing {
 			return Folding{opening, child.start, .region}
 		}
 		closing = child.token.closer() or { continue }
@@ -157,9 +188,9 @@ fn Folding.from(node Element) ?Folding {
 	return none
 }
 
-fn (mut r Folding) push(source string, start int, end int,
-	mut items []Folding) {
-	if r.end > 0 && Folding.adjacent(source, r.end, start) {
+fn (mut r Folding) push(node Element, mut items []Folding) {
+	end := if r.kind == .imports { node.trimmed_end() } else { node.end }
+	if r.end > 0 && r.adjacent(node) {
 		r = Folding{r.start, end, r.kind}
 		return
 	}
@@ -168,43 +199,12 @@ fn (mut r Folding) push(source string, start int, end int,
 }
 
 fn (r Folding) finish(mut items []Folding) {
-	if r.start < r.end {
-		items << r
-	}
+	if r.start < r.end { items << r }
 }
 
-fn Folding.adjacent(source string, start int, end int) bool {
-	gap := source.substr_unsafe(start, end)
+fn (r Folding) adjacent(node Element) bool {
+	gap := node.tree.source.substr_unsafe(r.end, node.start)
 	if gap.len == 0 { return false }
 	left, right := gap.trim_indexes(' \t')
 	return gap.substr_unsafe(left, right) in ['\r', '\n', '\r\n']
-}
-
-struct FoldQuery {
-	text &Snapshot
-mut:
-	next_line int
-	items     []Folding
-	imports   Folding = Folding{ kind: .imports }
-	comments  Folding = Folding{ kind: .comment }
-}
-
-fn (mut q FoldQuery) visit(node Element) ! {
-	source := q.text.content
-	if node.kind == .import_declaration {
-		q.imports.push(source, node.start, node.trimmed_end(), mut q.items)
-		return
-	}
-	if node.kind == .token && node.token == .line_comment {
-		q.comments.push(source, node.start, node.end, mut q.items)
-		return
-	}
-	single_line := node.token !in [.block_comment, .raw_string]
-	if node.kind == .token && single_line { return }
-	if node.start >= q.next_line { q.next_line = q.text.next_line(node.start)! }
-	if node.end < q.next_line { return }
-	item := Folding.from(node) or { return }
-	mut line := q.next_line
-	if item.start >= line { line = q.text.next_line(item.start)! }
-	if item.end >= line { q.items << item }
 }

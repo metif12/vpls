@@ -7,6 +7,7 @@ import modules.ast { TypeRef }
 import modules.syntax { Element, Kind, Tree }
 import modules.text { Change }
 import modules.parser { EntryPoint, Parse }
+import json2
 import os
 import rand
 
@@ -133,22 +134,84 @@ fn IncrementalCase.signature(parsed &Parse, offset int) u32 {
 	return context | code << 8 | u32(issue.expected)
 }
 
-fn IncrementalCase.verify(updated &Parse, cold &Parse) !Surface {
-	source := cold.tree.source
-	expected := Surface.lower(cold.tree)
-	if cold.entry == .declarations {
-		lowered := Surface.lower(updated.tree)
-		ItemModel.compare(lowered, expected)
-		assert lowered.origins == expected.origins, source
-		full := EntryPoint.file.source(source)!
-		complete := Surface.lower(full.tree)
-		ItemModel.compare(expected, complete)
-		assert expected.origins == complete.origins, source
+struct EditSequence {
+	entry EntryPoint @[required]
+mut:
+	steps [][]u8 @[required]
+}
+
+struct EditDocument {
+	input &EditSequence
+	slot  int
+	steps []u8
+}
+
+fn (doc EditDocument) reproduces(failure IError) bool {
+	mut input := doc.input
+	input.steps[doc.slot] = doc.steps
+	return input.reproduces(failure)
+}
+
+fn (mut input EditSequence) shrink(failure IError) {
+	for slot in 0 .. input.steps.len {
+		doc := EditDocument{input, slot, input.steps[slot]}
+		input.steps[slot] = Campaign.minimize(doc, failure).steps
 	}
-	assert Shape.same(updated.tree, cold.tree), source
-	assert updated.lexical == cold.lexical, source
-	assert updated.diagnostics == cold.diagnostics, source
-	return expected
+}
+
+fn EditSequence.save(entry EntryPoint, edits []string, err IError) IError {
+	sequence := EditSequence{entry, edits.map(it.bytes())}
+	return Campaign.reproduction('reparse', sequence, err)
+}
+
+fn EditSequence.replay(path string) ! {
+	input := json2.decode[EditSequence](os.read_file(path)!)!
+	input.run()!
+}
+
+fn (input EditSequence) reproduces(failure IError) bool {
+	input.run() or { return err.msg() == failure.msg() }
+	return false
+}
+
+fn (input EditSequence) run() ! {
+	mut search := ReparseSearch{}
+	first := input.steps[0] or { return error('empty edit sequence') }
+	initial := first.bytestr()
+	parsed := search.cold.source(initial, input.entry)!
+	mut revision := Revision{parsed, Surface.lower(parsed.tree)}
+	if input.steps.len == 1 { search.revise(revision, initial)! }
+	for source in input.steps[1..] {
+		revision = search.revise(revision, source.bytestr())!
+	}
+}
+
+struct Revision {
+	parse   &Parse
+	surface Surface
+}
+
+fn (mut s ReparseSearch) revise(prior Revision, source string) !Revision {
+	old := prior.parse
+	before := old.tree.source
+	updated := s.revisions.revise(old, source)!
+	cold := s.cold.source(source, old.entry)!
+	if !Shape.same(updated.tree, cold.tree) { return error('syntax tree') }
+	if updated.lexical != cold.lexical { return error('lexer issues') }
+	if updated.diagnostics != cold.diagnostics {
+		return error('parser diagnostics')
+	}
+	surface := prior.surface.revise(old.tree, updated.tree)
+	ItemModel.compare(surface, Surface.lower(cold.tree))!
+	if old.tree.source != before { return error('modified previous tree') }
+	revision := Revision{updated, surface}
+	counterpart := match old.entry {
+		.file { EntryPoint.declarations }
+		.declarations { EntryPoint.file }
+		else { return revision }
+	}
+	revision.inspect(s.cold.source(source, counterpart)!)!
+	return revision
 }
 
 struct ReparseSearch {
@@ -193,23 +256,19 @@ fn (mut s ReparseSearch) start() !&Parse {
 	return s.cold.source(case.initial, case.entry)
 }
 
-fn (mut search ReparseSearch) exercise(seed u32) ! {
+fn (mut s ReparseSearch) exercise(seed u32) ! {
 	rand.seed([seed, seed >> 16])
-	mut parsed := search.start()!
-	mut surface := Surface.lower(parsed.tree)
+	initial := s.start()!
+	mut current := Revision{initial, Surface.lower(initial.tree)}
+	mut edits := [initial.tree.source]
 	for _ in 0 .. 8 {
-		before := parsed.tree.source
-		source := search.grammar.edit(parsed.tree)!
-		updated := search.revisions.revise(parsed, source)!
-		cold := search.cold.source(source, parsed.entry)!
-		expected := IncrementalCase.verify(updated, cold)!
-		surface = surface.revise(parsed.tree, updated.tree)
-		ItemModel.compare(surface, expected)
-		assert surface.origins == expected.origins, source
-		assert parsed.tree.source == before
-		if before == source { continue }
-		search.record(parsed, cold)
-		parsed = updated
+		before := current.parse
+		source := s.grammar.edit(before.tree)!
+		edits << source
+		current = s.revise(current, source) or {
+			return EditSequence.save(initial.entry, edits, err)
+		}
+		if before.tree.source != source { s.record(before, current.parse) }
 	}
 }
 

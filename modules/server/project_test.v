@@ -1,7 +1,7 @@
 module server
 
 import modules.testkit.protocol
-import modules.project { Membership, Module }
+import modules.project { Module, SourceSelection }
 import modules.text { Edit }
 import modules.vfs { FileId, Store }
 
@@ -105,7 +105,7 @@ fn test_project_refresh_tracks_direct_store_edits_and_preserves_old_inputs() {
 	session.documents.projects.structure++
 	before := session.documents.project(store.view(app)!)!
 	old := before.source(dep)?
-	rows := session.documents.files.symbols(store.view(dep)!)!.items
+	rows := session.documents.files.symbols(store.view(dep)!, .full)!.items
 	assert rows.map(it.name) == ['Row']
 	assert session.documents.files.cached(dep) != none
 	store.set_disk('file:///dep.v', 'pub struct New {}')!
@@ -126,20 +126,21 @@ fn test_discovery_tracks_structure_and_imports_without_a_path_ledger() {
 	id := store.open(uri, 1, 'import missing')!
 	mut documents := Documents.new(store, protocol.Workspace{ store: store })
 	modules := [Module[FileId]{'/app', [id]}]
-	documents.projects.install(Membership.from([modules]))
+	membership := SourceSelection{}.membership([modules])
+	documents.projects.install(membership)
 	view := store.view(id)!
-	documents.projects.discovered(view)
+	documents.projects.discovered(id)
 	documents.projects.project(view)!
-	assert !documents.projects.needs_discovery(view)!
+	assert !documents.projects.needs_discovery(id)!
 	changed := Edit{ text: 'import missing\nfn added() {}' }
 	store.change(uri, 2, [changed], .utf16)!
 	current := store.view(id)!
-	assert !documents.projects.needs_discovery(current)!
+	assert !documents.projects.needs_discovery(id)!
 	documents.projects.structure++
-	assert documents.projects.needs_discovery(current)!
-	documents.projects.discovered(current)
+	assert documents.projects.needs_discovery(id)!
+	documents.projects.discovered(id)
 	documents.projects.project(current)!
-	assert !documents.projects.needs_discovery(current)!
+	assert !documents.projects.needs_discovery(id)!
 	store.change(uri, 3, [Edit{ text: 'import other' }], .utf16)!
-	assert documents.projects.needs_discovery(store.view(id)!)!
+	assert documents.projects.needs_discovery(id)!
 }

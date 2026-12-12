@@ -255,6 +255,10 @@ pub enum TypeClass as u8 {
 	integer
 	floating
 	character
+	array
+	fixed_array
+	map
+	optional
 	aggregate
 	enumeration
 }

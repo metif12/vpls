@@ -118,18 +118,6 @@ pub fn (mut b ParseBuffer) read[T](source string, entry EntryPoint,
 	return b.tokens.with_tokens[T, Parser](source, control, mut b.parser)
 }
 
-pub fn (mut b ParseBuffer) revise(previous &Parse, source string,
-	control Control) !&Parse {
-	control.poll(0)!
-	mut step := Reparse{source, control, &b, previous}
-	for step.previous.tree.source != source {
-		step.advance() or { break }
-		control.poll(0)!
-	}
-	if step.previous.tree.source == source { return step.previous }
-	return b.source(source, previous.entry, control)
-}
-
 struct Parser {
 	TokenCursor = TokenCursor{ input: lexer.empty_input }
 mut:

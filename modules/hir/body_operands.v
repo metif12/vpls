@@ -40,7 +40,7 @@ fn (mut l BodyLowering) element_value(node Element, scope ScopeId) Element {
 	if key.kind != .token {
 		l.frames << BodyFrame.region(key, scope)
 	} else if key.token.is_binding_name() {
-		l.path_part(key, scope, kind: .value)
+		l.path_part(key, scope, ReferenceUse{})
 	}
 	return entry.value
 }

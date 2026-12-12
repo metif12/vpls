@@ -128,7 +128,7 @@ fn (r CallResults) same(other CallResults) bool {
 	for i, part in r.types.parts {
 		if r.env.world.control.checkpoint(i) { return false }
 		actual := other.types.parts[i]
-		if !r.env.same_hint(part, other.env, actual) { return false }
+		r.env.check_hint(part, other.env, actual) or { return false }
 	}
 	return true
 }
@@ -164,8 +164,9 @@ fn (n Nominal) value() ValueType {
 	return ValueType{ head: n, shape: hir.nominal_shape }
 }
 
-fn (n Nominal) alias_owner() ?ItemId {
-	return if n.kind == .alias { n.owner } else { none }
+fn (head TypeHead) alias_owner() ?ItemId {
+	if head !is Nominal { return none }
+	return if head.kind == .alias { head.owner } else { none }
 }
 
 type TypeHead = Nominal | hir.SymbolId | string
@@ -198,6 +199,29 @@ fn (head TypeHead) symbol() ?SymbolId {
 	}
 }
 
+fn (typ ValueType) value_class() TypeClass {
+	layer := typ.shape.head()
+	match layer {
+		.array { return .array }
+		.fixed_array { return .fixed_array }
+		.map { return .map }
+		.optional { return .optional }
+		.nominal {}
+		else { return .opaque }
+	}
+	head := typ.head
+	if head is string {
+		kind := TypeClass.builtin(head) or { return .opaque }
+		return if kind == .character { TypeClass.integer } else { kind }
+	}
+	if head !is Nominal { return .opaque }
+	return match head.kind {
+		.aggregate { TypeClass.aggregate }
+		.enumeration { .enumeration }
+		else { .opaque }
+	}
+}
+
 fn (t ValueType) nominal() ?Nominal {
 	head := t.head
 	if head is Nominal { return head }
@@ -208,10 +232,11 @@ fn (t ValueType) project(use ValueUse) ?ValueType {
 	return ValueType{ ...t, shape: t.shape.project(use)? }
 }
 
+@[heap]
 struct TypeFact {
 	value ?ValueType
 mut:
-	alias AliasState
+	alias AliasTarget = unchecked_alias
 }
 
 fn (w &World) type_fact(owner ItemId) ?&TypeFact {
@@ -259,7 +284,7 @@ fn (w &World) declared_type(index &Index, owner ItemId,
 	hint TypeHint, args ?&Substitution) ?ValueType {
 	context := TypeContext.from(index, owner)?
 	item := index.item(owner)?
-	if item.kind == .type_declaration && context.nearest >= 0 {
+	if item.kind == .type_declaration && context.nearest != none {
 		return none
 	}
 	env := TypeEnvironment{ world: w, context: context, substitution: args }

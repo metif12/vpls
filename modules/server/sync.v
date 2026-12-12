@@ -1,7 +1,12 @@
 module server
 
 import modules.formatting { IndentCursor }
-import modules.lsp { DocumentVersion, EntryFilesParams, FileAnchor }
+import modules.lsp {
+	DocumentVersion,
+	EntryFilesParams,
+	FileAnchor,
+	RenameFilesParams,
+}
 import modules.project { LocalPath, WorkspaceRoots }
 import modules.analysis { Files, Projects }
 import modules.rpc {
@@ -17,10 +22,13 @@ import modules.vfs { FileId, UriAlias, View }
 
 type SyncHandler = fn (mut Documents, Payload) !
 
+const entries_changed = Documents.paths[EntryFilesParams]
+const files_renamed = Documents.paths[RenameFilesParams]
+
 const sync_handlers = map[string]SyncHandler{
-	'workspace/didCreateFiles':            changed_files[EntryFilesParams]
-	'workspace/didDeleteFiles':            changed_files[EntryFilesParams]
-	'workspace/didRenameFiles':            changed_files[lsp.RenameFilesParams]
+	'workspace/didCreateFiles':            entries_changed
+	'workspace/didDeleteFiles':            entries_changed
+	'workspace/didRenameFiles':            files_renamed
 	'workspace/didChangeWatchedFiles':     Documents.watched_files
 	'workspace/didChangeWorkspaceFolders': Documents.change_folders
 	'textDocument/didOpen':                Documents.open
@@ -38,6 +46,7 @@ mut:
 	files     &Files
 	projects  &Projects
 	tokens    TokenCache
+	structure StructureReports
 	indent    IndentCursor
 	symbols   SymbolCatalog
 	imports   ImportCatalog
@@ -70,9 +79,9 @@ fn (d &Documents) canonical(requested string) !string {
 }
 
 fn (mut d Documents) file(requested string) !FileId {
-	if id := d.store.loaded(requested) { return id }
+	if id := d.store.find(requested, .loaded) { return id }
 	uri := d.uri(requested)!
-	if id := d.store.loaded(uri) { return id }
+	if id := d.store.find(uri, .loaded) { return id }
 	return d.load_disk(uri) or { return Fault{.invalid_params, err.msg()} }
 }
 
@@ -151,8 +160,11 @@ fn (mut d Documents) open(payload Payload) ! {
 
 fn (d &Documents) open_target(requested string, resolved ?string) !FileId {
 	uri := resolved or { d.canonical(requested)! }
-	id := d.store.id(requested) or { d.store.id(uri) or { FileId(-1) } }
-	if !d.store.is_open(id) {
+	mut target := d.store.find(requested, .open)
+	if target == none && requested != uri {
+		target = d.store.find(uri, .open)
+	}
+	id := target or {
 		return Fault{.invalid_params, 'document is not open'}
 	}
 	if d.store.uri(id)! != uri { return stale_target }
@@ -183,6 +195,9 @@ fn (mut d Documents) save(payload Payload) ! {
 
 fn (mut d Documents) suspend(id FileId) {
 	d.indent = IndentCursor{}
+	if anchor := d.structure.anchor {
+		if anchor.file == id { d.structure = StructureReports{} }
+	}
 	d.tokens.remove(id)
 	if mut publisher := d.publisher { publisher.withdraw(id) }
 }

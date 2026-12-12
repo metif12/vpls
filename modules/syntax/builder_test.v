@@ -146,15 +146,13 @@ fn test_packed_entries_preserve_tags_widths_and_subtree_limits() {
 	$for value in Kind.values {
 		kind := Kind(value.value)
 		entry := NativeEntry{ kind: kind, width: limit, next: 123456 }
-		packed, fits := entry.encode()
-		assert fits
+		packed := entry.encode()?
 		assert NativeEntry.decode(packed) == entry
 	}
 	$for value in lexer.Kind.values {
 		token := lexer.Kind(value.value)
 		entry := NativeEntry{.token, token, limit, limit}
-		packed, fits := entry.encode()
-		assert fits
+		packed := entry.encode()?
 		assert NativeEntry.decode(packed) == entry
 	}
 }

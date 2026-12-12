@@ -5,7 +5,7 @@ import modules.lexer
 
 struct Sequence {
 	marker     Marker @[required]
-	checkpoint int = -1
+	checkpoint ?int
 	kind       Kind
 	scope      Scope
 	first      bool = true
@@ -37,9 +37,9 @@ fn (list Sequence) resume(mut state Parser) Dispatch {
 	}
 	kind := list.kind
 	separated := kind !in [.block, .root, .comptime_block]
-	stalled := state.cursor == list.checkpoint
-	if list.checkpoint >= 0 && (separated || stalled) {
-		return state.sequence_next(list)
+	cursor := list.checkpoint
+	if cursor != none && (separated || state.cursor == cursor) {
+		return state.sequence_next(list, cursor)
 	}
 	section := kind == .member_list && list.scope.owner != .enum_declaration
 	if section && state.member_section() {
@@ -130,6 +130,7 @@ fn (mut p Parser) sequence_boundary(list &Sequence) bool {
 	typed := list.grammar().typed
 	branches := kind in [.match_body, .select_body]
 	call := kind == .call_expression
+	after_argument := call && list.checkpoint != none
 	named := call || kind == .declaration_parameters
 	parameter := named && current in [.kw_type, .kw_module]
 	return match current {
@@ -138,7 +139,7 @@ fn (mut p Parser) sequence_boundary(list &Sequence) bool {
 		.kw_else { !branches }
 		.kw_or { !typed && !branches }
 		.semicolon { typed || call }
-		.colon { typed || (call && list.checkpoint >= 0 && !p.line_break) }
+		.colon { typed || (after_argument && !p.line_break) }
 		.range { call }
 		.left_brace { typed }
 		else { !parameter && p.declaration_start() }
@@ -155,7 +156,7 @@ fn (mut p Parser) sequence_end(list &Sequence) Dispatch {
 	}
 	grammar := list.grammar()
 	if list.first && grammar.required { p.missing(.expected_type, .eof) }
-	attribute := kind == .attribute_list && list.checkpoint < 0
+	attribute := kind == .attribute_list && list.checkpoint == none
 	if attribute && p.current() == .right_bracket { p.expect(.identifier) }
 	p.expect(grammar.end)
 	if kind in [.array_initializer, .array_literal] {
@@ -164,11 +165,11 @@ fn (mut p Parser) sequence_end(list &Sequence) Dispatch {
 	return p.complete(list.marker, kind)
 }
 
-fn (mut p Parser) sequence_next(list &Sequence) Dispatch {
+fn (mut p Parser) sequence_next(list &Sequence, cursor int) Dispatch {
 	kind := list.kind
 	if p.sequence_boundary(list) {
 		if kind != .member_list { return p.sequence_end(list) }
-		next := Sequence{ ...list, checkpoint: -1 }
+		next := Sequence{ ...list, checkpoint: none }
 		return next.resume(mut p)
 	}
 	separator := p.sequence_separator(list)
@@ -176,8 +177,8 @@ fn (mut p Parser) sequence_next(list &Sequence) Dispatch {
 	if separator != .eof { p.expect(separator) }
 	array := kind in [.array_initializer, .array_literal]
 	next_kind := if array { Kind.array_literal } else { kind }
-	p.progress(list.checkpoint)
-	next := Sequence{ ...list, kind: next_kind, checkpoint: -1 }
+	p.progress(cursor)
+	next := Sequence{ ...list, kind: next_kind, checkpoint: none }
 	return next.resume(mut p)
 }
 

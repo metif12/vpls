@@ -2,30 +2,37 @@ module parser
 
 import modules.task { Control }
 import modules.text
-import modules.lexer { Kind, Lexed }
+import modules.lexer { Kind, Lexed, Scanner }
 import modules.syntax { Element, Tree, Walk }
 
 struct Reparse {
-	source  string
-	control Control
-mut:
-	buffer   &ParseBuffer
+	source   string
+	control  Control
 	previous &Parse
+mut:
+	buffer &ParseBuffer
 }
 
-fn (mut p Reparse) advance() ? {
-	if p.previous.entry !in [.file, .declarations] { return none }
-	original := p.previous.tree.source
-	change := Change(text.Change.between(original, p.source))
-	tree := p.reparse(change)?
-	shift := tree.source.len - original.len
-	lexical := change.relocate(p.previous.lexical, shift)
-	diagnostics := change.relocate(p.previous.diagnostics, shift)
-	issues := Diagnostics{lexical, diagnostics}
-	p.previous = &Parse{issues, p.previous.entry, tree}
+pub fn (mut b ParseBuffer) revise(previous &Parse, source string,
+	control Control) !&Parse {
+	control.poll(0)!
+	original := previous.tree.source
+	if source == original { return previous }
+	entry := previous.entry
+	mut edit := Reparse{source, control, previous, &b}
+	change := Change(text.Change.between(original, source))
+	tree := edit.reparse(change) or {
+		return b.source(source, entry, control)
+	}
+	control.poll(0)!
+	shift := source.len - original.len
+	lexical := change.relocate(previous.lexical, shift)
+	diagnostics := change.relocate(previous.diagnostics, shift)
+	return &Parse{Diagnostics{lexical, diagnostics}, entry, tree}
 }
 
 fn (mut p Reparse) reparse(change Change) ?&Tree {
+	if p.previous.entry !in [.file, .declarations] { return none }
 	mut walk := p.previous.tree.root().children()
 	mut prior := ?EditAnchor(none)
 	mut region := walk
@@ -61,20 +68,22 @@ fn (mut p Reparse) fragment(source string) ?Element {
 }
 
 fn (mut p Reparse) prefix(first Element, change Change) ?&Tree {
-	source := p.source
-	start := Lexed.leading(source, Kind.is_trivia, p.control) or { return none }
-	prefix := source.substr_unsafe(0, start)
-	original := p.previous.tree.source
-	if original.substr_unsafe(0, first.start) == prefix { return none }
-	mut aligned := source
-	if change.before > first.start {
-		if start == source.len { return none }
-		tail := original.substr_unsafe(first.start, original.len)
-		aligned = prefix + tail
+	if change.before > first.start { return none }
+	if p.previous.overlaps(0, first.start) { return none }
+	mut old := first.walk()
+	head := old.token()?
+	start := first.start + change.after - change.before
+	mut scan := Scanner{ source: p.source }
+	for step := 0; ; step++ {
+		if p.control.checkpoint(step) { return none }
+		token := scan.next()?
+		if token.kind.is_trivia() { continue }
+		if token.start != start || token.kind != head.token { return none }
+		break
 	}
-	fragment := p.fragment(prefix)?
+	fragment := p.fragment(p.source.substr_unsafe(0, start))?
 	region := first.tree.root().prefix(first.kind)
-	return region.replace(aligned, fragment) or { none }
+	return region.replace(p.source, fragment) or { none }
 }
 
 type Change = text.Change

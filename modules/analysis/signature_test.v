@@ -15,7 +15,7 @@ fn test_signature_projects_grouped_discarded_mutable_and_variadic_slots() {
 	label := help.signature
 	assert label == 'fn target[T](_, a, b int, mut text string, rest ...T) !T'
 	assert help.doc_lines() == ['Documentation.']
-	assert help.active == 4
+	assert help.active? == 4
 	expected := ['_', 'a', 'b', 'mut text string', 'rest ...T']
 	for slot, span in help.parameters {
 		assert label[span.start..span.end] == expected[slot]
@@ -42,7 +42,7 @@ fn test_signature_resolves_methods_static_functions_and_interface_members() {
 		help := project.signature(site)?
 		assert help.signature == label
 		assert help.parameters.len == 1
-		assert help.active == 0
+		assert help.active? == 0
 	}
 }
 
@@ -53,7 +53,7 @@ fn test_signature_and_hints_share_slots_after_a_struct_argument() {
 	source := project.source(id)?
 	at := content.index('7)')?
 	site := source.call(at)?
-	assert project.signature(site)?.active == 1
+	assert project.signature(site)?.active? == 1
 	hints := project.inlay_hints(id, Span{0, content.len})!
 	assert hints.len == 1
 	hint := hints[0] as ParameterHint
@@ -69,7 +69,7 @@ fn test_signature_keeps_a_missing_parameter_at_its_comma() {
 	site := source.call(content.last_index('2,')?)?
 	help := project.signature(site)?
 	missing := header.index(',,')? + 1
-	assert help.active == 1
+	assert help.active? == 1
 	assert help.parameters.len == 3
 	assert help.parameters[1].start == missing
 	assert help.parameters[1].end == missing
@@ -90,7 +90,7 @@ fn test_signature_unknown_callees_shadowing_empty_and_incomplete_calls() {
 	help := project.signature(site)?
 	assert help.signature == 'fn target()'
 	assert help.parameters.len == 0
-	assert help.active == -1
+	assert help.active == none
 	assert source.call(content.len + 1) == none
 }
 

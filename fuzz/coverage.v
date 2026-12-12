@@ -1,7 +1,7 @@
 @[has_globals]
 module main
 
-import hash
+import math.bits { trailing_zeros_64 }
 
 #flag -fsanitize-coverage=inline-8bit-counters
 
@@ -10,8 +10,8 @@ __global execution_size int
 
 struct ExecutionCoverage {
 mut:
-	edges []u64
-	seen  []u64
+	counters []u64
+	hits     []u64
 }
 
 @[export: '__sanitizer_cov_8bit_counters_init']
@@ -27,35 +27,51 @@ fn ExecutionCoverage.new() !ExecutionCoverage {
 		return error('missing execution instrumentation')
 	}
 	words := (execution_size + 7) / 8
-	return ExecutionCoverage{[]u64{len: words}, []u64{len: words}}
+	return ExecutionCoverage{
+		counters: []u64{len: words}
+		hits:     []u64{len: execution_size * 8}
+	}
 }
 
 fn ExecutionCoverage.begin() {
 	unsafe { C.memset(execution_start, 0, execution_size) }
 }
 
+type Features = []int
+
 @[direct_array_access]
-fn (mut c ExecutionCoverage) observe() (u64, bool) {
-	unsafe { C.memcpy(c.edges.data, execution_start, execution_size) }
+fn (mut c ExecutionCoverage) count(word int, hits u64, mut new Features) {
+	mut mask := hits
+	for mask != 0 {
+		bit := word * 64 + trailing_zeros_64(mask)
+		if c.hits[bit] == 0 { new << bit }
+		c.hits[bit]++
+		mask &= mask - 1
+	}
+}
+
+@[direct_array_access]
+fn (mut c ExecutionCoverage) observe(mut fresh Features) {
+	if c.counters.len == 0 { return }
+	unsafe { C.memcpy(c.counters.data, execution_start, execution_size) }
 	low_bits := u64(0x7f7f7f7f7f7f7f7f)
-	mut route := u64(0)
-	mut novel := u64(0)
-	for index in 0 .. c.edges.len {
-		mut counts := c.edges[index]
+	for index in 0 .. c.counters.len {
+		mut counts := c.counters[index]
 		if counts == 0 { continue }
 		counts |= (counts >> 1) & low_bits
 		counts |= (counts >> 2) & u64(0x3f3f3f3f3f3f3f3f)
 		counts |= (counts >> 4) & u64(0x0f0f0f0f0f0f0f0f)
 		buckets := counts - ((counts >> 1) & low_bits)
-		novel |= buckets & ~c.seen[index]
-		c.seen[index] |= buckets
-		route = hash.wyhash64_c(route ^ u64(index), buckets)
+		c.count(index, buckets, mut fresh)
 	}
-	return route, novel != 0
 }
 
-@[direct_array_access]
-fn (mut c ExecutionCoverage) merge(edges []u64) ! {
-	if c.seen.len != edges.len { return error('invalid coverage map') }
-	for index in 0 .. edges.len { c.seen[index] |= edges[index] }
+fn (c &ExecutionCoverage) rarity(features Features) u64 {
+	mut least := max_u64
+	for bit in features {
+		frequency := c.hits[bit]
+		if frequency == 1 { return 1 }
+		if frequency < least { least = frequency }
+	}
+	return least
 }

@@ -123,12 +123,12 @@ fn test_reference_target_switch_rechecks_excluded_homonym_projects() {
 	snapshot := documents.project(store.view(a)!)!
 
 	query := ProjectPosition{documents, snapshot, a, content.index('find')?}
-	initial := query.references(true)!
+	initial := query.references(.all)!
 	assert initial.len == 1
 	assert initial[0].uri == 'untitled:a'
 	assert snapshot.source(c) == none
 	changed := ProjectPosition{documents, snapshot, b, 'pub fn '.len}
-	found := changed.references(true)!
+	found := changed.references(.all)!
 	assert found.map(it.uri) == ['untitled:a', 'untitled:b', 'untitled:c']
 	mut primed := Session.new(store, workspace)
 	primed.documents.workspace()!

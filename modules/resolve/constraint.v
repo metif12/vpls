@@ -27,7 +27,7 @@ fn (env TypeEnvironment) substitute(bindings TypeBindings,
 		if value == none && env.mode != .instance { continue }
 		actual := value or { return none }
 		expected := proof.instantiate(bound)?
-		if !env.world.satisfies(actual, expected) { return none }
+		TypePair{expected, actual}.check_bound(env.world)?
 	}
 	return args
 }
@@ -39,40 +39,40 @@ fn (w &World) bound(symbol SymbolId) ?ValueType {
 	return env.instantiate(hint)
 }
 
-fn (w &World) satisfies(actual ValueType, expected ValueType) bool {
-	if actual.same(expected) { return true }
+fn (p TypePair) check_bound(world &World) ? {
+	expected, actual := p.left, p.right
+	if actual.same(expected) { return }
 	mut witness := actual
 	parameter := actual.head
 	if parameter is SymbolId {
-		if actual.shape.head() != .nominal { return false }
-		declared := w.bound(parameter) or { return false }
-		if declared.same(expected) { return true }
-		base := declared.nominal() or { return false }
-		if base.kind != .interface_type { return false }
-		witness = declared
+		if actual.shape.head() != .nominal { return none }
+		witness = world.bound(parameter)?
+		if witness.same(expected) { return }
+		if witness.nominal()?.kind != .interface_type { return none }
 	}
-	if expected.shape.head() != .nominal { return false }
-	head := expected.nominal() or { return false }
-	if parameter is SymbolId && head.kind != .interface_type {
-		return false
-	}
-	if head.kind == .aggregate {
-		if expected.arguments != none { return false }
-		return w.embeds(actual, head)
-	}
+	if expected.shape.head() != .nominal { return none }
+	head := expected.nominal()?
 	args := expected.arguments
 	if head.kind == .interface_type {
-		contract := w.contract(head.owner, args) or { return false }
-		if contract.members.len == 0 { return true }
-		return contract.implementation(witness, none) != none
+		contract := world.contract(head.owner, args)?
+		if contract.members.len == 0 { return }
+		contract.implementation(witness, none)?
+		return
 	}
-	check := w.type_scope(head.owner, args, .template) or { return false }
-	choices := check.context.item().choices or { return false }
-	for option in check.arguments(choices) {
+	if parameter is SymbolId { return none }
+	if head.kind == .aggregate {
+		if args != none { return none }
+		fit := p.embedding(world)
+		if fit != .compatible { return none }
+		return
+	}
+	env := world.type_scope(head.owner, args, .template)?
+	choices := env.context.item().choices?
+	for option in env.arguments(choices) {
 		member := option or { continue }
-		if member.same(actual) { return true }
+		if member.same(actual) { return }
 	}
-	return false
+	return none
 }
 
 struct Requirement {
@@ -94,52 +94,57 @@ fn (r &Requirement) resolve(world &World, receiver ValueType) ?Definition {
 		reach:     .promoted
 		base:      receiver
 	}
-	member := lookup.select(r.name, false).member?
+	member := lookup.select(r.name, .resolve).member?
 	found := world.type_scope(member.id.owner, member.arguments, .template)?
-	return if r.matches(found) { member.Definition } else { none }
-}
-
-fn (r &Requirement) matches(found TypeEnvironment) bool {
-	e := TypeEnvironment{
+	spec := TypeEnvironment{
 		...found
 		context:      r.context
 		substitution: r.arguments
 	}
-	spec := r.context.item()
-	item := found.context.item()
-	mutable := spec.modifiers.has(.mutable)
 	if r.kind == .field {
-		if mutable && !item.modifiers.has(.mutable) { return false }
-		return e.same_hint(spec.typ[TypeHint](), found, item.typ[TypeHint]())
+		mutable := r.context.item().modifiers.has(.mutable)
+		if mutable && !member.modifiers.has(.mutable) { return none }
+	} else {
+		spec.check_method(found)?
+		if r.context.item().returns != .typed { return member.Definition }
 	}
-	if !spec.accepts_method_shape(item) { return false }
-	params := item.parameters or { return false }
-	if params.names.len > 0 {
-		args := found.substitution or { return false }
-		if args.types.any(it == none) { return false }
-	}
-	for slot, formal in spec.formals {
-		candidate := item.formals[slot]
-		if formal.passing != candidate.passing { return false }
-		if !e.same_hint(formal.typ, found, candidate.typ) { return false }
-	}
-	if spec.returns != .typed { return true }
-	a := spec.typ[ResultTypes]() or {
-		return e.same_hint(spec.typ[TypeHint](), found, item.typ[TypeHint]())
-	}
-	b := item.typ[ResultTypes]() or { return false }
-	left := CallResults{e, a, a.layer}
-	right := CallResults{found, b, b.layer}
-	return left.same(right)
+	spec.check_result(found)?
+	return member.Definition
 }
 
-fn (e TypeEnvironment) same_hint(left ?&TypeHint, other TypeEnvironment,
-	right ?&TypeHint) bool {
-	a := left or { return false }
-	b := right or { return false }
-	expected := e.instantiate(a) or { return false }
-	actual := other.instantiate(b) or { return false }
-	return expected.same(actual)
+fn (spec TypeEnvironment) check_method(found TypeEnvironment) ? {
+	method := spec.context.item()
+	item := found.context.item()
+	if !method.accepts_method_shape(item) { return none }
+	if item.parameters?.names.len > 0 {
+		args := found.substitution?
+		if args.types.any(it == none) { return none }
+	}
+	for slot, formal in method.formals {
+		candidate := item.formals[slot]
+		if formal.passing != candidate.passing { return none }
+		spec.check_hint(formal.typ, found, candidate.typ)?
+	}
+}
+
+fn (spec TypeEnvironment) check_result(found TypeEnvironment) ? {
+	left := spec.context.item()
+	right := found.context.item()
+	parts := left.typ[ResultTypes]() or {
+		hint := left.typ[TypeHint]()?
+		return spec.check_hint(hint, found, right.typ[TypeHint]())
+	}
+	actual := right.typ[ResultTypes]()?
+	want := CallResults{spec, parts, parts.layer}
+	got := CallResults{found, actual, actual.layer}
+	if !want.same(got) { return none }
+}
+
+fn (e TypeEnvironment) check_hint(left ?&TypeHint, other TypeEnvironment,
+	right ?&TypeHint) ? {
+	expected := e.instantiate(left?)?
+	actual := other.instantiate(right?)?
+	if !expected.same(actual) { return none }
 }
 
 struct InterfaceContract {
@@ -214,9 +219,12 @@ fn (c &InterfaceContract) implementation(actual ValueType,
 	return actual.nominal()?.owner
 }
 
-fn (c &InterfaceContract) implementations(types &TypeCatalog,
-	selection ?ContractSelection, excluding []InterfaceContract) ![]ItemId {
+fn (c &InterfaceContract) implementations(method ?ItemId,
+	excluding []InterfaceContract) ![]ItemId {
+	types := c.world.catalog()!
 	control := c.world.control
+	mut selection := ?ContractSelection(none)
+	if id := method { selection = ContractSelection(id) }
 	mut ids := []ItemId{}
 	for slot in types.candidates(c) {
 		control.poll(0)!
@@ -230,12 +238,16 @@ fn (c &InterfaceContract) implementations(types &TypeCatalog,
 	return ids
 }
 
-fn (w &World) embeds(value ValueType, base Nominal) bool {
-	if value.shape.head() != .nominal { return false }
-	head := value.nominal() or { return false }
-	if head.kind != .aggregate { return false }
-	root := w.member_scope(head.owner) or { return false }
-	mut members := w.facts.members
-	slots := members.promoted(root, .fields, w.control) or { return false }
-	return slots.any(members.scopes[it].Nominal == base)
+fn (p TypePair) embedding(world &World) hir.Compatibility {
+	base := p.left.nominal() or { return .unknown }
+	head := p.right.nominal() or { return .mismatch }
+	if p.right.shape.head() != .nominal || head.kind != .aggregate {
+		return .mismatch
+	}
+	root := world.member_scope(head.owner) or { return .unknown }
+	mut members := world.facts.members
+	inherited := members.promoted(root, .fields, world.control)
+	slots := inherited or { return .unknown }
+	found := slots.any(members.scopes[it].Nominal == base)
+	return if found { .compatible } else { .mismatch }
 }

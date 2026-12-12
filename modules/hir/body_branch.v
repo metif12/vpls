@@ -1,6 +1,6 @@
 module hir
 
-import modules.ast { Selector }
+import modules.ast { Invocation, NamePath, Selector }
 import modules.syntax { Element }
 
 struct EnumSite {
@@ -49,6 +49,190 @@ fn (mut l BodyLowering) branch_body(node ?Element, scope ScopeId,
 	}
 }
 
+struct GuardRegion {
+	branch Span
+	other  ?Element
+	right  Span
+}
+
+fn (r GuardRegion) through(right Element) GuardRegion {
+	tail := Span{right.start, int_max(r.right.end, right.end)}
+	return GuardRegion{ ...r, right: tail }
+}
+
+struct OptionGuard {
+	GuardRegion
+	path  NamePath
+	scope ScopeId
+}
+
+struct Condition {
+	node Element
+	yes  GuardRegion
+	no   GuardRegion
+}
+
+fn Condition.from(test Element, then ?Element, other ?Element) ?Condition {
+	if test.kind !in [.binary_expression, .group_expression] {
+		return none
+	}
+	block := then?
+	end := if branch := other { branch.end } else { block.end }
+	positive := Span{block.start, block.end}
+	negative := Span{block.end, end}
+	yes := GuardRegion{positive, other, Span{}}
+	no := GuardRegion{negative, block, Span{}}
+	return Condition{test, yes, no}
+}
+
+fn (mut l BodyLowering) narrow(condition Condition, scope ScopeId) {
+	mut current := condition
+	mut work := []Condition{}
+	for step := 0; ; step++ {
+		if l.control.checkpoint(step) { return }
+		if guard := current.guard(scope, mut work) { l.guards << guard }
+		if work.len == 0 { break }
+		current = work.pop()
+	}
+}
+
+fn (c Condition) guard(scope ScopeId, mut work []Condition) ?OptionGuard {
+	expr := c.node.ungroup()?
+	if expr.kind != .binary_expression { return none }
+	mut parts := expr.children()
+	left := parts.node()?
+	op := parts.token()?.token
+	right := parts.node()?
+	if op == .logical_and {
+		work << Condition{ node: right, yes: c.yes }
+		work << Condition{ node: left, yes: c.yes.through(right) }
+		return none
+	}
+	if op == .logical_or {
+		work << Condition{ node: right, no: c.no }
+		work << Condition{ node: left, no: c.no.through(right) }
+		return none
+	}
+	region := match op {
+		.equal { c.no }
+		.not_equal { c.yes }
+		else { return none }
+	}
+	mut name, mut literal := left, right
+	if left.kind == .literal { name, literal = right, left }
+	if literal.kind != .literal { return none }
+	literal.after(.kw_none)?
+	return OptionGuard{region, NamePath.access(name)?, scope}
+}
+
+const known_present = &Refinement{}
+
+struct AssignmentValue {
+	end   int
+	proof ?&Refinement
+}
+
+enum PathUse {
+	read
+	write
+	replace_parent
+}
+
+fn (g OptionGuard) access(body &Body, start int) ?(ReferenceId, PathUse) {
+	sites := body.reference_sites.ordered
+	mut id := sites[start].id
+	for slot, member in g.path.members {
+		if body.reference(id).kind == .write { return id, .replace_parent }
+		next := sites[start + slot + 1] or { return none }
+		ref := body.reference(next.id)
+		if ref.source !in [.path, .reference] { return none }
+		if ref.slot != id.index { return none }
+		if ref.name != member.borrowed_text() { return none }
+		id = next.id
+	}
+	if body.reference(id).kind == .write { return id, .write }
+	return id, .read
+}
+
+struct BranchExit {
+	end  int
+	call ?ReferenceId
+}
+
+fn (g OptionGuard) continuation(body &Body) ?BranchExit {
+	block := g.other?
+	if block.kind != .block { return none }
+	end := int_max(block.end, g.branch.end)
+	mut tail := block
+	for node in block.children() {
+		if node.kind == .return_statement { return BranchExit{end, none} }
+		if node.kind != .token { tail = node }
+	}
+	if tail.kind != .expression_statement { return none }
+	list := tail.lookup(.expression_list) or { tail }
+	expr := list.children().only_node()?.ungroup()?
+	call := Invocation.cast(expr)?
+	callee := body.reference_sites.at(call.name()?.start)?.id
+	return BranchExit{end, callee}
+}
+
+struct GuardFlow {
+	OptionGuard
+	after ?BranchExit
+mut:
+	pending AssignmentValue
+}
+
+fn (mut f GuardFlow) enter(range Span, scope ScopeId, body &Body) bool {
+	if f.branch.contains(range) || f.right.contains(range) { return true }
+	next := f.after or { return false }
+	if range.start < next.end { return false }
+	if !body.contains(f.scope, scope) { return false }
+	if f.pending.end >= next.end { return true }
+	call := next.call or { return true }
+	proof := f.pending.proof or { return true }
+	joined := &Refinement{call, proof.value}
+	f.pending = AssignmentValue{next.end, joined}
+	return true
+}
+
+fn (mut l BodyLowering) apply(guard OptionGuard, mut body Body) {
+	test := body.reference_sites.at(guard.path.root.start) or { return }
+	local := body.resolve(test.id) or { return }
+	name := body.local(local).name
+	sites := body.reference_sites.ordered
+	start := NameSite.first_at(sites, guard.path.terminal().end)
+	end := int_max(guard.branch.end, guard.right.end)
+	after := guard.continuation(body)
+	if next := after {
+		if call := next.call { l.required.include(call) }
+	}
+	mut active := AssignmentValue{0, known_present}
+	mut flow := GuardFlow{guard, after, active}
+	for slot in start .. sites.len {
+		if l.control.checkpoint(slot - start) { return }
+		site := sites[slot]
+		range := site.selection
+		if range.start >= end && after == none { break }
+		ref := body.reference(site.id)
+		if ref.name != name { continue }
+		if !flow.enter(range, ref.scope, body) { continue }
+		if body.resolve(site.id) != ?LocalId(local) { continue }
+		target, access := guard.access(body, slot) or { continue }
+		if range.start >= flow.pending.end { active = flow.pending }
+		id := target.index
+		if access == .read {
+			use := body.references[id]
+			proof := active.proof
+			body.references[id] = Reference{ ...use, refinement: proof }
+			continue
+		}
+		write := l.writes[id] or { break }
+		proof := if access == .write { write.proof } else { none }
+		flow.pending = AssignmentValue{write.end, proof}
+	}
+}
+
 fn (mut l BodyLowering) conditional(node Element, scope ScopeId,
 	result ?&BranchResult) {
 	mut branches := node.children()
@@ -56,25 +240,21 @@ fn (mut l BodyLowering) conditional(node Element, scope ScopeId,
 		l.branch_body(none, scope, result)
 		return
 	}
-	guarded := condition.kind == .guard_expression
-	if !guarded && result == none {
-		l.children(node, scope, .value)
-		return
-	}
 	block := branches.seek(.block)
-	positive := l.scope(scope)
-	if other := branches.node() {
-		negative := if guarded {
-			l.error_scope(scope)
-		} else if other.kind == .block {
-			l.scope(scope)
-		} else {
-			scope
-		}
-		l.branch_body(other, negative, result)
-	} else {
-		l.branch_body(none, scope, result)
+	other := branches.node()
+	guarded := condition.kind == .guard_expression
+	if test := Condition.from(condition, block, other) {
+		l.narrow(test, scope)
 	}
+	positive := l.scope(scope)
+	negative := if other == none {
+		scope
+	} else if guarded {
+		l.error_scope(scope)
+	} else {
+		l.scope(scope)
+	}
+	l.branch_body(other, negative, result)
 	l.branch_body(block, positive, result)
 	origin := if guarded { positive } else { scope }
 	l.frames << BodyFrame.region(condition, origin)

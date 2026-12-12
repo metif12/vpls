@@ -127,7 +127,7 @@ pub fn (e Element) same_syntax(other Element) bool {
 	count := e.limit - e.index
 	if count != other.limit - other.index { return false }
 	if e.borrowed_text() != other.borrowed_text() { return false }
-	return Walk.single(e).common(Walk.single(other), false) == count
+	return Walk.single(e).common(Walk.single(other), .content) == count
 }
 
 pub fn (e Element) text() string {
@@ -148,6 +148,14 @@ pub fn (e Element) children() Walk {
 
 pub fn (e Element) walk() Walk {
 	return Walk{e.tree, e.limit, true, e.index, e.start}
+}
+
+pub fn (e Element) ungroup() ?Element {
+	mut value := e
+	for value.kind == .group_expression {
+		value = value.children().only_node()?
+	}
+	return value
 }
 
 pub fn (e Element) lookup(kind Kind) ?Element {

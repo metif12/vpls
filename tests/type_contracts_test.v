@@ -112,7 +112,7 @@ fn test_project_sources_and_membership_have_distinct_types() {
 		'mut editable := refs.items.clone()',
 		'editable << Occurrence{}',
 		'mut cache := analysis.Files.new(&vfs.Store{})',
-		'outline := cache.symbols(view)!',
+		'outline := cache.symbols(view, .full)!',
 		'mut symbols := outline.items.clone()',
 		'symbols << Symbol{}',
 		'_ = source.view',
@@ -125,7 +125,7 @@ fn test_project_sources_and_membership_have_distinct_types() {
 	references := 'p := Project.new(0, []Module[Source]{}, none)!\n' +
 		'mut refs := p.references(view.id, 0)\n'
 	outline := 'mut cache := analysis.Files.new(&vfs.Store{})\n' +
-		'mut outline := cache.symbols(view)!\n'
+		'mut outline := cache.symbols(view, .full)!\n'
 
 	raw := '_ = Project.new(0, [Module[FileId]{"app", [view.id]}], none)!'
 	ref_alias := references + 'mut items := refs.items\n' +

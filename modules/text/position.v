@@ -52,12 +52,20 @@ mut:
 
 pub fn (mut s PositionCursor) advance(offset int) !Position {
 	if offset < s.offset { return error('position scan went backwards') }
+	mut origin := s.position
+	mut start := s.offset
 	if offset > s.line_end {
-		s.position = s.source.position(offset, s.encoding)!
-		s.line_end = s.source.line_end(s.position.line)
-	} else {
-		s.position = s.source.advance(s.position, s.offset, offset, s.encoding)!
+		next := origin.line + 1
+		near := offset < s.source.line(next + 1)
+		row := if near { next } else { s.source.line_at(offset) }
+		origin = Position{ line: row }
+		start = s.source.line(row)
 	}
+	next := s.source.advance(origin, start, offset, s.encoding)!
+	if next.line != s.position.line {
+		s.line_end = s.source.line_end(next.line)
+	}
+	s.position = next
 	s.offset = offset
 	return s.position
 }

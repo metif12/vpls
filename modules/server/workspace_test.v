@@ -217,7 +217,7 @@ fn test_folder_retention_prunes_disk_symbols_and_exports_by_directory() {
 	assert d.symbols.bytes == u32(keep.len)
 	for uri in uris {
 		live := uri in keep
-		assert (d.store.loaded(uri) != none) == live
+		assert (d.store.find(uri, .loaded) != none) == live
 		assert (d.symbols.entries.get(uri) != none) == live
 		assert (d.imports.exports.header(uri) != none) == live
 	}

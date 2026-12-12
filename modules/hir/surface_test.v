@@ -125,6 +125,7 @@ fn test_suffix_updates_preserve_shared_facts_and_rebase_nested_items() {
 	mut parsed := EntryPoint.declarations.source(content)!
 	mut surface := Surface.lower(parsed.tree)
 	initial := surface
+	broken := 'vue\ndump(\nvue\n)\nconst limit = '
 	forms := [
 		content + '\n// trailing\n',
 		content.replace('return 1', 'return 100'),
@@ -132,6 +133,8 @@ fn test_suffix_updates_preserve_shared_facts_and_rebase_nested_items() {
 		content.replace('fn tail() int', 'fn tail() string'),
 		content.replace('fn tail() int { return 1 }', ''),
 		content + '\nimport time\nstruct Added { value bool }',
+		broken + '2 + 3\n__global pub interface ',
+		broken + 'li__global pub interface ',
 	]
 	for step, source in forms {
 		updated := revisions.revise(parsed, source)!
@@ -180,6 +183,7 @@ fn test_incremental_surface_reuse_retains_nested_and_conditional_scopes() {
 fn test_incremental_surface_preserves_missing_declaration_children() {
 	mut revisions := parser.ParseBuffer{}
 	forms := [
+		'__global',
 		'$if linux',
 		'$for method in T.methods',
 		'$if linux {} $else',
@@ -190,6 +194,9 @@ fn test_incremental_surface_preserves_missing_declaration_children() {
 	for content in forms {
 		parsed := EntryPoint.declarations.source(content)!
 		before := Surface.lower(parsed.tree)
+		same := before.revise(parsed.tree, parsed.tree)
+		assert same.items == before.items, content
+		assert same.origins == before.origins, content
 		updated := revisions.revise(parsed, '// heading\n' + content)!
 		actual := before.revise(parsed.tree, updated.tree)
 		actual_expected := Surface.lower(updated.tree)

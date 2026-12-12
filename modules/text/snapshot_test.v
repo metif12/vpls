@@ -315,8 +315,7 @@ fn verify_scan_byte(marker u8) {
 		bytes << marker
 		bytes << 'z'.repeat(32).bytes()
 		content := bytes.bytestr()
-		mut rows := []int{}
-		Source{content}.lines(mut rows)
+		rows := Source{content}.lines()
 		expected := if marker in [`\r`, `\n`] { [0, offset + 1] } else { [0] }
 		assert rows == expected
 	}

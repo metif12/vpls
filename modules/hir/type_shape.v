@@ -44,11 +44,19 @@ fn (d TypeLayer) known() bool {
 	return d !is LayerKind || d.kind() !in [.map, .fixed_array]
 }
 
-fn (d TypeLayer) matches(other TypeLayer) ?bool {
-	if d.kind() != other.kind() { return none }
-	if !d.known() || !other.known() { return false }
-	if d != other { return none }
-	return true
+pub enum Compatibility as u8 {
+	unknown
+	compatible
+	mismatch
+}
+
+fn (left TypeLayer) compare(right TypeLayer) Compatibility {
+	return match true {
+		left.kind() != right.kind() { Compatibility.mismatch }
+		!left.known() || !right.known() { .unknown }
+		left == right { .compatible }
+		else { .mismatch }
+	}
 }
 
 fn TypeLayer.array(node Element) ?TypeLayer {
@@ -179,7 +187,14 @@ pub fn (s TypeShape) project(use ValueUse) ?TypeShape {
 	}
 	if use == .iteration { return s.dereferenced().collection_element() }
 	if use == .address { return s.prepend(LayerKind.reference, 1) }
-	if use in [.index, .application, .checked_index] {
+	if use == .optional_fallback {
+		return if s.head() == .optional { s } else { none }
+	}
+	if use == .checked_index {
+		element := s.project(.index)?
+		return element.project(.option) or { element }
+	}
+	if use in [.index, .application] {
 		if s.head() != .reference { return s.collection_element() }
 		pointee := s.drop(1)
 		return pointee.collection_element() or { pointee }
@@ -221,19 +236,30 @@ pub:
 	known     bool
 }
 
+pub fn (mut s TypeShape) align(mut other TypeShape) Compatibility {
+	fit := s.layers.layer.compare(other.layers.layer)
+	if fit == .mismatch { return fit }
+	width := int_min(s.count, other.count)
+	s = s.drop(width)
+	other = other.drop(width)
+	return fit
+}
+
 pub fn (s TypeShape) strip(prefix TypeShape) ?ShapeMatch {
 	mut pattern := prefix
 	mut actual := s
 	mut known := true
 	for pattern.count > 0 {
-		if actual.count == 0 { return none }
-		exact := pattern.layers.layer.matches(actual.layers.layer)?
-		known = known && exact
-		width := int_min(actual.count, pattern.count)
-		pattern = pattern.drop(width)
-		actual = actual.drop(width)
+		fit := pattern.align(mut actual)
+		if fit == .mismatch { return none }
+		known = known && fit == .compatible
 	}
 	return ShapeMatch{actual, known}
+}
+
+pub fn (s TypeShape) map_key() ?string {
+	key := s.layers.layer
+	return if key is MapKey { string(key) } else { none }
 }
 
 pub fn (s TypeShape) prepend(layer TypeLayer, count int) TypeShape {

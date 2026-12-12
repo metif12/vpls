@@ -96,7 +96,7 @@ pub:
 }
 
 pub fn (i &Index) enclosing(region Span) ?ItemId {
-	mut slot := i.surface.partition(region.start, true) - 1
+	mut slot := i.surface.first_at(region.start + 1) - 1
 	for slot >= 0 {
 		origin := &i.surface.origins[slot]
 		if origin.range.contains(region) { return i.id(slot) }
@@ -107,16 +107,15 @@ pub fn (i &Index) enclosing(region Span) ?ItemId {
 
 pub fn (i &Index) owner(region Span) ?RegionOwner {
 	mut slot := i.enclosing(region)?.ordinal - 1
-	mut nearest, mut outer := -1, -1
+	mut owner := ?RegionOwner(none)
 	for slot >= 0 {
 		current := slot
 		slot = i.surface.items[current].parent
 		if i.surface.region_origin(current) == none { continue }
-		if nearest < 0 { nearest = current }
-		outer = current
+		item := if inner := owner { inner.item } else { i.id(current) }
+		owner = RegionOwner{item, BodyId(current + 1)}
 	}
-	if nearest < 0 { return none }
-	return RegionOwner{i.id(nearest), BodyId(outer + 1)}
+	return owner
 }
 
 pub fn (i &Index) parameter(owner ItemId, slot int) ?SymbolId {
@@ -157,7 +156,6 @@ pub fn (i &Index) definition(symbol SymbolId) ?DefinitionTarget {
 pub type BodyId = int
 
 pub fn (index &Index) revise(before &Tree, after &Tree) &Index {
-	if before.source == after.source { return index }
 	surface := index.surface.revise(before, after)
 	prior_items := index.surface.SharedDeclarations
 	if voidptr(surface.SharedDeclarations) != voidptr(prior_items) {

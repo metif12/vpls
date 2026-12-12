@@ -111,7 +111,7 @@ fn test_round_trip_edit_replaces_snapshot_even_when_text_is_equal() {
 	id := store.open('untitled:a', 1, 'fn f() {}')!
 	mut documents := Documents.new(store, protocol.Workspace{ store: store })
 	before := documents.files.parse(store.view(id)!, .file)!
-	before_revision := documents.files.inspect(store.view(id)!)!.changed_at
+	before_revision := documents.files.changed_at(store.view(id)!)
 	raw := '{"textDocument":{"uri":"untitled:a","version":2},' +
 		'"contentChanges":[{"text":"fn f() {"},{"text":"fn f() {}"}]}'
 	packet := '{"jsonrpc":"2.0","method":"textDocument/didChange",' +
@@ -124,8 +124,7 @@ fn test_round_trip_edit_replaces_snapshot_even_when_text_is_equal() {
 	assert after.syntax == before.syntax
 	assert voidptr(before.text) != voidptr(after.text)
 	assert before.text.content == after.text.content
-	updated := documents.files.inspect(store.view(id)!)!
-	assert updated.changed_at != before_revision
+	assert documents.files.changed_at(store.view(id)!) != before_revision
 }
 
 fn test_close_releases_cached_analysis_without_invalidating_readers() {

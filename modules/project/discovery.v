@@ -220,7 +220,8 @@ fn (mut m ModuleSources) header(mut capture Capture) !&ImportSummary {
 	mut files := []&ImportSummary{cap: m.files.len}
 	for uri in m.files {
 		capture.inputs.control.poll(0)!
-		files << capture.file(uri, uri !in m.unsaved)!
+		disk := uri.starts_with('file:') && uri !in m.unsaved
+		files << capture.file(uri, disk)!
 	}
 	result := ImportSummary.merge(files)
 	m.summary = result
@@ -230,12 +231,7 @@ fn (mut m ModuleSources) header(mut capture Capture) !&ImportSummary {
 fn (mut c Capture) inventory(layout ModuleLayout) !&ModuleSources {
 	if known := c.modules[layout.base] { return known }
 	if !os.is_abs_path(layout.base) {
-		uri := layout.base
-		header := c.file(uri, false)!
-		return &ModuleSources{
-			files:   [uri]
-			summary: header
-		}
+		return &ModuleSources{ files: [layout.base] }
 	}
 	mut result := SourceInventory{
 		config:   c.config
@@ -243,11 +239,14 @@ fn (mut c Capture) inventory(layout ModuleLayout) !&ModuleSources {
 		overlays: c.overlays
 	}
 	root := c.known(layout.base)!
-	result.scan(root, root.path in layout.subdirs)!
+	nested := root.path in layout.subdirs
+	depth := if nested { ScanDepth.recursive } else { .directory }
+	result.scan(root, depth)!
 	for path in layout.subdirs {
 		if path in result.visited { continue }
 		listing := c.known(path)!
-		if !listing.entries.includes('v.mod') { result.scan(listing, true)! }
+		if listing.entries.includes('v.mod') { continue }
+		result.scan(listing, .recursive)!
 	}
 	mut extras := map[string]bool{}
 	for dir, _ in result.visited {
@@ -498,23 +497,26 @@ fn (mut d Loader) module(layout ModuleLayout) !(Module[string], []int) {
 	root := layout.base
 	mut source := d.capture.inventory(layout)!
 	header := source.header(mut d.capture)!
-	mut enabled := map[string]bool{}
 	mut conditions := BuildConditions{}
 	platform := d.capture.config.target
-	for edge in header.paths {
-		active := conditions.evaluate(edge.guard, platform) or { false }
-		enabled[edge.path] = active || enabled[edge.path]
-	}
 	implicit := d.capture.implicit
-	capacity := enabled.len + implicit.len
+	capacity := header.paths.len + implicit.len
 	mut targets := []Directory{cap: capacity}
 	mut links := []int{cap: capacity}
-	for path, active in enabled {
-		target := d.resolve(root, path)!
+	mut active := false
+	paths := header.paths
+	for slot, edge in paths {
+		enabled := conditions.evaluate(edge.guard, platform) or { false }
+		active = active || enabled
+		next := slot + 1
+		if next < paths.len && paths[next].path == edge.path { continue }
+		target := d.resolve(root, edge.path)!
+		linked := active
+		active = false
 		if target.base == '' { continue }
-		slot := d.schedule(target)
-		targets << Directory{path, target.base}
-		if active { links << slot }
+		id := d.schedule(target)
+		targets << Directory{edge.path, target.base}
+		if linked { links << id }
 	}
 	for directory in implicit {
 		if root == directory.path { continue }

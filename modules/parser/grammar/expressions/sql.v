@@ -19,6 +19,10 @@ const sql_clause_words = [
 	'on',
 ]!
 
+fn (mut p TokenCursor) sql_query() bool {
+	return p.word(p.cursor) == 'sql' && p.peek() == .identifier
+}
+
 fn (mut p Parser) sql_start(marker Marker) Dispatch {
 	p.bump()
 	p.pending << Node{marker, .sql_expression}

@@ -214,10 +214,10 @@ const request_handlers = map[string]RequestHandler{
 	goto_impl:                           Session.navigate
 	prepare_calls_method:                Session.prepare_hierarchy
 	'textDocument/prepareTypeHierarchy': Session.prepare_hierarchy
-	incoming_calls_method:               Session.related_calls
-	'callHierarchy/outgoingCalls':       Session.related_calls
-	supertypes_method:                   Session.related_types
-	'typeHierarchy/subtypes':            Session.related_types
+	incoming_calls_method:               Session.hierarchy
+	outgoing_calls_method:               Session.hierarchy
+	supertypes_method:                   Session.hierarchy
+	'typeHierarchy/subtypes':            Session.hierarchy
 	'textDocument/references':           Session.references
 	'codeLens/resolve':                  Session.resolve_lens
 	'textDocument/codeLens':             Session.code_lenses

@@ -192,11 +192,10 @@ fn (s FileScope) members(receiver MemberReceiver,
 		typ.nominal()?
 	}
 	use := receiver.use(role, owner.kind)?
-	mut base := w.representation(typ, .receiver)
-	if use.access in [.initializer, .layout] {
-		aggregate := s.member_owner(base?)?
-		if aggregate.kind != .aggregate { return none }
-	}
+	fields := use.access in [.initializer, .layout]
+	view := if fields { TypeView.initializer } else { .receiver }
+	mut base := w.representation(typ, view)
+	if fields && base?.nominal()?.kind != .aggregate { return none }
 	root := w.member_scope(owner.owner)?
 	promote := instance || role == .field
 	reach := if promote { MemberReach.promoted } else { .aliases }

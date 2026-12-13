@@ -58,7 +58,7 @@ fn (mut p Parser) primary(marker Marker, rules ExprRules) Dispatch {
 		p.bump()
 		return p.complete(marker, .name)
 	}
-	if p.word(p.cursor) == 'sql' && p.peek() == .identifier {
+	if p.sql_query() {
 		return p.sql_start(marker)
 	}
 	if rules.has(.pattern) && p.definite_type(p.cursor) {

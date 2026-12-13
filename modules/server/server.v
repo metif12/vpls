@@ -43,7 +43,7 @@ pub mut:
 	max_pending_bytes int = 64 * 1024 * 1024
 mut:
 	session &Session
-	failed  ?WorkspaceVersion
+	indexed ?WorkspaceVersion
 	pending Queue[DocumentJob]
 	active  ?&ActiveJob
 }
@@ -84,10 +84,8 @@ fn (mut s Server) maintain(mut messages Mailbox) ! {
 	if s.session.state != .running { return }
 	mut d := &s.session.documents
 	version := d.workspace_version()
-	imports := s.session.pending_imports()
-	stale := d.needs_warmup(version) || imports != none
-	warm := stale && s.failed != ?WorkspaceVersion(version)
 	publications := d.publications(version)
+	warm := d.folders.len > 0 && s.indexed != ?WorkspaceVersion(version)
 	if !warm && publications == none { return }
 	token := messages.idle() or { return }
 	d.files.cancel_with(token)
@@ -96,12 +94,12 @@ fn (mut s Server) maintain(mut messages Mailbox) ! {
 		publisher.update(mut d, mut s.Outbox)!
 	}
 	if !warm || token.cancelled() { return }
-	s.session.prime_workspace(imports) or {
+	s.session.prime_workspace() or {
 		if token.cancelled() { return }
-		s.failed = version
 		log := LogMessage{ message: 'workspace indexing: ${err}' }
 		s.send(Notification.packet('window/logMessage', log))!
 	}
+	s.indexed = version
 }
 
 fn (mut s Server) dispatch(mut messages Mailbox) !DispatchResult {

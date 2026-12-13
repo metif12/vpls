@@ -1,15 +1,14 @@
 module main
 
-import modules.analysis { Project, Source }
+import modules.analysis { Files }
 import modules.project {
 	BuildConfig,
 	Disk,
-	Module,
 	Membership,
 	Discovery,
 }
 import modules.testkit.semantic { ProjectModel }
-import modules.vfs { FileId, Store }
+import modules.vfs { Store }
 
 fn Campaign.discovery_corpus(args []string) ! {
 	if args.len < 1 {
@@ -21,37 +20,26 @@ fn Campaign.discovery_corpus(args []string) ! {
 	workspace := discovery.discover(directories: [path])!
 	mut store := &Store{}
 	membership := Membership.load(mut store, workspace)!
-	mut inputs := []Module[analysis.Source]{cap: membership.modules.len}
-	mut revision := u64(0)
-	for input in membership.modules {
-		sources := Campaign.sources(store, input.files)!
-		inputs << Module[analysis.Source]{input.path, sources}
-		first := sources[0] or { continue }
-		revision = first.view.revision
+	mut files := Files.new(store)
+	mut links, mut count := 0, 0
+	for modules in membership.groups {
+		snapshot := files.snapshot(modules, none)!
+		model := ProjectModel{snapshot}
+		Membership.load(mut store, workspace)!
+		links += Campaign.verify_group(model, store, modules)!
+		count += modules.len
 	}
-	snapshot := Project.new(revision, inputs, none)!
-	model := ProjectModel{snapshot}
-	Membership.load(mut store, workspace)!
-	mut links := 0
-	for id, _ in membership.owners {
-		source := snapshot.source(id) or { return error('missing source') }
-		assert store.view(id)! == source.view
-		links += model.verify(source)
-	}
-	for input in membership.modules {
-		resolved := input.path as project.ResolvedModule
-		println('${resolved.targets}')
-	}
-	count := membership.owners.len
-	println('modules=${inputs.len}; files=${count}; links=${links}')
+	total := membership.owners.len
+	println('modules=${count}; files=${total}; links=${links}')
 }
 
-fn Campaign.sources(store &Store, files []FileId) ![]analysis.Source {
-	mut sources := []analysis.Source{cap: files.len}
-	mut registry := analysis.Files.new(store)
-	for id in files {
-		view := store.view(id)!
-		sources << registry.source(view)!
+fn Campaign.verify_group(model ProjectModel, store &Store,
+	modules project.ModuleInputs) !int {
+	mut links := 0
+	for input in modules {
+		resolved := input.path as &project.ResolvedModule
+		println('${resolved.targets}')
+		links += model.verify_files(store, input.files)!
 	}
-	return sources
+	return links
 }

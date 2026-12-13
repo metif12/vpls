@@ -1468,7 +1468,7 @@ fn test_stdio_imports_are_resolved_in_their_own_module() {
 	assert client.process.stderr_slurp() == ''
 }
 
-fn test_stdio_detached_document_keeps_navigation_and_workspace_scope() {
+fn test_stdio_nested_document_keeps_navigation_and_workspace_scope() {
 	root := @VMODROOT + '/build/stdio_nested_${os.getpid()}'
 	child := root + '/tools-bin/lib'
 	os.mkdir_all(child)!
@@ -1482,10 +1482,8 @@ fn test_stdio_detached_document_keeps_navigation_and_workspace_scope() {
 	defer { client.close() }
 	folder := lsp.WorkspaceFolder{'file://${root}', 'nested'}
 	client.initialize_workspace([folder], 'utf-16')!
-	query := '{"query":"Nested"}'
-	before := client.call('workspace/symbol', query)!
-	symbols := json2.decode[[]SymbolInformation](before.json_str())!
-	assert symbols.len == 0
+	symbols := client.symbols('Nested')!
+	assert symbols.map(it.location.uri) == ['file://${child}/types.v']
 	uri := 'file://${child}/main.v'
 	params := '{"textDocument":{"uri":"${uri}"},' +
 		'"position":{"line":1,"character":14}}'
@@ -1508,18 +1506,15 @@ fn test_stdio_detached_document_keeps_navigation_and_workspace_scope() {
 		'"params":{"textDocument":{"uri":"${uri}","version":2},' +
 		'"contentChanges":[{"text":${overlay_text}}]}}'
 	client.send(changed)
-	overlay := client.call('workspace/symbol', '{"query":"overlay"}')!
-	assert (overlay as []json2.Any).len == 0
+	assert client.symbols('overlay')!.map(it.location.uri) == [uri]
 	client.close_document(uri)
 	gone := client.call('workspace/symbol', '{"query":"overlay"}')!
 	assert (gone as []json2.Any).len == 0
-	assert client.symbols('Nested')!.len == 0
+	assert client.symbols('Nested')! == symbols
 	assert client.call('textDocument/definition', params)!.json_str() ==
 		definition.json_str()
 	client.send(opened)
-	restored := client.call('workspace/symbol', query)!
-	items_after_open := json2.decode[[]SymbolInformation](restored.json_str())!
-	assert items_after_open.len == 0
+	assert client.symbols('Nested')! == symbols
 	client.shutdown()!
 	assert client.process.stderr_slurp() == ''
 }
@@ -1604,7 +1599,7 @@ fn test_stdio_unsaved_file_preserves_references_after_saving_and_closing() {
 		'"position":{"line":2,"character":24},' +
 		'"context":{"includeDeclaration":true}}'
 	locations := client.document[[]Location]('references', references)!
-	assert locations == expected[..2]
+	assert locations == expected
 	assert !os.exists(root + '/unindexed/unsaved.v')
 	changed := unsaved.replace('import left', 'import right')
 	change := '{"jsonrpc":"2.0","method":"textDocument/didChange",' +
@@ -2280,6 +2275,16 @@ fn test_stdio_resolves_code_lenses_across_build_contexts() {
 	calls := client.lens_locations(lenses[0], '2 references', uri)!
 	call := Range{Position{2, 19}, Position{2, 22}}
 	assert calls == [Location{int_uri, call}, Location{string_uri, call}]
+	point := '{"textDocument":{"uri":"${uri}"},' +
+		'"position":{"line":2,"character":7}}'
+	method := 'prepareCallHierarchy'
+	roots := client.document[[]HierarchyItem](method, point)!
+	assert roots.len == 1
+	item := '{"item":${json2.encode(roots[0])}}'
+	reply := client.call('callHierarchy/incomingCalls', item)!
+	incoming := json2.decode[[]lsp.IncomingCall](reply.json_str())!
+	assert incoming.map(it.from.uri).sorted() == [int_uri, string_uri]
+	assert incoming.all(it.from_ranges == [call])
 	os.write_file(caller, saved.replace('shared.use()', ''))!
 	event := '{"changes":[{"uri":"${int_uri}","type":2}]}'
 	client.send('{"jsonrpc":"2.0","method":"workspace/didChangeWatchedFiles",' +

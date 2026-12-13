@@ -79,7 +79,7 @@ fn (w &World) container_methods() ?&MemberNames {
 	mut names := &MemberNames{}
 	for slot in 0 .. w.ids.len {
 		if w.control.checkpoint(0) { return none }
-		index := w.inputs.index(slot)
+		index := w.inputs.candidate(slot, .receiver) or { continue }
 		names.include_containers(index, w.control)?
 	}
 	members.containers = names

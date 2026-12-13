@@ -1,6 +1,6 @@
 module main
 
-import modules.analysis { Project, Source }
+import modules.analysis { Files }
 import modules.project {
 	BuildConfig,
 	Disk,
@@ -9,7 +9,7 @@ import modules.project {
 	Discovery,
 }
 import modules.testkit.semantic { ProjectModel }
-import modules.vfs { Store }
+import modules.vfs { FileId, Store }
 import os
 
 fn Campaign.workspace_corpus(directory string) ! {
@@ -40,19 +40,14 @@ fn Campaign.check_module(path string, config BuildConfig) !(int, int) {
 	loaded := discovery.discover(directories: [path])!
 	mut store := &Store{}
 	membership := Membership.load(mut store, loaded)!
-	files := membership.modules[0].files
-	if files.len == 0 {
-		return 0, 0
-	}
-	sources := Campaign.sources(store, files)!
-	view := sources[0].view
-	input := Module[analysis.Source]{'corpus', sources}
-	snapshot := Project.new(view.revision, [input], none)!
+	files := membership.groups[0][0].files
+	if files.len == 0 { return 0, 0 }
+	view := store.view(files[0])!
+	mut registry := Files.new(store)
+	input := Module[FileId]{'corpus', files}
+	snapshot := registry.snapshot([input], none)!
 	model := ProjectModel{snapshot}
-	mut links := 0
-	for source in sources {
-		links += model.verify(source)
-	}
+	links := model.verify_files(store, files)!
 	Membership.load(mut store, loaded)!
 	assert store.view(view.id)! == view
 	return files.len, links

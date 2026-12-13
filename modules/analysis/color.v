@@ -162,7 +162,7 @@ pub fn (mut p Project) colors(file FileId, sites ColorIndex) ![]ColorLiteral {
 		return cached.items
 	}
 	source := p.source(file) or { return error('color source missing') }
-	regions := source.queries.syntax.tree.walk()
+	regions := source.queries.tree(0).walk()
 	mut query := ColorBindings{source, p, regions, none, {}}
 	alpha := if target := sites.selection { target.alpha } else { u8(255) }
 	mut items := []ColorLiteral{cap: sites.items.len}

@@ -30,6 +30,10 @@ pub fn (s Source) index() &Index {
 	return revision.index()
 }
 
+pub fn (s Source) declarations() &hir.IndexRevision {
+	return s.queries.revision
+}
+
 fn (s Source) revise(content string, control Control) !Source {
 	view := s.view.with_content(content)!
 	mut buffer := s.queries.parsing
@@ -62,13 +66,8 @@ fn (s Source) query_id(target RegionTarget) !BodyId {
 }
 
 fn (s Source) select_region(id BodyId) Element {
-	mut tree := s.queries.syntax.tree
-	for key in [BodyId(0), id]! {
-		entry := s.queries.cached(key) or { continue }
-		parsed := entry.value.parsed or { continue }
-		tree = parsed.tree
-		break
-	}
+	tree := s.queries.tree(id)
+	if id == 0 { return tree.root() }
 	mut walk := tree.walk()
 	return s.index().surface.region_node(id, mut walk) or { tree.root() }
 }

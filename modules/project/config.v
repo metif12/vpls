@@ -131,6 +131,11 @@ fn (c &BuildConfig) select_defaults(mut files []EntryPath) {
 	files.trim(count)
 }
 
+fn (c BuildConfig) test_file(path string) bool {
+	if !path.contains('_test.') { return false }
+	return pref.is_test_file_for_platform(path, 'c', c.target)
+}
+
 pub fn (source &Discovery) run_file(uri string) !RunFile {
 	c := source.config
 	path := LocalPath.from_uri(uri)!
@@ -139,21 +144,14 @@ pub fn (source &Discovery) run_file(uri string) !RunFile {
 	if regular && !file.contains('_default.') {
 		return RunFile{path, .program}
 	}
-	test := pref.is_test_file_for_platform(file, 'c', c.target)
+	test := c.test_file(file)
 	if !test && !regular {
 		return error('file is excluded from the current build')
 	}
 	directory := DirectoryListing.read(source.fs, os.dir(path))!
-	mut scan := SourceScan{ config: c }
-	mut selected := scan.files(directory)!
-	c.select_defaults(mut selected)
-	for entry in selected {
-		member := entry.resolve(source.fs) or { continue }
-		if member != path { continue }
-		if test { return error('test file is also a regular module source') }
-		return RunFile{path, .program}
-	}
-	if test { return RunFile{path, .test} }
+	selected := LocalPath.uri(path)! in directory.sources(c)!
+	if selected && !test { return RunFile{path, .program} }
+	if test && !selected { return RunFile{path, .test} }
 	return error('entry point is excluded from this module')
 }
 

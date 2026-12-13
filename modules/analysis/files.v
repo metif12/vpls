@@ -58,7 +58,10 @@ fn (m &FileMemo) symbols(mode OutlineMode) ?Outline {
 }
 
 fn (mut m FileMemo) publish(file &Parse) {
-	if mut owner := m.queries { owner.input(file) }
+	if mut owner := m.queries {
+		owner.input(file)
+		owner.published = file
+	}
 	if old := m.parsed {
 		if old.tree.source != file.tree.source { m.outline = none }
 	}
@@ -77,14 +80,13 @@ fn (m &FileMemo) previous(entry EntryPoint) ?&Parse {
 
 @[heap; noinit]
 pub struct Files {
-	Control
+	OutlineScanner
 	store &Store
 mut:
 	recency &Cache[FileMemo]   = &Cache[FileMemo]{}
 	bodies  &Cache[RegionMemo] = &Cache[RegionMemo]{}
 	files   map[FileId]&FileEntry
 	pinned  map[FileId]bool
-	parsing &ParseBuffer = &ParseBuffer{ limit: 1024 * 1024 }
 }
 
 pub fn Files.new(store &Store) &Files {
@@ -120,11 +122,13 @@ fn (mut d Files) input(view View) &FileEntry {
 pub fn (mut d Files) seed(sources CapturedSources) {
 	for uri, file in sources {
 		parsed := file.syntax or { continue }
-		if d.matching_file(uri, parsed.tree.source) != none { continue }
 		id := d.store.id(uri) or { continue }
 		view := d.store.view(id) or { continue }
-		if view.text.content != parsed.tree.source { continue }
+		content := view.text.content
+		if content != parsed.tree.source { continue }
 		mut memo := d.input(view)
+		old := memo.value.parsed
+		if old != none && old.tree.source == content { continue }
 		memo.value.publish(parsed)
 		memo.value.imports = file.imports
 	}
@@ -259,7 +263,7 @@ pub fn (mut d Files) symbols(view View, mode OutlineMode) !Outline {
 	prior := memo.value.symbols(mode)
 	old := memo.value.parsed
 	tree := d.parse_cached(mut memo, .declarations)!.syntax.tree
-	scan := SymbolScan{d.Control, mode}
+	scan := SymbolScan{d.Control, mode, view.revision}
 	outline := if prior != none && old != none {
 		if voidptr(old.tree) == voidptr(tree) { return prior }
 		scan.revise(prior, old.tree, tree)!
@@ -290,15 +294,8 @@ pub fn (d &Files) inputs() SourceInputs {
 	}
 }
 
-fn (d &Files) matching_file(uri string, content string) ?&FileEntry {
-	id := d.store.id(uri)?
-	memo := d.files[id] or { return none }
-	file := memo.value.parsed?
-	return if file.tree.source == content { memo } else { none }
-}
-
-pub fn (d &Files) cached_imports(uri string, content string) ?&ImportSummary {
-	memo := d.files[d.store.id(uri)?] or { return none }
+pub fn (d &Files) summary(id ?FileId, content string) ?&ImportSummary {
+	memo := d.files[id?] or { return none }
 	value := &memo.value
 	if value.view.text.content == content {
 		if summary := value.imports { return summary }
@@ -381,35 +378,46 @@ pub fn (mut d Files) cancel_with(token ?&Cancellation) {
 fn (mut d Files) clear() {
 	d.parsing.clear()
 	for id in d.files.keys() { d.release(id) }
-	d = Files{ store: d.store, Control: d.Control, parsing: d.parsing }
+	d = Files{ store: d.store, OutlineScanner: d.OutlineScanner }
 }
 
 pub struct OutlineSource {
-pub:
-	uri    string
-	text   &text.Snapshot @[required]
 	syntax ?&Parse
+	rows   ?Outline
+pub:
+	uri  string         @[required]
+	text &text.Snapshot @[required]
 }
 
-pub fn (mut d Files) disk_outline[T](input OutlineSource, mut output T) ! {
-	content := input.text.content
-	memo := d.matching_file(input.uri, content)
-	parsed := if entry := memo {
-		d.poll(0)!
-		if ready := entry.value.symbols(.full) {
-			ready.write(mut output)!
-			return d.poll(0)
-		}
-		entry.value.parsed or { return error('missing cached syntax') }
-	} else if fresh := input.syntax {
-		if fresh.tree.source != content {
-			return error('outline source changed')
-		}
-		fresh
-	} else {
-		d.parsing.source(content, .declarations, d.Control)!
+pub fn (d &Files) outline(uri string, snapshot &text.Snapshot,
+	parsed ?&Parse) OutlineSource {
+	input := OutlineSource{parsed, none, uri, snapshot}
+	id := d.store.id(uri) or { return input }
+	memo := d.files[id] or { return input }
+	file := memo.value.parsed or { return input }
+	if file.tree.source != snapshot.content { return input }
+	return OutlineSource{file, memo.value.symbols(.full), uri, snapshot}
+}
+
+pub struct OutlineScanner {
+	Control
+mut:
+	parsing &ParseBuffer = &ParseBuffer{ limit: 4 * 1024 * 1024 }
+}
+
+pub fn (mut s OutlineScanner) scan[T](src OutlineSource, mut out T) !&Tree {
+	s.poll(0)!
+	content := src.text.content
+	parsed := src.syntax or {
+		s.parsing.source(content, .declarations, s.Control)!
 	}
-	root := (parsed.tree).root()
-	scan := SymbolScan{ Control: d.Control }
-	scan.visit(root.children(), 0, mut output)!
+	tree := parsed.tree
+	if tree.source != content { return error('outline source changed') }
+	if ready := src.rows {
+		ready.write(mut out)!
+		return tree
+	}
+	scan := SymbolScan{ Control: s.Control }
+	scan.visit(tree.root().children(), 0, mut out)!
+	return tree
 }

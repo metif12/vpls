@@ -10,9 +10,9 @@ pub:
 }
 
 fn (group Module[T]) linked(active bool) Module[T] {
-	path := group.path as ResolvedModule
+	path := group.path as &ResolvedModule
 	if active || !path.globals { return group }
-	hidden := ResolvedModule{ ...path, globals: false }
+	hidden := &ResolvedModule{ ...path, globals: false }
 	return Module[T]{hidden, group.files}
 }
 
@@ -39,16 +39,32 @@ pub:
 	globals     bool
 }
 
-pub type ModulePath = ResolvedModule | string
+pub type ModulePath = &ResolvedModule | string
+
+pub fn (p ModulePath) == (other ModulePath) bool {
+	if p is string { return other is string && p == other }
+	if other is string { return false }
+	first := p as &ResolvedModule
+	second := other as &ResolvedModule
+	return voidptr(first) == voidptr(second) || *first == *second
+}
 
 pub fn (p ModulePath) identity() string {
 	return match p {
 		string { p }
-		ResolvedModule { p.base }
+		&ResolvedModule { p.base }
 	}
 }
 
-fn (p ResolvedModule) bindings(modules map[string]int) !map[string]int {
+fn (p &ResolvedModule) target(path string) ?string {
+	for index := p.targets.len - 1; index >= 0; index-- {
+		edge := p.targets[index]
+		if edge.module_path == path { return edge.path }
+	}
+	return none
+}
+
+fn (p &ResolvedModule) bindings(modules map[string]int) !map[string]int {
 	mut bindings := map[string]int{}
 	for target in p.targets {
 		id := modules[target.path] or {
@@ -105,7 +121,7 @@ pub fn ModuleImports.from[T](modules []Module[T]) !ModuleImports {
 			graph.bindings << paths
 			continue
 		}
-		resolved := path as ResolvedModule
+		resolved := path as &ResolvedModule
 		if resolved.globals { graph.providers << slot }
 		names := resolved.bindings(paths)!
 		graph.bindings << names
@@ -158,11 +174,11 @@ fn ModuleSet.coalesce(groups []ModuleSet) []ModuleSet {
 	mut modules := map[string]Module[string]{}
 	for group in groups {
 		for input in group {
-			path := input.path
-			name := path.identity()
+			path := input.path as &ResolvedModule
+			name := path.base
 			if name in modules && modules[name] != input { return groups }
-			if path is ResolvedModule && path.globals { providers[name]++ }
 			modules[name] = input
+			if path.globals { providers[name]++ }
 		}
 	}
 	for _, count in providers {
@@ -171,59 +187,60 @@ fn ModuleSet.coalesce(groups []ModuleSet) []ModuleSet {
 	return [ModuleSet(modules.values())]
 }
 
-fn (modules ModuleSet) graph() !ModuleGraph {
-	imports := ModuleImports.from(modules)!
-	mut owners := map[string]int{}
-	for slot, group in modules {
-		for uri in group.files { owners[uri] = slot }
-	}
-	return ModuleGraph{imports, owners, modules}
-}
-
-pub struct ModuleGraph {
-	imports ModuleImports
-	owners  map[string]int
-pub:
-	modules ModuleSet
-}
-
-pub fn (g &ModuleGraph) import_uri(uri string, path string) ?string {
-	caller := g.owners[uri] or { return none }
-	target := g.imports.bindings[caller][path] or { return none }
-	return g.modules[target].files[0] or { none }
-}
-
 pub enum Reachability {
 	dependencies
 	consumers
 }
 
-pub fn (g &ModuleGraph) reachable(uri string, scope ?Reachability) ?ModuleSet {
-	slot := g.owners[uri] or { return none }
-	direction := scope or { return g.modules }
-	mut required := [slot]
-	if direction == .consumers { g.imports.extend(mut required, direction) }
-	if required.len == g.modules.len { return g.modules }
-	g.imports.extend(mut required, .dependencies)
+pub struct ModuleContext {
+	modules ModuleSet
+	slot    int
+}
+
+pub fn (c ModuleContext) import_uri(path string) ?string {
+	caller := c.modules[c.slot].path
+	target := if caller is &ResolvedModule {
+		caller.target(path)?
+	} else {
+		path
+	}
+	for group in c.modules {
+		if group.path.identity() != target { continue }
+		return group.files[0] or { none }
+	}
+	return none
+}
+
+fn (c ModuleContext) reachable(scope ?Reachability) !ModuleSet {
+	direction := scope or { return c.modules }
+	imports := ModuleImports.from(c.modules)!
+	mut required := [c.slot]
+	if direction == .consumers { imports.extend(mut required, direction) }
+	if required.len == c.modules.len { return c.modules }
+	imports.extend(mut required, .dependencies)
 	required.sort()
-	return required.map(g.modules[it])
+	return required.map(c.modules[it])
+}
+
+struct ModuleSlot {
+	context int
+	index   int
 }
 
 pub struct WorkspaceFile {
 pub:
-	imports  &ImportSummary = ast.no_imports
-	contexts int
-	slot     int
+	imports &ImportSummary = ast.no_imports
+	slots   []ModuleSlot
 }
 
 pub fn (f WorkspaceFile) context() ?int {
-	return if f.contexts == 1 { f.slot } else { none }
+	return if f.slots.len == 1 { f.slots[0].context } else { none }
 }
 
 pub struct WorkspaceGraph {
 	SourceSelection
 pub:
-	contexts []ModuleGraph
+	contexts []ModuleSet
 	files    map[string]WorkspaceFile
 	local    SortedStrings
 }
@@ -232,27 +249,26 @@ pub fn (g &WorkspaceGraph) membership(uri string) WorkspaceFile {
 	return g.files[uri] or { WorkspaceFile{} }
 }
 
-pub fn (g &WorkspaceGraph) context(uri string) ?ModuleGraph {
-	slot := g.membership(uri).context()?
-	return g.contexts[slot]
+pub fn (g &WorkspaceGraph) context(uri string) ?ModuleContext {
+	file := g.files[uri] or { return none }
+	modules := g.contexts[file.context()?]
+	return ModuleContext{modules, file.slots[0].index}
 }
 
-pub fn (g &WorkspaceGraph) builds(uri string, scope ?Reachability) []ModuleSet {
+pub type Builds = []ModuleSet
+
+pub fn (g &WorkspaceGraph) builds(uri string, via ?Reachability) !Builds {
 	file := g.files[uri] or { return [] }
-	contexts := if slot := file.context() {
-		g.contexts[slot..slot + 1]
-	} else {
-		g.contexts
-	}
-	mut sets := []ModuleSet{cap: file.contexts}
-	for context in contexts {
-		modules := context.reachable(uri, scope) or { continue }
-		sets << modules
+	mut sets := Builds{ cap: file.slots.len }
+	for slot in file.slots {
+		modules := g.contexts[slot.context]
+		context := ModuleContext{modules, slot.index}
+		sets << context.reachable(via)!
 	}
 	return sets
 }
 
 pub fn (g &WorkspaceGraph) dependencies(uri string) ?ModuleSet {
 	context := g.context(uri)?
-	return context.reachable(uri, Reachability.dependencies)
+	return context.reachable(Reachability.dependencies) or { none }
 }

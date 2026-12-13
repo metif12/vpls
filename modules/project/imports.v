@@ -171,12 +171,7 @@ fn (mut search DirectoryImports) exports(names SortedStrings) !ExportPaths {
 }
 
 fn (mut c Capture) import_paths(root SourceRoot, mut paths []string) ! {
-	mut dirs := c.import_directories(root, .imports)!
-	for directory, _ in c.overlays {
-		if !root.contains(directory) { continue }
-		dirs << directory[root.len..].trim_left(os.path_separator)
-	}
-	for relative in dirs {
+	for relative in c.directories_in(root, .imports)! {
 		parts := relative.split(os.path_separator)
 		if !parts.all(it.is_identifier()) { continue }
 		paths << parts.join('.')
@@ -186,6 +181,16 @@ fn (mut c Capture) import_paths(root SourceRoot, mut paths []string) ! {
 enum DirectoryScope {
 	imports
 	workspace
+}
+
+fn (mut c Capture) directories_in(root SourceRoot,
+	scope DirectoryScope) ![]string {
+	mut dirs := c.import_directories(root, scope)!
+	for directory, _ in c.overlays {
+		if !root.contains(directory) { continue }
+		dirs << directory[root.len..].trim_left(os.path_separator)
+	}
+	return dirs
 }
 
 fn (mut c Capture) import_directories(root string,
@@ -229,7 +234,7 @@ fn GitDirectories.read(root string, control Control) ?[]string {
 	mut args := ['-C', root, '-c', 'core.fsmonitor=false']
 	args << ['ls-files', '-co', '--exclude-standard', '-z']
 	args << ['--', '*.v', 'v.mod']
-	command := process.Command{git, args, none}
+	command := process.Command{ program: git, args: args }
 	mut found := GitDirectories{}
 	command.run(control, found.collect) or { return none }
 	if found.pending.len > 0 || found.dirs.len == 0 { return none }

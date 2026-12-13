@@ -25,6 +25,16 @@ pub fn (c &Cache[T]) excess(limit uint) ?&CacheEntry[T] {
 	return if limit > 0 && recent.cost > limit { recent } else { c.oldest }
 }
 
+pub fn (c &Cache[T]) oldest_fitting(bytes uint) ?&CacheEntry[T] {
+	if bytes >= c.cost { return c.oldest }
+	mut cursor := c.oldest
+	for cursor != none {
+		if cursor.cost >= bytes { return cursor }
+		cursor = cursor.next
+	}
+	return c.oldest
+}
+
 fn (mut c Cache[T]) link(mut entry CacheEntry[T]) {
 	entry.previous = c.latest
 	if mut previous := c.latest {

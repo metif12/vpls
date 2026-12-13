@@ -175,6 +175,13 @@ mut:
 	ready ?&Index
 }
 
+pub fn (mut v IndexRevision) candidate(kind syntax.Kind) ?&Index {
+	if ready := v.ready { return ready }
+	mut walk := v.tree.walk()
+	walk.seek(kind)?
+	return v.index()
+}
+
 pub fn (mut v IndexRevision) index() &Index {
 	if index := v.ready { return index }
 	index := &Index{&DeclarationFile{v.file}, Surface.lower(v.tree)}

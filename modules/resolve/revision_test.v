@@ -270,8 +270,9 @@ fn read_module_inputs(store &Store, membership &Membership,
 		indexes[id] = registry.revise(parsed.tree)
 		registries[id] = registry
 	}
-	mut inputs := []Module[&hir.Index]{cap: membership.modules.len}
-	for input in membership.modules {
+	modules := membership.groups[0]
+	mut inputs := []Module[&hir.Index]{cap: modules.len}
+	for input in modules {
 		files := input.files.map(indexes[it] or { panic('missing index') })
 		inputs << Module[&hir.Index]{input.path, files}
 	}

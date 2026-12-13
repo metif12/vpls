@@ -2,6 +2,7 @@ module analysis
 
 import modules.hir { BodyId, Occurrence, Occurrences, SymbolId }
 import modules.vfs { FileId }
+import modules.lexer { Identifier }
 import modules.resolve { BindingBuffer, BindingFacts, World }
 
 struct ReferenceMemo {
@@ -36,10 +37,15 @@ fn (d Declaration) regions(project &Project) NamedRegions {
 	return NamedRegions{project, d, key}
 }
 
+enum ScanMode {
+	all
+	templates
+}
+
 fn (q NamedRegions) visit[T](mut visitor T, changed ?[]FileId) {
 	world := q.project.world
 	direct := changed or { q.decl.reference_files(world) }
-	for id in direct { q.scan(id, false, mut visitor) }
+	for id in direct { q.scan(id, .all, mut visitor) }
 	if changed != none || !q.decl.is_member() { return }
 	if !q.decl.item.modifiers.has(.exported) { return }
 	files := world.file_ids(none)
@@ -47,21 +53,21 @@ fn (q NamedRegions) visit[T](mut visitor T, changed ?[]FileId) {
 	mut visible := map[FileId]bool{}
 	for id in direct { visible[id] = true }
 	for id in files {
-		if id !in visible { q.scan(id, true, mut visitor) }
+		if id !in visible { q.scan(id, .templates, mut visitor) }
 	}
 }
 
-fn (q NamedRegions) scan[T](file FileId, templates bool, mut visitor T) {
+fn (q NamedRegions) scan[T](file FileId, mode ScanMode, mut visitor T) {
 	control := q.project.world.control
 	if control.checkpoint(0) { return }
 	source := q.project.source(file) or { return }
+	content := source.view.text.content
+	Identifier.find(content, q.name, 0) or { return }
 	surface := source.index().surface
 	slots := surface.templates
+	templates := mode == .templates
 	if templates && slots.len == 0 { return }
-	content := source.view.text.content
-	if !templates && !content.contains(q.name) { return }
-	parsed := source.queries.parsed() or { source.queries.syntax }
-	mut walk := parsed.tree.walk()
+	mut walk := source.queries.tree(0).walk()
 	count := if templates { slots.len } else { surface.items.len }
 	mut end := 0
 	for i in 0 .. count {

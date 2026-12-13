@@ -3,6 +3,8 @@ module server
 import modules.ast { ImportPath, Imports }
 import modules.hir { DefinitionLink, Span }
 import modules.analysis {
+	CallDirection,
+	CallHierarchy,
 	DefinitionSite,
 	Declaration,
 	Destination,
@@ -24,9 +26,7 @@ import modules.rpc { ArrayOutput, Fault, Payload }
 import modules.text { Encoding, Range }
 import modules.resolve { HierarchyDirection }
 import modules.sequence { sort_unique }
-import modules.task { Control }
 import modules.vfs { FileId, View }
-import modules.project as workspace
 
 struct ProjectPosition {
 	documents &Documents @[required]
@@ -121,7 +121,7 @@ fn (mut s Session) resolve_link(request Call) !Payload {
 	if range != expected { return invalid }
 	context := d.module_context(view.uri)!
 	name := path.borrowed_text()
-	target := context.import_uri(view.uri, name) or {
+	target := context.import_uri(name) or {
 		return Fault{.request_failed, 'import target is unavailable'}
 	}
 	resolved := DocumentLink[Range]{range, target, anchor, link.tooltip}
@@ -189,7 +189,6 @@ fn (point DocumentPosition) find[T](kind Lookup) !Payload {
 
 struct ImplementationSearch[T] {
 	DocumentPosition
-	control Control
 mut:
 	hits []T
 }
@@ -199,7 +198,7 @@ fn (mut s ImplementationSearch[T]) collect(project &Project,
 	point := s.DocumentPosition
 	origin := point.origin[T](query.source)!
 	for id in project.implementations(query)! {
-		s.control.poll(0)!
+		s.documents.files.poll(0)!
 		decl := project.declared(id.symbol()) or { continue }
 		s.hits << point.locate[T](decl.Destination, origin)!
 	}
@@ -208,26 +207,22 @@ fn (mut s ImplementationSearch[T]) collect(project &Project,
 fn (p DocumentPosition) implementations[T]() ![]T {
 	mut documents := p.documents
 	file := p.view.id
-	read := documents.workspace() or {
-		local := WorkspaceRead{ documents: documents }
-		project := local.focus(p.view)!
-		if project.implementation_at(file, p.offset) == none { return [] }
-		return err
-	}
-	sets := read.graph.builds(p.view.uri, none)
-	mut search := ImplementationSearch[T]{p, documents.files.Control, []}
-	if sets.len <= 1 {
-		base := read.focus(p.view)!
-		query := base.implementation_at(file, p.offset) or { return [] }
-		read.load(sets)!
-		mut project := base
-		if sets.len == 1 { project = documents.build(sets[0], base)! }
-		search.collect(project, query)!
+	local := documents.local_workspace()
+	base := local.focus(p.view)!
+	candidate := base.implementation_at(file, p.offset)
+	owners := local.graph.membership(p.view.uri).slots
+	if candidate == none && owners.len <= 1 { return [] }
+	read := documents.workspace(.consumers)!
+	sets := read.graph.builds(p.view.uri, none)!
+	read.load(sets)!
+	mut search := ImplementationSearch[T]{p, []}
+	if sets.len == 0 {
+		query := candidate or { return [] }
+		search.collect(base, query)!
 		return search.hits
 	}
-	read.load(sets)!
 	for modules in sets {
-		project := documents.build(modules, none)!
+		project := documents.build(modules, base)!
 		query := project.implementation_at(file, p.offset) or { continue }
 		search.collect(project, query)!
 	}
@@ -237,6 +232,7 @@ fn (p DocumentPosition) implementations[T]() ![]T {
 
 const prepare_calls_method = 'textDocument/prepareCallHierarchy'
 const incoming_calls_method = 'callHierarchy/incomingCalls'
+const outgoing_calls_method = 'callHierarchy/outgoingCalls'
 const supertypes_method = 'typeHierarchy/supertypes'
 
 fn (mut s Session) prepare_hierarchy(request Call) !Payload {
@@ -264,89 +260,86 @@ fn (mut s Session) prepare_hierarchy(request Call) !Payload {
 
 struct HierarchyQuery {
 	HierarchyFormat
-	documents &Documents
-	node      lsp.HierarchyItem
-	uri       string
-mut:
-	project &Project
+	target WorkspaceDeclaration
 }
 
-fn (mut d Documents) hierarchy(request Call) !HierarchyQuery {
+fn (mut s Session) hierarchy(request Call) !Payload {
 	params := request.arguments[lsp.HierarchyParams]()!
-	item := params.validated() or { return Fault{.invalid_params, err.msg()} }
-	anchor := d.view(item.data or { item.uri })!
+	node := params.validated() or {
+		return Fault{.invalid_params, err.msg()}
+	}
+	mut d := &s.documents
+	view := d.view(node.uri)!
+	uri := node.data or { view.uri }
+	anchor := if uri == view.uri { view } else { d.view(uri)! }
+	mut project := d.project(anchor)!
+	if project.source(view.id) == none { project = d.project(view)! }
+	start := node.selection.start
+	offset := view.text.offset(start, d.encoding) or { return Payload{} }
+	at := ProjectPosition{d, project, view.id, offset}
 	format := HierarchyFormat{d.encoding, anchor.uri, request.Control}
-	uri := d.uri(item.uri)!
-	return HierarchyQuery{format, d, item, uri, d.project(anchor)!}
+	query := at.hierarchy(node, format) or { return Payload{} }
+	return match request.method {
+		incoming_calls_method { query.related_calls(.incoming) }
+		outgoing_calls_method { query.related_calls(.outgoing) }
+		supertypes_method { query.related_types(.supertypes) }
+		else { query.related_types(.subtypes) }
+	}
 }
 
-fn (mut q HierarchyQuery) expand(reach ?workspace.Reachability) ! {
-	mut d := q.documents
-	if reach == ?workspace.Reachability(.dependencies) {
-		file := d.store.id(q.uri)
-		if file != none && q.project.source(file) != none { return }
-	}
-	read := d.workspace()!
-	if q.anchor !in read.graph.files { return }
-	context := read.graph.context(q.anchor) or {
-		return Fault{.request_failed, 'ambiguous module build context'}
-	}
-	modules := if direction := reach {
-		context.reachable(q.uri, direction) or { return }
-	} else {
-		context.modules
-	}
-	read.load([modules])!
-	q.project = d.build(modules, q.project)!
-}
-
-fn (q HierarchyQuery) resolve() ?Declaration {
-	source := q.project.source(q.documents.store.id(q.uri)?)?
-	node := q.node
-	offset := source.view.text.offset(node.selection.start, q.encoding) or {
-		return none
-	}
-	decl := source.declaration_at(offset)?
-	current := q.item(decl) or { return none }
+fn (at ProjectPosition) hierarchy(node lsp.HierarchyItem,
+	format HierarchyFormat) ?HierarchyQuery {
+	source := at.project.source(at.file)?
+	decl := source.declaration_at(at.offset)?
+	current := format.item(decl) or { return none }
 	if current.HierarchySymbol != node.HierarchySymbol { return none }
 	if current.range != node.range { return none }
-	return if current.selection == node.selection { decl } else { none }
+	if current.selection != node.selection { return none }
+	target := WorkspaceDeclaration{decl, at, decl.selection, none}
+	return HierarchyQuery{format, target}
 }
 
-fn (mut s Session) related_calls(request Call) !Payload {
-	mut query := s.documents.hierarchy(request)!
-	query.expand(workspace.Reachability.dependencies)!
-	mut decl := query.resolve() or { return Payload{} }
-	incoming := request.method == incoming_calls_method
-	uses_callers := incoming || decl.item.is_template()
-	if uses_callers && !decl.local_search(query.project) {
-		query.expand(workspace.Reachability.consumers)!
-		decl = query.resolve() or { return Payload{} }
+fn (q HierarchyQuery) related_calls(direction CallDirection) !Payload {
+	root := q.target.Declaration
+	if !root.item.is_function() { return Payload{} }
+	mut calls := CallHierarchy{ root: root, direction: direction }
+	if direction == .outgoing && !root.item.is_template() {
+		calls.collect(q.target.at.project)!
+	} else {
+		builds := q.target.builds(SearchScope.uses)!
+		builds.collect(mut calls)!
 	}
-	root := query.project.call_hierarchy(decl.symbol) or {
-		return Payload{}
+	groups := calls.finish()
+	return match direction {
+		.incoming { q.calls[lsp.IncomingCall](groups) }
+		.outgoing { q.calls[lsp.OutgoingCall](groups) }
 	}
-	if incoming {
-		return query.calls[lsp.IncomingCall](root.incoming()!)
-	}
-	return query.calls[lsp.OutgoingCall](root.outgoing()!)
 }
 
-fn (mut s Session) related_types(request Call) !Payload {
-	mut query := s.documents.hierarchy(request)!
-	query.expand(none)!
-	decl := query.resolve() or { return Payload{} }
-	project := query.project
-	root := project.type_declaration(decl.symbol.owner) or { return Payload{} }
-	supers := request.method == supertypes_method
-	direction := if supers { HierarchyDirection.supertypes } else { .subtypes }
-	mut items := ArrayOutput{}
-	for owner in root.related(direction)! {
-		request.poll(0)!
+struct RelatedTypes {
+	HierarchyQuery
+	direction HierarchyDirection
+mut:
+	seen  map[FileId]map[int]bool
+	items ArrayOutput
+}
+
+fn (mut r RelatedTypes) collect(project &Project) ! {
+	root := project.type_declaration(r.target.symbol.owner) or { return }
+	for owner in root.related(r.direction)! {
+		r.control.poll(0)!
+		if owner.ordinal in r.seen[owner.file] { continue }
+		r.seen[owner.file][owner.ordinal] = true
 		target := project.declared(owner.symbol()) or { continue }
-		items.write(query.item(target)!)
+		r.items.write(r.item(target)!)
 	}
-	return items.finish()
+}
+
+fn (q HierarchyQuery) related_types(via HierarchyDirection) !Payload {
+	builds := q.target.builds(SearchScope.hierarchy)!
+	mut result := RelatedTypes{ HierarchyQuery: q, direction: via }
+	builds.collect(mut result)!
+	return result.items.finish()
 }
 
 fn (mut s Session) hover(request Call) !Payload {

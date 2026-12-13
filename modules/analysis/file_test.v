@@ -86,8 +86,8 @@ fn test_import_query_normalizes_dependencies_without_semantic_lowering() {
 	assert after.paths.map(it.path) == before.paths.map(it.path)
 	assert before.paths.last().guard != ''
 	assert after.paths.last().guard == ''
-	assert files.cached_imports(view.uri, changed)?.module_name == 'newer'
-	assert files.cached_imports(view.uri, content)?.module_name == 'old'
+	assert files.summary(id, changed)?.module_name == 'newer'
+	assert files.summary(id, content)?.module_name == 'old'
 }
 
 fn test_import_tree_reuses_headers_and_reads_conditional_imports() {
@@ -632,6 +632,9 @@ fn test_shared_parse_inputs_are_charged_and_evicted_without_lowering() {
 	assert source.queries.slots.len == 0
 	assert files.bodies.cost == 0
 	assert file.syntax.tree.source == content
+	whole := Span{0, content.len}
+	tree := source.region(whole)!.tree
+	assert voidptr(tree) == voidptr(file.syntax.tree)
 	assert source.local(content.last_index('value')?, none) != none
 }
 

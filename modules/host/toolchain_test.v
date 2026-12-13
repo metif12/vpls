@@ -17,15 +17,20 @@ fn test_library_and_compiler_are_independent_capabilities() {
 	os.setenv('VMODULES', modules, true)
 	for compiler in ['', @VEXE] {
 		os.setenv('VPLS_VEXE', compiler, true)
-		for root in ['', library] {
-			os.setenv('VLIB', root, true)
-			tools := Toolchain.system()!
-			assert (tools.formatter != none) == (compiler != '')
-			workspace := tools.workspace
-			assert (workspace.implicit.len == 1) == (root != '')
-			if root == '' { continue }
-			assert workspace.implicit[0].path == os.real_path(builtin)
-		}
+		Library(library).verify(compiler != '')!
+	}
+}
+
+fn (lib Library) verify(available bool) ! {
+	for root in ['', string(lib)] {
+		os.setenv('VLIB', root, true)
+		tools := Toolchain.system()!
+		assert (tools.formatter != none) == available
+		implicit := tools.workspace.implicit
+		assert (implicit.len == 1) == (root != '')
+		if root == '' { continue }
+		builtin := os.join_path_single(root, 'builtin')
+		assert implicit[0].path == os.real_path(builtin)
 	}
 }
 
@@ -42,7 +47,14 @@ fn test_compiler_links_keep_the_selected_library_and_entry_point() {
 	script := [
 		'#!/bin/sh',
 		r'test -z "${VEXE+x}" || exit 1',
-		r'printf %s "$0" > "$4"',
+		r'test "$1 $2" = "fmt -no-migrate-json2" || exit 1',
+		r'if test "$#" = 3; then',
+		r'  test "$3" = "$VTMP/check.vsh" || exit 1',
+		r'  cat "$3"',
+		r'  exit',
+		r'fi',
+		r'test "$(cat)" = "module main" || exit 1',
+		r'printf %s "$0"',
 	]
 	os.write_file(installed, script.join('\n') + '\n')!
 	os.chmod(installed, 0o700)!
@@ -59,6 +71,8 @@ fn test_compiler_links_keep_the_selected_library_and_entry_point() {
 	assert driver.library()? == library
 	input := Document{'untitled:driver', 'module main\n'}
 	assert driver.format(input, Control{})! == alias
+	shell := Document{'file:///check.vsh', 'println(42)'}
+	assert driver.format(shell, Control{})! == shell.content
 }
 
 fn test_library_search_stays_within_the_compiler_installation() {

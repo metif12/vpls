@@ -408,12 +408,10 @@ fn test_disk_index_retires_and_reloads_stable_ids() {
 	id := store.set_disk(uri, 'first')!
 	store.remove_disk(uri)
 	assert store.set_disk(uri, 'second')! == id
-	key := folder + '/nested/'
-	dir := store.directories.dirs[key] or { panic('missing directory') }
-	assert dir.files == [int(id)]
+	assert store.disk(id)?.content == 'second'
 	change := ChangedUris.from([folder])
 	store.retain_disk(change)
-	assert store.directories.dirs.len == 0
+	assert store.disk(id) == none
 	after := store.visible_revision()
 	store.retain_disk(change)
 	assert store.visible_revision() == after

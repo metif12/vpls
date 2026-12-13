@@ -8,8 +8,8 @@ import modules.vfs { Store }
 
 fn read_outline(mut files Files, uri string, source text.Source) !Outline {
 	mut output := SymbolRows{}
-	input := OutlineSource{ uri: uri, text: source.indexed() }
-	files.disk_outline(input, mut output)!
+	input := files.outline(uri, source.indexed(), none)
+	files.scan(input, mut output)!
 	return Outline{ items: output }
 }
 
@@ -143,6 +143,34 @@ fn test_symbol_names_ignore_trivia_and_recover_missing_parts() {
 	assert Outline.read(missing.syntax.tree)!.items.len == 0
 }
 
+fn test_symbol_range_ends_after_its_inline_comment() {
+	mut store := &Store{}
+	line := 'fn sample() {} // attached'
+	uri := 'untitled:outline'
+	id := store.open(uri, 1, line)!
+	mut files := Files.new(store)
+	before := files.symbols(store.view(id)!, .full)!
+	edit := text.Edit{ text: line + '\n// next declaration\n' }
+	store.change(uri, 2, [edit], .utf16)!
+	after := files.symbols(store.view(id)!, .full)!
+	assert after.items[0].end == line.len
+	assert after.items == before.items
+	assert after.revision == before.revision
+}
+
+fn test_symbol_coordinates_change_with_equal_byte_offsets() {
+	uri := 'untitled:same-length'
+	mut store := &Store{}
+	id := store.open(uri, 1, '  fn sample() {}')!
+	mut files := Files.new(store)
+	before := files.symbols(store.view(id)!, .full)!
+	edit := text.Edit{ text: '\n fn sample() {}' }
+	store.change(uri, 2, [edit], .utf16)!
+	after := files.symbols(store.view(id)!, .full)!
+	assert after.items == before.items
+	assert after.revision > before.revision
+}
+
 fn test_deep_anonymous_members_use_an_explicit_stack() {
 	depth := 3000
 	source := 'struct Root { ' + 'next struct { '.repeat(depth) +
@@ -263,7 +291,7 @@ fn test_readonly_source_queries_do_not_publish_unaccounted_file_values() {
 	assert memo.value.outline == none
 	assert memo.value.imports == none
 	outline := read_outline(mut files, uri, view.text.Source)!.items
-	imports := files.cached_imports(uri, content)?
+	imports := files.summary(id, content)?
 	assert outline.map(it.name) == ['main']
 	assert imports.paths.map(it.path) == ['os']
 	assert memo.value.outline == none

@@ -1,6 +1,7 @@
 module project
 
 import os
+import runtime
 
 pub interface FileSystem {
 	canonical(path string) !string
@@ -58,4 +59,17 @@ pub fn (d Disk) read(path string) !string {
 		return error('expected a regular source file: ${path}')
 	}
 	return os.read_file(path)
+}
+
+pub const disk_workers = int_min(runtime.nr_jobs(), runtime.nr_cpus())
+
+pub type DiskFiles = []string
+
+pub fn (files DiskFiles) collect[T, R](reader R) ![][]T {
+	count := int_min(disk_workers, files.len)
+	mut jobs := []thread ![]T{cap: count}
+	for start in 0 .. count {
+		jobs << spawn reader.read_batch(files[start..])
+	}
+	return jobs.wait()
 }

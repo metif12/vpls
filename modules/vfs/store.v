@@ -24,7 +24,6 @@ mut:
 struct Entry {
 	uri string
 mut:
-	indexed  bool
 	disk     ?&Snapshot
 	overlay  ?&Document
 	changed  u64
@@ -68,15 +67,14 @@ pub fn (v View) at_revision(revision u64) View {
 @[heap]
 pub struct Store {
 mut:
-	ids         map[string]int
-	files       []Entry
-	directories DirectoryIndex[int]
-	disk_count  int
-	base        int
-	opened      []FileId
-	revision    u64
-	latest      ?int
-	cleared_at  u64
+	ids        map[string]int
+	files      []Entry
+	disk_count int
+	base       int
+	opened     []FileId
+	revision   u64
+	latest     ?int
+	cleared_at u64
 }
 
 fn (s &Store) entry(id FileId) ?&Entry {
@@ -257,10 +255,6 @@ fn (mut s Store) replace_disk(slot int, snapshot ?&Snapshot, revision u64) {
 		if voidptr(disk) == voidptr(snapshot) { return }
 	} else {
 		s.disk_count++
-		if !entry.indexed {
-			s.directories.append(entry.uri, slot)
-			entry.indexed = true
-		}
 	}
 	entry.disk = snapshot
 	s.revision = revision
@@ -276,18 +270,11 @@ pub fn (mut s Store) set_disk(uri string, content string) !FileId {
 	return id
 }
 
-pub fn (mut s Store) retain_disk(scope ChangedUris) {
+pub fn (mut s Store) retain_disk(scope UriFilter) {
 	if s.files.len == 0 { return }
 	revision := s.revision + 1
-	for dir in s.directories.drain(scope.directories) {
-		for slot in dir.files {
-			s.files[slot].indexed = false
-			s.replace_disk(slot, none, revision)
-		}
-	}
-	for uri in scope.files {
-		slot := s.ids[uri] or { continue }
-		if s.files[slot].uri != uri { continue }
+	for slot, file in s.files {
+		if file.disk == none || scope.includes(file.uri) { continue }
 		s.replace_disk(slot, none, revision)
 	}
 	if s.disk_count == 0 && s.opened.len == 0 { s = s.empty_at(revision) }
@@ -328,7 +315,7 @@ struct DiskUpdate {
 
 pub fn (mut s Store) update_disk(changes DiskChanges) ! {
 	if '' in changes { return error('empty document URI') }
-	mut updates := []DiskUpdate{}
+	mut updates := []DiskUpdate{cap: changes.len}
 	for uri, change in changes {
 		prior := s.id(uri)
 		if change == none && prior == none { continue }

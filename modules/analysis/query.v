@@ -14,13 +14,13 @@ import modules.parser { Parse, ParseBuffer }
 import modules.resolve { BindingFacts, SourceBindings }
 import modules.storage { Cache }
 import modules.task { Control }
-import modules.syntax { Element, Walk }
+import modules.syntax { Element, Tree, Walk }
 import modules.vfs { FileId }
 
 type RegionEntry = storage.CacheEntry[RegionMemo]
 
 struct ParsedRegion {
-	tree &syntax.Tree
+	tree &Tree
 	file ?&Parse
 }
 
@@ -72,10 +72,11 @@ struct Regions {
 	parsing  &ParseBuffer = &ParseBuffer{ limit: 1024 * 1024 }
 	revision &IndexRevision @[required]
 mut:
-	imports ?&ImportSummary
-	epoch   u64
-	slots   map[BodyId]&RegionEntry
-	cache   ?&Cache[RegionMemo]
+	published ?&Parse
+	imports   ?&ImportSummary
+	epoch     u64
+	slots     map[BodyId]&RegionEntry
+	cache     ?&Cache[RegionMemo]
 }
 
 fn (mut q Regions) input(parsed &Parse) {
@@ -117,6 +118,15 @@ fn (q &Regions) parsed() ?&Parse {
 	return q.cached(BodyId(0))?.value.parsed?.file
 }
 
+fn (q &Regions) tree(id BodyId) &Tree {
+	if full := q.parsed() { return full.tree }
+	if file := q.published { return file.tree }
+	if id == 0 { return q.syntax.tree }
+	entry := q.cached(id) or { return q.syntax.tree }
+	body := entry.value.parsed or { return q.syntax.tree }
+	return body.tree
+}
+
 fn (mut q Regions) query(id BodyId) &RegionEntry {
 	if entry := q.cached(id) { return entry }
 	mut cache := q.cache or {
@@ -143,6 +153,7 @@ fn (mut q Regions) discard(keep ?BodyId) {
 
 fn (mut q Regions) detach(imports ?&ImportSummary) {
 	q.imports = imports
+	q.published = none
 	q.discard(none)
 	q.cache = none
 }
@@ -203,13 +214,12 @@ fn (p &Project) regions(file FileId, range Span,
 	input := p.source(file) or { return error('missing source') }
 	id := input.query_id(range)!
 	root := input.select_region(id)
-	outline := input.queries.syntax
-	length := uint(input.view.text.content.len)
-	large := length > input.queries.parsing.limit && root.kind == .root
-	original := voidptr(root.tree) == voidptr(outline.tree)
+	limit := input.queries.parsing.limit
+	bytes := uint(input.view.text.content.len)
+	large := root.tree.packed_bytes() + bytes > limit
 	mut walk := Walk.single(root)
 	mut buffers := ?&RegionBuffers(none)
-	if large && original && outline.entry == .declarations {
+	if large && root.kind == .root {
 		bindings := resolve.BindingBuffer{ detail: detail }
 		bodies := hir.BodyLowering{ control: p.world.control }
 		buffers = &RegionBuffers{bodies, bindings}

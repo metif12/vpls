@@ -131,13 +131,13 @@ fn test_reference_target_switch_rechecks_excluded_homonym_projects() {
 	found := changed.references(.all)!
 	assert found.map(it.uri) == ['untitled:a', 'untitled:b', 'untitled:c']
 	mut primed := Session.new(store, workspace)
-	primed.documents.workspace()!
+	primed.documents.workspace(.consumers)!
 	subset := primed.documents.project(store.view(a)!)!
 	assert subset.source(b) != none
 	assert subset.source(c) == none
 }
 
-fn test_detached_peer_does_not_become_a_workspace_caller() {
+fn test_peer_becomes_a_caller_through_a_new_alias() {
 	root := @VMODROOT + '/build/reference-roots-${os.getpid()}'
 	for dir in ['a', 'dep', 'c'] {
 		os.mkdir_all(root + '/' + dir)!
@@ -169,13 +169,15 @@ fn test_detached_peer_does_not_become_a_workspace_caller() {
 	alias := 'module c\nimport dep\npub type Item = dep.Image'
 	session.documents.store.open('file://' + root + '/c/alias.v', 1, alias)!
 	warm := references.at(mut session, uri, point)
-	session.documents.graph = none
+	session.documents.consumers = none
 	cold := references.at(mut session, uri, point)
 	expected := (cold.outcome as Payload).decode[[]lsp.Location]()!
-	assert expected.len == 2
+	assert expected.len == 3
+	assert other_uri in expected.map(it.uri)
 	other_point := other.split_into_lines()[1].index('find')?
 	from_peer := references.at(mut session, other_uri, Position{1, other_point})
-	assert (from_peer.outcome as Payload).decode[[]lsp.Location]()!.len > 0
+	peer_hits := from_peer.outcome as Payload
+	assert peer_hits.decode[[]lsp.Location]()! == expected
 	assert (warm.outcome as Payload).decode[[]lsp.Location]()! == expected
 }
 
@@ -313,4 +315,43 @@ fn test_private_method_in_a_template_instantiated_by_its_consumer() {
 	changes := edit.changes?[uri]
 	assert changes.map(it.range.start) == [declaration, call]
 	assert changes.all(it.new_text == 'visit')
+}
+
+fn test_rename_resolves_each_test_in_its_own_module() {
+	root := os.join_path(os.temp_dir(), 'vpls-tests-${os.getpid()}')
+	base := root + '/lib/dep/'
+	os.mkdir_all(base)!
+	defer { os.rmdir_all(root) or { panic(err) } }
+	os.write_file(root + '/v.mod', 'Module {}')!
+	decl := 'module dep\npub fn read() {}'
+	os.write_file(base + 'item.v', decl)!
+	external := 'import dep\nfn test_use() { dep.read() }'
+	internal := 'module dep\nfn test_use() { read() }'
+	shadow := 'module dep_test\nfn read() {}\nfn test_use() { read() }'
+	os.write_file(base + 'public_test.v', external)!
+	os.write_file(base + 'private_test.v', internal)!
+	os.write_file(base + 'shadow_test.v', shadow)!
+	provider := Toolchain.system()!.workspace
+	mut session := Session.new(&Store{}, provider)
+	session.state = .running
+	session.documents.folders = [LocalPath(root).workspace_root()!]
+	uri := 'file://' + base
+	caller := uri + 'public_test.v'
+	source := uri + 'item.v'
+	expected := [source, uri + 'private_test.v', caller].sorted()
+	point := Position{1, 7}
+	closed := rename_in_workspace(mut session, source, point, 'load')
+	edits := (closed.outcome as Payload).decode[lsp.WorkspaceEdit]()!
+	assert edits.changes?.keys().sorted() == expected
+	mut store := session.documents.store
+	store.open(caller, 1, external)!
+	use := Position{1, external.all_after('\n').index('read')?}
+	opened := rename_in_workspace(mut session, caller, use, 'load')
+	reverse := (opened.outcome as Payload).decode[lsp.WorkspaceEdit]()!
+	assert reverse.changes? == edits.changes?
+	store.open(uri + 'private_test.v', 1, 'module dep')!
+	store.open(uri + 'unsaved_test.v', 1, internal)!
+	reply := references.at(mut session, source, point)
+	hits := (reply.outcome as Payload).decode[[]lsp.Location]()!
+	assert hits.map(it.uri) == [source, caller, uri + 'unsaved_test.v']
 }

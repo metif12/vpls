@@ -46,16 +46,12 @@ pub fn (w &World) check_rename_scope(file FileId, symbol SymbolId,
 	name Identifier) ! {
 	owner := w.scope(symbol.owner.file) or { return error('missing declaration') }
 	item := owner.index.item(symbol.owner) or { return error('stale declaration') }
-	scope := w.scope(file) or { return error('missing rename input') }
 	original := item.names[symbol.slot]
 	if original == name.text { return }
-	siblings := if item.parent < 0 {
-		scope.module == owner.module
-	} else {
-		file == symbol.owner.file
-	}
-	if siblings {
-		items := scope.index.surface.items
+	if item.parent >= 0 && file != symbol.owner.file { return }
+	slot := w.slots[file] or { return error('missing rename input') }
+	if slot.module == owner.module {
+		items := w.inputs.index(slot.input).surface.items
 		taken := items.any(name.text in it.names && item.shares_namespace(it))
 		if taken { return error('name already declared in the same scope') }
 	}
@@ -270,7 +266,7 @@ fn (file FileScope) namespace(name string, types ?TypeContext) ?ModuleName {
 fn (file FileScope) module_for(edge &hir.Import) Resolution {
 	if edge.guard != '' {
 		path := file.world.modules[file.module].path
-		if path !is project.ResolvedModule { return incomplete_scope }
+		if path !is &project.ResolvedModule { return incomplete_scope }
 		active := path.conditions[edge.guard] or { return incomplete_scope }
 		if !active { return missing_name }
 	}
@@ -299,7 +295,7 @@ fn (file FileScope) unqualified(name string) Resolution {
 }
 
 fn (w &World) globals(module_id int) ?&Scope {
-	resolved := w.modules[module_id].path is project.ResolvedModule
+	resolved := w.modules[module_id].path is &project.ResolvedModule
 	key := if resolved { w.modules.len } else { module_id }
 	mut facts := w.facts
 	if cached := facts.globals[key] { return cached }

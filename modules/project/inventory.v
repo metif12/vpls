@@ -1,7 +1,7 @@
 module project
 
 import modules.task { Control }
-import modules.sequence { SortedStrings }
+import modules.sequence { SortedStrings, sort_unique }
 import os
 import net.urllib
 import strings { equal_fold }
@@ -24,6 +24,7 @@ pub fn LocalPath.uri(path string) !string {
 	$if windows {
 		return error('Windows filesystem identities are not implemented')
 	}
+	if LocalPath.plain_path(path) { return 'file://' + path }
 	url := urllib.URL{ path: path }
 	return 'file://' + url.escaped_path()
 }
@@ -82,7 +83,7 @@ pub fn (env Discovery) resolve_path(path string) !string {
 pub fn LocalPath.from_uri(uri string) !LocalPath {
 	direct := $if windows { false } $else { uri.starts_with('file:///') }
 	if direct && LocalPath.plain_path(uri.substr_unsafe(7, uri.len)) {
-		return LocalPath(uri[7..])
+		return LocalPath(uri.substr_unsafe(7, uri.len))
 	}
 	url := urllib.parse(uri)!
 	local := url.host == '' || equal_fold(url.host, 'localhost')
@@ -114,6 +115,10 @@ pub fn (path LocalPath) workspace_root() !WorkspaceRoot {
 
 pub type WorkspaceRoots = []WorkspaceRoot
 
+pub fn (r WorkspaceRoots) includes(uri string) bool {
+	return r.any(uri.starts_with(it.prefix))
+}
+
 pub fn (r WorkspaceRoots) update(add []string, remove []string) !FolderChange {
 	mut selected := map[string]WorkspaceRoot{}
 	for root in r { selected[root.path] = root }
@@ -133,14 +138,9 @@ pub:
 	after WorkspaceRoots
 }
 
-pub fn (change &FolderChange) select_dirs(order SortedStrings) []string {
-	mut removed := []string{}
-	for dir in order.prefixed('file:') {
-		was := change.before.any(dir.starts_with(it.prefix))
-		if was && change.after.any(dir.starts_with(it.prefix)) { continue }
-		removed << dir
-	}
-	return removed
+pub fn (change &FolderChange) includes(uri string) bool {
+	if !uri.starts_with('file:') { return true }
+	return change.before.includes(uri) && change.after.includes(uri)
 }
 
 struct EntryPath {
@@ -205,46 +205,48 @@ enum ScanDepth {
 	recursive
 }
 
-struct SourceScan {
-	config ?BuildConfig
-	depth  ScanDepth
-mut:
-	pending []string
-}
-
-fn (mut s SourceScan) files(dir DirectoryListing) ![]EntryPath {
-	mut files := []EntryPath{}
-	for name in dir.entries {
-		mut source := name.ends_with('.v')
-		if build := s.config { source = build.accepts(name) }
-		descend := s.depth == .recursive && !name.starts_with('.')
-		if !source && !descend { continue }
-		entry := dir.entry(name) or {
-			if s.depth == .directory { return err }
-			continue
-		}
-		if source && entry.kind.has(.file) { files << entry }
-		if !descend || !entry.kind.has(.directory) { continue }
-		s.pending << entry.resolve(dir.fs) or { continue }
-	}
-	return files
-}
-
 pub fn (d DirectoryListing) sources(config BuildConfig) ![]string {
 	mut inventory := SourceInventory{ config: config }
 	inventory.scan(d, .directory)!
 	return inventory.sources()
 }
 
+type SourcePaths = map[string]bool
+
+type SourceDirectories = map[string]DirectoryListing
+
 pub struct SourceSelection {
 	config      ?BuildConfig
-	directories map[string]bool
+	directories SourceDirectories
 }
 
-pub fn (s &SourceSelection) admits(uri string) bool {
-	config := s.config or { return false }
-	path := LocalPath.from_uri(uri) or { return false }
-	return os.dir(path) in s.directories && config.accepts(os.file_name(path))
+pub fn (s &SourceSelection) admits(uri string, use WorkspaceScope) bool {
+	local := use == .dependencies
+	config := s.config or { return !local }
+	path := LocalPath.from_uri(uri) or { return !local }
+	if local && os.dir(path) !in s.directories { return false }
+	return config.accepts(os.file_name(path))
+}
+
+pub fn (s &SourceSelection) tests(uri string, opened []string) ![]string {
+	config := s.config or { return [] }
+	path := LocalPath.from_uri(uri) or { return [] }
+	if !config.accepts(os.file_name(path)) { return [] }
+	dir := s.directories[os.dir(path)] or { return [] }
+	mut tests := []string{}
+	for name in dir.entries {
+		if !config.test_file(name) { continue }
+		entry := dir.entry(name)!
+		if !entry.kind.has(.file) { continue }
+		tests << LocalPath.uri(entry.resolve(dir.fs)!)!
+	}
+	for overlay in opened {
+		if !config.test_file(overlay) { continue }
+		target := LocalPath.from_uri(overlay) or { continue }
+		if os.dir(target) == dir.path { tests << overlay }
+	}
+	sort_unique(mut tests)
+	return tests
 }
 
 struct SourceInventory {
@@ -252,39 +254,50 @@ struct SourceInventory {
 	control  Control
 	overlays map[string][]EntryPath
 mut:
-	unsaved map[string]bool
-	visited map[string]bool
+	pending []string
+	visited SourceDirectories
 	uris    []string
 	linked  bool
 }
 
 fn (i &SourceInventory) sources() []string {
 	if !i.linked { return i.uris }
-	mut unique := map[string]bool{}
+	mut unique := SourcePaths{}
 	for uri in i.uris { unique[uri] = true }
 	return unique.keys()
 }
 
 fn (mut i SourceInventory) scan(root DirectoryListing, depth ScanDepth) ! {
-	mut scan := SourceScan{ config: i.config, depth: depth }
-	i.read(root, mut scan)!
-	for scan.pending.len > 0 {
+	i.read(root, depth)!
+	for i.pending.len > 0 {
 		i.control.poll(0)!
-		path := scan.pending.pop()
+		path := i.pending.pop()
 		if path in i.visited { continue }
 		dir := DirectoryListing.at(root.fs, path) or { continue }
 		if dir.entries.includes('v.mod') { continue }
-		i.read(dir, mut scan)!
+		i.read(dir, depth)!
 	}
 }
 
-fn (mut i SourceInventory) read(dir DirectoryListing, mut scan SourceScan) ! {
-	i.visited[dir.path] = true
-	mut files := scan.files(dir)!
+fn (mut i SourceInventory) read(dir DirectoryListing, depth ScanDepth) ! {
+	i.visited[dir.path] = dir
+	mut files := []EntryPath{}
+	for slot, name in dir.entries {
+		i.control.poll(slot)!
+		descend := depth == .recursive && !name.starts_with('.')
+		source := i.config.accepts(name)
+		if !source && !descend { continue }
+		entry := dir.entry(name) or {
+			if depth == .directory { return err }
+			continue
+		}
+		if source && entry.kind.has(.file) { files << entry }
+		if !descend || !entry.kind.has(.directory) { continue }
+		i.pending << entry.resolve(dir.fs) or { continue }
+	}
 	for entry in i.overlays[dir.path] {
 		if dir.entries.includes(entry.name) { continue }
 		files << entry
-		i.unsaved[LocalPath.uri(entry.path)!] = true
 	}
 	i.config.select_defaults(mut files)
 	i.uris.ensure_cap(i.uris.len + files.len)

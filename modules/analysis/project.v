@@ -50,9 +50,7 @@ fn (p &Project) source_bytes() uint {
 }
 
 pub fn (p &Project) refresh(revision u64, sources []Source) !&Project {
-	if revision < p.revision {
-		return error('stale project revision')
-	}
+	if revision < p.revision { return error('stale project revision') }
 	if sources.any(it.view.revision != revision) {
 		return error('mixed revisions')
 	}
@@ -91,13 +89,11 @@ pub fn (p &Project) definition_site(file FileId, offset int) ?DefinitionSite {
 	owner := index.owner(point)?
 	if link := index.declaration_at(owner.item, point) { return link }
 	if reference := input.header(owner.item, point) {
-		link := p.world.header_definition(reference)?
-		return link
+		return p.world.header_definition(reference)
 	}
 	source := input.bind(owner.body, p.world) or { return none }
 	if link := source.definition_at(offset) { return link }
-	site := NameSite.at(source.dependent, offset)?
-	return site
+	return NameSite.at(source.dependent, offset)
 }
 
 pub fn (p &Project) definition(file FileId, offset int) ?DefinitionLink {
@@ -200,9 +196,7 @@ pub fn (mut p Project) usages(site DefinitionSite, only ?FileId) Occurrences {
 	}
 	mut hits := []Occurrence{}
 	bound.occurrences(symbol, mut hits)
-	if p.world.control.checkpoint(0) {
-		return hir.no_occurrences
-	}
+	if p.world.control.checkpoint(0) { return hir.no_occurrences }
 	return Occurrences.sorted(mut hits).in_file(only)
 }
 

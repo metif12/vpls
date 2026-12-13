@@ -100,9 +100,8 @@ fn (mut r WorkspaceRename) record(found analysis.References) ! {
 fn (decl WorkspaceDeclaration) rename(name Identifier) !WorkspaceRename {
 	mut documents := decl.at.documents
 	mut plan := WorkspaceRename{ name: name }
-	read := documents.workspace()!
-	builds := decl.builds(read)!
-	for i in 0 .. builds.len {
+	builds := decl.builds(name)!
+	for i in 0 .. builds.len() {
 		project := builds.project(i)!
 		edits := project.rename(decl.symbol, name)!
 		plan.record(edits)!
@@ -111,12 +110,10 @@ fn (decl WorkspaceDeclaration) rename(name Identifier) !WorkspaceRename {
 	if decl.range !in plan.files[decl.at.file].ranges {
 		return Fault{.request_failed, 'unverified rename site'}
 	}
-	origin := documents.store.uri(decl.at.file)!
-	detached := origin !in read.graph.files
 	for id, edit in plan.files {
 		uri := documents.store.uri(id)!
-		extra := detached && decl.at.project.source(id) != none
-		expected := read.graph.membership(uri).contexts + int(extra)
+		mut expected := builds.graph.membership(uri).slots.len
+		expected += builds.local.count(it.source(id) != none)
 		if edit.contexts != expected {
 			return Fault{.request_failed, 'conflicting workspace contexts'}
 		}

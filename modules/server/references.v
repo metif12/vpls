@@ -6,7 +6,13 @@ import modules.analysis {
 	Project,
 }
 import modules.hir { Occurrence, Occurrences, Span, DefinitionLink, SymbolId }
-import modules.project { ModuleSet, Reachability }
+import modules.lexer { Identifier }
+import modules.project {
+	Builds,
+	ModuleInputs,
+	Reachability,
+	WorkspaceScope,
+}
 import modules.resolve { MemberSite }
 import modules.sequence { sort_unique }
 import modules.vfs { FileId }
@@ -62,21 +68,17 @@ fn (d &Documents) locations(all Occurrences, set ReferenceSet) ![]Location {
 
 fn (q ProjectPosition) occurrences(file ?FileId) !Occurrences {
 	mut documents := q.documents
-	base := q.project
 	site := q.site(.symbol) or { return hir.no_occurrences }
+	target := q.target(site) or { return q.project.usages(site, file) }
 	mut items := []Occurrence{}
-	target := q.target(site) or {
-		return base.usages(site, file)
-	}
-	builds := target.builds(none)!
-	for i in 0 .. builds.len {
+	builds := target.builds(SearchScope.uses)!
+	for i in 0 .. builds.len() {
 		snapshot := builds.project(i)!
 		found := snapshot.usages(site, file)
 		documents.files.poll(0)!
-		if builds.len == 1 { return found }
+		if builds.len() == 1 { return found }
 		items << found.items
 	}
-	documents.files.poll(0)!
 	return Occurrences.sorted(mut items)
 }
 
@@ -115,8 +117,8 @@ fn (q ProjectPosition) target(input ?DefinitionSite) ?WorkspaceDeclaration {
 fn (t WorkspaceDeclaration) declarations() ![]Declaration {
 	member := t.member or { return [t.Declaration] }
 	mut targets := []Declaration{}
-	builds := t.builds(none)!
-	for i in 0 .. builds.len {
+	builds := t.builds(SearchScope.uses)!
+	for i in 0 .. builds.len() {
 		p := builds.project(i)!
 		for symbol in p.members(member).symbols {
 			if targets.any(it.symbol == symbol) { continue }
@@ -127,34 +129,106 @@ fn (t WorkspaceDeclaration) declarations() ![]Declaration {
 	return targets
 }
 
+enum SearchScope {
+	uses
+	hierarchy
+}
+
+type Search = Identifier | SearchScope
+
 struct WorkspaceBuilds {
-	documents &Documents @[required]
-	base      &Project
-	symbol    SymbolId
-	sets      []ModuleSet
-	len       int
+	WorkspaceRead
+	base   &Project
+	symbol SymbolId
+	sets   Builds
+	local  []&Project
+}
+
+fn (b &WorkspaceBuilds) len() int {
+	return b.sets.len + b.local.len
 }
 
 fn (b WorkspaceBuilds) project(slot int) !&Project {
 	mut documents := b.documents
-	set := b.sets[slot] or { return b.base }
-	snapshot := documents.build(set, b.base)!
+	documents.files.poll(0)!
+	if slot >= b.sets.len { return b.local[slot - b.sets.len] }
+	snapshot := documents.build(b.sets[slot], b.base)!
 	snapshot.declared(b.symbol) or { return error('stale declaration') }
 	return snapshot
 }
 
-fn (t WorkspaceDeclaration) builds(read ?WorkspaceRead) !WorkspaceBuilds {
+fn (b WorkspaceBuilds) collect[T](mut visitor T) ! {
+	for slot in 0 .. b.len() {
+		visitor.collect(b.project(slot)!)!
+	}
+}
+
+fn (t WorkspaceDeclaration) builds(search Search) !WorkspaceBuilds {
 	mut documents := t.at.documents
 	base := t.at.project
-	if read == none && t.local_search(base) {
-		return WorkspaceBuilds{documents, base, t.symbol, [], 1}
-	}
-	scope := read or { documents.workspace()! }
+	full := search is SearchScope && search == .hierarchy
+	local := !full && t.local_search(base)
+	scope := if local { WorkspaceScope.dependencies } else { .consumers }
+	mut read := WorkspaceRead{ documents: documents }
+	if !local || search is Identifier { read = documents.workspace(scope)! }
+	reach := if full { none } else { Reachability.consumers }
+	sets := read.graph.builds(t.source.view.uri, reach)!
+	read.load(sets)!
+	mut projects := t.tests(search)!
 	view := documents.project_view(t.at.file)!
-	detached := view.uri !in scope.graph.files
+	if view.uri !in read.graph.files { projects << base }
+	return WorkspaceBuilds{read, base, t.symbol, sets, projects}
+}
+
+struct TestMatches {
+	owner FileId
+	names []string
+mut:
+	version WorkspaceVersion
+	inputs  map[FileId]ModuleInputs
+}
+
+fn (mut m TestMatches) include(uri string, read &WorkspaceRead) ! {
+	mut d := read.documents
+	d.files.poll(0)!
+	known := d.store.find(uri, .loaded)
+	content := if known != none {
+		d.project_view(known)!.text.content
+	} else {
+		d.workspace_source.read(uri)!
+	}
+	if !m.names.any(Identifier.find(content, it, 0) != none) { return }
+	id := known or { d.store.set_disk(uri, content)! }
+	membership := read.membership(uri)!
+	owner := membership.owners[m.owner] or { return }
+	m.inputs[id] = membership.groups[owner.context]
+}
+
+fn (t WorkspaceDeclaration) tests(search Search) ![]&Project {
+	mut d := t.at.documents
 	uri := t.source.view.uri
-	sets := scope.graph.builds(uri, Reachability.consumers)
-	scope.load(sets)!
-	count := sets.len + int(detached)
-	return WorkspaceBuilds{documents, base, t.symbol, sets, count}
+	if d.folders.len > 0 && !d.folders.includes(uri) { return [] }
+	mut names := [t.name()]
+	if search is Identifier { names << search.name }
+	owner := t.symbol.owner.file
+	current := d.tests.version == d.workspace_version()
+	covered := d.tests.owner == owner && names.all(it in d.tests.names)
+	if !current || !covered {
+		mut matches := TestMatches{ owner: owner, names: names }
+		read := WorkspaceRead{ documents: d }
+		modules := d.projects.modules()
+		tests := modules.tests(uri, d.store.open_uris())!
+		for test in tests { matches.include(test, &read)! }
+		matches.version = d.workspace_version()
+		d.tests = matches
+	}
+	mut projects := []&Project{}
+	for id, inputs in d.tests.inputs {
+		if id == t.at.file { continue }
+		content := d.project_view(id)!.text.content
+		found := names.any(Identifier.find(content, it, 0) != none)
+		if !found { continue }
+		projects << d.files.snapshot(inputs, t.at.project)!
+	}
+	return projects
 }

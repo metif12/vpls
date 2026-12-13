@@ -12,11 +12,15 @@ import modules.lsp {
 }
 import modules.rpc { ArrayOutput, Payload }
 
+struct StructureReport {
+	anchor FileAnchor
+	data   Payload
+}
+
 struct StructureReports {
-	anchor ?FileAnchor
 mut:
-	symbols ?Payload
-	folds   ?Payload
+	symbols ?StructureReport
+	folds   ?StructureReport
 }
 
 fn Session.structure[T](mut session Session, request Call) !Payload {
@@ -24,24 +28,27 @@ fn Session.structure[T](mut session Session, request Call) !Payload {
 	mut documents := &session.documents
 	view := documents.view(params.text_document.uri)!
 	request.poll(0)!
-	anchor := FileAnchor{view.id, documents.files.changed_at(view)}
-	if documents.structure.anchor != ?FileAnchor(anchor) {
-		documents.structure = StructureReports{ anchor: anchor }
-	}
 	mut cached := &documents.structure
 	$if T is lsp.FoldingRange {
-		if report := cached.folds { return report }
+		anchor := FileAnchor{view.id, documents.files.changed_at(view)}
+		prior := cached.folds
+		if prior != none && prior.anchor == anchor { return prior.data }
 		file := documents.files.parse(view, .file)!
 		payload := session.folding_ranges(file)!
-		if view.version != none { cached.folds = payload }
+		if view.version == none { return payload }
+		cached.folds = StructureReport{anchor, payload}
 		return payload
 	} $else {
-		if report := cached.symbols { return report }
-		rows := documents.files.symbols(view, .full)!.items
+		outline := documents.files.symbols(view, .full)!
+		anchor := FileAnchor{view.id, outline.revision}
+		prior := cached.symbols
+		if prior != none && prior.anchor == anchor { return prior.data }
 		cursor := view.text.cursor(documents.encoding)
-		mut output := SymbolDocument{session.outline_options, rows, cursor}
+		options := session.outline_options
+		mut output := SymbolDocument{options, outline.items, cursor}
 		payload := output.encode(view.uri)!
-		if view.version != none { cached.symbols = payload }
+		if view.version == none { return payload }
+		cached.symbols = StructureReport{anchor, payload}
 		return payload
 	}
 }

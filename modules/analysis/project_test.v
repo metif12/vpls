@@ -31,7 +31,7 @@ fn project_source(view View, mut registry analysis.Files) Source {
 fn (mut projects Projects) snapshot(input Workspace, base &Project) !&Project {
 	membership := Membership.load(mut projects.files.store, input)!
 	projects.files.seed(input.files)
-	return projects.workspace(membership.modules, base)
+	return projects.workspace(membership.groups[0], base)
 }
 
 fn test_oversized_region_keeps_reusable_syntax_and_other_bodies() {

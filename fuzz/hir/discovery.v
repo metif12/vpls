@@ -41,13 +41,14 @@ fn Campaign.discovery() ! {
 	}
 	mut store := &Store{}
 	membership := Membership.load(mut store, workspace)!
-	assert membership.modules.len == reachable.len
+	modules := membership.groups[0]
+	assert modules.len == reachable.len
 	assert membership.owners.len == reachable.len
-	assert membership.modules.all(it.files.len == 1)
+	assert modules.all(it.files.len == 1)
 	for index, _ in reachable {
-		assert membership.modules.any(it.path.identity() == '/app/m${index}')
+		assert modules.any(it.path.identity() == '/app/m${index}')
 	}
-	id := membership.modules[0].files[0]
+	id := modules[0].files[0]
 	before := store.view(id)!
 	fresh := discovery.discover(directories: [entry])!
 	Membership.load(mut store, fresh)!
@@ -55,11 +56,11 @@ fn Campaign.discovery() ! {
 	fs.contents['/app/m0/item.v'] = 'import m0'
 	updated := discovery.discover(directories: [entry])!
 	installed := Membership.load(mut store, updated)!
-	assert installed.modules.len == 1
-	assert installed.modules[0].path.identity() == '/app/m0'
+	assert installed.groups[0].len == 1
+	assert installed.groups[0][0].path.identity() == '/app/m0'
 	mut cold := &Store{}
 	cold_membership := Membership.load(mut cold, updated)!
-	cold_id := cold_membership.modules[0].files[0]
+	cold_id := cold_membership.groups[0][0].files[0]
 	assert cold.view(cold_id)!.text.content == store.view(id)!.text.content
 	assert before.text.content != store.view(id)!.text.content
 }
@@ -85,12 +86,13 @@ fn Campaign.workspace_capture() ! {
 	workspace := discovery.discover(directories: expected)!
 	mut store := &Store{}
 	membership := Membership.load(mut store, workspace)!
-	mut actual := membership.modules.map(it.path.identity())
+	modules := membership.groups[0]
+	mut actual := modules.map(it.path.identity())
 	expected.sort()
 	actual.sort()
 	assert actual == expected
 	assert membership.owners.len == size
-	for input in membership.modules {
-		assert (input.path as project.ResolvedModule).targets.len == 0
+	for input in modules {
+		assert (input.path as &project.ResolvedModule).targets.len == 0
 	}
 }

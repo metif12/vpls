@@ -17,7 +17,7 @@ type ReportScope = &Project | &WorkspaceRead
 fn (context ReportScope) project(view View) ?&Project {
 	if context is &Project { return context }
 	read := context as &WorkspaceRead
-	if read.graph.membership(view.uri).contexts > 1 { return none }
+	if read.graph.membership(view.uri).slots.len > 1 { return none }
 	return read.focus(view) or { none }
 }
 
@@ -25,7 +25,7 @@ fn (mut s Session) diagnostic(request Call) !Payload {
 	params := request.arguments[lsp.DiagnosticParams]()!
 	mut d := &s.documents
 	view := d.view(params.text_document.uri)!
-	read := d.workspace() or { WorkspaceRead{ documents: d } }
+	read := d.local_workspace()
 	previous := params.previous_result_id or { '' }
 	report := d.report(view, &read, previous)!
 	s.refresh.observe(diagnostic_refresh, .document)
@@ -93,9 +93,7 @@ fn (mut p DiagnosticPublisher) update(mut documents Documents,
 
 fn (mut p DiagnosticPublisher) publish(mut documents Documents,
 	mut wire Outbox) ! {
-	read := documents.workspace() or {
-		WorkspaceRead{ documents: documents }
-	}
+	read := documents.local_workspace()
 	for id in documents.store.open_files() {
 		if documents.files.checkpoint(0) { return }
 		if id in documents.lost { continue }
@@ -123,7 +121,7 @@ fn (mut p DiagnosticPublisher) publish(mut documents Documents,
 fn (mut s Session) workspace_diagnostics(request Call) !Payload {
 	params := request.arguments[lsp.WorkspaceDiagnosticParams]()!
 	mut d := &s.documents
-	read := d.workspace()!
+	read := d.workspace(.consumers)!
 	stream := ReportStream.open(request.RequestContext, params.progress())
 	mut reports := DiagnosticReports{ read: &read, stream: stream }
 	for prior in params.previous { reports.previous[prior.uri] = prior.value }
@@ -173,7 +171,7 @@ fn (mut r DiagnosticReports) pull() !Payload {
 			individual << uri
 			continue
 		}
-		if groups[slot].len == 0 { sets << graph.contexts[slot].modules }
+		if groups[slot].len == 0 { sets << graph.contexts[slot] }
 		groups[slot] << uri
 	}
 	read.load(sets)!
@@ -184,7 +182,7 @@ fn (mut r DiagnosticReports) pull() !Payload {
 	r.collect(individual, read)!
 	for slot, uris in groups {
 		if uris.len == 0 { continue }
-		modules := graph.contexts[slot].modules
+		modules := graph.contexts[slot]
 		snapshot := d.build(modules, none)!
 		r.collect(uris, snapshot)!
 	}

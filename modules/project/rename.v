@@ -58,7 +58,7 @@ mut:
 fn (mut r ModuleRelocation) index(input WorkspaceInputs) ! {
 	mut dirs := map[string]bool{}
 	mut roots := r.before.folders(input.directories)!
-	mut files := map[string]bool{}
+	mut files := SourcePaths{}
 	for uri in input.files {
 		if !uri.starts_with('file:') { continue }
 		path := LocalPath.from_uri(uri)!
@@ -76,18 +76,21 @@ fn (mut r ModuleRelocation) index(input WorkspaceInputs) ! {
 		children := r.before.import_directories(root, .workspace)!
 		for child in children { dirs[os.join_path_single(root, child)] = true }
 	}
-	for dir, _ in dirs {
-		r.before.inputs.control.poll(0)!
-		listing := r.before.listing(dir) or {
-			if os.is_not_exist(err) { continue }
-			return err
-		}
-		mut scan := SourceScan{}
-		for entry in scan.files(listing)! {
-			if entry.kind == .file { files[entry.path] = true }
-		}
-	}
+	for dir, _ in dirs { r.collect(dir, mut files)! }
 	for path, _ in files { r.include(path)! }
+}
+
+fn (r &ModuleRelocation) collect(dir string, mut files SourcePaths) ! {
+	r.before.inputs.control.poll(0)!
+	listing := r.before.listing(dir) or {
+		if os.is_not_exist(err) { return }
+		return err
+	}
+	for name in listing.entries {
+		if !name.ends_with('.v') { continue }
+		entry := listing.entry(name)!
+		if entry.kind == .file { files[entry.path] = true }
+	}
 }
 
 fn (mut r ModuleRelocation) include(path string) ! {
@@ -254,6 +257,5 @@ fn (mut r ModuleRelocation) resident(uri string, base string) !string {
 	if group := r.modules[base] {
 		if file := group.files[uri] { return file.root.module_name() }
 	}
-	on_disk := uri !in r.before.inputs.overlays
-	return r.before.file(uri, on_disk)!.module_name
+	return r.before.file(uri)!.module_name
 }

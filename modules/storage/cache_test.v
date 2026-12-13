@@ -15,6 +15,9 @@ fn test_pin_and_mutation_keep_reclaimable_cost_and_recency_consistent() {
 	mut first := cache.insert(small, .evictable)
 	mut second := cache.insert(large, .evictable)
 	assert cache.cost == 1538
+	assert voidptr(cache.oldest_fitting(513)?) == voidptr(first)
+	assert voidptr(cache.oldest_fitting(514)?) == voidptr(second)
+	assert voidptr(cache.oldest_fitting(1026)?) == voidptr(first)
 	first.retain(.pinned)
 	assert cache.cost == 1025
 	assert voidptr(cache.oldest?) == voidptr(second)

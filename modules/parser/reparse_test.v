@@ -8,6 +8,11 @@ fn test_outline_fallback_preserves_lookahead_before_local_declarations() {
 	tails := [
 		'k{)}}',
 		'k{]}}',
+		'i{or()}(){}{}}fn',
+		'e{union\ni}}',
+		'sql db {{}}}fn next() {}',
+		'struct { f[]{} }}fn next() {}',
+		'{()}if t\n(){}else{}}fn',
 		'struct Local { value int }\n',
 		'union Local { value int }\n',
 		'enum Local { one two }\n',

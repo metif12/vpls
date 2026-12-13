@@ -5,13 +5,13 @@ import strings
 import v.vmod
 import modules.ast { ImportSummary }
 import modules.lexer { Scanner }
-import modules.vfs { Store }
+import modules.vfs { FileId, Store }
 import modules.text { EditBuffer }
 import modules.parser { Parse, ParseBuffer }
 import modules.task { Control }
 
 pub interface SourceCache {
-	cached_imports(uri string, content string) ?&ImportSummary
+	summary(id ?FileId, content string) ?&ImportSummary
 }
 
 pub struct SourceInputs {
@@ -44,12 +44,10 @@ fn (s &SourceInputs) overlay(uri string) ?string {
 fn (s &SourceInputs) capture(uri string, disk ?string) !CapturedFile {
 	content := s.overlay(uri) or { disk or { '' } }
 	if cache := s.cache {
-		if imports := cache.cached_imports(uri, content) {
-			return CapturedFile{ disk: disk, imports: imports }
-		}
+		header := cache.summary(s.store.id(uri), content)
+		if header != none { return CapturedFile{disk, none, header} }
 	}
-	mut buffer := s.parsing
-	parsed := buffer.imports(content, s.control)!
+	parsed := s.parsing.imports(content, s.control)!
 	imports := ImportSummary.read(parsed.tree.root())
 	if parsed.tree.source.len < content.len {
 		return CapturedFile{ disk: disk, imports: imports }
@@ -81,32 +79,54 @@ pub fn (env Discovery) read(uri string) !string {
 	return env.fs.read(LocalPath.from_uri(uri)!)
 }
 
+pub enum WorkspaceScope {
+	dependencies
+	symbols
+	consumers
+}
+
 @[params]
 pub struct WorkspaceInputs {
 pub:
 	directories []string
 	files       []string
 	sources     SourceInputs
+	scope       WorkspaceScope
+	headers     ?ImportHeaders
 }
 
 pub fn (env Discovery) discover(input WorkspaceInputs) !Workspace {
 	mut capture := Capture.open(env, input.sources)!
+	capture.headers = input.headers
 	folders := capture.folders(input.directories)!
 	for uri in input.files {
 		input.sources.control.poll(0)!
 		capture.include_file(uri)!
 	}
-	mut local := []string{}
+	scope := input.scope
+	if scope != .dependencies {
+		for root in folders { capture.expand(root, scope)! }
+	}
+	if input.headers != none { capture.prefetch(capture.local())! }
 	mut contexts := []ModuleSet{cap: capture.loaders.len}
 	for _, mut loader in capture.loaders {
-		contexts << loader.load(folders, mut local)!
+		if loader.pending.len == 0 { continue }
+		contexts << loader.load(folders)!
 	}
 	selection := SourceSelection{
 		config:      env.config
 		directories: capture.directories
 	}
 	groups := ModuleSet.coalesce(contexts)
-	return Workspace{groups, capture.sources, selection, local}
+	return Workspace{groups, capture.sources, selection, capture.local()}
+}
+
+fn (capture &Capture) local() []string {
+	mut local := []string{cap: capture.sources.len}
+	for _, source in capture.modules {
+		if source.local { local << source.files }
+	}
+	return local
 }
 
 @[heap]
@@ -116,14 +136,14 @@ struct Capture {
 mut:
 	headers     ?ImportHeaders
 	sources     CapturedSources
-	extras      map[string][]string
 	overlays    OverlayEntries
 	sites       map[string]ModuleSite
+	imports     map[string]&ImportSearch
 	listings    map[string]DirectoryListing
 	packages    map[string]Package
 	loaders     map[string]&Loader
 	modules     map[string]&ModuleSources
-	directories map[string]bool
+	directories SourceDirectories
 }
 
 type OverlayEntries = map[string][]EntryPath
@@ -147,19 +167,29 @@ fn (s &SourceInputs) entries(config BuildConfig,
 	return overlays
 }
 
-fn (mut c Capture) file(uri string, on_disk bool) !&ImportSummary {
-	if mut cache := c.headers {
-		if header := cache.header(uri) { return header }
-	}
-	if known := c.sources[uri] {
-		if !on_disk || known.disk != none { return known.imports }
-	}
-	mut disk := ?string(none)
-	if on_disk {
-		disk = c.inputs.disk(uri) or { c.fs.read(LocalPath.from_uri(uri)!)! }
-	}
+fn (mut c Capture) cached(uri string) ?&ImportSummary {
+	if known := c.sources[uri] { return known.imports }
+	mut cache := c.headers?
+	header := cache.header(uri)?
+	if uri in c.inputs.overlays { return none }
+	c.sources[uri] = CapturedFile{ imports: header }
+	return header
+}
+
+fn (mut c Capture) persisted(uri string) !bool {
+	if !uri.starts_with('file:') { return false }
+	if uri !in c.inputs.overlays { return true }
+	path := LocalPath.from_uri(uri)!
+	return c.known(os.dir(path))!.entries.includes(os.file_name(path))
+}
+
+fn (mut c Capture) file(uri string) !&ImportSummary {
+	if prior := c.cached(uri) { return prior }
+	mut disk := c.inputs.disk(uri)
+	if disk == none && c.persisted(uri)! { disk = c.read(uri)! }
 	file := c.inputs.capture(uri, disk)!
-	c.sources[uri] = file
+	header := CapturedFile{ imports: file.imports }
+	c.sources[uri] = if c.headers == none { file } else { header }
 	return file.imports
 }
 
@@ -209,10 +239,52 @@ fn (mut c Capture) context(root string, layout ModuleLayout) &Loader {
 }
 
 struct ModuleSources {
-	files   []string
-	unsaved map[string]bool
+	layout ModuleLayout
 mut:
-	summary ?&ImportSummary
+	files    []string
+	summary  ?&ImportSummary
+	resolved ?&ResolvedModule
+	local    bool
+}
+
+fn (c &Capture) read_batch(files []string) ![]CapturedFile {
+	control := c.inputs.control
+	mut buffer := ParseBuffer{ limit: c.inputs.parsing.limit }
+	mut batch := []CapturedFile{cap: files.len / disk_workers + 1}
+	for slot := 0; slot < files.len; slot += disk_workers {
+		control.poll(0)!
+		content := c.read(files[slot])!
+		batch << c.parse(content, mut buffer)!
+	}
+	return batch
+}
+
+fn (c &Capture) parse(code string, mut buffer ParseBuffer) !CapturedFile {
+	control := c.inputs.control
+	if c.headers != none {
+		header := buffer.imports(code, control)!
+		imports := ImportSummary.read(header.tree.root())
+		return CapturedFile{ imports: imports }
+	}
+	syntax := buffer.source(code, .declarations, control)!
+	imports := ImportSummary.read(syntax.tree.root())
+	return CapturedFile{code, syntax, imports}
+}
+
+fn (mut c Capture) prefetch(uris []string) ! {
+	if c.inputs.cache == none || c.fs !is Disk { return }
+	if uris.len <= disk_workers { return }
+	mut files := DiskFiles{ cap: uris.len }
+	for uri in uris {
+		if uri in c.inputs.overlays || c.cached(uri) != none { continue }
+		if c.inputs.store.id(uri) == none { files << uri }
+	}
+	if files.len <= disk_workers { return }
+	batches := files.collect[CapturedFile, &Capture](&c)!
+	for slot, uri in files {
+		batch := batches[slot % disk_workers]
+		c.sources[uri] = batch[slot / disk_workers]
+	}
 }
 
 fn (mut m ModuleSources) header(mut capture Capture) !&ImportSummary {
@@ -220,8 +292,7 @@ fn (mut m ModuleSources) header(mut capture Capture) !&ImportSummary {
 	mut files := []&ImportSummary{cap: m.files.len}
 	for uri in m.files {
 		capture.inputs.control.poll(0)!
-		disk := uri.starts_with('file:') && uri !in m.unsaved
-		files << capture.file(uri, disk)!
+		files << capture.file(uri)!
 	}
 	result := ImportSummary.merge(files)
 	m.summary = result
@@ -231,7 +302,9 @@ fn (mut m ModuleSources) header(mut capture Capture) !&ImportSummary {
 fn (mut c Capture) inventory(layout ModuleLayout) !&ModuleSources {
 	if known := c.modules[layout.base] { return known }
 	if !os.is_abs_path(layout.base) {
-		return &ModuleSources{ files: [layout.base] }
+		source := &ModuleSources{ layout: layout, files: [layout.base] }
+		c.modules[layout.base] = source
+		return source
 	}
 	mut result := SourceInventory{
 		config:   c.config
@@ -248,20 +321,11 @@ fn (mut c Capture) inventory(layout ModuleLayout) !&ModuleSources {
 		if listing.entries.includes('v.mod') { continue }
 		result.scan(listing, .recursive)!
 	}
-	mut extras := map[string]bool{}
-	for dir, _ in result.visited {
-		c.directories[dir] = true
-		for uri in c.extras[dir] { extras[uri] = true }
+	for path, dir in result.visited { c.directories[path] = dir }
+	module_files := &ModuleSources{
+		layout: layout
+		files:  result.sources()
 	}
-	mut files := result.sources()
-	if extras.len > 0 {
-		for uri in files { extras.delete(uri) }
-	}
-	for uri, _ in extras {
-		files << uri
-		if uri in c.inputs.overlays { result.unsaved[uri] = true }
-	}
-	module_files := &ModuleSources{files, result.unsaved, none}
 	c.modules[layout.base] = module_files
 	return module_files
 }
@@ -322,6 +386,25 @@ fn (mut c Capture) folders(roots []string) ![]SourceRoot {
 		}
 	}
 	return seen.keys().map(SourceRoot(it))
+}
+
+fn (mut c Capture) expand(root SourceRoot, scope WorkspaceScope) ! {
+	package := c.package(c.known(root)!)!
+	if package.members.len > 0 { return }
+	for relative in c.directories_in(root, .workspace)! {
+		c.inputs.control.poll(0)!
+		if relative == '' { continue }
+		if relative.starts_with('.') { continue }
+		if relative.contains(os.path_separator + '.') { continue }
+		path := os.join_path_single(root, relative)
+		dir := c.known(path) or { continue }
+		loader := c.loader(dir) or { continue }
+		layout := loader.layout.owner(path)
+		mut sources := c.inventory(layout) or { continue }
+		if sources.files.len == 0 { continue }
+		sources.local = true
+		if scope == .consumers { loader.schedule(layout) }
+	}
 }
 
 fn (mut c Capture) member_paths(root string, pattern string) ![]string {
@@ -406,20 +489,32 @@ fn (mut c Capture) include_file(uri string) ! {
 		return
 	}
 	path := LocalPath.from_uri(uri)!
-	dir := c.listing(os.dir(path))!
-	site := c.site(dir.path)!
-	if site.layout.base != site.loader.layout.base {
-		site.loader.schedule(site.loader.layout)
-	}
-	site.loader.schedule(site.layout)
-	if uri in c.inputs.overlays {
-		c.extras[dir.path] << uri
+	dir := os.dir(path)
+	site := c.site(dir)!
+	mut source := c.inventory(site.layout)!
+	if c.config.test_file(path) && source.separate(uri, mut c)! {
+		site.loader.schedule(ModuleLayout{ base: uri })
 		return
 	}
-	entry := dir.entry(os.file_name(path))!
-	if entry.kind.has(.file) {
-		c.extras[dir.path] << LocalPath.uri(entry.resolve(c.fs)!)!
+	site.loader.schedule(site.loader.layout)
+	site.loader.schedule(site.layout)
+	if uri in source.files { return }
+	mut member := uri
+	if uri !in c.inputs.overlays {
+		entry := c.listing(dir)!.entry(os.file_name(path))!
+		if !entry.kind.has(.file) { return }
+		member = LocalPath.uri(entry.resolve(c.fs)!)!
+		if member in source.files { return }
 	}
+	source.files << member
+}
+
+fn (s &ModuleSources) separate(uri string, mut c Capture) !bool {
+	first := s.files[0] or { return true }
+	test := c.file(uri)!.module_name
+	owner := c.file(first)!.module_name
+	if test == owner { return false }
+	return test !in ['', 'main'] || owner !in ['', 'main']
 }
 
 struct Loader {
@@ -430,29 +525,30 @@ struct Loader {
 mut:
 	pending   []ModuleLayout
 	scheduled map[string]int
-	bindings  map[string]ModuleLayout
 }
 
-fn (mut d Loader) load(roots []SourceRoot, mut uris []string) ![]ModuleSet {
+fn (mut d Loader) load(roots []SourceRoot) ![]ModuleSet {
 	entries := d.pending.len
 	mut modules := ModuleSet{ cap: entries }
-	mut edges := ModuleEdges{}
+	mut edges := ModuleEdges{ cap: entries }
 	for slot := 0; slot < d.pending.len; slot++ {
 		d.capture.inputs.control.poll(0)!
 		layout := d.pending[slot]
-		input, active := d.module(layout)!
+		mut source := d.capture.inventory(layout)!
+		if roots.len == 0 { d.capture.prefetch(source.files)! }
+		known := source.local || slot < entries
+		source.local = known || roots.any(it.contains(layout.base))
+		input, active := source.bind(mut d)!
 		edges << active
 		modules << input
-		if slot < entries || roots.any(it.contains(layout.base)) {
-			uris << input.files
-		}
 	}
 	return d.programs(modules, edges, entries)
 }
 
 fn (d &Loader) programs(modules ModuleSet, edges ModuleEdges,
 	entries int) []ModuleSet {
-	if !modules.any((it.path as ResolvedModule).globals) { return [modules] }
+	providers := modules.any((it.path as &ResolvedModule).globals)
+	if !providers { return [modules] }
 	mut potential := ModuleEdges{}
 	mut builds := map[int]ModuleSet{}
 	mut covered := []bool{len: entries}
@@ -479,7 +575,7 @@ fn (d &Loader) programs(modules ModuleSet, edges ModuleEdges,
 fn (d &Loader) import_edges(modules ModuleSet) ModuleEdges {
 	mut edges := ModuleEdges{ cap: modules.len }
 	for group in modules {
-		path := group.path as ResolvedModule
+		path := group.path as &ResolvedModule
 		edges << path.targets.map(d.scheduled[it.path])
 	}
 	return edges
@@ -493,13 +589,12 @@ fn (mut d Loader) schedule(layout ModuleLayout) int {
 	return slot
 }
 
-fn (mut d Loader) module(layout ModuleLayout) !(Module[string], []int) {
-	root := layout.base
-	mut source := d.capture.inventory(layout)!
-	header := source.header(mut d.capture)!
+fn (mut s ModuleSources) bind(mut loader Loader) !(Module[string], []int) {
+	root := s.layout.base
+	header := s.header(mut loader.capture)!
 	mut conditions := BuildConditions{}
-	platform := d.capture.config.target
-	implicit := d.capture.implicit
+	platform := loader.capture.config.target
+	implicit := loader.capture.implicit
 	capacity := header.paths.len + implicit.len
 	mut targets := []Directory{cap: capacity}
 	mut links := []int{cap: capacity}
@@ -510,29 +605,36 @@ fn (mut d Loader) module(layout ModuleLayout) !(Module[string], []int) {
 		active = active || enabled
 		next := slot + 1
 		if next < paths.len && paths[next].path == edge.path { continue }
-		target := d.resolve(root, edge.path)!
+		target := loader.resolve(root, edge.path)!
 		linked := active
 		active = false
 		if target.base == '' { continue }
-		id := d.schedule(target)
+		id := loader.schedule(target)
 		targets << Directory{edge.path, target.base}
 		if linked { links << id }
 	}
 	for directory in implicit {
 		if root == directory.path { continue }
-		layout_target := d.capture.import_layout(directory.path)!
+		layout_target := loader.capture.import_layout(directory.path)!
 		if layout_target.base == root { continue }
-		links << d.schedule(layout_target)
+		links << loader.schedule(layout_target)
 		targets << Directory{directory.module_path, layout_target.base}
 	}
-	path := ResolvedModule{
-		ModuleLayout: layout
+	import_path := loader.module_path(root)
+	if prior := s.resolved {
+		same := prior.import_path == import_path
+		existing := Module[string]{prior, s.files}
+		if same && prior.targets == targets { return existing, links }
+	}
+	path := &ResolvedModule{
+		ModuleLayout: s.layout
 		targets:      targets
-		import_path:  d.module_path(root)
+		import_path:  import_path
 		conditions:   conditions
 		globals:      header.globals
 	}
-	return Module[string]{path, source.files}, links
+	s.resolved = path
+	return Module[string]{path, s.files}, links
 }
 
 fn (d &Loader) module_path(directory string) string {
@@ -550,59 +652,87 @@ fn (d &Loader) module_path(directory string) string {
 	return ''
 }
 
-fn (mut d Loader) resolve(importer string, path string) !ModuleLayout {
+struct ImportSearch {
+	parts []string
+mut:
+	found map[string]ModuleLayout
+}
+
+fn (mut c Capture) search(path string) !&ImportSearch {
+	if known := c.imports[path] { return known }
 	parts := path.split('.')
 	if !parts.all(it.is_identifier()) {
 		return error('invalid import path: ${path}')
 	}
-	physical := os.is_abs_path(importer)
-	if physical && importer != d.layout.base {
-		local := d.find(importer, parts)!
+	search := &ImportSearch{ parts: parts }
+	c.imports[path] = search
+	return search
+}
+
+fn (mut d Loader) resolve(importer string, path string) !ModuleLayout {
+	mut c := d.capture
+	mut search := c.search(path)!
+	mut dir := importer
+	test := importer.starts_with('file:')
+	if test { dir = os.dir(LocalPath.from_uri(importer)!) }
+	physical := os.is_abs_path(dir)
+	if physical && dir != d.layout.base {
+		local := search.at(dir, mut c)!
 		if local.base != '' { return local }
 	}
-	target := d.bindings[path] or {
-		found := d.search(parts)!
-		d.bindings[path] = found
-		found
+	if test && search.names_directory(dir) {
+		layout := c.site(dir)!.layout
+		mut source := c.inventory(layout)!
+		header := source.header(mut c)!
+		if header.module_name == search.parts.last() { return layout }
 	}
-	if target.base != '' || !physical { return target }
-	mut current := importer
+	for root in d.paths {
+		target := search.at(root, mut c)!
+		if target.base != '' { return target }
+	}
+	if !physical { return ModuleLayout{} }
+	mut current := dir
 	for {
-		listing := d.capture.known(current)!
+		listing := c.known(current)!
 		if listing.entries.includes('.v.mod.stop') { return ModuleLayout{} }
 		parent := os.dir(current)
 		if parent == current { break }
-		kind := d.capture.fs.kind(parent) or { return err }
-		if !kind.has(.directory) { break }
+		if parent !in c.listings && !c.is_directory(parent)! { break }
 		current = parent
 		if current in d.paths { continue }
-		found := d.find(current, parts)!
+		found := search.at(current, mut c)!
 		if found.base != '' { return found }
 	}
-	if parts[0] == os.file_name(d.root) {
-		return d.find(d.root, parts[1..])
+	if search.parts[0] == os.file_name(d.root) {
+		return c.find(d.root, search.parts[1..])
 	}
 	return ModuleLayout{}
 }
 
-fn (mut d Loader) search(parts []string) !ModuleLayout {
-	for root in d.paths {
-		found := d.find(root, parts)!
-		if found.base != '' { return found }
-	}
-	return ModuleLayout{}
+fn (s &ImportSearch) names_directory(dir string) bool {
+	separator := os.path_separator
+	return dir.ends_with(separator + s.parts.join(separator))
 }
 
-fn (mut d Loader) find(root string, parts []string) !ModuleLayout {
+fn (mut s ImportSearch) at(root string, mut tree Capture) !ModuleLayout {
+	if known := s.found[root] { return known }
+	dir := tree.known(root)!
+	if !dir.entries.includes(s.parts[0]) { return ModuleLayout{} }
+	target := tree.find(root, s.parts)!
+	s.found[root] = target
+	return target
+}
+
+fn (mut d Capture) find(root string, parts []string) !ModuleLayout {
 	mut current := root
 	for part in parts {
-		listing := d.capture.known(current)!
+		listing := d.known(current)!
 		if !listing.entries.includes(part) { return ModuleLayout{} }
 		entry := listing.entry(part)!
 		if !entry.kind.has(.directory) { return ModuleLayout{} }
-		current = entry.resolve(d.capture.fs)!
+		current = entry.resolve(d.fs)!
 	}
-	layout := d.capture.import_layout(current)!
-	if d.capture.inventory(layout)!.files.len == 0 { return ModuleLayout{} }
+	layout := d.import_layout(current)!
+	if d.inventory(layout)!.files.len == 0 { return ModuleLayout{} }
 	return layout
 }

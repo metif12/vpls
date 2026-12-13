@@ -15,6 +15,17 @@ pub:
 	project &Project
 }
 
+pub fn (m ProjectModel) verify_files(store &Store, ids []FileId) !int {
+	snapshot := m.project
+	mut links := 0
+	for id in ids {
+		source := snapshot.source(id) or { return error('missing source') }
+		assert store.view(id)! == source.view
+		links += m.verify(source)
+	}
+	return links
+}
+
 pub fn (m ProjectModel) verify(source Source) int {
 	view := source.view
 	id := view.id

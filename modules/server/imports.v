@@ -359,15 +359,3 @@ fn (mut s Session) import_action(query ImportQuery,
 	title := 'Import `${name}` from `${offer.path}`'
 	return CodeAction{title, lsp.quickfix, workspace, none}
 }
-
-fn (s &Session) pending_imports() ?View {
-	if !s.completion_options.auto_import { return none }
-	d := &s.documents
-	if d.folders.len == 0 { return none }
-	for _, scope in d.imports.scopes {
-		if scope.index != none { return none }
-	}
-	open := d.store.open_files()
-	if open.len == 0 { return none }
-	return d.project_view(open.last()) or { none }
-}

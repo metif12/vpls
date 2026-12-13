@@ -1,7 +1,7 @@
 module main
 
-import modules.analysis { Project, Source }
-import modules.project { BuildConfig, Module, Membership, Discovery }
+import modules.analysis { Files }
+import modules.project { BuildConfig, Membership, Discovery }
 import modules.testkit.io { Memory }
 import modules.vfs { Store }
 import rand
@@ -29,13 +29,9 @@ fn Campaign.import_contexts() ! {
 	workspace := discovery.discover(directories: entries)!
 	mut store := &Store{}
 	membership := Membership.load(mut store, workspace)!
-	mut inputs := []Module[analysis.Source]{cap: membership.modules.len}
-	for item in membership.modules {
-		sources := Campaign.sources(store, item.files)!
-		inputs << Module[analysis.Source]{item.path, sources}
-	}
-	first := store.view(membership.modules[0].files[0])!
-	snapshot := Project.new(first.revision, inputs, none)!
+	assert membership.groups.len == 1
+	mut registry := Files.new(store)
+	snapshot := registry.snapshot(membership.groups[0], none)!
 	for id, _ in membership.owners {
 		source := snapshot.source(id) or { return error('missing source') }
 		if !source.view.uri.ends_with('/main.v') { continue }

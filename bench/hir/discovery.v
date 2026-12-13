@@ -40,7 +40,7 @@ fn (b Benchmark) discovery(size int) ! {
 	for capture.next() {
 		workspace := initial_input.discover(directories: [entry])!
 		installed := Membership.load(mut store, workspace)!
-		checksum += u64(installed.modules.len)
+		checksum += u64(installed.groups[0].len)
 	}
 	capture.report('discovery/${size}/refresh')
 	println('discovery/${size} checksum=${checksum}')
@@ -67,7 +67,7 @@ fn (b Benchmark) capture_tree(size int) ! {
 	for capture.next() {
 		workspace := discovery.discover(directories: ['/app'])!
 		membership := Membership.load(mut store, workspace)!
-		if membership.modules.len != 1 {
+		if membership.groups[0].len != 1 {
 			panic('discovery: benchmark expectation failed')
 		}
 		if membership.owners.len != 1 {

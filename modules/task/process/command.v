@@ -9,6 +9,7 @@ pub:
 	program     string @[required]
 	args        []string
 	environment ?map[string]string
+	stdin_path  ?string
 }
 
 pub fn (cmd Command) run(control Control, stdout ?fn (string)) ! {
@@ -16,6 +17,7 @@ pub fn (cmd Command) run(control Control, stdout ?fn (string)) ! {
 	mut child := os.new_process(cmd.program)
 	child.set_args(cmd.args)
 	if env := cmd.environment { child.set_environment(env) }
+	if input := cmd.stdin_path { child.set_stdin_path(input) }
 	child.set_redirect_stdio()
 	child.use_pgroup = true
 	child.run()

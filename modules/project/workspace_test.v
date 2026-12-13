@@ -23,7 +23,7 @@ fn test_workspace_capture_selection_install_and_refresh() {
 	assert loaded.groups.len == 1
 	mut store := &Store{}
 	membership := Membership.load(mut store, loaded)!
-	modules := membership.modules
+	modules := membership.groups[0]
 	assert modules.map(it.path.identity()) == ['/app', '/lib']
 	assert modules[1].files.len == 2
 	assert store.id('file:///lib/item_windows.v') == none

@@ -114,6 +114,7 @@ pub fn (p &Project) rename(symbol SymbolId, name Identifier) !References {
 		updated:  name.text
 		expected: []Occurrence{cap: found.items.len}
 	}
+	query := decl.regions(p)
 	mut files := decl.reference_files(p.world).clone()
 	for group in found.by_file() { files << group[0].file }
 	sort_unique(mut files)
@@ -122,7 +123,7 @@ pub fn (p &Project) rename(symbol SymbolId, name Identifier) !References {
 		source := p.source(id) or { return error('missing rename input') }
 		p.world.check_rename_scope(id, symbol, name)!
 		sites := found.in_file(id).items
-		p.rename_coverage(source, decl, sites)!
+		query.check_coverage(source, sites)!
 		preview.edit(source, sites, control)!
 	}
 	project := p.refresh(p.revision, preview.inputs)!
@@ -142,11 +143,18 @@ pub fn (p &Project) rename(symbol SymbolId, name Identifier) !References {
 	return found
 }
 
-fn (p &Project) rename_coverage(source Source, decl Declaration, sites []Occurrence) ! {
-	symbol := decl.symbol
-	name := decl.item.names[symbol.slot]
+fn (q NamedRegions) check_coverage(source Source, sites []Occurrence) ! {
 	content := source.view.text.content
-	Identifier.find(content, Identifier.unescape(name), 0) or { return }
+	mut start := 0
+	for site in sites {
+		hit := Identifier.find(content, q.name, start) or { return }
+		if hit + q.name.len != site.range.end { break }
+		start = site.range.end
+	}
+	Identifier.find(content, q.name, start) or { return }
+	p := q.project
+	symbol := q.decl.symbol
+	name := q.decl.item.names[symbol.slot]
 	control := p.world.control
 	root := source.region(Span{0, content.len}, control)!
 	mut walk := root.walk()

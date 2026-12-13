@@ -50,9 +50,11 @@ mut:
 	indent    IndentCursor
 	symbols   SymbolCatalog
 	imports   ImportCatalog
+	tests     TestMatches
 	folders   WorkspaceRoots
 	publisher ?&DiagnosticPublisher
 	graph     ?&WorkspaceCache
+	consumers ?&WorkspaceCache
 }
 
 fn Documents.new(store &vfs.Store, source WorkspaceSource) Documents {
@@ -195,9 +197,8 @@ fn (mut d Documents) save(payload Payload) ! {
 
 fn (mut d Documents) suspend(id FileId) {
 	d.indent = IndentCursor{}
-	if anchor := d.structure.anchor {
-		if anchor.file == id { d.structure = StructureReports{} }
-	}
+	d.structure = StructureReports{}
+	d.tests = TestMatches{}
 	d.tokens.remove(id)
 	if mut publisher := d.publisher { publisher.withdraw(id) }
 }
@@ -215,17 +216,22 @@ fn (mut d Documents) close_file(uri string) ! {
 	if uri.starts_with('file:') {
 		d.load_disk(uri) or { d.store.remove_disk(uri) }
 	}
-	last := d.store.open_count() == 0
+	if d.store.open_count() > 0 {
+		d.projects.retain_open()
+		return
+	}
 	if mut cached := d.graph {
-		if last && !cached.validate(mut d) or { false } { d.graph = none }
+		if !cached.validate(mut d) or { false } { d.graph = none }
+	}
+	if mut cached := d.consumers {
+		if !cached.validate(mut d) or { false } { d.consumers = none }
 	}
 	d.projects.retain_open()
-	if !last { return }
 	d.imports = ImportCatalog{}
 	d.store.reset()
-	if mut cached := d.graph {
-		cached.version = d.workspace_version()
-	}
+	version := d.workspace_version()
+	if mut cached := d.graph { cached.version = version }
+	if mut cached := d.consumers { cached.version = version }
 }
 
 fn (mut d Documents) change(payload Payload) ! {

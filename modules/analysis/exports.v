@@ -5,7 +5,7 @@ import modules.ast { Children, DeclarationKind, ImportSummary, Name }
 import modules.hir { Modifiers }
 import modules.lexer { Identifier }
 import modules.project { ExportPaths }
-import modules.vfs { SourceFiles }
+import modules.vfs { SourceFiles, UriFilter }
 import modules.sequence { SortedStrings }
 import modules.syntax { Element }
 import modules.task { Control }
@@ -104,11 +104,11 @@ mut:
 }
 
 pub fn (x &Exports) header(uri string) ?&ImportSummary {
-	file := x.files.get(uri) or { return none }
+	file := x.files[uri] or { return none }
 	return file.imports
 }
 
-pub fn (mut x Exports) retain[T](scope T) {
+pub fn (mut x Exports) retain(scope UriFilter) {
 	for file in x.files.prune(scope) { x.unlink(file) }
 }
 
@@ -134,7 +134,7 @@ fn (mut x Exports) unlink(file &IndexedExports) {
 }
 
 pub fn (mut x Exports) include(file ExportFile) {
-	if mut prior := x.files.get(file.uri) {
+	if mut prior := x.files[file.uri] {
 		if prior.same_names(file) {
 			prior.ExportFile = file
 			return
@@ -156,7 +156,7 @@ pub fn (mut x Exports) include(file ExportFile) {
 		record.positions[slot] = group.sites.len
 		group.sites << ExportLocation{record, slot}
 	}
-	x.files.put(record)
+	x.files[file.uri] = record
 }
 
 fn (x &Exports) named(name string, paths ExportPaths) []Export {

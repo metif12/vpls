@@ -39,7 +39,7 @@ fn (b Benchmark) workspace(size int) ! {
 	for capture.next() {
 		current := discovery.discover(directories: ['/lib'])!
 		membership := Membership.load(mut store, current)!
-		checksum += u64(membership.modules[0].files.len)
+		checksum += u64(membership.groups[0][0].files.len)
 	}
 	capture.report('workspace/${size}/refresh')
 	println('workspace/${size} checksum=${checksum}')

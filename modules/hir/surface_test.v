@@ -135,6 +135,8 @@ fn test_suffix_updates_preserve_shared_facts_and_rebase_nested_items() {
 		content + '\nimport time\nstruct Added { value bool }',
 		broken + '2 + 3\n__global pub interface ',
 		broken + 'li__global pub interface ',
+		'fn f\nfn w fn s fn m}\n//b\nenum',
+		'fn m\nfn w]fn s fn m{{{}}}b\nenum',
 	]
 	for step, source in forms {
 		updated := revisions.revise(parsed, source)!

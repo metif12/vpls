@@ -238,22 +238,25 @@ pub fn (t &Tree) revision(previous &Tree) Revision {
 	past, end := previous.source.len, t.source.len
 	whole := Revision{start, past, end, nodes, none}
 	if start >= end || start >= past { return whole }
-	diff := Change.between(previous.source, t.source)
+	old_text := previous.source.substr_unsafe(start, past)
+	new_text := t.source.substr_unsafe(start, end)
+	after := start + Change.between(old_text, new_text).after
 	mut tail := nodes
-	tail.skip_before(diff.after)
-	if tail.offset < diff.after { tail.next() or { return whole } }
-	tail.node() or { return whole }
-	after := tail.offset
-	before := past - (end - after)
-	if before < start || after == end { return whole }
+	tail.skip_before(after)
+	if tail.offset < after { tail.next() or { return whole } }
+	shift := end - past
+	boundary := tail.offset - shift
+	if boundary < start || tail.offset == end { return whole }
 	mut old := previous.root().children()
-	old.skip_before(before)
-	if old.offset != before { return whole }
+	old.skip_before(boundary)
+	if old.offset != boundary { return whole }
 	count := tail.end - tail.index
 	if count != old.end - old.index { return whole }
 	if tail.common(old, .content) != count { return whole }
+	tail.node() or { return whole }
 	changed := Walk{ ...nodes, end: tail.index }
-	return Revision{start, before, after, changed, tail}
+	before := tail.offset - shift
+	return Revision{start, before, tail.offset, changed, tail}
 }
 
 fn Tree.from(block Packed, source string) &Tree {

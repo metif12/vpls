@@ -38,7 +38,7 @@ fn (s SymbolScope) declared(node syntax.Element, name ast.Name,
 		name:      spelling
 		kind:      kind
 		start:     node.start
-		end:       node.end
+		end:       node.line_end()
 		selection: Span{start, name.last.end}
 		parent:    s.parent
 	}
@@ -51,7 +51,8 @@ pub enum OutlineMode {
 
 struct SymbolScan {
 	Control
-	mode OutlineMode
+	mode     OutlineMode
+	revision u64
 }
 
 fn (q SymbolScan) visit[T](walk Walk, start int, mut output T) ! {
@@ -91,9 +92,11 @@ fn (q SymbolScan) visit[T](walk Walk, start int, mut output T) ! {
 @[noinit]
 pub struct Outline {
 	mode OutlineMode
+	end  int
 pub:
-	items   []Symbol
-	entries []int
+	revision u64
+	items    []Symbol
+	entries  []int
 }
 
 fn (row Symbol) shifted(bytes int, slots int) Symbol {
@@ -131,7 +134,14 @@ fn (q SymbolScan) revise(old Outline, before &Tree, tree &Tree) !Outline {
 	mut patch := SymbolRows{}
 	q.visit(change.nodes, first, mut patch)!
 	shift := change.after - change.before
-	if shift == 0 && old.items[first..last] == patch { return old }
+	stable := shift == 0 || last == old.items.len
+	if stable && old.items[first..last] == patch {
+		if change.start >= old.end { return old }
+		prefix := before.source.substr_unsafe(change.start, old.end)
+		current := tree.source.substr_unsafe(change.start, old.end)
+		if current == prefix { return old }
+		return Outline{ ...old, revision: q.revision }
+	}
 	delta := first + patch.len - last
 	mut rows := SymbolRows{ cap: old.items.len + delta }
 	rows << old.items[..first]
@@ -140,7 +150,7 @@ fn (q SymbolScan) revise(old Outline, before &Tree, tree &Tree) !Outline {
 		q.poll(slot)!
 		rows << row.shifted(shift, delta)
 	}
-	return rows.finish(q.mode)
+	return rows.finish(q)
 }
 
 pub fn Outline.read(tree &Tree, control Control) !Outline {
@@ -152,15 +162,17 @@ fn (q SymbolScan) collect(tree &Tree) !Outline {
 	mut rows := SymbolRows{}
 	if q.mode == .full { rows.ensure_cap(walk.count_nodes(q.Control)) }
 	q.visit(walk, 0, mut rows)!
-	return rows.finish(q.mode)
+	return rows.finish(q)
 }
 
-fn (rows SymbolRows) finish(mode OutlineMode) Outline {
+fn (rows SymbolRows) finish(scan SymbolScan) Outline {
+	mut end := 0
 	mut entries := []int{}
 	for i, row in rows {
+		end = int_max(end, row.end)
 		if row.role in [.program, .test] { entries << i }
 	}
-	return Outline{mode, rows, entries}
+	return Outline{scan.mode, end, scan.revision, rows, entries}
 }
 
 type SymbolRows = []Symbol

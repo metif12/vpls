@@ -210,7 +210,7 @@ fn (b &BodyBinder) collection_call(id ReferenceId, receiver MemberReceiver,
 }
 
 fn (v ValueType) map_call(name string, method ?Callable) ?TypedCall {
-	if name == 'clone' { return TypedCall{v, method, .empty} }
+	if name in ['clone', 'move'] { return TypedCall{v, method, .empty} }
 	if name !in ['keys', 'values'] { return none }
 	mut element := v.project(.index)?
 	if name == 'keys' {

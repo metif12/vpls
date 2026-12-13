@@ -28,7 +28,8 @@ enum TypeMode as u8 {
 
 fn (mode TypeMode) resume(mut state Parser) Dispatch {
 	marker := state.builder.start()
-	if state.current() == .caret {
+	keyword := state.current()
+	if keyword == .caret {
 		state.lifetime()
 		node := Node{marker, .lifetime_type}
 		if state.type_start() {
@@ -36,7 +37,6 @@ fn (mode TypeMode) resume(mut state Parser) Dispatch {
 		}
 		return state.complete(marker, node.kind)
 	}
-	keyword := state.current()
 	if keyword in [.kw_struct, .kw_union] && state.peek() == .left_brace {
 		kind := match keyword {
 			.kw_struct { Kind.struct_type }
@@ -53,31 +53,30 @@ fn (mode TypeMode) resume(mut state Parser) Dispatch {
 		state.expect_word()
 		return state.complete(marker, .named_type)
 	}
-	if state.current() == .identifier {
-		return state.type_name(marker, mode)
+	if keyword == .identifier { return state.type_name(marker, mode) }
+	if keyword in [.kw_nil, .kw_none] {
+		state.bump()
+		return state.complete(marker, .named_type)
 	}
-	kind := match state.current() {
-		.kw_nil, .kw_none { Kind.named_type }
+	if keyword == .left_bracket { return state.type_array(marker, mode) }
+	if state.take(.left_paren) {
+		return Sequence{ marker: marker, kind: .parenthesized_type }
+	}
+	if state.take(.kw_fn) {
+		return state.function_parameters(Node{marker, .function_type})
+	}
+	if state.take(.kw_typeof) {
+		state.expect(.left_paren)
+		finish := Rule[Marker](Parser.typeof_end)
+		return state.then(Expression{}, marker, finish)
+	}
+	kind := match keyword {
 		.ampersand, .logical_and { Kind.reference_type }
 		.question { Kind.option_type }
 		.bang { Kind.result_type }
 		.kw_shared, .kw_atomic, .kw_mut { Kind.modified_type }
 		.ellipsis { Kind.variadic_type }
-		.left_bracket { Kind.array_type }
-		.left_paren { Kind.parenthesized_type }
-		.kw_fn { Kind.function_type }
-		.kw_typeof { Kind.typeof_type }
 		else { return state.operand_error(marker, .expected_type) }
-	}
-	if kind == .named_type {
-		state.bump()
-		return state.complete(marker, kind)
-	}
-	if kind == .array_type {
-		return state.type_array(marker, mode)
-	}
-	if kind in [.parenthesized_type, .function_type, .typeof_type] {
-		return state.type_parentheses(marker, kind)
 	}
 	return state.type_prefix(Node{marker, kind}, mode)
 }
@@ -92,21 +91,6 @@ fn (mut p Parser) type_array(marker Marker, mode TypeMode) Dispatch {
 		return operand.resume(mut p)
 	}
 	return p.wrap(operand, Expression{})
-}
-
-fn (mut p Parser) type_parentheses(marker Marker, kind Kind) Dispatch {
-	if kind == .typeof_type {
-		p.bump()
-		p.expect(.left_paren)
-		finish := Rule[Marker](Parser.typeof_end)
-		return p.then(Expression{}, marker, finish)
-	}
-	if kind == .function_type {
-		p.bump()
-		return p.function_parameters(Node{marker, kind})
-	}
-	p.expect(.left_paren)
-	return Sequence{ marker: marker, kind: kind }
 }
 
 fn (mut p Parser) typeof_end(marker Marker) Dispatch {

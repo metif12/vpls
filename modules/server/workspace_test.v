@@ -141,7 +141,8 @@ fn test_directory_move_evicts_every_cached_descendant() {
 	for i in 0 .. 128 { uris << '${old}/${i}.v' }
 	for uri in uris {
 		file := &FileSymbols[SymbolTable[u8]]{ uri: uri }
-		d.symbols.entries.put(CachedSymbols{uri, file, 1})
+		entry := CachedSymbols{ uri: uri, data: file, cost: 1 }
+		d.symbols.entries[uri] = entry
 		d.symbols.bytes++
 		d.imports.exports.include(ExportFile{ uri: uri })
 	}
@@ -149,8 +150,8 @@ fn test_directory_move_evicts_every_cached_descendant() {
 	batch := Payload.from(RenameFilesParams{[move]})
 	reply := client.notify('workspace/didRenameFiles', batch.to_json())!
 	assert reply is Silent
-	assert d.symbols.entries.len() == 1
-	assert d.symbols.entries.get(other) != none
+	assert d.symbols.entries.len == 1
+	assert other in d.symbols.entries
 	assert d.symbols.bytes == 1
 	assert d.imports.exports.header(other) != none
 	for uri in uris[1..] {
@@ -205,7 +206,8 @@ fn test_folder_retention_prunes_disk_symbols_and_exports_by_directory() {
 	for uri in uris {
 		d.store.set_disk(uri, 'module sample')!
 		file := &FileSymbols[SymbolTable[u8]]{ uri: uri }
-		d.symbols.entries.put(CachedSymbols{uri, file, 1})
+		entry := CachedSymbols{ uri: uri, data: file, cost: 1 }
+		d.symbols.entries[uri] = entry
 		d.symbols.bytes++
 		d.imports.exports.include(ExportFile{ uri: uri })
 	}
@@ -218,7 +220,7 @@ fn test_folder_retention_prunes_disk_symbols_and_exports_by_directory() {
 	for uri in uris {
 		live := uri in keep
 		assert (d.store.find(uri, .loaded) != none) == live
-		assert (d.symbols.entries.get(uri) != none) == live
+		assert (uri in d.symbols.entries) == live
 		assert (d.imports.exports.header(uri) != none) == live
 	}
 }
@@ -288,24 +290,23 @@ fn test_save_cannot_publish_a_lost_overlay_or_follow_a_retargeted_alias() {
 	assert client.store.id('file:///app/main.v') == none
 }
 
-fn test_watched_changes_rewind_only_the_affected_warmed_files() {
+fn test_watched_changes_invalidate_only_affected_symbol_tables() {
 	mut client := Client.start('utf-16')!
 	mut d := &client.session.documents
 	uris := ['file:///a.v', 'file:///b.v', 'file:///c.v', 'file:///d.v']
 	files := uris.map(d.store.set_disk(it, 'module app')!)
 	client.modules([project.Module[vfs.FileId]{'app', files}])
 	client.open(uris[0], 1, 'module app')!
-	client.session.prime_workspace(none)!
-	graph := d.graph?
-	assert graph.warmed == uris.len
+	protocol.symbols(mut client.session, '')!
+	assert d.symbols.entries.len == 3
 	events := [uris[3], uris[0], uris[2], 'file:///bb.v']
 	d.refresh_workspace(events.map(FileEvent{it, .changed}))!
-	assert graph.warmed == 2
-	assert d.symbols.entries.get(uris[1]) != none
-	assert d.symbols.entries.get(uris[2]) == none
-	client.session.prime_workspace(none)!
-	assert graph.warmed == uris.len
-	assert d.symbols.entries.get(uris[2]) != none
+	assert d.symbols.entries.len == 1
+	assert uris[1] in d.symbols.entries
+	assert uris[2] !in d.symbols.entries
+	protocol.symbols(mut client.session, '')!
+	assert d.symbols.entries.len == 3
+	assert uris[2] in d.symbols.entries
 }
 
 fn test_save_invalidates_discovery_only_for_relevant_disk_changes() {

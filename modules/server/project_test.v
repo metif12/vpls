@@ -127,9 +127,8 @@ fn test_discovery_tracks_structure_and_imports_without_a_path_ledger() {
 	mut documents := Documents.new(store, protocol.Workspace{ store: store })
 	modules := [Module[FileId]{'/app', [id]}]
 	membership := SourceSelection{}.membership([modules])
-	documents.projects.install(membership)
+	assert documents.projects.install(membership, id)
 	view := store.view(id)!
-	documents.projects.discovered(id)
 	documents.projects.project(view)!
 	assert !documents.projects.needs_discovery(id)!
 	changed := Edit{ text: 'import missing\nfn added() {}' }
@@ -138,7 +137,7 @@ fn test_discovery_tracks_structure_and_imports_without_a_path_ledger() {
 	assert !documents.projects.needs_discovery(id)!
 	documents.projects.structure++
 	assert documents.projects.needs_discovery(id)!
-	documents.projects.discovered(id)
+	assert !documents.projects.install(membership, id)
 	documents.projects.project(current)!
 	assert !documents.projects.needs_discovery(id)!
 	store.change(uri, 3, [Edit{ text: 'import other' }], .utf16)!

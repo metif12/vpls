@@ -3,8 +3,9 @@ module analysis
 import modules.ast { Argument, Call, Invocation }
 import modules.hir { Occurrence, Origin, ParameterSite, Span, SymbolId }
 import modules.task { Control }
+import modules.sequence { sort_unique }
 import modules.text
-import modules.resolve { BindingSites, InferredType, TypeLabels }
+import modules.resolve { InferredType, TypeLabels }
 import modules.vfs { FileId, View }
 
 @[noinit]
@@ -145,79 +146,6 @@ fn (mut h InlayHints) arguments(call Invocation, region &BoundRange) {
 	}
 }
 
-@[noinit]
-pub struct CallHierarchy {
-	Declaration
-	project &Project
-}
-
-pub fn (p &Project) call_hierarchy(symbol hir.SymbolId) ?CallHierarchy {
-	decl := p.declared(symbol)?
-	if !decl.item.is_function() { return none }
-	return CallHierarchy{decl, p}
-}
-
-struct Callees {
-	CallHierarchy
-	known BindingSites
-mut:
-	next   int
-	slots  map[FileId]map[int]int
-	groups []CallGroup
-}
-
-fn (mut c Callees) record(symbol SymbolId, site Span) {
-	if symbol.kind != .declaration { return }
-	owner := symbol.owner
-	if slot := c.slots[owner.file][owner.ordinal] {
-		c.groups[slot].sites << site
-		return
-	}
-	target := c.project.declared(symbol) or { return }
-	if !target.item.is_function() { return }
-	c.slots[owner.file][owner.ordinal] = c.groups.len
-	c.groups << CallGroup{target, c.source.view.text, [site]}
-}
-
-fn (mut c Callees) before(end int) ! {
-	control := c.project.world.control
-	for c.next < c.known.len() {
-		control.poll(c.next)!
-		site := c.known.at(c.next)
-		if site.selection.start >= end { return }
-		c.next++
-		if site.id.kind != .call { continue }
-		c.record(site.id.symbol, site.selection)
-	}
-}
-
-pub fn (h CallHierarchy) outgoing() ![]CallGroup {
-	world := h.project.world
-	bound := h.source.bind(h.range, world)!
-	known := bound.names.within(h.range)
-	mut calls := Callees{ CallHierarchy: h, known: known }
-	for site in bound.dependent {
-		if site.body.owner != h.symbol.owner { continue }
-		use := site.body.reference(site.id)
-		if use.occurrence(site.body) != .call { continue }
-		calls.before(site.selection.start)!
-		for symbol in h.project.members(site).symbols {
-			calls.record(symbol, site.selection)
-		}
-	}
-	calls.before(h.range.end)!
-	world.control.poll(0)!
-	return calls.groups
-}
-
-pub fn (h CallHierarchy) incoming() ![]CallGroup {
-	found := h.project.declaration_references(h.symbol)
-	h.project.world.control.poll(0)!
-	mut callers := []CallGroup{}
-	for group in found.by_file() { h.collect(group, mut callers)! }
-	return callers
-}
-
 pub struct CallGroup {
 pub:
 	function Declaration
@@ -226,22 +154,78 @@ pub mut:
 	sites []Span
 }
 
-fn (h CallHierarchy) collect(uses []Occurrence, mut callers []CallGroup) ! {
-	source := h.project.source(uses[0].file) or { return }
-	control := h.project.world.control
-	index := source.index()
-	mut enclosing := Span{}
-	for i, use in uses {
-		control.poll(i)!
-		if use.kind != .call { continue }
-		if enclosing.contains(use.range) {
-			callers.last().sites << use.range
-			continue
-		}
-		owner := index.owner(use.range) or { continue }
-		caller := source.declaration(owner.item.ordinal, 0) or { continue }
-		if !caller.item.is_function() { continue }
-		enclosing = caller.range
-		callers << CallGroup{caller, source.view.text, [use.range]}
+pub enum CallDirection {
+	incoming
+	outgoing
+}
+
+pub struct CallHierarchy {
+pub:
+	root      Declaration   @[required]
+	direction CallDirection @[required]
+mut:
+	slots  map[FileId]map[int]int
+	groups []CallGroup
+}
+
+fn (mut h CallHierarchy) record(project &Project, id SymbolId, site Span) {
+	if id.kind != .declaration { return }
+	owner := id.owner
+	if slot := h.slots[owner.file][owner.ordinal] {
+		h.groups[slot].sites << site
+		return
 	}
+	target := project.declared(id) or { return }
+	if !target.item.is_function() { return }
+	caller := if h.direction == .incoming { target } else { h.root }
+	h.slots[owner.file][owner.ordinal] = h.groups.len
+	h.groups << CallGroup{target, caller.source.view.text, [site]}
+}
+
+pub fn (mut h CallHierarchy) collect(project &Project) ! {
+	if h.direction == .outgoing { return h.callees(project) }
+	found := project.declaration_references(h.root.symbol)
+	project.world.control.poll(0)!
+	for group in found.by_file() { h.callers(project, group)! }
+}
+
+fn (mut h CallHierarchy) callees(project &Project) ! {
+	world := project.world
+	root := h.root
+	bound := root.source.bind(root.range, world)!
+	known := bound.names.within(root.range)
+	for i in 0 .. known.len() {
+		world.control.poll(i)!
+		site := known.at(i)
+		if site.id.kind != .call { continue }
+		h.record(project, site.id.symbol, site.selection)
+	}
+	for site in bound.dependent {
+		if site.body.owner != root.symbol.owner { continue }
+		use := site.body.reference(site.id)
+		if use.occurrence(site.body) != .call { continue }
+		point := site.selection
+		targets := project.members(site).symbols
+		for symbol in targets { h.record(project, symbol, point) }
+	}
+	world.control.poll(0)!
+}
+
+fn (mut h CallHierarchy) callers(project &Project, uses []Occurrence) ! {
+	source := project.source(uses[0].file) or { return }
+	index := source.index()
+	for i, use in uses {
+		project.world.control.poll(i)!
+		if use.kind != .call { continue }
+		owner := index.owner(use.range) or { continue }
+		h.record(project, owner.item.symbol(), use.range)
+	}
+}
+
+pub fn (mut h CallHierarchy) finish() []CallGroup {
+	for mut group in h.groups { sort_unique(mut group.sites) }
+	if h.direction == .outgoing {
+		h.groups.sort(a.sites[0].start < b.sites[0].start)
+	}
+	return h.groups
 }

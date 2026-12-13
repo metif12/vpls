@@ -49,9 +49,7 @@ pub:
 
 pub fn (a Occurrence) < (other Occurrence) bool {
 	if a.file != other.file { return a.file < other.file }
-	left, right := a.range, other.range
-	if left.start != right.start { return left.start < right.start }
-	if left.end != right.end { return left.end < right.end }
+	if a.range != other.range { return a.range < other.range }
 	return int(a.kind) < int(other.kind)
 }
 

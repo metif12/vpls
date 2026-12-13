@@ -1,18 +1,18 @@
 module project
 
 import modules.testkit.io { Memory }
-import modules.vfs { Store }
+import modules.vfs { FileId, Store }
 import modules.parser { EntryPoint }
 import modules.ast { ImportSummary }
 
 struct CachedSource {
-	uri     string
+	id      FileId
 	content string
 	imports &ImportSummary
 }
 
-fn (s CachedSource) cached_imports(uri string, content string) ?&ImportSummary {
-	if uri != s.uri || content != s.content {
+fn (s CachedSource) summary(id ?FileId, content string) ?&ImportSummary {
+	if id? != s.id || content != s.content {
 		return none
 	}
 	return s.imports
@@ -26,9 +26,9 @@ fn test_import_inputs_are_snapshots_and_missing_directories_are_rechecked() {
 	fs.contents['/app/main.v'] = text
 	parsed := EntryPoint.declarations.source(text)!
 	summary := ImportSummary.read(parsed.tree.root())
-	cache := CachedSource{uri, text, summary}
 	mut store := &Store{}
-	store.set_disk(uri, text)!
+	id := store.set_disk(uri, text)!
+	cache := CachedSource{id, text, summary}
 	inputs := SourceInputs{ cache: cache, store: store }
 	env := Discovery.new(&fs, config, ['/stdlib'])!
 	missing := env.discover(sources: inputs, directories: ['/app'])!
@@ -95,11 +95,12 @@ fn test_discovery_follows_imports_cycles_precedence_and_missing_edges() {
 	}
 	mut store := &Store{}
 	installed := Membership.load(mut store, workspace)!
-	assert installed.modules.map(it.path.identity()) == expected
+	assert installed.groups[0].map(it.path.identity()) == expected
 	assert installed.owners.len == 4
 	assert store.id('file:///stdlib/dep/unused.v') == none
-	before := store.view(installed.modules[0].files[0])!
-	Membership.load(mut store, workspace)!
+	before := store.view(installed.groups[0][0].files[0])!
+	repeated := discovery.discover(directories: [entry])!
+	assert Membership.load(mut store, repeated)! == installed
 	assert store.view(before.id)! == before
 }
 
@@ -160,7 +161,8 @@ fn test_discovery_refresh_rechecks_missing_imports_and_replaces_membership() {
 	fs.contents['/app/missing/new.v'] = 'pub struct New {}'
 	second := discovery.discover(directories: [entry])!
 	installed := Membership.load(mut store, second)!
-	assert installed.modules.map(it.path.identity()) == ['/app', '/app/missing']
+	paths := installed.groups[0].map(it.path.identity())
+	assert paths == ['/app', '/app/missing']
 	assert module_imports(second, '/app') == {
 		'missing': '/app/missing'
 	}
@@ -273,13 +275,12 @@ fn test_workspace_group_install_is_atomic_and_keeps_shared_dependencies() {
 	two := store.id('file:///other/item.v')?
 	for id in [one, two] {
 		scope := memberships.owners[id]
-		modules := memberships.modules[scope.start..scope.end]
+		modules := memberships.groups[scope.context]
 		assert modules.any(shared in it.files)
 	}
 	shared_scope := memberships.owners[shared]
 	first_scope := memberships.owners[one]
-	assert shared_scope.start == first_scope.start
-	assert shared_scope.end == first_scope.end
+	assert shared_scope.context == first_scope.context
 	assert !memberships.same_module(shared, one)
 	assert memberships.owners[one] != memberships.owners[two]
 	before := store.view(shared)!
@@ -415,7 +416,7 @@ fn test_discovery_shares_sources_without_sharing_import_contexts() {
 		root := group[0].path.identity()
 		shared := group.filter(it.path.identity() == '/stdlib/shared')[0]
 		assert shared.files == [uri]
-		targets := (shared.path as ResolvedModule).targets
+		targets := (shared.path as &ResolvedModule).targets
 		assert targets == [Directory{'dep', root + '/dep'}]
 	}
 	assert fs.reads.files.len == contents.len
@@ -530,7 +531,7 @@ fn module_imports(workspace Workspace, directory string) map[string]string {
 	modules := workspace.groups[0]
 	for input in modules {
 		if input.path.identity() != directory { continue }
-		resolved := input.path as ResolvedModule
+		resolved := input.path as &ResolvedModule
 		mut targets := map[string]string{}
 		for target in resolved.targets {
 			targets[target.module_path] = target.path
@@ -635,7 +636,7 @@ fn test_workspace_symbols_include_sources_of_redirected_entry_module() {
 	fs := Memory{ directories: listing, contents: contents }
 	config := BuildConfig.from_platform('linux', 'amd64')!
 	input := Discovery{ fs: fs, config: config }
-	graph := input.discover(directories: ['/project'])!.graph()!
+	graph := input.discover(directories: ['/project'])!.graph()
 	assert graph.local == ['file:///source/api.v']
 }
 
@@ -671,7 +672,7 @@ fn test_manifest_entries_expand_relative_to_the_package_with_cycles() {
 		'file:///app/packages/b/b.v',
 		'file:///app/src/main.v',
 	]
-	graph := work.graph()!
+	graph := work.graph()
 	assert graph.local == expected
 	local := discovery.discover(files: ['file:///app/src/main.v'])!
 	assert local.files.keys() == ['file:///app/src/main.v']
@@ -829,8 +830,8 @@ fn test_conditional_sibling_globals_stay_with_their_compiled_program() {
 	for arch in ['arm64', 'amd64'] {
 		config := BuildConfig.from_platform('linux', arch)!
 		env := Discovery.new(&memory, config, [])!
-		folder := env.discover(directories: ['/app'])!.graph()!
-		single := env.discover(files: [caller])!.graph()!
+		folder := env.discover(directories: ['/app'])!.graph()
+		single := env.discover(files: [caller])!.graph()
 		modules := folder.dependencies(caller)?
 		paths := modules.map(it.path.identity())
 		detached := single.dependencies(caller)?

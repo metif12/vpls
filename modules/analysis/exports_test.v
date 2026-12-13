@@ -14,7 +14,7 @@ fn test_bulk_removal_preserves_shared_exports_and_their_slots() {
 	index.order.load_keys(index.names)
 	index.retain(SortedStrings(['keep']))
 	index.remove('one')
-	keep := index.files.get('keep')?
+	keep := index.files['keep']!
 	expected := [ExportLocation{keep, 1}, ExportLocation{keep, 2}]
 	before := index.names['Shared']!
 	assert before.sites == expected
@@ -22,7 +22,7 @@ fn test_bulk_removal_preserves_shared_exports_and_their_slots() {
 	assert old.sites == [ExportLocation{keep, 0}]
 	assert index.order == ['Retired', 'Shared']
 	index.include(ExportFile{ uri: 'keep', sites: [shared] })
-	current := index.files.get('keep')?
+	current := index.files['keep']!
 	after := index.names['Shared']!
 	assert after.sites == [ExportLocation{current, 0}]
 	assert 'Retired' !in index.names

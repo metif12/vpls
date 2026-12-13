@@ -162,7 +162,7 @@ fn (d &DiagnosticQuery) missing_module(node Element,
 	if edge.guard != '' || !edge.complete { return none }
 	module_id := d.module
 	if edge.path in d.world.imports.bindings[module_id] { return none }
-	if d.world.modules[module_id].path !is ResolvedModule { return none }
+	if d.world.modules[module_id].path !is &ResolvedModule { return none }
 	spec := node.lookup(.import_spec)?
 	path := ImportPath.read(spec)?
 	range := Span{path.start, path.last.end}

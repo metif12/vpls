@@ -3,18 +3,19 @@ module server
 import modules.analysis { Project, Projects }
 import modules.lsp { FileAnchor, FileEvent }
 import modules.rpc { Fault, Payload }
-import modules.sequence { lower_bound }
 import modules.project {
 	CapturedSources,
+	ImportHeaders,
 	WorkspaceInputs,
+	WorkspaceScope,
 	LocalPath,
 	Membership,
-	ModuleGraph,
+	ModuleContext,
 	ModuleSet,
 	Workspace,
 	WorkspaceGraph,
 }
-import modules.vfs { ChangedUris, DiskChanges, FileId, View }
+import modules.vfs { DiskChanges, FileId, UriFilter, View }
 
 struct WorkspaceVersion {
 	structure u64
@@ -36,17 +37,17 @@ fn (d &Documents) refresh_scope(before WorkspaceVersion) ?RefreshScope {
 	return .workspace
 }
 
-fn (d &Documents) needs_warmup(version WorkspaceVersion) bool {
-	if d.folders.len == 0 { return false }
-	graph := d.graph or { return true }
-	return graph.version != version || graph.warmed < graph.local.len
-}
-
 struct WorkspaceCache {
 	WorkspaceGraph
+	scope WorkspaceScope
 mut:
 	version WorkspaceVersion
-	warmed  int
+	warmed  bool
+}
+
+fn (g &WorkspaceCache) changes_sources(uri string, opened bool) bool {
+	if !g.admits(uri, g.scope) { return false }
+	return g.scope == .dependencies || !opened || !g.local.includes(uri)
 }
 
 fn (mut graph WorkspaceCache) validate(mut documents Documents) !bool {
@@ -61,14 +62,12 @@ fn (mut graph WorkspaceCache) validate(mut documents Documents) !bool {
 		uri := store.uri(id)!
 		opened := store.open_state_changed_since(id, revision)
 		if opened && documents.folders.len == 0 { return false }
-		previous := graph.files[uri] or {
-			if opened && graph.admits(uri) { return false }
-			continue
-		}
-		view := store.view(id) or {
-			if opened { return false }
-			continue
-		}
+		new_file := opened && uri !in graph.files
+		visible := store.is_open(id)
+		if new_file && graph.changes_sources(uri, visible) { return false }
+		previous := graph.files[uri] or { continue }
+		if opened && store.find(uri, .loaded) == none { return false }
+		view := store.view(id) or { continue }
 		imports := documents.files.imports(view)!
 		if *imports != *previous.imports { return false }
 	}
@@ -86,34 +85,63 @@ struct WorkspaceRead {
 }
 
 fn (d &Documents) workspace_inputs(files []string) WorkspaceInputs {
-	dirs := d.folders.map(string(it.path))
-	return WorkspaceInputs{dirs, files, d.files.inputs()}
+	return WorkspaceInputs{
+		directories: d.folders.map(string(it.path))
+		files:       files
+		sources:     d.files.inputs()
+	}
 }
 
-fn (mut d Documents) workspace() !WorkspaceRead {
-	if mut cached := d.graph {
-		read := WorkspaceRead{d, cached, no_sources}
-		if cached.validate(mut d)! { return read }
+fn (mut d Documents) workspace(scope WorkspaceScope) !WorkspaceRead {
+	global := scope == .consumers && d.folders.len > 0
+	use_consumers := global || (scope == .symbols && d.consumers != none)
+	previous := if use_consumers { d.consumers } else { d.graph }
+	mut changed := false
+	if mut cached := previous {
+		valid := cached.validate(mut d)!
+		ready := scope != .symbols || cached.scope != .dependencies
+		if valid && ready { return WorkspaceRead{d, cached, no_sources} }
+		if use_consumers { d.consumers = none }
+		changed = !use_consumers && !valid
 	}
 	mut files := []string{}
 	if d.folders.len == 0 { files = d.store.open_uris() }
-	input := d.workspace_source.discover(d.workspace_inputs(files))!
-	graph := input.graph()!
+	inputs := WorkspaceInputs{
+		...d.workspace_inputs(files)
+		scope:   scope
+		headers: if global { ImportHeaders(&d.symbols) } else { none }
+	}
+	input := d.workspace_source.discover(inputs)!
+	graph := input.graph()
 	d.files.poll(0)!
-	d.projects.structure++
+	if changed { d.projects.structure++ }
 	cache := &WorkspaceCache{
 		WorkspaceGraph: graph
+		scope:          scope
 		version:        d.workspace_version()
 	}
-	d.symbols.retain(graph.local)
-	d.graph = cache
+	if !global { d.graph = cache }
+	if scope != .dependencies { d.symbols.retain(graph.local) }
+	covered := scope == .symbols && graph.local.all(it in graph.files)
+	if global || covered { d.consumers = cache }
 	return WorkspaceRead{d, cache, input.files}
+}
+
+fn (mut s Session) prime_workspace() ! {
+	mut d := &s.documents
+	read := d.workspace(.consumers)!
+	read.prepare_symbols()!
+	if !s.completion_options.auto_import { return }
+	open := d.store.open_files()
+	if open.len == 0 { return }
+	view := d.project_view(open.last())!
+	d.export_request(view.uri)!
 }
 
 fn (mut d Documents) local_workspace() WorkspaceRead {
 	local := WorkspaceRead{ documents: d }
 	if d.folders.len == 0 && d.graph == none { return local }
-	return d.workspace() or { local }
+	return d.workspace(.dependencies) or { local }
 }
 
 fn (mut d Documents) project(view View) !&Project {
@@ -145,10 +173,9 @@ fn (read &WorkspaceRead) dependencies(view View) ! {
 	d.validate(FileAnchor{view.id, view.revision})!
 	if !d.projects.needs_discovery(view.id)! { return }
 	membership := read.membership(view.uri)!
-	if d.projects.install(membership) {
+	if d.projects.install(membership, view.id) {
 		d.tokens = TokenCache{ budget: d.tokens.budget, clock: d.tokens.clock }
 	}
-	d.projects.discovered(view.id)
 }
 
 fn (read &WorkspaceRead) membership(uri string) !Membership {
@@ -169,11 +196,11 @@ fn (d &Documents) discover_file(uri string) !Workspace {
 	return d.workspace_source.discover(input)
 }
 
-fn (mut d Documents) module_context(uri string) !ModuleGraph {
+fn (mut d Documents) module_context(uri string) !ModuleContext {
 	read := d.local_workspace()
 	if context := read.graph.context(uri) { return context }
 	input := d.discover_file(uri)!
-	graph := input.graph()!
+	graph := input.graph()
 	return graph.context(uri) or {
 		return Fault{.request_failed, 'unknown module build context'}
 	}
@@ -218,10 +245,10 @@ fn (mut d Documents) change_folders(payload Payload) ! {
 	change := d.folders.update(added, removed)!
 	if change.after == d.folders { return }
 	d.folders = change.after
-	d.invalidate_paths(ChangedUris{ directories: change })
+	d.invalidate_paths(change)
 }
 
-fn (mut d Documents) invalidate_paths(scope ChangedUris) {
+fn (mut d Documents) invalidate_paths(scope UriFilter) {
 	d.store.retain_disk(scope)
 	d.symbols.retain(scope)
 	d.projects.retain_open()
@@ -232,6 +259,7 @@ fn (mut d Documents) invalidate_paths(scope ChangedUris) {
 
 fn (mut d Documents) invalidate_structure() {
 	d.imports.scopes.clear()
+	d.consumers = none
 	d.projects.structure++
 }
 
@@ -261,17 +289,15 @@ fn (mut d Documents) refresh_workspace(events []FileEvent) ! {
 		}
 	}
 	d.store.update_disk(changes)!
+	if changes.len > 0 { d.tests = TestMatches{} }
 	if topology { d.invalidate_structure() }
-	for uri, _ in changes {
+	index := d.consumers or { &empty_workspace }
+	for uri, content in changes {
 		d.symbols.remove(uri)
 		if d.imports.revision > 0 && uri.ends_with('.v') {
 			d.imports.dirty[uri] = true
 		}
 		if topology { continue }
-		mut graph := d.graph or { continue }
-		if d.store.find(uri, .open) != none { continue }
-		slot := lower_bound(graph.local[..graph.warmed], uri)
-		if slot >= graph.warmed { continue }
-		if graph.local[slot] == uri { graph.warmed = slot }
+		if content == none && uri in index.files { d.consumers = none }
 	}
 }

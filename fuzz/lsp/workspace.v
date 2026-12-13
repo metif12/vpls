@@ -195,8 +195,7 @@ fn (doc Consumer) verify(mut s WorkspaceSequence,
 	target := s.libs[int(doc.library)]
 	definition := NavigationCheck.definition
 	references := NavigationCheck.references
-	local := os.dir(s.uri) == os.dir(s.main.uri)
-	if local && doc.library == .left { uses << doc.site }
+	if doc.library == .left { uses << doc.site }
 	if rand.intn(2)! == 0 {
 		references.verify(mut s.client, s.main, uses)!
 	}

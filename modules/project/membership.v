@@ -11,23 +11,57 @@ pub:
 	local     []string
 }
 
-pub fn (input &Workspace) graph() !WorkspaceGraph {
-	mut files := map[string]WorkspaceFile{}
+type WorkspaceFiles = map[string]WorkspaceFile
+
+type ModuleOwners = map[string][]ModuleSlot
+
+pub fn (input &Workspace) graph() WorkspaceGraph {
+	mut files := WorkspaceFiles{ cap: input.files.len }
 	for uri, file in input.files {
 		files[uri] = WorkspaceFile{ imports: file.imports }
 	}
-	mut contexts := []ModuleGraph{cap: input.groups.len}
-	for slot, group in input.groups {
-		context := group.graph()!
-		for uri, _ in context.owners {
-			file := files[uri] or { WorkspaceFile{} }
-			files[uri] = WorkspaceFile{file.imports, file.contexts + 1, slot}
-		}
-		contexts << context
+	mut owners := ModuleOwners{}
+	for context, modules in input.groups {
+		owners.index(modules, context, mut files)
+	}
+	for _, slots in owners {
+		first := slots[0]
+		group := input.groups[first.context][first.index]
+		files.bind(group.files, slots)
 	}
 	mut local := input.local.clone()
 	sort_unique(mut local)
-	return WorkspaceGraph{input.selection, contexts, files, local}
+	return WorkspaceGraph{input.selection, input.groups, files, local}
+}
+
+fn (mut owners ModuleOwners) index(modules ModuleSet, context int,
+	mut files WorkspaceFiles) {
+	for index, group in modules {
+		slot := ModuleSlot{context, index}
+		path := group.path
+		if path is &ResolvedModule { owners[path.base] << slot }
+		if path is string { files.bind(group.files, [slot]) }
+	}
+}
+
+fn (mut files WorkspaceFiles) bind(uris []string, slots []ModuleSlot) {
+	for uri in uris {
+		file := files[uri] or { WorkspaceFile{} }
+		files[uri] = WorkspaceFile{file.imports, file.join(slots)}
+	}
+}
+
+fn (file WorkspaceFile) join(slots []ModuleSlot) []ModuleSlot {
+	if file.slots.len == 0 { return slots }
+	mut owners := map[int]ModuleSlot{}
+	for slot in file.slots { owners[slot.context] = slot }
+	for slot in slots {
+		prior := owners[slot.context]
+		if slot.index >= prior.index { owners[slot.context] = slot }
+	}
+	mut merged := owners.values()
+	merged.sort(a.context < b.context)
+	return merged
 }
 
 fn (modules ModuleSet) require_sources(store &Store, disk &DiskChanges) ! {
@@ -52,18 +86,24 @@ pub fn (modules ModuleSet) inputs(store &Store) !ModuleInputs {
 
 pub type ModuleInputs = []Module[vfs.FileId]
 
+pub fn (inputs ModuleInputs) retain(mut files map[FileId]bool) {
+	for group in inputs {
+		for id in group.files { files[id] = true }
+	}
+}
+
 @[noinit]
 pub struct ModuleScope {
 pub:
-	root  FileId
-	start int
-	end   int
+	root    FileId
+	context int
 }
 
-fn ModuleScope.claim(files []FileId, start int, end int,
-	mut owners map[FileId]ModuleScope) {
+type SourceOwners = map[vfs.FileId]ModuleScope
+
+fn (mut owners SourceOwners) claim(files []FileId, context int) {
 	root := files[0] or { return }
-	scope := ModuleScope{root, start, end}
+	scope := ModuleScope{root, context}
 	for id in files {
 		if id !in owners { owners[id] = scope }
 	}
@@ -73,19 +113,14 @@ fn ModuleScope.claim(files []FileId, start int, end int,
 pub struct Membership {
 	SourceSelection
 pub:
-	modules []Module[FileId]       @[required]
-	owners  map[FileId]ModuleScope @[required]
+	groups []ModuleInputs @[required]
+	owners SourceOwners   @[required]
 }
 
-pub const empty_membership = Membership{
-	modules: []
-	owners:  map[FileId]ModuleScope{}
-}
+pub const empty_membership = Membership{ groups: [], owners: {} }
 
 pub fn (m &Membership) same_module(first FileId, second FileId) bool {
-	if first == second {
-		return true
-	}
+	if first == second { return true }
 	left := m.owners[first] or { return false }
 	right := m.owners[second] or { return false }
 	return left.root == right.root
@@ -94,7 +129,10 @@ pub fn (m &Membership) same_module(first FileId, second FileId) bool {
 pub fn Membership.load(mut store Store, input &Workspace) !Membership {
 	mut disk := DiskChanges{}
 	for uri, file in input.files {
-		if content := file.disk { disk[uri] = content }
+		content := file.disk or { continue }
+		known := store.disk(store.id(uri))
+		if known != none && known.content == content { continue }
+		disk[uri] = content
 	}
 	for modules in input.groups { modules.require_sources(store, disk)! }
 	store.update_disk(disk)!
@@ -102,16 +140,9 @@ pub fn Membership.load(mut store Store, input &Workspace) !Membership {
 }
 
 pub fn (s SourceSelection) membership(groups []ModuleInputs) Membership {
-	mut owners := map[FileId]ModuleScope{}
-	mut modules := ModuleInputs{}
-	for inputs in groups {
-		start := modules.len
-		end := start + inputs.len
-		for input in inputs {
-			ModuleScope.claim(input.files, start, end, mut owners)
-		}
-		if groups.len == 1 { return Membership{s, inputs, owners} }
-		modules << inputs
+	mut owners := SourceOwners{}
+	for context, modules in groups {
+		for group in modules { owners.claim(group.files, context) }
 	}
-	return Membership{s, modules, owners}
+	return Membership{s, groups, owners}
 }

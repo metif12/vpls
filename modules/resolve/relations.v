@@ -1,5 +1,6 @@
 module resolve
 
+import modules.syntax
 import arrays
 import modules.hir { ItemId, SymbolId }
 import modules.lexer { Identifier }
@@ -191,9 +192,10 @@ pub fn (w &World) check_contract_rename(member SymbolId) ! {
 		index.id(item.parent)
 	}
 	name := item.names[member.slot]
-	for file in w.file_ids() {
+	kind := syntax.Kind.interface_declaration
+	for slot in 0 .. w.ids.len {
 		w.control.poll(0)!
-		decls := w.scope(file) or { continue }.index
+		decls := w.inputs.candidate(slot, kind) or { continue }
 		for other in decls.surface.items {
 			if other.parent < 0 || name !in other.names { continue }
 			parent := decls.surface.items[other.parent]

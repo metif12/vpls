@@ -300,13 +300,17 @@ fn test_instantiated_members_use_only_types_at_resolved_calls() {
 	mut targets := symbols.map(project.declared(it)?.selection.start)
 	targets.sort()
 	assert targets == [first, second]
-	root := project.call_hierarchy(site.body.owner.symbol())?
-	callees := root.outgoing()!
+	root := project.declared(site.body.owner.symbol())?
+	mut calls := CallHierarchy{ root: root, direction: .outgoing }
+	calls.collect(project)!
+	callees := calls.finish()
 	assert callees.len == 2
 	assert callees.all(it.sites == [site.selection])
 	for symbol in symbols {
-		callee := project.call_hierarchy(symbol)?
-		incoming := callee.incoming()!
+		callee := project.declared(symbol)?
+		mut callers := CallHierarchy{ root: callee, direction: .incoming }
+		callers.collect(project)!
+		incoming := callers.finish()
 		assert incoming.len == 1
 		assert incoming[0].function.symbol == root.symbol
 		assert incoming[0].sites == [site.selection]
@@ -462,8 +466,10 @@ fn test_recursive_type_rotation_keeps_static_and_dependent_calls_ordered() {
 	snapshot, file := semantic.single_file(code)!
 	at := code.index('rotate[')?
 	function := snapshot.definition(file, at)?.target.symbol
-	root := snapshot.call_hierarchy(function)?
-	calls := root.outgoing()!
+	root := snapshot.declared(function)?
+	mut hierarchy := CallHierarchy{ root: root, direction: .outgoing }
+	hierarchy.collect(snapshot)!
+	calls := hierarchy.finish()
 	assert calls.len == 4
 	before := code.index('First{}.read')? + 'First{}.'.len
 	generic := code.index('x.read')? + 2

@@ -67,7 +67,7 @@ fn (mut p Parser) function_body(node Node) Dispatch {
 		return statement_block
 	}
 	marker := p.open()
-	end := p.flat_block_end() or {
+	end := p.body_end() or {
 		body := &OutlineBody{p.builder.mark_body(), p.diagnostics.len}
 		return Sequence{ marker: marker, kind: .block, outline: body }
 	}
@@ -83,16 +83,33 @@ struct OutlineBody {
 	issues int
 }
 
-fn (p TokenCursor) flat_block_end() ?int {
-	mut scan := p
-	for slot in p.cursor .. p.input.kinds.len {
+fn (mut p TokenCursor) body_boundary() bool {
+	return match p.current() {
+		.kw_else, .kw_asm, .kw_struct, .kw_union, .kw_fn { true }
+		.kw_or { p.peek() != .left_brace }
+		else { p.declaration_start() }
+	}
+}
+
+fn (mut p TokenCursor) body_end() ?int {
+	mut scan := *p
+	p.opens.clear()
+	kinds := p.input.kinds
+	for slot in p.cursor .. kinds.len {
 		if p.input.control.checkpoint(slot) { return none }
-		kind := p.input.kinds[slot]
-		if kind in [.eof, .left_brace] { return none }
-		if kind == .right_brace { return slot }
-		if !kind.is_keyword() && kind != .attribute_start { continue }
+		kind := kinds[slot]
+		if kind == .right_brace && p.opens.len == 0 { return slot }
 		scan.cursor = slot
-		if scan.block_boundary() { return none }
+		if kind.is_keyword() && scan.body_boundary() { return none }
+		if kind == .attribute_start { return none }
+		if kind == .identifier && scan.sql_query() { return none }
+		opening := kind in [.left_brace, .left_paren] || kind.is_bracket()
+		if opening { p.opens << slot }
+		closing := kind in [.right_brace, .right_paren, .right_bracket]
+		if !closing { continue }
+		if p.opens.len == 0 { return none }
+		open := kinds[p.opens.pop()]
+		if open.closer()? != kind { return none }
 	}
 	return none
 }

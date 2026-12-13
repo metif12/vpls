@@ -6,29 +6,36 @@ import modules.project { Module, ModulePath }
 import modules.task { Control }
 import modules.lexer { Identifier }
 import modules.vfs { FileId }
+import modules.syntax { Kind }
 
-interface FileIdentity {
-	file_id() FileId
+interface DeclarationSource {
+	declarations() &hir.IndexRevision
 }
 
 interface IndexInputs {
 	index(slot int) &Index
+	candidate(slot int, kind Kind) ?&Index
 }
 
-struct Indexes[R] {
-	rows R
+struct Indexes[T] {
+	rows Pages[T]
 }
 
-fn (s &Indexes[R]) index(slot int) &Index {
-	source := $if R is $array {
-		s.rows[slot]
+fn (s &Indexes[T]) index(slot int) &Index {
+	input := s.rows.at(slot)
+	$if T is &hir.Index {
+		return input
 	} $else {
-		s.rows.at(slot)
+		return input.index()
 	}
-	$if source is &hir.Index {
-		return source
+}
+
+fn (s &Indexes[T]) candidate(slot int, kind Kind) ?&Index {
+	$if T is DeclarationSource {
+		mut revision := s.rows.at(slot).declarations()
+		return revision.candidate(kind)
 	} $else {
-		return source.index()
+		return s.index(slot)
 	}
 }
 
@@ -72,7 +79,7 @@ pub fn (w &World) with_control(control Control) &World {
 
 pub fn (w &World) input[T](file FileId) ?T {
 	slot := w.slots[file] or { return none }
-	if w.inputs is Indexes[Pages[T]] { return w.inputs.rows.at(slot.input) }
+	if w.inputs is Indexes[T] { return w.inputs.rows.at(slot.input) }
 	return none
 }
 
@@ -130,14 +137,13 @@ fn (w &World) scope(file FileId) ?FileScope {
 
 pub fn (w &World) refresh[T](inputs []T) !&World {
 	if inputs.len == 0 { return w }
-	if w.inputs !is Indexes[Pages[T]] {
+	if w.inputs !is Indexes[T] {
 		return error('incompatible snapshot input')
 	}
 	mut updates := []PageWrite[T]{cap: inputs.len}
 	mut next := &World{ ...w }
-	batch := Indexes[[]T]{inputs}
-	for offset, source in inputs {
-		index := batch.index(offset)
+	for source in inputs {
+		index := $if T is &hir.Index { source } $else { source.index() }
 		slot := w.slots[index.file] or { return error('unknown file') }
 		updates << PageWrite[T]{slot.input, source}
 		if w.inputs.index(slot.input).same_declarations(index) { continue }
@@ -147,7 +153,7 @@ pub fn (w &World) refresh[T](inputs []T) !&World {
 		next.facts.names[slot.module] = none
 	}
 	rows := w.inputs.rows.update(mut updates)!
-	next.inputs = Indexes[Pages[T]]{rows}
+	next.inputs = Indexes[T]{rows}
 	return next
 }
 
@@ -160,7 +166,7 @@ pub fn World.new[T](modules []Module[T], previous ?&World) !&World {
 		imports: imports
 		modules: []ModuleScope{cap: modules.len}
 		ids:     []FileId{cap: rows.len}
-		inputs:  Indexes[Pages[T]]{rows}
+		inputs:  Indexes[T]{rows}
 	}
 	world.slots.reserve(u32(rows.len))
 	for group in modules { world.register(group)! }
@@ -176,13 +182,9 @@ pub fn World.new[T](modules []Module[T], previous ?&World) !&World {
 fn (mut w World) register[T](group Module[T]) ! {
 	start := w.ids.len
 	module_slot := w.modules.len
-	for source in group.files {
+	for row in group.files {
 		slot := w.ids.len
-		id := $if T is FileIdentity {
-			source.file_id()
-		} $else {
-			w.inputs.index(slot).file
-		}
+		id := $if T is &hir.Index { row.file } $else { row.file_id() }
 		if id in w.slots { return error('duplicate project source') }
 		w.slots[id] = FileSlot{slot, module_slot}
 		w.ids << id
@@ -216,7 +218,7 @@ pub fn (w &World) import_path(file FileId, target FileId) ?string {
 		if id == module_id { return edge.path }
 	}
 	path := w.modules[module_id].path
-	if path is project.ResolvedModule && path.import_path != '' {
+	if path is &project.ResolvedModule && path.import_path != '' {
 		return path.import_path
 	}
 	return none

@@ -232,6 +232,11 @@ pub:
 	end   int
 }
 
+pub fn (s Span) < (other Span) bool {
+	if s.start != other.start { return s.start < other.start }
+	return s.end < other.end
+}
+
 pub fn (s Span) shift(offset int) Span {
 	return Span{s.start + offset, s.end + offset}
 }

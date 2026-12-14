@@ -1,5 +1,6 @@
 module resolve
 
+import modules.vfs { FileId }
 import modules.syntax
 import arrays
 import modules.hir { ItemId, SymbolId }
@@ -19,16 +20,16 @@ mut:
 	providers  map[string][]int
 }
 
-fn (w &World) catalog() !&TypeCatalog {
-	mut facts := w.facts
+fn TypeCatalog.load(world &World) !&TypeCatalog {
+	mut facts := world.facts
 	if catalog := facts.catalog { return catalog }
 	mut catalog := &TypeCatalog{}
-	for file in w.ids {
-		w.control.poll(0)!
-		scope := w.scope(file) or { continue }
+	for file in world.ids {
+		world.control.poll(0)!
+		scope := world.scope(file) or { continue }
 		catalog.index(scope)!
 	}
-	w.control.poll(0)!
+	world.control.poll(0)!
 	facts.catalog = catalog
 	return catalog
 }
@@ -100,13 +101,6 @@ pub struct HierarchyType {
 	typ   Nominal
 }
 
-pub fn (w &World) hierarchy_type(owner ItemId) ?HierarchyType {
-	file := w.scope(owner.file)?
-	slot := file.index.slot(owner)?
-	typ := w.symbols(file.module)?.declared_type(file.index, slot)?
-	return HierarchyType{w, typ}
-}
-
 pub fn (root HierarchyType) implementations(method ?ItemId) ![]ItemId {
 	w := root.world
 	if root.typ.kind != .interface_type { return [] }
@@ -134,7 +128,7 @@ fn (root HierarchyType) supertypes() ![]ItemId {
 		parents := members.scopes[slot].parents or { return [] }
 		return parents.map(members.scopes[it.target].owner)
 	}
-	types := w.catalog()!
+	types := TypeCatalog.load(w)!
 	value := root.typ.value()
 	mut matches := []int{}
 	mut inherited := map[int]bool{}
@@ -160,7 +154,7 @@ fn (root HierarchyType) subtypes() ![]ItemId {
 	owner := root.typ.owner
 	contract := w.contract(owner, none) or { return [] }
 	slot := w.member_scope(owner) or { return [] }
-	types := w.catalog()!
+	types := TypeCatalog.load(w)!
 	mut children := []InterfaceContract{}
 	mut results := []ItemId{}
 	for child in types.interfaces {
@@ -176,46 +170,109 @@ fn (root HierarchyType) subtypes() ![]ItemId {
 	return results
 }
 
-pub fn (w &World) check_contract_rename(member SymbolId) ! {
-	scope := w.scope(member.owner.file) or { return error('missing declaration') }
-	index := scope.index
-	item := index.item(member.owner) or { return error('stale declaration') }
-	method := item.method
-	if method == none && item.kind != .field_declaration { return }
-	if method != none && method.kind == .static_function { return }
-	owner := if receiver := method {
-		resolved := w.lookup(index.file, receiver.receiver.name)
-		if resolved !is Definition { return error('unresolved method receiver') }
-		resolved.id.owner
-	} else {
-		if item.parent < 0 { return error('unnamed field owner') }
-		index.id(item.parent)
+pub fn (w &World) hierarchy_type(owner ItemId) ?HierarchyType {
+	file := w.scope(owner.file)?
+	slot := file.index.slot(owner)?
+	typ := w.symbols(file.module)?.declared_type(file.index, slot)?
+	return HierarchyType{w, typ}
+}
+
+@[noinit]
+pub struct RenameCheck {
+	FileScope
+	symbol SymbolId
+	item   &hir.Item
+pub:
+	original string
+	updated  Identifier
+}
+
+pub fn RenameCheck.new(world &World, symbol SymbolId,
+	name Identifier) !RenameCheck {
+	owner := symbol.owner
+	file := world.scope(owner.file) or { return error('missing file') }
+	item := file.index.item(owner) or { return error('stale declaration') }
+	original := item.names[symbol.slot]
+	check := RenameCheck{file, symbol, item, original, name}
+	check.validate()!
+	return check
+}
+
+pub fn (check &RenameCheck) scope(id FileId) ! {
+	if check.original == check.updated.text { return }
+	item := check.item
+	if item.parent >= 0 && id != check.index.file { return }
+	file := check.world.scope(id) or { return error('missing rename input') }
+	name := check.updated.name
+	member := item.parent >= 0 || item.method != none
+	if member && file.module == check.module {
+		items := file.index.surface.items
+		text := check.updated.text
+		taken := items.any(text in it.names && item.shares_namespace(it))
+		if taken { return error('name already declared in the same scope') }
 	}
-	name := item.names[member.slot]
-	kind := syntax.Kind.interface_declaration
-	for slot in 0 .. w.ids.len {
-		w.control.poll(0)!
-		decls := w.inputs.candidate(slot, kind) or { continue }
-		for other in decls.surface.items {
-			if other.parent < 0 || name !in other.names { continue }
-			parent := decls.surface.items[other.parent]
-			if parent.kind != .interface_declaration { continue }
-			w.check_requirement(decls.id(other.parent), member, owner)!
-		}
+	if member { return }
+	visible := file.lookup(Identifier.unescape(check.original))
+	if visible !is Definition || visible.id != check.symbol { return }
+	if file.lookup(name) != missing_name {
+		return error('rename would conflict with a visible declaration')
 	}
 }
 
-fn (w &World) check_requirement(owner ItemId, member SymbolId, receiver ItemId) ! {
-	contract := w.contract(owner, none) or {
+fn (check &RenameCheck) validate() ! {
+	world := check.world
+	item := check.item
+	method := item.method
+	if method == none && item.kind != .field_declaration {
+		if item.parent >= 0 { return }
+		if check.original == check.updated.text { return }
+		names := world.symbols(check.module) or { return error('no scope') }
+		if check.updated.name !in names.entries { return }
+		return error('name already declared in the same scope')
+	}
+	if method != none && method.kind == .static_function { return }
+	receiver := check.receiver()!
+	kind := syntax.Kind.interface_declaration
+	for slot in 0 .. world.ids.len {
+		world.control.poll(0)!
+		decls := world.inputs.candidate(slot, kind) or { continue }
+		check.requirements(decls, receiver)!
+	}
+}
+
+fn (check &RenameCheck) receiver() !ItemId {
+	item := check.item
+	if item.parent >= 0 { return check.index.id(item.parent) }
+	method := item.method or { return error('unnamed field owner') }
+	name := Identifier.unescape(method.receiver.name)
+	found := check.lookup(name)
+	if found !is Definition { return error('unresolved method receiver') }
+	return found.id.owner
+}
+
+fn (check &RenameCheck) requirements(index &hir.Index, receiver ItemId) ! {
+	for other in index.surface.items {
+		if other.parent < 0 || check.original !in other.names { continue }
+		parent := index.surface.items[other.parent]
+		if parent.kind != .interface_declaration { continue }
+		check.requirement(index.id(other.parent), receiver)!
+	}
+}
+
+fn (check &RenameCheck) requirement(owner ItemId, receiver ItemId) ! {
+	world := check.world
+	contract := world.contract(owner, none) or {
 		return error('unresolved interface contract')
 	}
-	if w.hierarchy_type(receiver) == none { return error('unresolved member receiver') }
-	types := w.catalog()!
+	if world.hierarchy_type(receiver) == none {
+		return error('unresolved member receiver')
+	}
+	types := TypeCatalog.load(world)!
+	selection := ContractSelection(check.symbol)
 	for slot in types.candidates(&contract) {
-		w.control.poll(0)!
+		world.control.poll(0)!
 		value := types.concrete[slot].value()
-		if contract.implementation(value, ContractSelection(member)) != none {
-			return error('interface contracts require coordinated renames')
-		}
+		if contract.implementation(value, selection) == none { continue }
+		return error('interface contracts require coordinated renames')
 	}
 }

@@ -4,7 +4,6 @@ import modules.ast { Children }
 import modules.hir { HeaderRefs }
 import modules.parser { EntryPoint }
 import modules.testkit.semantic { TypeModel }
-import os
 import rand
 
 fn Campaign.type_references() ! {
@@ -37,17 +36,4 @@ fn Campaign.type_references() ! {
 	mutated := Campaign.mutate(source)!
 	recovered := EntryPoint.type_expression.source(mutated)!
 	TypeModel.tree(recovered.tree)
-}
-
-fn (paths Corpus) types() ! {
-	mut roots := 0
-	mut nodes := 0
-	for path in paths {
-		parsed := EntryPoint.file.source(os.read_file(path)!)!
-		file_roots, file_nodes := TypeModel.tree(parsed.tree)
-		roots += file_roots
-		nodes += file_nodes
-		println('file\t${path}\t${file_roots}\t${file_nodes}')
-	}
-	println('files=${paths.len}; roots=${roots}; nodes=${nodes}')
 }

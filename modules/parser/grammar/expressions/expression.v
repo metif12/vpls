@@ -13,13 +13,9 @@ enum ExprRules as u8 {
 }
 
 const line_expr = Expression{ rules: .line_sensitive }
-
 const head_expr = Expression{ rules: line_expr.rules | .control_head }
-
 const pattern_expr = Expression{ rules: head_expr.rules | .pattern }
-
 const field_expr = Expression{ rules: line_expr.rules | .fields }
-
 const sql_expr = Expression{ rules: .sql }
 
 struct Expression {
@@ -41,7 +37,7 @@ fn (expr Expression) resume(mut state Parser) Dispatch {
 		.ampersand, .arrow { Power.address }
 		.ellipsis { Power.lowest }
 		.kw_spawn, .kw_go { Power.lowest }
-		else { return state.primary(marker, expr.rules) }
+		else { return expr.primary(mut state, marker) }
 	}
 	state.bump()
 	kind := match current {
@@ -53,84 +49,83 @@ fn (expr Expression) resume(mut state Parser) Dispatch {
 	return state.wrap(Node{marker, kind}, operand)
 }
 
-fn (mut p Parser) primary(marker Marker, rules ExprRules) Dispatch {
-	if p.contextual_call() || p.current() == .kw_type {
-		p.bump()
-		return p.complete(marker, .name)
+fn (expr Expression) primary(mut state Parser, marker Marker) Dispatch {
+	current := state.current()
+	if state.contextual_call() || current == .kw_type {
+		state.bump()
+		return state.complete(marker, .name)
 	}
-	if p.sql_query() {
-		return p.sql_start(marker)
+	if state.sql_query() { return state.sql_start(marker) }
+	if expr.rules.has(.pattern) && state.definite_type(state.cursor) {
+		return state.wrap(Node{marker, .type_expression}, TypeMode.normal)
 	}
-	if rules.has(.pattern) && p.definite_type(p.cursor) {
-		return p.wrap(Node{marker, .type_expression}, TypeMode.normal)
+	if current == .identifier && state.container_type() {
+		return state.type_value(marker)
 	}
-	if p.current() == .identifier {
-		container := p.type_head(p.cursor)
-		mapping := container == .map_type && p.peek() == .left_bracket
-		channel := container == .channel_type && p.peek() != .left_paren
-		if mapping || channel {
-			return p.type_value(marker)
-		}
-	}
-	if p.current() == .dollar {
-		return p.comptime_start(Scoped{marker, Scope{}})
-	}
-	return match p.current() {
-		.kw_mut { p.mutable_guard(marker) }
-		.kw_asm { p.assembly(marker) }
-		.left_brace { p.braced_expression(marker) }
-		.question { p.type_value(marker) }
-		.kw_struct, .kw_union { p.anonymous_value(marker) }
-		.kw_if { p.if_expression(marker) }
-		.kw_match { p.match_expression(marker) }
-		.kw_lock, .kw_rlock { p.lock_expression(marker) }
-		.kw_select { p.select_expression(marker) }
-		.pipe, .logical_or { p.lambda_expression(marker) }
-		.kw_sizeof, .kw_typeof, .kw_isreftype, .kw_offsetof {
-			p.builtin_expression(marker)
-		}
-		.kw_dump, .kw_likely, .kw_unlikely { p.builtin_expression(marker) }
-		.left_paren { p.group(marker) }
-		else { p.atom(marker) }
+	return match current {
+		.dollar { state.comptime_start(Scoped{marker, Scope{}}) }
+		.kw_mut { state.mutable_guard(marker) }
+		.kw_asm { state.assembly(marker) }
+		.left_brace { state.braced_expression(marker) }
+		.question { state.type_value(marker) }
+		.kw_struct, .kw_union { state.anonymous_value(marker) }
+		.kw_if { state.if_expression(marker) }
+		.kw_match { state.match_expression(marker) }
+		.kw_lock, .kw_rlock { state.lock_expression(marker) }
+		.kw_select { state.select_expression(marker) }
+		.pipe, .logical_or { state.lambda_expression(marker) }
+		.kw_sizeof, .kw_typeof { state.builtin_expression(marker) }
+		.kw_isreftype, .kw_offsetof { state.builtin_expression(marker) }
+		.kw_likely, .kw_unlikely { state.builtin_expression(marker) }
+		.kw_dump { state.builtin_expression(marker) }
+		.left_paren { state.group(marker) }
+		else { state.atom(marker) }
 	}
 }
 
-fn (mut p Parser) mutable_guard(marker Marker) Dispatch {
-	if p.peek() != .identifier { return p.atom(marker) }
-	operator := p.significant_after(p.next)
-	if p.input.kinds[operator] != .kw_is { return p.atom(marker) }
-	p.bump()
-	return p.wrap(Node{marker, .guard_binding}, Expression{ power: .prefix })
+fn (expr Expression) construct(mut state Parser, left Completed) Dispatch {
+	if expr.rules.has(.pattern) { return state.emit(left) }
+	previous := left.kind
+	if previous !in [.name, .member_expression, .bracket_application] {
+		return state.emit(left)
+	}
+	control := expr.rules.has(.control_head)
+	if control && !state.constructor_head(state.cursor) {
+		return state.emit(left)
+	}
+	node := Node{state.builder.precede(left), .struct_expression}
+	state.pending << ExpressionTail(expr)
+	return state.construction(node)
 }
 
-fn (mut p Parser) atom(marker Marker) Dispatch {
-	kind := match p.current() {
-		.identifier, .kw_shared, .kw_module { syntax.Kind.name }
-		.number, .character, .raw_string { syntax.Kind.literal }
-		.kw_true, .kw_false, .kw_none, .kw_nil { syntax.Kind.literal }
-		.left_bracket { syntax.Kind.array_initializer }
-		.string_start { syntax.Kind.string_expression }
-		.kw_unsafe { syntax.Kind.unsafe_expression }
-		.kw_fn { syntax.Kind.function_expression }
-		.dot { syntax.Kind.member_expression }
-		else { return p.operand_error(marker, .expected_expression) }
+fn (expr Expression) postfix(mut state Parser, left Completed) Dispatch {
+	kind := state.current()
+	if kind == .kw_or && u8(expr.power) > u8(Power.handler) {
+		return state.emit(left)
 	}
-	p.bump()
+	match kind {
+		.left_brace { return expr.construct(mut state, left) }
+		.left_paren, .left_bracket, .gated_left_bracket {}
+		.dot, .question, .bang, .increment, .decrement {}
+		.kw_or {}
+		else { return state.emit(left) }
+	}
+	marker := state.builder.precede(left)
+	state.bump()
+	state.pending << ExpressionTail(expr)
+	if kind == .bang && left.kind == .array_literal {
+		return state.complete(marker, .fixed_array_literal)
+	}
 	return match kind {
-		.member_expression { p.member(marker) }
-		.function_expression { p.function_expression(marker) }
-		.array_initializer { Sequence{ marker: marker, kind: kind } }
-		.unsafe_expression { p.wrap(Node{marker, kind}, statement_block) }
-		.string_expression { p.string_parts(marker) }
-		else { p.complete(marker, kind) }
+		.dot { state.member(marker) }
+		.left_paren { Sequence{ marker: marker, kind: .call_expression } }
+		.left_bracket, .gated_left_bracket { state.index_start(marker) }
+		.kw_or { state.wrap(Node{marker, .or_expression}, statement_block) }
+		else { state.complete(marker, .postfix_expression) }
 	}
 }
 
-fn (mut p Parser) group(marker Marker) Dispatch {
-	p.bump()
-	node := Node{marker, .group_expression}
-	return p.then(Expression{}, node, Parser.delimiter_end)
-}
+type ExpressionTail = Expression
 
 fn (tail ExpressionTail) resume(mut state Parser) Dispatch {
 	expr := Expression(tail)
@@ -157,16 +152,12 @@ fn (tail ExpressionTail) resume(mut state Parser) Dispatch {
 	}
 	operator := state.operator(state.cursor)
 	binding := Binding.infix(operator) or {
-		return state.postfix(expr, left)
+		return expr.postfix(mut state, left)
 	}
-	if u8(binding.left) < u8(expr.power) {
-		return state.emit(left)
-	}
+	if u8(binding.left) < u8(expr.power) { return state.emit(left) }
 	marker := state.builder.precede(left)
 	state.bump()
-	if current == .bang {
-		state.bump()
-	}
+	if current == .bang { state.bump() }
 	kind := match operator {
 		.arrow { syntax.Kind.send_expression }
 		.kw_is { syntax.Kind.type_test_expression }
@@ -185,80 +176,6 @@ fn (tail ExpressionTail) resume(mut state Parser) Dispatch {
 	return operand
 }
 
-fn (mut p Parser) field_boundary() bool {
-	if p.current().is_keyword() && p.peek() == .colon {
-		return true
-	}
-	if !p.line_break || p.current() != .dot {
-		return false
-	}
-	name := p.significant_after(p.cursor)
-	next := p.significant_after(name)
-	return p.input.kinds[next] == .colon
-}
-
-fn (mut p Parser) postfix(expr Expression, left Completed) Dispatch {
-	kind := p.current()
-	if kind == .kw_or && u8(expr.power) > u8(Power.handler) {
-		return p.emit(left)
-	}
-	if kind == .left_brace {
-		if expr.rules.has(.pattern) { return p.emit(left) }
-		previous := left.kind
-		if previous !in [.name, .member_expression, .bracket_application] {
-			return p.emit(left)
-		}
-		if expr.rules.has(.control_head) && !p.constructor_head(p.cursor) {
-			return p.emit(left)
-		}
-		node := Node{p.builder.precede(left), .struct_expression}
-		p.pending << ExpressionTail(expr)
-		return p.construction(node)
-	}
-	match kind {
-		.left_paren, .left_bracket, .gated_left_bracket {}
-		.dot, .question, .bang, .increment, .decrement {}
-		.kw_or {}
-		else { return p.emit(left) }
-	}
-	marker := p.builder.precede(left)
-	p.bump()
-	p.pending << ExpressionTail(expr)
-	if kind == .bang && left.kind == .array_literal {
-		return p.complete(marker, .fixed_array_literal)
-	}
-	return match kind {
-		.dot { p.member(marker) }
-		.left_paren { Sequence{ marker: marker, kind: .call_expression } }
-		.left_bracket, .gated_left_bracket { p.index_start(marker) }
-		.kw_or { p.wrap(Node{marker, .or_expression}, statement_block) }
-		else { p.complete(marker, .postfix_expression) }
-	}
-}
-
-fn (mut p Parser) member(marker Marker) Dispatch {
-	comptime := p.current() == .dollar
-	node := Node{
-		marker: marker
-		kind:   if comptime { .comptime_member } else { .member_expression }
-	}
-	if comptime {
-		p.bump()
-	}
-	if comptime && p.take(.left_paren) {
-		selector := Expression{}
-		return p.then(selector, node, Parser.delimiter_end)
-	}
-	if comptime {
-		name := p.builder.start()
-		p.expect(.identifier)
-		p.builder.complete(name, .name)
-		return node.resume(mut p)
-	}
-	p.expect_word()
-	return node.resume(mut p)
-}
-
 enum RangeMode {
 	comparison
 	iterator
@@ -275,9 +192,76 @@ fn (tail RangeTail) resume(mut state Parser) Dispatch {
 	ellipsis := kind == .ellipsis && tail.mode != .comparison
 	if state.line_break { return state.advance() }
 	if kind != .range && !ellipsis { return state.advance() }
-	expected := if tail.mode == .pattern { lexer.Kind.ellipsis } else { .range }
+	pattern := tail.mode == .pattern
+	expected := if pattern { lexer.Kind.ellipsis } else { .range }
 	if kind != expected { state.report(.unexpected_token, expected) }
 	marker := state.builder.precede(state.completed())
 	state.bump()
 	return state.wrap(Node{marker, .range_expression}, tail.operand)
+}
+
+fn (mut p Parser) mutable_guard(marker Marker) Dispatch {
+	if p.peek() != .identifier { return p.atom(marker) }
+	operator := p.significant_after(p.next)
+	if p.input.kinds[operator] != .kw_is { return p.atom(marker) }
+	p.bump()
+	return p.wrap(Node{marker, .guard_binding}, Expression{ power: .prefix })
+}
+
+fn (mut p Parser) atom(marker Marker) Dispatch {
+	kind := match p.current() {
+		.identifier, .kw_shared, .kw_module { syntax.Kind.name }
+		.number, .character, .raw_string { syntax.Kind.literal }
+		.kw_true, .kw_false, .kw_none, .kw_nil { syntax.Kind.literal }
+		.left_bracket { syntax.Kind.array_initializer }
+		.string_start { syntax.Kind.string_expression }
+		.kw_unsafe { syntax.Kind.unsafe_expression }
+		.kw_fn { syntax.Kind.function_expression }
+		.dot { syntax.Kind.member_expression }
+		else { return p.recover(marker, .expected_expression) }
+	}
+	p.bump()
+	return match kind {
+		.member_expression { p.member(marker) }
+		.function_expression { p.function_expression(marker) }
+		.array_initializer { Sequence{ marker: marker, kind: kind } }
+		.unsafe_expression { p.wrap(Node{marker, kind}, statement_block) }
+		.string_expression { p.string_parts(marker) }
+		else { p.complete(marker, kind) }
+	}
+}
+
+fn (mut p Parser) group(marker Marker) Dispatch {
+	p.bump()
+	node := Node{marker, .group_expression}
+	return p.then(Expression{}, node, Parser.delimiter_end)
+}
+
+fn (mut p Parser) field_boundary() bool {
+	if p.current().is_keyword() && p.peek() == .colon { return true }
+	if !p.line_break || p.current() != .dot { return false }
+	name := p.significant_after(p.cursor)
+	next := p.significant_after(name)
+	return p.input.kinds[next] == .colon
+}
+
+fn (mut p Parser) member(marker Marker) Dispatch {
+	comptime := p.current() == .dollar
+	node := Node{
+		marker: marker
+		kind:   if comptime { .comptime_member } else { .member_expression }
+	}
+	if comptime { p.bump() }
+	if comptime && p.take(.left_paren) {
+		selector := Expression{}
+		return p.then(selector, node, Parser.delimiter_end)
+	}
+	if comptime {
+		name := p.builder.start()
+		p.expect(.identifier)
+		p.builder.complete(name, .name)
+		return node.resume(mut p)
+	}
+	p.expect_word()
+	return node.resume(mut p)
 }

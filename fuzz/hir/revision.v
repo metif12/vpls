@@ -1,22 +1,11 @@
 module main
 
-import modules.testkit.semantic
-import modules.hir { DefinitionLink }
+import modules.testkit.semantic { ProjectModel }
 import modules.analysis { Files, Project, Projects, Source }
 import modules.project { Module, SourceSelection }
 import modules.text { Edit }
 import modules.vfs { FileId, Store }
 import rand
-
-fn Campaign.compare_links(warm ?DefinitionLink, cold ?DefinitionLink) {
-	assert (warm == none) == (cold == none)
-	left := warm or { return }
-	right := cold or { panic('missing cold definition') }
-	assert left.source == right.source
-	assert left.target.range == right.target.range
-	assert left.target.selection == right.target.selection
-	assert semantic.same_binding(left.target.symbol, right.target.symbol)
-}
 
 fn Campaign.project_revisions() ! {
 	mut store := &Store{}
@@ -61,16 +50,16 @@ fn Campaign.project_revisions() ! {
 		expected_link := cold.definition(id, point)
 		assert expected_link != none
 		link := revised.definition(id, point)
-		Campaign.compare_links(link, expected_link)
+		ProjectModel.compare(link, expected_link)
 		actual := queried.definition(id, point)
-		Campaign.compare_links(actual, expected_link)
+		ProjectModel.compare(actual, expected_link)
 		projects.trim()
 		retained := queried.definition(id, point)
 		assert retained == actual
 		assert link == rebuilt.definition(id, point)
 		expected_type := cold.type_definition(id, point)
 		inferred := revised.type_definition(id, point)
-		Campaign.compare_links(inferred, expected_type)
+		ProjectModel.compare(inferred, expected_type)
 		expected_refs := cold.references(id, point)
 		assert revised.references(id, point) == expected_refs
 		hover := revised.hover(id, point) or { panic('missing hover') }
@@ -108,10 +97,10 @@ fn Campaign.dependency_revisions() ! {
 		mut fresh := Files.new(store)
 		cold := fresh.snapshot(inputs, none)!
 		link := revised.definition(app, point)
-		Campaign.compare_links(link, cold.definition(app, point))
+		ProjectModel.compare(link, cold.definition(app, point))
 		expected := cold.type_definition(app, point)
 		inferred := revised.type_definition(app, point)
-		Campaign.compare_links(inferred, expected)
+		ProjectModel.compare(inferred, expected)
 		assert previous.definition(app, point) == old_result
 		previous = revised
 	}
@@ -138,7 +127,7 @@ fn Campaign.member_memberships() ! {
 		actual := revised.definition(app, point)
 		expected := cold.definition(app, point)
 		assert (expected != none) == present
-		Campaign.compare_links(actual, expected)
+		ProjectModel.compare(actual, expected)
 		previous = revised
 		found := actual or { continue }
 		assert found.target.symbol.owner.file == method

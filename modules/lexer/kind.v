@@ -148,15 +148,6 @@ pub fn (k Kind) is_word() bool {
 	return k == .identifier || k.is_keyword()
 }
 
-fn Keyword.table() [256][]Keyword {
-	mut buckets := [256][]Keyword{}
-	$for entry in Kind.values {
-		kind := Kind(entry.value)
-		if kind.is_keyword() { kind.register_word(entry.name, mut buckets) }
-	}
-	return buckets
-}
-
 pub fn Kind.word(word string) Kind {
 	if word.len == 0 { return .identifier }
 	for entry in keyword_kinds[Keyword.bucket(word)] {
@@ -205,11 +196,6 @@ pub fn (k Kind) description() string {
 	}
 }
 
-struct Keyword {
-	word string
-	kind Kind
-}
-
 fn (kind Kind) register_word(spelling string, mut buckets [256][]Keyword) {
 	word := match kind {
 		.kw_global { '__global' }
@@ -221,6 +207,20 @@ fn (kind Kind) register_word(spelling string, mut buckets [256][]Keyword) {
 	buckets[Keyword.bucket(word)] << Keyword{word, kind}
 }
 
+struct Keyword {
+	word string
+	kind Kind
+}
+
+fn Keyword.table() [256][]Keyword {
+	mut buckets := [256][]Keyword{}
+	$for entry in Kind.values {
+		kind := Kind(entry.value)
+		if kind.is_keyword() { kind.register_word(entry.name, mut buckets) }
+	}
+	return buckets
+}
+
 @[inline]
 fn Keyword.bucket(word string) int {
 	first := int(word[0])
@@ -229,6 +229,8 @@ fn Keyword.bucket(word string) int {
 }
 
 const keyword_kinds = Keyword.table()
+
+const operator_table = Operators.new()
 
 type Transitions = [256]Kind
 
@@ -239,8 +241,6 @@ mut:
 	branch [256]int
 	next   []Transitions
 }
-
-const operator_table = Operators.new()
 
 fn Operators.new() Operators {
 	mut symbols := {

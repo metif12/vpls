@@ -201,8 +201,7 @@ fn (mut l BodyLowering) reflection_loop(node Element, parent ScopeId) {
 	value := values.node() or { return }
 	if value.kind in [.missing, .error, .comptime_block] { return }
 	block := node.lookup(.comptime_block) or { return }
-	mut tokens := block.children()
-	opening := tokens.token() or { return }
+	opening := block.children().first_token() or { return }
 	if opening.token != .left_brace { return }
 	scope := l.scope(parent)
 	for child in node.children() {
@@ -224,24 +223,6 @@ fn (mut l BodyLowering) conditional_regions(node Element, scope ScopeId) {
 	l.frames << frame
 }
 
-const sql_reference_roles = {
-	'insert': ReferenceKind.value
-	'upsert': ReferenceKind.value
-	'update': ReferenceKind.value
-	'create': ReferenceKind.value
-	'drop':   ReferenceKind.value
-	'limit':  ReferenceKind.value
-	'offset': ReferenceKind.value
-	'from':   ReferenceKind.type_name
-	'into':   ReferenceKind.type_name
-	'join':   ReferenceKind.type_name
-	'left':   ReferenceKind.type_name
-	'right':  ReferenceKind.type_name
-	'inner':  ReferenceKind.type_name
-	'full':   ReferenceKind.type_name
-	'cross':  ReferenceKind.type_name
-}
-
 fn (mut l BodyLowering) sql_region(node Element, scope ScopeId) {
 	mut children := node.children()
 	mut keyword := children.token() or { return }
@@ -256,7 +237,7 @@ fn (mut l BodyLowering) sql_region(node Element, scope ScopeId) {
 		return
 	}
 	if word !in ['select', 'delete'] {
-		role := sql_reference_roles[word] or { return }
+		role := ReferenceKind.sql(word) or { return }
 		frame := BodyFrame{ scope: scope, action: role, walk: children }
 		l.frames << frame
 		return
@@ -266,7 +247,7 @@ fn (mut l BodyLowering) sql_region(node Element, scope ScopeId) {
 		child := children.seek(.sql_clause) or { break }
 		l.frames << BodyFrame.region(child, scope)
 	}
-	l.frames[start..].reverse_in_place()
+	l.order_frames(start)
 }
 
 fn (mut l BodyLowering) reference(node Element, scope ScopeId,
@@ -323,7 +304,7 @@ fn (mut l BodyLowering) path_part(token Element, scope ScopeId,
 	if token.token == .dot { word = '' }
 	if use.source == .none { word = Identifier.unescape(word) }
 	name := l.names.intern(word)
-	l.references << Reference{use, name, scope, none}
+	l.references << Reference{use, name, scope}
 	if use.kind != .signature_type {
 		span := Span{token.start, token.end}
 		l.reference_spans << NameSite[ReferenceId]{id, span}

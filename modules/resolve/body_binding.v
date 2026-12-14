@@ -1,14 +1,11 @@
 module resolve
 
 import modules.hir {
-	ArgumentBinding,
 	TypeClass,
 	Body,
-	ItemId,
 	NameSite,
 	Reference,
 	ReferenceId,
-	Span,
 	SymbolId,
 	SymbolReference,
 	ValueOrigin,
@@ -26,6 +23,13 @@ type ReceiverStore = ReceiverSlots | &ReceiverQuery
 const bool_type = ValueType.literal(.boolean)
 const int_type = ValueType.literal(.integer)
 
+pub fn (w &World) argument_scope(body &Body) ?&Body {
+	file := w.scope(body.owner.file)?
+	context := TypeContext.from(file.index, body.owner)
+	binder := BodyBinder{file, body, context, &ReceiverQuery{}, none, []}
+	return binder.scoped().body
+}
+
 struct BodyBinder {
 	FileScope
 	body          &Body
@@ -34,13 +38,6 @@ struct BodyBinder {
 	instance_args ?&Substitution
 mut:
 	elements []?ValueType
-}
-
-pub fn (w &World) argument_scope(body &Body) ?&Body {
-	file := w.scope(body.owner.file)?
-	context := TypeContext.from(file.index, body.owner)
-	binder := BodyBinder{file, body, context, &ReceiverQuery{}, none, []}
-	return binder.scoped().body
 }
 
 fn (b BodyBinder) scoped() BodyBinder {
@@ -55,7 +52,7 @@ fn (b BodyBinder) scoped() BodyBinder {
 	return BodyBinder{ ...resolver, body: body, values: b.values }
 }
 
-fn (mut b BodyBinder) classify(body &Body, slot int) ArgumentBinding {
+fn (mut b BodyBinder) classify(body &Body, slot int) hir.ArgumentBinding {
 	call := body.shorthand[slot]
 	ref := body.reference(call)
 	binder := BodyBinder{ ...b, body: body }
@@ -88,13 +85,6 @@ fn (b &BodyBinder) array_override(value ValueType, ref Reference) bool {
 		return false
 	}
 	return !b.from_builtin(method.id.owner)
-}
-
-fn (s FileScope) from_builtin(id ItemId) bool {
-	owner := s.world.slots[id.file] or { return false }
-	imports := s.world.imports.bindings[s.module]
-	builtin := imports['builtin'] or { return false }
-	return owner.module == builtin
 }
 
 fn (b &BodyBinder) references(template bool, mut out SourceBinder) {
@@ -209,18 +199,19 @@ fn (b &BodyBinder) collection_call(id ReferenceId, receiver MemberReceiver,
 	}
 }
 
-fn (v ValueType) map_call(name string, method ?Callable) ?TypedCall {
-	if name in ['clone', 'move'] { return TypedCall{v, method, .empty} }
-	if name !in ['keys', 'values'] { return none }
-	mut element := v.project(.index)?
-	if name == 'keys' {
-		key := v.shape.map_key()
-		if key == none { return TypedCall{none, method, .empty} }
-		element = ValueType{key, hir.nominal_shape, none}
+fn (b &BodyBinder) mapped_type(id ReferenceId, base ValueType) ?ValueType {
+	inputs := b.body.actuals.get(id)?
+	args := b.body.arguments(inputs.range)
+	if args.len != 1 { return none }
+	source := args[0]
+	if source !is hir.ValueOrigin { return none }
+	mut item := b.projected(source)?
+	if item is Callable || item is TypedCall {
+		item = b.project(item, .call)?
 	}
-	shape := element.shape.prepend(hir.LayerKind.array, 1)
-	result := ValueType{ ...element, shape: shape }
-	return TypedCall{result, method, .empty}
+	if item !is ValueType { return none }
+	shape := base.shape.map_elements(item.shape)
+	return ValueType{ ...item, shape: shape }
 }
 
 fn (b &BodyBinder) member(ref Reference) ?MemberLookup {
@@ -267,8 +258,14 @@ fn (b &BodyBinder) result_type(slot hir.ResultSlot) ?ValueType {
 	owner := b.body.owner
 	args := b.instance_args
 	if slot.arity == 1 { return b.world.value_type(owner, args) }
-	types := b.index.item(owner)?.typ[hir.ResultTypes]()?
-	return b.world.declared_type(b.index, owner, types.at(slot)?, args)
+	env := b.world.type_scope(owner, args, .instance)?
+	types := env.context.item().typ[hir.ResultTypes]()?
+	return env.instantiate(types.at(slot)?)
+}
+
+fn (b &BodyBinder) parameters(id ReferenceId) ?Parameters {
+	b.body.actuals.get(id)?
+	return b.value(id)?.callable()?.parameters(b.world)
 }
 
 fn (b &BodyBinder) formal(slot hir.ArgumentSlot) ?ValueType {
@@ -305,7 +302,7 @@ fn (b &BodyBinder) copy_parameter(slot hir.ArgumentSlot,
 	return if element.head == TypeHead('u8') { src } else { array }
 }
 
-fn (b &BodyBinder) variant(id ReferenceId, owner ItemId,
+fn (b &BodyBinder) variant(id ReferenceId, owner hir.ItemId,
 	explicit ?&Substitution) ?MemberReceiver {
 	index := b.world.scope(owner.file)?.index
 	item := index.item(owner)?
@@ -394,10 +391,42 @@ fn (b &BodyBinder) projected(origin ValueOrigin) ?MemberReceiver {
 	mut projected := b.value(origin.root)?
 	if origin.plain() { return projected }
 	uses := b.body.projections(origin)
-	for use in uses {
-		projected = b.project(projected, use)?
-	}
+	for use in uses { projected = b.project(projected, use)? }
 	return projected
+}
+
+fn (b &BodyBinder) compute(formula hir.Formula) ?MemberReceiver {
+	inputs := b.body.arguments(formula.range)
+	op := formula.op
+	if op is hir.ResultSlot {
+		source := inputs[0]
+		if source !is hir.ValueOrigin { return none }
+		results := b.projected(source)?
+		if results !is CallResults { return none }
+		tuple := results as CallResults
+		if tuple.layer != .nominal { return none }
+		hint := tuple.types.at(op)?
+		return MemberReceiver(tuple.env.instantiate(hint)?)
+	}
+	choice := op is hir.Operator && op == .choice
+	mut head := ?MemberReceiver(none)
+	mut complete := true
+	for slot, input in inputs {
+		if b.world.control.checkpoint(slot) { return none }
+		if input !is hir.ValueOrigin { return none }
+		projected := b.projected(input)
+		complete = complete && projected != none
+		value := projected or { continue }
+		if value is hir.Never && choice { continue }
+		if value !is ValueType && value !is CallResults { return none }
+		if head != none && !head.agrees(value) { return none }
+		if head == none { head = value }
+	}
+	if !complete { return none }
+	if choice { return head or { MemberReceiver(hir.Never{}) } }
+	value := head?
+	if value !is ValueType { return none }
+	return MemberReceiver(value.operation(op, inputs.len)?)
 }
 
 fn (b &BodyBinder) instance(source hir.ValueInput) ?ValueType {
@@ -415,7 +444,6 @@ fn (b &BodyBinder) locals(mut out SourceBinder) {
 		symbol := b.local_symbol(id) or { continue }
 		reference := symbol.occurrence(body, .declaration) or { continue }
 		out.sites << NameSite[SymbolReference]{reference, selection}
-		if out.buffer.detail == .names { continue }
 		origin := body.types.get(id) or { continue }
 		typ := b.instance(origin) or { continue }
 		local := TypedLocal{body.local(id).kind, typ}
@@ -498,7 +526,7 @@ fn (b &BodyBinder) receiver(id ReferenceId, target BoundDefinition) ?MemberRecei
 	args := target.arguments
 	if target.kind == .variant { return b.variant(id, owner, args) }
 	if target.kind in [.function, .method] {
-		return b.callable(id, target)
+		return CallInference.resolve(b, id, target)
 	}
 	head := Nominal.from(target.Definition) or {
 		value := b.world.value_type(owner, args)?

@@ -33,6 +33,22 @@ pub fn (f Fault) msg() string {
 
 type JsonBody = []string | string
 
+pub struct Frame {
+pub:
+	prefix string
+	suffix string
+}
+
+pub fn (f Frame) fragments(payload Payload) []string {
+	if payload.text is string { return [f.prefix, payload.text, f.suffix] }
+	body := payload.text as []string
+	mut parts := []string{cap: body.len + 2}
+	parts << f.prefix
+	parts << body
+	parts << f.suffix
+	return parts
+}
+
 pub struct Payload {
 	text JsonBody = 'null'
 }
@@ -59,22 +75,6 @@ pub fn (p Payload) field(name string) Payload {
 	return Payload{frame.fragments(p)}
 }
 
-pub struct Frame {
-pub:
-	prefix string
-	suffix string
-}
-
-pub fn (f Frame) fragments(payload Payload) []string {
-	if payload.text is string { return [f.prefix, payload.text, f.suffix] }
-	body := payload.text as []string
-	mut parts := []string{cap: body.len + 2}
-	parts << f.prefix
-	parts << body
-	parts << f.suffix
-	return parts
-}
-
 pub fn (p Payload) decode[T]() !T {
 	mut tokens := json2.DecodeBuffer{}
 	return json2.decode_reuse[T](p.to_json(), mut tokens, strict: true)
@@ -93,8 +93,6 @@ pub mut:
 mut:
 	chunks []string
 }
-
-const output_chunk_bytes = 64 * 1024
 
 pub fn (a &ArrayOutput) full() bool {
 	return a.chunks.len > 0 || a.buffer.len >= output_chunk_bytes
@@ -130,17 +128,26 @@ pub fn (mut a ArrayOutput) finish() Payload {
 	return Payload{chunks}
 }
 
+const output_chunk_bytes = 64 * 1024
+
 pub type Message = Notification | Request | Response
+
+interface ValidatedParams {
+	validate() !
+}
+
+struct CallPacket[T] {
+	jsonrpc string = '2.0'
+	id      ?Id
+	method  string
+	params  ?T
+}
 
 pub struct Request {
 pub:
 	id     Id
 	method string
 	params ?Payload
-}
-
-interface ValidatedParams {
-	validate() !
 }
 
 pub fn (r Request) arguments[T]() !T {
@@ -154,13 +161,6 @@ pub fn (r Request) arguments[T]() !T {
 		value.validate() or { return Fault{.invalid_params, err.msg()} }
 	}
 	return value
-}
-
-struct CallPacket[T] {
-	jsonrpc string = '2.0'
-	id      ?Id
-	method  string
-	params  ?T
 }
 
 pub fn (r Request) encode() string {
@@ -201,6 +201,12 @@ pub:
 	data    ?Payload
 }
 
+struct ResponsePacket {
+	jsonrpc string = '2.0'
+	id      ?Id @[json_null]
+	error   ?RemoteError
+}
+
 pub struct Response {
 pub:
 	id      ?Id
@@ -217,12 +223,6 @@ pub fn Response.failure(id ?Id, fault IError) Response {
 		message: fault.msg()
 	}
 	return Response{id, remote}
-}
-
-struct ResponsePacket {
-	jsonrpc string = '2.0'
-	id      ?Id @[json_null]
-	error   ?RemoteError
 }
 
 pub fn (r Response) fragments() []string {

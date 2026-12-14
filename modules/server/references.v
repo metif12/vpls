@@ -1,22 +1,18 @@
 module server
 
-import modules.analysis {
-	Declaration,
-	DefinitionSite,
-	Project,
-}
-import modules.hir { Occurrence, Occurrences, Span, DefinitionLink, SymbolId }
+import modules.analysis { Declaration, DefinitionSite, Project }
+import modules.hir { Occurrences, DefinitionLink }
 import modules.lexer { Identifier }
 import modules.project {
-	Builds,
-	ModuleInputs,
 	Reachability,
 	WorkspaceScope,
+	Discovery,
+	LocalPath,
 }
 import modules.resolve { MemberSite }
 import modules.sequence { sort_unique }
 import modules.vfs { FileId }
-import modules.lsp { DocumentHighlight, Location, PositionParams }
+import modules.lsp { Location }
 import modules.rpc { Payload }
 
 enum ReferenceSet {
@@ -24,38 +20,21 @@ enum ReferenceSet {
 	uses
 }
 
-fn (mut s Session) references(request Call) !Payload {
+fn ReferenceSet.request(mut session Session, request Call) !Payload {
 	params := request.arguments[lsp.ReferenceParams]()!
-	point := s.position(params.PositionParams)!
+	point := session.position(params.PositionParams)!
 	found := point.occurrences(none)!
 	include := params.context.include_declaration
 	set := if include { ReferenceSet.all } else { .uses }
-	return Payload.from(s.documents.locations(found, set)!)
+	return Payload.from(set.locations(found, session.documents)!)
 }
 
-fn (p DocumentPosition) occurrences(file ?FileId) !Occurrences {
-	mut documents := p.documents
-	if local := p.local_binding() {
-		return local.site.occurrences(documents.files.Control)!.Occurrences
-	}
-	at := p.resolve()!
-	if file != none && p.index().surface.templates.len == 0 {
-		site := at.site(.symbol) or { return hir.no_occurrences }
-		return at.project.usages(site, file)
-	}
-	return at.occurrences(file)
-}
-
-fn (q ProjectPosition) references(set ReferenceSet) ![]Location {
-	found := q.occurrences(none)!
-	return q.documents.locations(found, set)
-}
-
-fn (d &Documents) locations(all Occurrences, set ReferenceSet) ![]Location {
+fn (set ReferenceSet) locations(all Occurrences,
+	documents &Documents) ![]Location {
 	mut locations := []Location{cap: all.items.len}
 	for group in all.by_file() {
-		view := d.project_view(group[0].file)!
-		mut cursor := view.text.cursor(d.encoding)
+		view := documents.project_view(group[0].file)!
+		mut cursor := view.text.cursor(documents.encoding)
 		for use in group {
 			if set == .uses && use.kind == .declaration { continue }
 			range := cursor.range(use.range.start, use.range.end)!
@@ -66,45 +45,22 @@ fn (d &Documents) locations(all Occurrences, set ReferenceSet) ![]Location {
 	return locations
 }
 
-fn (q ProjectPosition) occurrences(file ?FileId) !Occurrences {
-	mut documents := q.documents
-	site := q.site(.symbol) or { return hir.no_occurrences }
-	target := q.target(site) or { return q.project.usages(site, file) }
-	mut items := []Occurrence{}
-	builds := target.builds(SearchScope.uses)!
-	for i in 0 .. builds.len() {
-		snapshot := builds.project(i)!
-		found := snapshot.usages(site, file)
-		documents.files.poll(0)!
-		if builds.len() == 1 { return found }
-		items << found.items
+struct ProjectPosition {
+	documents &Documents @[required]
+	project   &Project
+	file      FileId
+	offset    int
+}
+
+fn (q ProjectPosition) site(lookup Lookup) ?DefinitionSite {
+	if lookup == .typ {
+		link := q.project.type_definition(q.file, q.offset)?
+		return link
 	}
-	return Occurrences.sorted(mut items)
+	return q.project.definition_site(q.file, q.offset)
 }
 
-fn (mut s Session) document_highlights(request Call) !Payload {
-	point := s.position(request.arguments[PositionParams]()!)!
-	found := point.occurrences(point.view.id)!
-	items := found.items
-	mut highlights := []DocumentHighlight{cap: items.len}
-	mut cursor := point.view.text.cursor(s.documents.encoding)
-	for item in items {
-		span := item.range
-		range := cursor.range_at(span.start, span.end)!
-		highlights << DocumentHighlight.from(range, item.kind)
-	}
-	return Payload.from(highlights)
-}
-
-struct WorkspaceDeclaration {
-	Declaration
-	at     ProjectPosition
-	range  Span
-	member ?MemberSite
-}
-
-fn (q ProjectPosition) target(input ?DefinitionSite) ?WorkspaceDeclaration {
-	site := input?
+fn (q ProjectPosition) target(site DefinitionSite) ?WorkspaceDeclaration {
 	if site is DefinitionLink {
 		decl := q.project.declared(site.target.symbol)?
 		return WorkspaceDeclaration{decl, q, site.source, none}
@@ -114,19 +70,24 @@ fn (q ProjectPosition) target(input ?DefinitionSite) ?WorkspaceDeclaration {
 	return WorkspaceDeclaration{owner, q, member.selection, member}
 }
 
-fn (t WorkspaceDeclaration) declarations() ![]Declaration {
-	member := t.member or { return [t.Declaration] }
-	mut targets := []Declaration{}
-	builds := t.builds(SearchScope.uses)!
+fn (q ProjectPosition) references(set ReferenceSet) ![]Location {
+	found := q.occurrences(none)!
+	return set.locations(found, q.documents)
+}
+
+fn (q ProjectPosition) occurrences(file ?FileId) !Occurrences {
+	site := q.site(.symbol) or { return hir.no_occurrences }
+	target := q.target(site) or { return q.project.usages(site, file) }
+	mut items := []hir.Occurrence{}
+	builds := target.builds(SearchScope.uses)!
 	for i in 0 .. builds.len() {
-		p := builds.project(i)!
-		for symbol in p.members(member).symbols {
-			if targets.any(it.symbol == symbol) { continue }
-			targets << p.declared(symbol) or { continue }
-		}
+		snapshot := builds.project(i)!
+		found := snapshot.usages(site, file)
+		q.documents.files.poll(0)!
+		if builds.len() == 1 { return found }
+		items << found.items
 	}
-	t.at.documents.files.poll(0)!
-	return targets
+	return Occurrences.sorted(mut items)
 }
 
 enum SearchScope {
@@ -139,28 +100,113 @@ type Search = Identifier | SearchScope
 struct WorkspaceBuilds {
 	WorkspaceRead
 	base   &Project
-	symbol SymbolId
-	sets   Builds
+	symbol hir.SymbolId
+	inputs []project.ModuleInputs
 	local  []&Project
 }
 
 fn (b &WorkspaceBuilds) len() int {
-	return b.sets.len + b.local.len
+	return b.inputs.len + b.local.len
 }
 
 fn (b WorkspaceBuilds) project(slot int) !&Project {
 	mut documents := b.documents
 	documents.files.poll(0)!
-	if slot >= b.sets.len { return b.local[slot - b.sets.len] }
-	snapshot := documents.build(b.sets[slot], b.base)!
+	if slot >= b.inputs.len { return b.local[slot - b.inputs.len] }
+	snapshot := documents.projects.workspace(b.inputs[slot], b.base)!
 	snapshot.declared(b.symbol) or { return error('stale declaration') }
 	return snapshot
 }
 
 fn (b WorkspaceBuilds) collect[T](mut visitor T) ! {
-	for slot in 0 .. b.len() {
-		visitor.collect(b.project(slot)!)!
+	for slot in 0 .. b.len() { visitor.collect(b.project(slot)!)! }
+	b.documents.files.poll(0)!
+}
+
+enum TestUse {
+	reference
+	conflict
+}
+
+struct TestInput {
+	use     TestUse
+	modules project.ModuleInputs
+}
+
+struct TestMatches {
+	owner       FileId
+	name        string
+	replacement ?string
+mut:
+	version WorkspaceVersion
+	inputs  map[FileId]TestInput
+}
+
+fn (m &TestMatches) classify(content string) ?TestUse {
+	if Identifier.find(content, m.name, 0) != none { return .reference }
+	Identifier.find(content, m.replacement?, 0)?
+	return .conflict
+}
+
+struct TestScan {
+	WorkspaceRead
+mut:
+	buffer project.ReadBuffer
+}
+
+fn (mut scan TestScan) include(uri string, mut m TestMatches) ! {
+	mut d := scan.documents
+	d.files.poll(0)!
+	known := d.store.find(uri, .loaded)
+	provider := d.workspace_source
+	mut content := ''
+	mut use := TestUse.reference
+	if known != none {
+		content = d.project_view(known)!.text.content
+		use = m.classify(content) or { return }
+	} else if provider is Discovery && provider.fs is project.Disk {
+		path := LocalPath.from_uri(uri)!
+		bytes := scan.buffer.read(path)!
+		if bytes.len == 0 { return }
+		view := unsafe { reuse_data_as_string(bytes) }
+		use = m.classify(view) or { return }
+		content = bytes.bytestr()
+	} else {
+		content = provider.read(uri)!
+		use = m.classify(content) or { return }
 	}
+	id := known or { d.store.set_disk(uri, content)! }
+	membership := scan.membership(uri)!
+	owner := membership.owners[m.owner] or { return }
+	m.inputs[id] = TestInput{use, membership.groups[owner.context]}
+}
+
+struct MemberTargets {
+	site MemberSite
+mut:
+	items []Declaration
+}
+
+fn (mut t MemberTargets) collect(p &Project) ! {
+	for symbol in p.members(t.site).symbols {
+		if t.items.any(it.symbol == symbol) { continue }
+		t.items << p.declared(symbol) or { continue }
+	}
+}
+
+struct WorkspaceDeclaration {
+	Declaration
+	at     ProjectPosition
+	range  hir.Span
+	member ?MemberSite
+}
+
+fn (t WorkspaceDeclaration) declarations() ![]Declaration {
+	member := t.member or { return [t.Declaration] }
+	mut targets := MemberTargets{ site: member }
+	builds := t.builds(SearchScope.uses)!
+	builds.collect(mut targets)!
+	return targets.items
 }
 
 fn (t WorkspaceDeclaration) builds(search Search) !WorkspaceBuilds {
@@ -170,65 +216,44 @@ fn (t WorkspaceDeclaration) builds(search Search) !WorkspaceBuilds {
 	local := !full && t.local_search(base)
 	scope := if local { WorkspaceScope.dependencies } else { .consumers }
 	mut read := WorkspaceRead{ documents: documents }
-	if !local || search is Identifier { read = documents.workspace(scope)! }
+	if !local || search is Identifier {
+		read = WorkspaceRead.open(mut documents, scope)!
+	}
 	reach := if full { none } else { Reachability.consumers }
 	sets := read.graph.builds(t.source.view.uri, reach)!
-	read.load(sets)!
-	mut projects := t.tests(search)!
+	inputs := read.load(sets)!
+	next := if search is Identifier { ?string(search.name) } else { none }
+	mut projects := t.tests(next)!
 	view := documents.project_view(t.at.file)!
 	if view.uri !in read.graph.files { projects << base }
-	return WorkspaceBuilds{read, base, t.symbol, sets, projects}
+	return WorkspaceBuilds{read, base, t.symbol, inputs, projects}
 }
 
-struct TestMatches {
-	owner FileId
-	names []string
-mut:
-	version WorkspaceVersion
-	inputs  map[FileId]ModuleInputs
-}
-
-fn (mut m TestMatches) include(uri string, read &WorkspaceRead) ! {
-	mut d := read.documents
-	d.files.poll(0)!
-	known := d.store.find(uri, .loaded)
-	content := if known != none {
-		d.project_view(known)!.text.content
-	} else {
-		d.workspace_source.read(uri)!
-	}
-	if !m.names.any(Identifier.find(content, it, 0) != none) { return }
-	id := known or { d.store.set_disk(uri, content)! }
-	membership := read.membership(uri)!
-	owner := membership.owners[m.owner] or { return }
-	m.inputs[id] = membership.groups[owner.context]
-}
-
-fn (t WorkspaceDeclaration) tests(search Search) ![]&Project {
+fn (t WorkspaceDeclaration) tests(replacement ?string) ![]&Project {
 	mut d := t.at.documents
 	uri := t.source.view.uri
 	if d.folders.len > 0 && !d.folders.includes(uri) { return [] }
-	mut names := [t.name()]
-	if search is Identifier { names << search.name }
+	name := t.name()
 	owner := t.symbol.owner.file
-	current := d.tests.version == d.workspace_version()
-	covered := d.tests.owner == owner && names.all(it in d.tests.names)
-	if !current || !covered {
-		mut matches := TestMatches{ owner: owner, names: names }
+	version := WorkspaceVersion.of(d)
+	same := d.tests.owner == owner && d.tests.name == name
+	covered := replacement == none || replacement == d.tests.replacement
+	if version != d.tests.version || !same || !covered {
+		mut matches := TestMatches{owner, name, replacement, version, {}}
 		read := WorkspaceRead{ documents: d }
 		modules := d.projects.modules()
 		tests := modules.tests(uri, d.store.open_uris())!
-		for test in tests { matches.include(test, &read)! }
-		matches.version = d.workspace_version()
+		mut scan := TestScan{ WorkspaceRead: read }
+		for test in tests { scan.include(test, mut matches)! }
+		matches.version = WorkspaceVersion.of(d)
 		d.tests = matches
 	}
-	mut projects := []&Project{}
+	mut projects := []&Project{cap: d.tests.inputs.len}
 	for id, inputs in d.tests.inputs {
 		if id == t.at.file { continue }
-		content := d.project_view(id)!.text.content
-		found := names.any(Identifier.find(content, it, 0) != none)
-		if !found { continue }
-		projects << d.files.snapshot(inputs, t.at.project)!
+		if inputs.use == .conflict && replacement == none { continue }
+		d.synchronized(id)!
+		projects << d.files.snapshot(inputs.modules, t.at.project)!
 	}
 	return projects
 }

@@ -187,6 +187,20 @@ fn (x &Exports) named(name string, paths ExportPaths) []Export {
 	return matches
 }
 
+pub fn (mut x Exports) search(pattern ExportPattern,
+	paths ExportPaths) ExportMatches {
+	mut matches := ExportMatches{ pattern: pattern, index: x, paths: paths }
+	if pattern.mode == .exact {
+		matches.prefix = [pattern.name]
+		return matches
+	}
+	x.order.load_keys(x.names)
+	matches.prefix = x.order.prefixed(pattern.name)
+	fuzzy := pattern.fold || pattern.name.len >= 3
+	if fuzzy && pattern.name != '' { matches.rest = x.order }
+	return matches
+}
+
 pub enum NameMatch {
 	exact
 	suggest
@@ -208,20 +222,6 @@ mut:
 	cursor int
 	group  []Export
 	slot   int
-}
-
-pub fn (mut x Exports) search(pattern ExportPattern,
-	paths ExportPaths) ExportMatches {
-	mut matches := ExportMatches{ pattern: pattern, index: x, paths: paths }
-	if pattern.mode == .exact {
-		matches.prefix = [pattern.name]
-		return matches
-	}
-	x.order.load_keys(x.names)
-	matches.prefix = x.order.prefixed(pattern.name)
-	fuzzy := pattern.fold || pattern.name.len >= 3
-	if fuzzy && pattern.name != '' { matches.rest = x.order }
-	return matches
 }
 
 fn (m ExportMatches) accepts(name string) bool {

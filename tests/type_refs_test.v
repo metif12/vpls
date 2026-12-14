@@ -1,5 +1,6 @@
 module main
 
+import modules.analysis { File }
 import modules.ast { Children, Function }
 import modules.hir { Registry, HeaderRefs }
 import modules.testkit.semantic { TypeModel }
@@ -13,7 +14,7 @@ fn test_signature_type_references_follow_edits_and_keep_old_sources() {
 	id := store.open(uri, 1, source)!
 	mut registry := Registry{ file: id }
 	view := store.view(id)!
-	file := semantic.file(.file, view.text)!
+	file := File.parse(view.text, .file)!
 	before := registry.revise(file.syntax.tree)
 	mut functions := Children.new[Function](file.syntax.tree.root())
 	mut parameters := functions.next()?.parameters()
@@ -25,7 +26,7 @@ fn test_signature_type_references_follow_edits_and_keep_old_sources() {
 	assert source[span.start..span.end] == 'Item'
 	changed := '// 中😀\n' + source.replace('[]Item', '?Other')
 	store.change(uri, 2, [Edit{ text: changed }], .utf16)!
-	updated := semantic.file(.file, store.view(id)!.text)!
+	updated := File.parse(store.view(id)!.text, .file)!
 	after := registry.revise(updated.syntax.tree)
 	assert !before.same_declarations(after)
 	functions = Children.new[Function](updated.syntax.tree.root())
@@ -58,10 +59,10 @@ fn test_signature_type_recovery_matches_fresh_analysis() {
 	expected := [1, 1, 1, 1, 1, 0]
 	for version, source in sources {
 		store.change(uri, i32(version + 2), [Edit{ text: source }], .utf16)!
-		file := semantic.file(.file, store.view(id)!.text)!
+		file := File.parse(store.view(id)!.text, .file)!
 		roots, count := TypeModel.tree(file.syntax.tree)
 		assert roots == expected[version], source
-		fresh := semantic.file(.file, file.text)!
+		fresh := File.parse(file.text, .file)!
 		fresh_roots, fresh_count := TypeModel.tree(fresh.syntax.tree)
 		assert roots == fresh_roots && count == fresh_count
 	}

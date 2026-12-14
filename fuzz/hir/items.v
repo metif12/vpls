@@ -5,7 +5,6 @@ import modules.hir { Index, Registry, Surface }
 import modules.testkit.semantic { ItemModel }
 import modules.vfs { FileId }
 import modules.syntax { Tree }
-import os
 import rand
 
 fn Campaign.declaration_items() ! {
@@ -75,18 +74,4 @@ fn Campaign.item_identity_edit(tree &Tree, before &Index) ! {
 		expected := before.surface.items[previous].names
 		assert after.surface.items[slot].names == expected
 	}
-}
-
-fn (paths Corpus) items() ! {
-	mut total := 0
-	for path in paths {
-		file := EntryPoint.file.source(os.read_file(path)!)!
-		surface := Surface.lower(file.tree)
-		model := ItemModel{file.tree}
-		model.verify(surface)
-		model.identities(surface)!
-		total += surface.items.len
-		println('file\t${path}\t${surface.items.len}')
-	}
-	println('files=${paths.len}; items=${total}')
 }

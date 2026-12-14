@@ -1,20 +1,17 @@
 module main
 
+import modules.analysis { File, Outline, Symbol }
+import modules.lexer { Lexed }
 import modules.testkit.semantic { ItemModel }
 import modules.testkit.syntax as syntaxkit { Shape }
 import modules.hir { Surface }
 import modules.ast { TypeRef }
 import modules.syntax { Element, Kind, Tree }
-import modules.text { Change }
+import modules.text { Change, Snapshot }
 import modules.parser { EntryPoint, Parse }
 import json2
 import os
 import rand
-
-struct IncrementalCase {
-	entry   EntryPoint
-	initial string
-}
 
 struct SyntaxSite {
 	parent Kind
@@ -50,6 +47,14 @@ mut:
 	forms map[Kind]SearchCorpus[string]
 }
 
+fn (mut f Fragments) generate() ! {
+	for generate in syntax_generators {
+		parsed := generate()!
+		source := f.edit(parsed.tree)!
+		Campaign.parse_source(Lexed.new(source))!
+	}
+}
+
 fn (mut f Fragments) learn(tree &Tree) {
 	mut walk := tree.walk()
 	for {
@@ -80,13 +85,6 @@ fn (mut f Fragments) keep(site SyntaxSite) {
 	if role !in f.forms { f.forms[role] = SearchCorpus[string]{} }
 	f.forms[role].retain(shape, Witness[string]{fragment, fragment.len, 1})
 }
-
-const reparse_entries = [
-	EntryPoint.file,
-	.declarations,
-	.expression,
-	.type_expression,
-]
 
 fn (f &Fragments) initial() !IncrementalCase {
 	entry := rand.element(reparse_entries)!
@@ -121,6 +119,18 @@ fn (mut f Fragments) edit(tree &Tree) !string {
 	return head + donor + tail
 }
 
+const reparse_entries = [
+	EntryPoint.file,
+	.declarations,
+	.expression,
+	.type_expression,
+]
+
+struct IncrementalCase {
+	entry   EntryPoint
+	initial string
+}
+
 fn IncrementalCase.signature(parsed &Parse, offset int) u32 {
 	mut path := parsed.tree.root().children()
 	mut kind := Kind.root
@@ -134,12 +144,6 @@ fn IncrementalCase.signature(parsed &Parse, offset int) u32 {
 	return context | code << 8 | u32(issue.expected)
 }
 
-struct EditSequence {
-	entry EntryPoint @[required]
-mut:
-	steps [][]u8 @[required]
-}
-
 struct EditDocument {
 	input &EditSequence
 	slot  int
@@ -150,6 +154,12 @@ fn (doc EditDocument) reproduces(failure IError) bool {
 	mut input := doc.input
 	input.steps[doc.slot] = doc.steps
 	return input.reproduces(failure)
+}
+
+struct EditSequence {
+	entry EntryPoint @[required]
+mut:
+	steps [][]u8 @[required]
 }
 
 fn (mut input EditSequence) shrink(failure IError) {
@@ -191,6 +201,37 @@ struct Revision {
 	surface Surface
 }
 
+fn (r Revision) symbols(other &Parse) ![]Symbol {
+	ItemModel.compare(Surface.lower(other.tree), r.surface)!
+	full := r.parse.entry == .file
+	parsed := if full { r.parse } else { other }
+	declared := if full { other } else { r.parse }
+	symbols := Outline.read(parsed.tree)!.items
+	if Outline.read(declared.tree)!.items != symbols {
+		return error('outline symbols')
+	}
+	return symbols
+}
+
+fn (r Revision) inspect(other &Parse) ! {
+	symbols := r.symbols(other)!
+	parsed := if r.parse.entry == .file { r.parse } else { other }
+	snapshot := Snapshot.new(parsed.tree.source) or { return }
+	doc := DocumentCheck{File.from(snapshot, parsed)!}
+	doc.validate_symbols(symbols)!
+	doc.folds()!
+	doc.selections()!
+}
+
+struct ReparseSearch {
+	SearchCorpus[IncrementalCase]
+mut:
+	files     Corpus
+	grammar   Fragments
+	revisions parser.ParseBuffer
+	cold      parser.ParseBuffer
+}
+
 fn (mut s ReparseSearch) revise(prior Revision, source string) !Revision {
 	old := prior.parse
 	before := old.tree.source
@@ -212,15 +253,6 @@ fn (mut s ReparseSearch) revise(prior Revision, source string) !Revision {
 	}
 	revision.inspect(s.cold.source(source, counterpart)!)!
 	return revision
-}
-
-struct ReparseSearch {
-	SearchCorpus[IncrementalCase]
-mut:
-	files     Corpus
-	grammar   Fragments
-	revisions parser.ParseBuffer
-	cold      parser.ParseBuffer
 }
 
 fn (mut s ReparseSearch) load(path string) ! {

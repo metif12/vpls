@@ -2,10 +2,8 @@ module analysis
 
 import modules.ast { KeyValue, NamePath }
 import modules.hir { Body, NameScope, Span, SymbolId, TypeHint }
-import modules.resolve { Definition }
 import modules.lexer { Identifier }
 import modules.syntax { Element, Walk }
-import modules.vfs { FileId }
 import modules.text { Replacement, Replacements }
 import strconv
 
@@ -16,11 +14,6 @@ mut:
 	regions Walk
 	script  ?&Body
 	layouts map[string]?ColorLayout
-}
-
-struct ColorLayout {
-	symbol   SymbolId
-	defaults Rgba8
 }
 
 fn (mut d ColorBindings) body(site ColorLiteral) ?&Body {
@@ -39,12 +32,6 @@ fn (mut d ColorBindings) body(site ColorLiteral) ?&Body {
 	region := query.region
 	if body := Body.at(region.bodies, owner.item) { return body }
 	return region.enclosing(span)
-}
-
-fn (p &Project) named(file FileId, alias string, name string) ?Declaration {
-	found := p.world.lookup(file, name, alias)
-	if found !is Definition { return none }
-	return p.declared(found.id)
 }
 
 fn (mut d ColorBindings) bind(site ColorLiteral, alpha u8) ?ColorLiteral {
@@ -77,6 +64,7 @@ fn (mut d ColorBindings) bind(site ColorLiteral, alpha u8) ?ColorLiteral {
 fn (d &ColorBindings) promotion(call &ColorConstructor, target SymbolId,
 	scope NameScope) ?string {
 	method := call.form.alpha
+	form := color_forms[method] or { return none }
 	mut aliases := [call.alias]
 	if call.alias == '' {
 		surface := d.index().surface
@@ -86,7 +74,7 @@ fn (d &ColorBindings) promotion(call &ColorConstructor, target SymbolId,
 	for alias in aliases {
 		binding := if alias == '' { method } else { alias }
 		if scope.visible(Identifier.unescape(binding)) != none { continue }
-		layout := d.resolve(alias, method, color_forms[method]) or { continue }
+		layout := d.resolve(alias, method, form) or { continue }
 		if layout.symbol != target { continue }
 		if alias == call.alias { return method }
 		return Identifier.escape(alias) + '.' + method
@@ -98,7 +86,7 @@ fn (d &ColorBindings) resolve(alias string, name string,
 	form ColorForm) ?ColorLayout {
 	p := d.project
 	decl := p.named(d.view.id, alias, name)?
-	if form.arity == 0 { return decl.color_fields() }
+	if form.arity == 0 { return ColorLayout.from(&decl) }
 	item := decl.item
 	if form.arity != item.formals.len { return none }
 	if item.kind != .function_declaration { return none }
@@ -119,10 +107,15 @@ fn (d &ColorBindings) resolve(alias string, name string,
 	result := item.typ[TypeHint]()?
 	if result.shape != hir.nominal_shape { return none }
 	record := p.named(decl.source.view.id, result.qualifier, result.name)?
-	return record.color_fields()
+	return ColorLayout.from(&record)
 }
 
-fn (record Declaration) color_fields() ?ColorLayout {
+struct ColorLayout {
+	symbol   SymbolId
+	defaults Rgba8
+}
+
+fn ColorLayout.from(record &Declaration) ?ColorLayout {
 	if record.item.kind != .struct_declaration { return none }
 	index := record.source.index()
 	tree := record.source.queries.syntax.tree
@@ -139,14 +132,14 @@ fn (record Declaration) color_fields() ?ColorLayout {
 		if typ.shape != hir.nominal_shape { return none }
 		origin := index.surface.origins[slot]
 		node := fields.at_offset(origin.range.start, field.kind)?
-		value[count] = Rgba8.field_default(node)?
+		value[count] = ColorLayout.field_default(node)?
 		count++
 	}
 	if count != value.len { return none }
 	return ColorLayout{record.symbol, value}
 }
 
-fn Rgba8.field_default(node Element) ?u8 {
+fn ColorLayout.field_default(node Element) ?u8 {
 	mut init := node.after(.assign) or { return 0 }
 	literal := init.node()?
 	span := Span{literal.start, literal.trimmed_end()}
@@ -159,29 +152,29 @@ enum ChannelType {
 	u32
 }
 
+fn (channel ChannelType) number(word string) ?u32 {
+	if word.len == 0 { return none }
+	first := word[0]
+	digit := first.is_digit()
+	if !digit && first !in [`-`, `+`, `.`] { return none }
+	if channel == .f64 {
+		if !digit && !word.contains_any('0123456789') { return none }
+		value := strconv.atof64(word) or { return none }
+		return u32(f64_max(0, f64_min(1, value)) * 255.0)
+	}
+	width := if channel == .u32 { 32 } else { 8 }
+	value := strconv.parse_uint(word, 0, width) or { return none }
+	return u32(value)
+}
+
+fn (channel ChannelType) spelling(byte u8) string {
+	return if channel == .f64 { (byte / 255.0).str() } else { byte.str() }
+}
+
 struct ColorForm {
 	arity   int
 	channel ChannelType
 	alpha   string
-}
-
-const channel_names = ['r', 'g', 'b', 'a']!
-
-const color_forms = {
-	'rgb':   ColorForm{3, .u8, 'rgba'}
-	'rgba':  ColorForm{4, .u8, ''}
-	'frgb':  ColorForm{3, .f64, 'frgba'}
-	'frgba': ColorForm{4, .f64, ''}
-	'hex':   ColorForm{1, .u32, 'rgba'}
-}
-
-struct ColorConstructor {
-	form      ColorForm
-	name      Element
-	alias     string
-	promotion ?string
-	slots     [4]Span
-	open      int
 }
 
 fn (form ColorForm) component(node Element, ordinal int) ?(int, Span) {
@@ -196,20 +189,6 @@ fn (form ColorForm) component(node Element, ordinal int) ?(int, Span) {
 	key := KeyValue.read(node, .field_initializer)?.key.borrowed_text()
 	slot := channel_names.index(key)
 	return if slot < 0 { none } else { slot, span }
-}
-
-fn (channel ChannelType) number(word string) ?u32 {
-	if word.len == 0 { return none }
-	first := word[0]
-	if !first.is_digit() && first !in [`-`, `+`, `.`] { return none }
-	if channel == .f64 {
-		if !first.is_digit() && !word.contains_any('0123456789') { return none }
-		value := strconv.atof64(word) or { return none }
-		return u32(f64_max(0, f64_min(1, value)) * 255.0)
-	}
-	width := if channel == .u32 { 32 } else { 8 }
-	value := strconv.parse_uint(word, 0, width) or { return none }
-	return u32(value)
 }
 
 fn (form ColorForm) read(path NamePath, mut parts Walk) ?ColorLiteral {
@@ -242,6 +221,24 @@ fn (form ColorForm) read(path NamePath, mut parts Walk) ?ColorLiteral {
 	if form.arity == 0 && !named && count !in [0, 4] { return none }
 	call := &ColorConstructor{form, name, alias, none, slots, first.end - base}
 	return ColorLiteral{call, Span{base, part.end}, value}
+}
+
+const channel_names = ['r', 'g', 'b', 'a']!
+const color_forms = {
+	'rgb':   ColorForm{3, .u8, 'rgba'}
+	'rgba':  ColorForm{4, .u8, ''}
+	'frgb':  ColorForm{3, .f64, 'frgba'}
+	'frgba': ColorForm{4, .f64, ''}
+	'hex':   ColorForm{1, .u32, 'rgba'}
+}
+
+struct ColorConstructor {
+	form      ColorForm
+	name      Element
+	alias     string
+	promotion ?string
+	slots     [4]Span
+	open      int
 }
 
 fn (c &ColorConstructor) edits(site ColorLiteral, rgba Rgba8) ?Replacements {
@@ -285,13 +282,4 @@ fn (c &ColorConstructor) edits(site ColorLiteral, rgba Rgba8) ?Replacements {
 	}
 	changes.sort(a.start < b.start)
 	return changes
-}
-
-fn (rgba Rgba8) packed_argument(promote bool) string {
-	if promote { return rgba[..].map(it.str()).join(', ') }
-	return '0x' + rgba[..3].hex()
-}
-
-fn (channel ChannelType) spelling(byte u8) string {
-	return if channel == .f64 { (byte / 255.0).str() } else { byte.str() }
 }

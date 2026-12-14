@@ -1,10 +1,8 @@
 module semantic
 
-import modules.hir { DefinitionLink, Occurrence }
-import modules.analysis { File, Files, Project, Source }
-import modules.parser { EntryPoint }
-import modules.task { Control }
-import modules.text { Edit, Snapshot }
+import modules.hir { DefinitionLink, Occurrence, SymbolId }
+import modules.analysis { Files, Project, Source }
+import modules.text { Edit }
 import modules.lexer { Lexed }
 import modules.sequence { partition_point }
 import modules.vfs { FileId, Store }
@@ -13,6 +11,38 @@ import modules.project { Module, ModuleInputs }
 pub struct ProjectModel {
 pub:
 	project &Project
+}
+
+pub fn ProjectModel.single(content string) !(&Project, FileId) {
+	editor, snapshot := ProjectEditor.open(content, none)!
+	return snapshot, editor.app
+}
+
+pub fn ProjectModel.same_binding(left SymbolId, right SymbolId) bool {
+	if left.owner.file != right.owner.file { return false }
+	same_owner := left.owner.ordinal == right.owner.ordinal
+	return same_owner && left.kind == right.kind && left.slot == right.slot
+}
+
+pub fn ProjectModel.compare(warm ?DefinitionLink, cold ?DefinitionLink) {
+	assert (warm == none) == (cold == none)
+	left := warm or { return }
+	right := cold or { panic('missing cold definition') }
+	assert left.source == right.source
+	assert left.target.range == right.target.range
+	assert left.target.selection == right.target.selection
+	a, b := left.target.symbol, right.target.symbol
+	assert ProjectModel.same_binding(a, b)
+}
+
+pub fn (m ProjectModel) verify_fresh(cold &Project, file FileId,
+	points []int) ? {
+	for at in points {
+		actual := m.project.definition(file, at)?
+		expected := cold.definition(file, at)?
+		ProjectModel.compare(actual, expected)
+		assert actual.target.symbol.owner != expected.target.symbol.owner
+	}
 }
 
 pub fn (m ProjectModel) verify_files(store &Store, ids []FileId) !int {
@@ -87,7 +117,7 @@ mut:
 pub fn ProjectEditor.open(content string,
 	library ?string) !(ProjectEditor, &Project) {
 	mut store := &Store{}
-	mut inputs := ModuleInputs{}
+	mut inputs := ModuleInputs{ cap: 1 + int(library != none) }
 	if text := library {
 		lib := store.set_disk('file:///lib.v', text)!
 		inputs << Module[FileId]{'lib', [lib]}
@@ -116,14 +146,4 @@ pub fn (mut e ProjectEditor) replace(id FileId, content string) !&Project {
 		e.store.set_disk(uri, content)!
 	}
 	return e.files.snapshot(e.inputs, none)
-}
-
-pub fn single_file(content string) !(&Project, FileId) {
-	editor, snapshot := ProjectEditor.open(content, none)!
-	return snapshot, editor.app
-}
-
-pub fn file(entry EntryPoint, snapshot &Snapshot, control Control) !File {
-	parsed := entry.source(snapshot.content, control)!
-	return File.from(snapshot, parsed)
 }

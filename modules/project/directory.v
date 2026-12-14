@@ -53,12 +53,33 @@ pub fn (d Disk) kind(path string) !EntryKind {
 	return EntryKind.from_mode(target.get_filetype()) | .link
 }
 
-pub fn (d Disk) read(path string) !string {
+fn Disk.regular(path string) !u64 {
 	metadata := os.stat(path)!
 	if metadata.get_filetype() != .regular {
 		return error('expected a regular source file: ${path}')
 	}
+	return metadata.size
+}
+
+pub fn (d Disk) read(path string) !string {
+	Disk.regular(path)!
 	return os.read_file(path)
+}
+
+pub type ReadBuffer = []u8
+
+pub fn (mut b ReadBuffer) read(path string) ![]u8 {
+	size := Disk.regular(path)!
+	if size >= u64(max_int) { return error('file too large: ${path}') }
+	if size >= u64(b.len) { b = ReadBuffer{ len: int(size) + 1 } }
+	mut file := os.open(path)!
+	defer { file.close() }
+	count := file.read(mut b) or {
+		if err is os.Eof && size == 0 { return [] }
+		return err
+	}
+	if u64(count) != size { return error('file changed: ${path}') }
+	return b[..count]
 }
 
 pub const disk_workers = int_min(runtime.nr_jobs(), runtime.nr_cpus())

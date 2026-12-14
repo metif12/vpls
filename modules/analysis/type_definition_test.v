@@ -1,12 +1,12 @@
 module analysis
 
-import modules.testkit.semantic
+import modules.testkit.semantic { ProjectModel }
 import modules.hir { Span }
 import modules.project { Module }
 import modules.resolve { InferredType }
 import modules.task { Cancellation }
 import modules.text { Edit }
-import modules.vfs { FileId, Store }
+import modules.vfs { Store }
 
 fn test_local_alias_chains_preserve_value_projections_and_namespace_boundaries() {
 	header := 'struct Row {}\nstruct Box { item Row }\n' +
@@ -22,7 +22,7 @@ fn test_local_alias_chains_preserve_value_projections_and_namespace_boundaries()
 	for statements, known in cases {
 		content := header + 'fn f(input Row, rows []Row) {\n' +
 			statements + '\nuse(value) }'
-		snapshot, id := semantic.single_file(content)!
+		snapshot, id := ProjectModel.single(content)!
 		point := content.last_index('value')?
 		link := snapshot.type_definition(id, point)
 		assert (link != none) == known, statements
@@ -38,7 +38,7 @@ fn test_type_definition_preserves_aliases_and_projects_local_values() {
 		'copied := input\nx := rows[0]\ny := table["key"]\n' +
 		'z := make()\nuse(copied, x, y, z)\n' +
 		'cb := fn [z] () { use(z) }\n}'
-	snapshot, id := semantic.single_file(content)!
+	snapshot, id := ProjectModel.single(content)!
 	expected := {
 		'input &':   'Row {}'
 		'rows []':   'Row {}'
@@ -69,7 +69,7 @@ fn test_type_definition_handles_members_enum_and_generic_type_names() {
 		'struct Slot[V] { value V }\nenum Color { red }\n' +
 		'fn f[T](b Box, r Reader, c Color, slot Slot[T]) {\n' +
 		'b.child\nr.item\nColor.red\nuse(c)\ncopy := slot.value\nuse(copy)\n}'
-	snapshot, id := semantic.single_file(content)!
+	snapshot, id := ProjectModel.single(content)!
 	expected := {
 		'child Row': 'Row {}'
 		'child\n':   'Row {}'
@@ -94,7 +94,7 @@ fn test_type_definition_does_not_guess_unknown_or_callable_types() {
 		'fn f[T](number int, unknown Missing, generic T) {\n' +
 		'cb := make\nuse(number, unknown, generic, cb)\n' +
 		'x := missing()\nuse(x)\nmake()\n}'
-	snapshot, id := semantic.single_file(content)!
+	snapshot, id := ProjectModel.single(content)!
 	queries := [
 		'make() Row',
 		'make()',
@@ -122,7 +122,7 @@ fn test_type_definition_projects_guards_calls_and_container_aliases() {
 		'd := c[0]\ne := opt?\n' +
 		'if value := maybe() { use(value) }\n' +
 		'use(a, b, c, d, e) }'
-	snapshot, id := semantic.single_file(content)!
+	snapshot, id := ProjectModel.single(content)!
 	expected := {
 		'a,':     'Row {}'
 		'b,':     'Row {}'
@@ -143,7 +143,7 @@ fn test_type_definition_respects_shadowing_ambiguity_and_recovery() {
 	content := 'struct Row {}\nfn f(row Row) {\n' +
 		'use(row)\n{ row := 1\nuse(row) }\n' +
 		'cb := fn () { use(row) }\nuse(row)\n}'
-	snapshot, id := semantic.single_file(content)!
+	snapshot, id := ProjectModel.single(content)!
 	first := content.index('use(row)')? + 4
 	last := content.last_index('use(row)')? + 4
 	assert snapshot.type_definition(id, first) != none
@@ -153,17 +153,17 @@ fn test_type_definition_respects_shadowing_ambiguity_and_recovery() {
 	closure := content.index('fn () { use(row)')? + 'fn () { use('.len
 	assert snapshot.type_definition(id, closure) == none
 	ambiguous := 'struct Row {}\nstruct Row {}\nfn f(x Row) { use(x) }'
-	duplicate, duplicate_id := semantic.single_file(ambiguous)!
+	duplicate, duplicate_id := ProjectModel.single(ambiguous)!
 	assert duplicate.type_definition(duplicate_id,
 		ambiguous.last_index('x)')?) == none
 	incomplete := 'struct Row {}\nfn f(x Row) { use(x'
-	recovered, recovered_id := semantic.single_file(incomplete)!
+	recovered, recovered_id := ProjectModel.single(incomplete)!
 	assert recovered.type_definition(recovered_id, incomplete.len - 1) != none
 }
 
 fn test_navigation_at_declaration_names_does_not_bind_following_bodies() {
 	content := 'struct Row {}\nfn make(x Row) Row { return x }'
-	project, file := semantic.single_file(content)!
+	project, file := ProjectModel.single(content)!
 	source := project.source(file)?
 	row := content.index('Row')?
 	function := content.index('make')?
@@ -286,7 +286,7 @@ fn test_enum_shorthand_uses_the_nearest_verified_context() {
 		'f := fn () ?Light { return .green }\n' +
 		'use(.blue)\nreturn .red }\n' +
 		'fn unknown(t ?Tone) { match t { .blue {} else {} } }'
-	mut snapshot, id := semantic.single_file(content)!
+	mut snapshot, id := ProjectModel.single(content)!
 	expected := {
 		'.blue\n brush': 'blue }'
 		'.red}\n':       'red blue'
@@ -340,7 +340,7 @@ fn test_call_evidence_and_receiver_patterns_produce_concrete_types() {
 		'unsupported := id(callee + callee)',
 		'}',
 	].join('\n')
-	project, file := semantic.single_file(content)!
+	project, file := ProjectModel.single(content)!
 	hints := project.inlay_hints(file, Span{0, content.len})!
 	mut labels := map[int]string{}
 	for hint in hints {
@@ -399,7 +399,7 @@ fn test_promoted_methods_and_partially_known_receivers() {
 		'u := c.pick()\nuse(u.value)',
 		'}',
 	].join('\n')
-	project, file := semantic.single_file(content)!
+	project, file := ProjectModel.single(content)!
 	target := content.index('value int')?
 	for name in ['x.value', 'y.value', 'z.value'] {
 		point := content.index(name)? + 2
@@ -495,7 +495,7 @@ fn test_interface_constraints_verify_inherited_signatures() {
 		'receiver := use(c)',
 		'}',
 	].join('\n')
-	project, file := semantic.single_file(source)!
+	project, file := ProjectModel.single(source)!
 	hints := project.inlay_hints(file, Span{0, source.len})!
 	mut labels := map[int]string{}
 	for hint in hints {
@@ -549,7 +549,7 @@ fn test_interface_signatures_preserve_modes_arity_and_type_arguments() {
 		'bad := limited(wrong).read()\nuse(bad.value)',
 		'}',
 	].join('\n')
-	project, file := semantic.single_file(content)!
+	project, file := ProjectModel.single(content)!
 	method := content.index('apply(mut')?
 	query := project.implementation_at(file, method)?
 	implementations := query.offsets(project)!
@@ -574,7 +574,7 @@ fn test_grouped_interface_fields_and_promoted_interface_methods() {
 		'struct Partial { left int }',
 		'fn (p Partial) read() int { return p.left }',
 	].join('\n')
-	snapshot, file := semantic.single_file(content)!
+	snapshot, file := ProjectModel.single(content)!
 	root := snapshot.implementation_at(file, content.index('PairReader')?)?
 	pairs := root.offsets(snapshot)!
 	assert pairs == [content.index('Pair {')?]
@@ -592,7 +592,7 @@ fn test_interface_fields_preserve_keyword_spelling() {
 		'struct First { type int }',
 		'struct Second { @type int }',
 	].join('\n')
-	project, file := semantic.single_file(content)!
+	project, file := ProjectModel.single(content)!
 	expected := {
 		'Plain':   'First'
 		'Escaped': 'Second'

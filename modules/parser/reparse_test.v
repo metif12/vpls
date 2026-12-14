@@ -253,18 +253,21 @@ fn test_reparse_tail_validates_a_stable_declaration_before_replacement() {
 	assert buffer.revise(parsed, broken)!.diagnostics == cold.diagnostics
 }
 
-fn test_body_edit_across_declarations_keeps_the_preceding_function_shared() {
+fn test_body_edit_across_declarations_reuses_both_sides() {
 	types := []string{len: 64, init: 'struct Item${index} {}'}.join('\n')
 	body := ' println(1)\n'.repeat(1000)
 	prefix := types + '\nfn work() {\n' + body + '}\n'
 	header := 'fn probe() {\n'
-	left := prefix + header + ' println(1)\n}\nfn barrier() {}\n'
-	right := prefix + header + ' println(2)\n}\nfn extra() {}\n'
+	tail := 'fn stable() {}\nfn last() {\n' + body + '}\n'
+	left := prefix + header + ' println(1)\n}\nfn barrier() {}\n' + tail
+	right := prefix + header + ' println(2)\n}\nfn extra() {}\n' + tail
 	for entry in [EntryPoint.file, .declarations] {
 		mut buffer := ParseBuffer{}
-		before := buffer.source(left, entry)!
+		before := entry.source(left)!
 		updated := buffer.revise(before, right)!
-		cold := entry.source(right)!
+		mut full := ParseBuffer{}
+		cold := full.source(right, entry)!
+		assert buffer.capacity() < full.capacity()
 		assert updated.tree.root().same_syntax(cold.tree.root())
 		assert updated.diagnostics == cold.diagnostics
 		_, offset := updated.tree.changed_children(before.tree)

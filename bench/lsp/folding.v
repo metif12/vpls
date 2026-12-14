@@ -1,6 +1,6 @@
 module main
 
-import modules.testkit.semantic
+import modules.analysis { File }
 import modules.rpc { Codec, Request }
 import modules.testkit.protocol { Client }
 import modules.text { Snapshot }
@@ -8,7 +8,7 @@ import modules.text { Snapshot }
 fn (b Benchmark) run_folding() ! {
 	unit := 'fn f(){\n' + ' call(value)\n'.repeat(100) + '}\n'
 	source := unit.repeat(200)
-	file := semantic.file(.file, Snapshot.new(source)!)!
+	file := File.parse(Snapshot.new(source)!, .file)!
 	if file.syntax.diagnostics.len != 0 {
 		panic('folding: benchmark expectation failed')
 	}

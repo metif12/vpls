@@ -59,7 +59,7 @@ fn Campaign.command(name string, args []string) ! {
 	path := args[0]
 	if inspect := corpus_checks[name] {
 		files := Corpus.discover(path, '.v', '.vsh')!
-		inspect(files)!
+		inspect.run(files)!
 		return
 	}
 	match name {

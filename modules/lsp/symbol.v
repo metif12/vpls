@@ -51,8 +51,6 @@ pub fn (o SymbolOptions) is_empty() bool {
 	return o.kind(.function) == 0
 }
 
-type SymbolKinds = []u8
-
 const symbol_choices = {
 	DeclarationKind.function: [u8(12)]
 	.method:                  [u8(6)]
@@ -70,6 +68,8 @@ const symbol_choices = {
 }
 
 const default_symbol_kinds = SymbolKinds.negotiate((u32(1) << 18) - 1)
+
+type SymbolKinds = []u8
 
 fn SymbolKinds.negotiate(mask u32) SymbolKinds {
 	mut codes := SymbolKinds{ len: symbol_choices.len }

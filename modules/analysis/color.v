@@ -4,7 +4,7 @@ import modules.hir { NameSite, Span }
 import modules.ast { NamePath }
 import modules.syntax { Element }
 import modules.task { Control }
-import modules.vfs { FileId, View }
+import modules.vfs { FileId }
 import strconv
 
 pub type Rgba8 = [4]u8
@@ -13,11 +13,50 @@ fn Rgba8.rgb(packed u32) Rgba8 {
 	return Rgba8([u8(packed >> 16), u8(packed >> 8), u8(packed), 255]!)
 }
 
+fn (value Rgba8) spellings(sample string) []string {
+	alpha := sample.len in [5, 9] || value[3] != 255
+	mut digits := value[..3 + int(alpha)].hex()
+	if sample.contains_any('ABCDEF') { digits = digits.to_upper_ascii() }
+	full := '#' + digits
+	mut short := [5]u8{}
+	short[0] = `#`
+	for slot in 0 .. digits.len / 2 {
+		at := slot * 2
+		if digits[at] != digits[at + 1] { return [full] }
+		short[slot + 1] = digits[at]
+	}
+	compact := short[..digits.len / 2 + 1].bytestr()
+	return if sample.len <= 5 { [compact, full] } else { [full, compact] }
+}
+
+fn (rgba Rgba8) packed_argument(promote bool) string {
+	if promote { return rgba[..].map(it.str()).join(', ') }
+	return '0x' + rgba[..3].hex()
+}
+
 pub struct ColorLiteral {
 pub:
 	call      ?&ColorConstructor
 	selection Span
 	value     Rgba8
+}
+
+fn ColorLiteral.read(node Element) ?ColorLiteral {
+	match node.kind {
+		.literal, .string_expression { return ColorLiteral.hex(node) }
+		.call_expression, .struct_expression {}
+		else { return none }
+	}
+	callee, rest := node.split_node()?
+	path := NamePath.cast(callee)?
+	if path.members.len > 1 { return none }
+	mut parts := rest
+	if node.kind == .struct_expression {
+		mut fields := parts.seek(.construction_body)?.children()
+		return ColorForm{}.read(path, mut fields)
+	}
+	form := color_forms[path.terminal().borrowed_text()] or { return none }
+	return form.read(path, mut parts)
 }
 
 fn ColorLiteral.hex(node Element) ?ColorLiteral {
@@ -42,22 +81,6 @@ fn ColorLiteral.hex(node Element) ?ColorLiteral {
 	return ColorLiteral{none, Span{start, end}, value}
 }
 
-fn (value Rgba8) spellings(sample string) []string {
-	alpha := sample.len in [5, 9] || value[3] != 255
-	mut digits := value[..3 + int(alpha)].hex()
-	if sample.contains_any('ABCDEF') { digits = digits.to_upper_ascii() }
-	full := '#' + digits
-	mut short := [5]u8{}
-	short[0] = `#`
-	for slot in 0 .. digits.len / 2 {
-		at := slot * 2
-		if digits[at] != digits[at + 1] { return [full] }
-		short[slot + 1] = digits[at]
-	}
-	compact := short[..digits.len / 2 + 1].bytestr()
-	return if sample.len <= 5 { [compact, full] } else { [full, compact] }
-}
-
 pub fn (c ColorLiteral) presentations(value Rgba8, source string) []string {
 	original := c.selection.text(source)
 	call := c.call or { return value.spellings(original) }
@@ -70,13 +93,6 @@ pub struct ColorSelection {
 pub:
 	span  Span
 	alpha u8
-}
-
-pub struct ColorIndex {
-	selection ?ColorSelection
-pub:
-	items        []ColorLiteral
-	constructors int
 }
 
 fn (target ColorSelection) locate(file File, control Control) !ColorIndex {
@@ -92,7 +108,19 @@ fn (target ColorSelection) locate(file File, control Control) !ColorIndex {
 	return ColorIndex{}
 }
 
-fn (file File) color_index(control Control) !ColorIndex {
+struct FileColors {
+	file  FileId
+	items []ColorLiteral
+}
+
+pub struct ColorIndex {
+	selection ?ColorSelection
+pub:
+	items        []ColorLiteral
+	constructors int
+}
+
+fn ColorIndex.read(file &File, control Control) !ColorIndex {
 	mut walk := file.syntax.tree.walk()
 	mut items := []ColorLiteral{}
 	mut constructors := 0
@@ -116,61 +144,23 @@ fn (index ColorIndex) within(target ColorSelection) ColorIndex {
 	return ColorIndex{target, items, int(site.call != none)}
 }
 
-pub fn (mut d Files) colors(view View, target ?ColorSelection) !ColorIndex {
-	mut memo := d.input(view)
-	if ready := memo.value.colors {
-		range := target or { return ready }
-		return ready.within(range)
-	}
-	mut index := ColorIndex{}
-	if view.text.content.contains_any('#({') {
-		file := d.parse_cached(mut memo, .file)!
-		if range := target { return range.locate(file, d.Control) }
-		index = file.color_index(d.Control)!
-	}
-	memo.value.colors = index
-	memo.changed()
-	return index
-}
-
-fn ColorLiteral.read(node Element) ?ColorLiteral {
-	match node.kind {
-		.literal, .string_expression { return ColorLiteral.hex(node) }
-		.call_expression, .struct_expression {}
-		else { return none }
-	}
-	mut parts := node.children()
-	callee := parts.node()?
-	path := NamePath.cast(callee)?
-	if path.members.len > 1 { return none }
-	if node.kind == .struct_expression {
-		mut fields := parts.seek(.construction_body)?.children()
-		return ColorForm{}.read(path, mut fields)
-	}
-	form := color_forms[path.terminal().borrowed_text()] or { return none }
-	return form.read(path, mut parts)
-}
-
-struct FileColors {
-	file  FileId
-	items []ColorLiteral
-}
-
-pub fn (mut p Project) colors(file FileId, sites ColorIndex) ![]ColorLiteral {
-	cached := p.file_colors
-	if cached != none && cached.file == file && sites.selection == none {
+pub fn (sites ColorIndex) resolve(file FileId,
+	mut project Project) ![]ColorLiteral {
+	cached := project.file_colors
+	full := sites.selection == none
+	if cached != none && cached.file == file && full {
 		return cached.items
 	}
-	source := p.source(file) or { return error('color source missing') }
+	source := project.source(file) or { return error('missing source') }
 	regions := source.queries.tree(0).walk()
-	mut query := ColorBindings{source, p, regions, none, {}}
+	mut query := ColorBindings{source, project, regions, none, {}}
 	alpha := if target := sites.selection { target.alpha } else { u8(255) }
 	mut items := []ColorLiteral{cap: sites.items.len}
 	for slot, site in sites.items {
-		p.world.control.poll(slot)!
+		project.world.control.poll(slot)!
 		items << query.bind(site, alpha) or { continue }
 	}
-	p.world.control.poll(0)!
-	if sites.selection == none { p.file_colors = FileColors{file, items} }
+	project.world.control.poll(0)!
+	if full { project.file_colors = FileColors{file, items} }
 	return items
 }

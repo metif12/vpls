@@ -2,7 +2,7 @@ module hir
 
 import modules.task { Control }
 import modules.lexer { Identifier }
-import modules.ast { Binding, Assignment }
+import modules.ast { Binding, Assignment, Function }
 import modules.syntax { Element, Walk }
 
 type BodyStep = BodyFrame | LocalBindings | &BranchResult | AssignedValues
@@ -18,6 +18,14 @@ struct LocalBindings {
 	kind  LocalKind
 	names ast.Bindings
 	first int
+}
+
+struct AssignedValues {
+	values Walk
+	scope  ScopeId
+	first  int
+	check  bool
+	width  int
 }
 
 type FrameAction = ReferenceKind
@@ -41,6 +49,13 @@ fn BodyFrame.region(node Element, scope ScopeId) BodyFrame {
 	return BodyFrame{ scope: scope, walk: walk }
 }
 
+const initializers = [
+	syntax.Kind.const_declaration,
+	.global_binding,
+	.field_declaration,
+	.embedded_type,
+]!
+
 pub struct BodyLowering {
 	BodyDetails
 	check_types bool
@@ -59,6 +74,7 @@ mut:
 	functions       []NestedFunction
 	frames          []BodyStep
 	value_steps     []ValueStep
+	calls           []CallInputs
 	binding_values  []ValueInput
 }
 
@@ -180,6 +196,14 @@ fn (mut l BodyLowering) children(node Element, scope ScopeId,
 	l.frames << frame
 }
 
+fn (mut l BodyLowering) order_frames(start int) {
+	last := l.frames.len - 1
+	for i in 0 .. (l.frames.len - start) / 2 {
+		a, b := start + i, last - i
+		l.frames[a], l.frames[b] = l.frames[b], l.frames[a]
+	}
+}
+
 fn (mut l BodyLowering) run(region Element) bool {
 	l.frames << BodyFrame.region(region, root_scope)
 	mut steps := 0
@@ -228,8 +252,7 @@ fn (mut l BodyLowering) traverse(mut frame BodyFrame) {
 	match action {
 		ReferenceKind { l.visit(node, scope, action) }
 		ReferenceUse { l.field(node, scope, action) }
-		Patterns { l.pattern(node, scope, action) }
-		ElementContext { action.visit(node, scope, mut l) }
+		Patterns, ElementContext { action.visit(node, scope, mut l) }
 		else {}
 	}
 }
@@ -240,14 +263,6 @@ fn (mut l BodyLowering) statement(node Element, scope ScopeId) {
 	bare := value.kind == .member_expression
 	role := if bare { ReferenceKind.discarded } else { .value }
 	l.children(list, scope, role)
-}
-
-struct AssignedValues {
-	values Walk
-	scope  ScopeId
-	first  int
-	check  bool
-	width  int
 }
 
 fn (mut l BodyLowering) assignment(node Element, scope ScopeId) {
@@ -273,7 +288,7 @@ fn (mut l BodyLowering) assign_values(group AssignedValues) {
 	if group.width > 1 {
 		value := values.node() or { return }
 		slots := Span{group.first, l.binding_values.len}
-		range := Span{value.start, value.trimmed_end()}
+		range := Span.trimmed(value)
 		l.value(value, scope, sink: ResultBindings{slots, range})
 		return
 	}
@@ -344,4 +359,90 @@ fn (mut l BodyLowering) read_values(inputs Walk, scope ScopeId,
 		l.binding_values << InputKind.unknown
 		l.value(value, scope, ValueRequest{ ...mode, sink: slot })
 	}
+}
+
+pub fn (mut l BodyLowering) region(index &Index, root Element,
+	previous map[int]&Body) !Region {
+	mut builder := RegionBuilder{ work: &l, previous: previous }
+	span := Span{root.start, root.end}
+	id := index.walk(root, l.control, mut builder, span)!
+	return Region{id, index, builder.fragments, builder.bodies}
+}
+
+fn (mut l BodyLowering) reset(region Element) {
+	mut names, mut inputs := 0, 0
+	mut walk := region.walk()
+	for step := 0; ; step++ {
+		if l.control.checkpoint(step) { break }
+		part := walk.next() or { break }
+		names += int(part.token == .identifier)
+		if part.kind != .call_expression { continue }
+		arity := part.children().count_nodes() - 1
+		inputs += int_max(0, arity)
+	}
+	root := LexicalScope{ parent: root_scope, boundary: root_scope }
+	l.local_spans = []NameSite[LocalId]{}
+	l.reference_spans = []NameSite[ReferenceId]{cap: names}
+	l.BodyDetails = BodyDetails{
+		scopes:     [root]
+		references: []Reference{cap: names}
+		evidence:   []ValueInput{cap: inputs}
+	}
+	l.argument_sites.clear()
+	l.required.clear()
+	l.functions.clear()
+	l.frames.clear()
+	l.value_steps.clear()
+	l.calls.clear()
+	l.binding_values.clear()
+	l.checks.clear()
+	l.guards.clear()
+	l.writes.clear()
+}
+
+pub fn (mut l BodyLowering) body(node Element, owner ItemId) ?&Body {
+	function := Function.cast(node)
+	region := if function != none {
+		node.lookup(.block)?
+	} else if node.kind == .root {
+		node
+	} else if node.kind == .enum_declaration {
+		node.lookup(.member_list)?
+	} else {
+		if node.kind !in initializers { return none }
+		mut values := node.after(.assign)?
+		values.node()?
+	}
+	l.reset(region)
+	if callable := function {
+		l.parameters(node, root_scope)
+		l.arguments(callable, root_scope, root_scope)
+	}
+	if !l.run(region) { return none }
+	return l.build(owner, Span{region.start, region.end})
+}
+
+fn (mut l BodyLowering) build(owner ItemId, range Span) &Body {
+	l.scopes.index_subtrees()
+	references := SiteRanges.indexed(mut l.reference_spans)
+	NameSite.order(mut l.argument_sites)
+	mut calls := []ReferenceId{cap: l.argument_sites.len}
+	for site in l.argument_sites {
+		call := references.at(site.selection.start) or { continue }
+		l.scopes[site.id.index].argument = calls.len
+		calls << call.id
+	}
+	mut body := Body{
+		shorthand:       calls
+		BodyDetails:     l.BodyDetails
+		local_sites:     SiteRanges.indexed(mut l.local_spans)
+		reference_sites: references
+		owner:           owner
+		range:           range
+		names:           LocalNames.from(l.locals)
+	}
+	body.bind_captures()
+	for guard in l.guards { l.apply(guard, mut body) }
+	body = Body{ ...body, inputs: l.required.resolve(&l.BodyDetails) }
+	return &body
 }

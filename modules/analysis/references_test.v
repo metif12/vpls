@@ -1,6 +1,6 @@
 module analysis
 
-import modules.testkit.semantic
+import modules.testkit.semantic { ProjectModel }
 import modules.hir
 import modules.resolve { MemberSite }
 import modules.lexer { Identifier }
@@ -42,7 +42,7 @@ fn test_reference_cache_updates_changed_files_and_preserves_old_results() {
 
 fn test_declaration_reference_selection_does_not_reuse_a_local_cache_entry() {
 	content := 'fn f(value int) int { return value }'
-	mut snapshot, id := semantic.single_file(content)!
+	mut snapshot, id := ProjectModel.single(content)!
 	offset := content.last_index('value')?
 	local := snapshot.definition(id, offset)?.target.symbol
 	assert snapshot.references(id, offset).items.len == 2
@@ -68,7 +68,7 @@ fn test_reference_candidates_keep_conditional_and_global_regions_local() {
 		'$if linux { fn use() int { return target() } }\n' +
 		'__global ( used int = target() )\n' +
 		'fn unrelated() { missing() }\n'
-	mut snapshot, id := semantic.single_file(content)!
+	mut snapshot, id := ProjectModel.single(content)!
 	source := snapshot.source(id)?
 	source.region(hir.Span{0, content.len})!
 	point := content.index('target()')?
@@ -78,25 +78,31 @@ fn test_reference_candidates_keep_conditional_and_global_regions_local() {
 	assert root.value.bound == none
 }
 
-fn (p &Project) check_sites(file FileId, content string,
-	query string, expected []string) {
+struct ReferenceCases {
+	project &Project
+	file    FileId
+	content string
+}
+
+fn ReferenceCases.from(content string) !ReferenceCases {
+	project, file := ProjectModel.single(content)!
+	return ReferenceCases{project, file, content}
+}
+
+fn (cases ReferenceCases) check(query string, expected []string) {
+	content := cases.content
 	offset := content.index(query) or { panic(query) }
-	references := p.references(file, offset)
-	mut starts := []int{}
-	for slot in 0 .. references.items.len {
-		reference := references.items[slot]
-		assert reference.file == file
-		starts << reference.range.start
-	}
-	mut wanted := []int{}
+	references := cases.project.references(cases.file, offset)
+	items := references.items
+	assert items.all(it.file == cases.file)
+	mut wanted := []int{cap: expected.len}
 	for name in expected {
 		wanted << content.index(name) or { panic(name) }
 	}
-	starts.sort()
 	wanted.sort()
-	assert starts == wanted, query
-	uses := references.items.filter(it.kind in [.reference, .call])
-	assert uses.len == int_max(0, references.items.len - 1), query
+	assert items.map(it.range.start) == wanted, query
+	uses := items.count(it.kind == .reference || it.kind == .call)
+	assert uses == int_max(0, items.len - 1), query
 	assert references.in_file(FileId(999)).items.len == 0
 }
 
@@ -107,7 +113,7 @@ fn test_references_separate_shadowing_and_follow_explicit_capture_chains() {
 		'nested := fn [value] () { again(value) } }\n' +
 		'missing := fn () { blocked(value) }\n' +
 		'after(value) }\nfn g() { global(value + 1) }'
-	project, file := semantic.single_file(content)!
+	cases := ReferenceCases.from(content)!
 	parameters := [
 		'value int',
 		'value)\n{',
@@ -117,17 +123,17 @@ fn test_references_separate_shadowing_and_follow_explicit_capture_chains() {
 		'value) } }',
 		'value) }\nfn',
 	]
-	project.check_sites(file, content, 'value int', parameters)
-	project.check_sites(file, content, 'value :=', ['value :=', 'value) }\ncb'])
-	project.check_sites(file, content, 'value =', ['value =', 'value + 1)'])
+	cases.check('value int', parameters)
+	cases.check('value :=', ['value :=', 'value) }\ncb'])
+	cases.check('value =', ['value =', 'value + 1)'])
 	blocked := content.index('value) }\nafter')?
-	assert project.references(file, blocked).items.len == 0
+	assert cases.project.references(cases.file, blocked).items.len == 0
 }
 
 fn test_reference_search_keeps_nested_field_headers_during_recovery() {
 	content := 'struct Item {}\n__global cb = fn ()| {\n' +
 		'x := struct { field Item'
-	query, id := semantic.single_file(content)!
+	query, id := ProjectModel.single(content)!
 	offset := content.last_index('Item')?
 	declaration := content.index('Item')?
 	assert query.definition(id, offset)?.target.selection.start == declaration
@@ -139,14 +145,14 @@ fn test_generic_parameter_identity_unifies_signatures_and_bodies() {
 	content := 'struct Box[T] { item T }\n' +
 		'fn f[T](x T) T { x as T\ncb := fn [] [U](v U) U { v as U }\n' +
 		'other := fn [] [T](v T) T { v as T }\nreturn x }'
-	project, file := semantic.single_file(content)!
+	cases := ReferenceCases.from(content)!
 	function := ['T](x', 'T) T { x', 'T { x', 'T\ncb']
-	project.check_sites(file, content, 'T](x', function)
-	project.check_sites(file, content, 'T] {', ['T] {', 'T }'])
+	cases.check('T](x', function)
+	cases.check('T] {', ['T] {', 'T }'])
 	closure := ['U](v', 'U) U', 'U { v', 'U }']
-	project.check_sites(file, content, 'U](v', closure)
+	cases.check('U](v', closure)
 	shadow := ['T](v', 'T) T { v', 'T { v', 'T }\nreturn']
-	project.check_sites(file, content, 'T](v', shadow)
+	cases.check('T](v', shadow)
 }
 
 fn test_references_preserve_alias_member_and_embedding_declarations() {
@@ -155,7 +161,7 @@ fn test_references_preserve_alias_member_and_embedding_declarations() {
 		'type Alias = Base\nstruct Box { Base }\n' +
 		'fn f(x Box, y Alias) { x.value\ny.value\n' +
 		'x.Base.value\nBox{value: 1}\nx.read().value }'
-	project, file := semantic.single_file(content)!
+	cases := ReferenceCases.from(content)!
 	fields := [
 		'value int',
 		'value\ny',
@@ -164,35 +170,37 @@ fn test_references_preserve_alias_member_and_embedding_declarations() {
 		'value:',
 		'value }',
 	]
-	project.check_sites(file, content, 'value int', fields)
-	project.check_sites(file, content, 'read()', ['read() Base', 'read().'])
-	project.check_sites(file, content, 'Alias =', ['Alias =', 'Alias)'])
-	project.check_sites(file, content, 'Base.value', ['Base }', 'Base.value'])
+	cases.check('value int', fields)
+	cases.check('read()', ['read() Base', 'read().'])
+	cases.check('Alias =', ['Alias =', 'Alias)'])
+	cases.check('Base.value', ['Base }', 'Base.value'])
 	base := ['Base {', 'Base) read', 'Base { return', 'Base\nstruct', 'Base }']
-	project.check_sites(file, content, 'Base { value', base)
+	cases.check('Base { value', base)
 }
 
 fn test_reference_sets_distinguish_escaped_field_names() {
 	content := 'struct Row { type int\n @type string }\n' +
 		'fn f(r Row) { _ := Row{type: r.type, @type: r.@type} }'
-	project, file := semantic.single_file(content)!
+	cases := ReferenceCases.from(content)!
 	plain := ['type int', 'type:', 'type,']
 	escaped := ['@type string', '@type:', '@type}']
-	project.check_sites(file, content, 'type,', plain)
-	project.check_sites(file, content, '@type}', escaped)
+	cases.check('type,', plain)
+	cases.check('@type}', escaped)
 }
 
 fn test_references_keep_distinct_names_in_a_shared_item_and_ignore_ambiguity() {
 	content := 'struct Pair { left, right int }\n' +
 		'fn f(p Pair) { p.left\np.right }\n' +
 		'const value = 1\nconst value = 2\nfn g() { use(value) }'
-	project, file := semantic.single_file(content)!
-	project.check_sites(file, content, 'left,', ['left,', 'left\n'])
-	project.check_sites(file, content, 'right int', ['right int', 'right }'])
-	assert project.references(file, content.index('value)')?).items.len == 0
-	assert project.references(file, -1).items.len == 0
-	assert project.references(file, content.len).items.len == 0
-	assert project.references(FileId(999), 0).items.len == 0
+	cases := ReferenceCases.from(content)!
+	cases.check('left,', ['left,', 'left\n'])
+	cases.check('right int', ['right int', 'right }'])
+	point := content.index('value)')?
+	for offset in [point, -1, content.len] {
+		found := cases.project.references(cases.file, offset)
+		assert found.items.len == 0
+	}
+	assert cases.project.references(FileId(999), 0).items.len == 0
 }
 
 fn test_reference_index_keeps_many_same_spelling_declarations_separate() {
@@ -203,7 +211,7 @@ fn test_reference_index_keeps_many_same_spelling_declarations_separate() {
 		offsets << content.len + prefix.len
 		content += prefix + 'value int) { use(value) }\n'
 	}
-	snapshot, file := semantic.single_file(content)!
+	snapshot, file := ProjectModel.single(content)!
 	for offset in offsets {
 		references := snapshot.references(file, offset)
 		assert references.items.len == 2
@@ -214,7 +222,7 @@ fn test_reference_index_keeps_many_same_spelling_declarations_separate() {
 
 fn test_operator_declaration_has_one_reference_range_for_multiple_tokens() {
 	content := 'struct List {}\nfn (x List) [] (index int) int { return 0 }'
-	snapshot, file := semantic.single_file(content)!
+	snapshot, file := ProjectModel.single(content)!
 	point := content.index('[]')?
 	left := snapshot.definition(file, point)?
 	right := snapshot.definition(file, point + 1)?
@@ -233,22 +241,22 @@ fn test_embedded_alias_methods_require_a_declaration_on_the_embedded_alias() {
 		'type Alias = Inner\nfn (x Alias) own() {}\n' +
 		'struct Outer { Alias }\nfn f(x Outer) {\n' +
 		'x.read()\nx.own()\nx.Alias.read()\nx.value\nx.callback() }'
-	snapshot, file := semantic.single_file(content)!
+	cases := ReferenceCases.from(content)!
 	inherited := content.index('read()\nx.own')?
-	assert snapshot.references(file, inherited).items.len == 0
+	assert cases.project.references(cases.file, inherited).items.len == 0
 	methods := ['read() {}', 'read()\nx.value']
-	snapshot.check_sites(file, content, 'read() {}', methods)
+	cases.check('read() {}', methods)
 	own := ['own() {}', 'own()\nx.Alias']
-	snapshot.check_sites(file, content, 'own() {}', own)
+	cases.check('own() {}', own)
 	fields := ['value int', 'value\nx.callback']
-	snapshot.check_sites(file, content, 'value int', fields)
+	cases.check('value int', fields)
 	callbacks := ['callback fn', 'callback() }']
-	snapshot.check_sites(file, content, 'callback fn', callbacks)
+	cases.check('callback fn', callbacks)
 }
 
 fn test_reference_prefilter_preserves_recovered_declarations() {
 	content := 'enum Code { 7alue2 = 1 }'
-	mut snapshot, id := semantic.single_file(content)!
+	mut snapshot, id := ProjectModel.single(content)!
 	point := content.index('alue2')?
 	assert snapshot.definition(id, point) != none
 	found := snapshot.references(id, point)
@@ -261,10 +269,10 @@ fn test_method_references_distinguish_declaration_names_and_recursive_uses() {
 		'fn (t Timer) key_down() { t.key_down() }\n' +
 		'fn (v View) key_down() {}\nfn key_down() {}\n' +
 		'fn use(t Timer) { t.key_down()\nkey_down() }'
-	project, file := semantic.single_file(content)!
+	cases := ReferenceCases.from(content)!
 	method := ['key_down() { t.', 'key_down() }\nfn (v', 'key_down()\nkey']
-	project.check_sites(file, content, 'key_down() { t.', method)
-	project.check_sites(file, content, 'key_down() {}\nfn key',
+	cases.check('key_down() { t.', method)
+	cases.check('key_down() {}\nfn key',
 		['key_down() {}\nfn key'])
 }
 
@@ -285,7 +293,7 @@ fn test_instantiated_members_use_only_types_at_resolved_calls() {
 		'  forward(mut b)',
 		'}',
 	].join('\n')
-	project, file := semantic.single_file(content)!
+	project, file := ProjectModel.single(content)!
 	call := content.index('append() }')?
 	first := content.index('append() {}')?
 	second := content.index_after('append() {}', first + 1)?
@@ -364,7 +372,7 @@ fn test_recursive_generic_calls_terminate_and_preserve_receiver_bindings() {
 		'  loop(b.value)',
 		'}',
 	].join('\n')
-	project, file := semantic.single_file(content)!
+	project, file := ProjectModel.single(content)!
 	at := content.index('read() {}')?
 	visit := content.index('read() }')?
 	loop := content.index('read()\n')?
@@ -416,7 +424,7 @@ fn test_generic_enum_results_bind_shorthand_members_in_each_return_slot() {
 		'  _, _ = pair[Tone]()',
 		'}',
 	].join('\n')
-	snapshot, file := semantic.single_file(code)!
+	snapshot, file := ProjectModel.single(code)!
 	first := code.index('low }')?
 	one := code.index('.low')? + 1
 	pair := code.last_index('.low')? + 1
@@ -463,7 +471,7 @@ fn test_recursive_type_rotation_keeps_static_and_dependent_calls_ordered() {
 		'fn run() { rotate(First{}, Second{}, Third{}) }',
 	]
 	code := lines.join('\n')
-	snapshot, file := semantic.single_file(code)!
+	snapshot, file := ProjectModel.single(code)!
 	at := code.index('rotate[')?
 	function := snapshot.definition(file, at)?.target.symbol
 	root := snapshot.declared(function)?

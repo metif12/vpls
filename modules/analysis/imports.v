@@ -49,76 +49,13 @@ fn ImportRow.read(document Source, node Element) ?ImportRow {
 	return ImportRow{edge, header, line, movable, named}
 }
 
-struct ImportSection {
-	source  string
-	newline string
-	at      int
-	rows    []ImportRow
-}
+type ImportChange = ImportRow | resolve.ImportBinding
 
-fn ImportSection.read(document Source) ?ImportSection {
-	snapshot := document.view.text
-	source := snapshot.content
-	first := snapshot.line_containing(0)?
-	eol := source.substr_unsafe(first.end, first.next)
-	newline := if eol == '' { '\n' } else { eol }
-	root := document.queries.syntax.tree.root()
-	mut rows := []ImportRow{}
-	mut at := 0
-	for node in root.children() {
-		if node.token in [.bom, .shebang] { at = node.end }
-		if node.kind == .import_declaration {
-			rows << ImportRow.read(document, node)?
-		} else if node.kind != .module_declaration {
-			continue
-		}
-		if !node.has_complete_header() { return none }
-		at = node.line_end()
-	}
-	return ImportSection{source, newline, at, rows}
-}
-
-fn (s ImportSection) joins(row ImportRow, next ImportRow) bool {
-	if !next.movable { return false }
-	gap := Span{row.line.end, next.line.start}
-	return gap.text(s.source) in ['\r', '\n', '\r\n']
-}
-
-fn (s ImportSection) write(mut out strings.Builder,
-	header string, names []string) {
-	out.write_string(header)
-	if names.len == 0 { return }
-	words := names.map(Identifier.escape(it))
-	mut width := header.len + 3 + 2 * words.len
-	for word in words { width += word.len }
-	wrapped := width > 80
-	space := if wrapped { s.newline } else { ' ' }
-	out.write_string2(' {', space)
-	for i, word in words {
-		if wrapped { out.write_u8(`\t`) }
-		out.write_string(word)
-		if wrapped || i + 1 < words.len { out.write_u8(`,`) }
-		out.write_string(space)
-	}
-	out.write_u8(`}`)
-}
-
-fn (s ImportSection) insert(entry Export,
-	binding ImportBinding) Replacement {
-	mut header := 'import ' + entry.path
-	if binding.alias != entry.path.all_after_last('.') {
-		header += ' as ' + Identifier.escape(binding.alias)
-	}
-	mut out := strings.new_builder(header.len + entry.name.len + 8)
-	at := s.at
-	start := at == 0 || s.source.substr_unsafe(0, at) == '\ufeff'
-	if !start { out.write_string(s.newline) }
-	names := if binding.selective { [entry.name] } else { []string{} }
-	s.write(mut out, header, names)
-	if start || (at < s.source.len && s.source[at] !in [`\r`, `\n`]) {
-		out.write_string(s.newline)
-	}
-	return Replacement{at, at, out.str()}
+pub struct ImportCandidate {
+	Export
+pub:
+	spelling string
+	change   ?ImportChange
 }
 
 pub struct ImportQuery {
@@ -127,26 +64,6 @@ pub struct ImportQuery {
 	section ImportSection
 pub:
 	pattern ExportPattern
-}
-
-pub fn (q CompletionQuery) imports(snapshot &Project,
-	mode NameMatch) ?ImportQuery {
-	search := q.scope.imports(snapshot.world, q.view.id)?
-	if !search.accepts_query(q.prefix, mode == .exact) { return none }
-	source := snapshot.source(q.view.id)?
-	section := ImportSection.read(source)?
-	fold := q.prefix == q.prefix.to_lower_ascii()
-	pattern := ExportPattern{q.prefix, mode, fold}
-	return ImportQuery{q.CompletionSite, search, section, pattern}
-}
-
-type ImportChange = ImportRow | resolve.ImportBinding
-
-pub struct ImportCandidate {
-	Export
-pub:
-	spelling string
-	change   ?ImportChange
 }
 
 pub fn (q ImportQuery) candidate(entry Export) ?ImportCandidate {
@@ -192,12 +109,30 @@ mut:
 	symbols map[string]bool
 }
 
-fn (s ImportSection) unused(project &Project, syntax_file &File,
-	file FileId) !UnusedImports {
-	if !syntax_file.syntax.clean() { return UnusedImports{} }
-	root := syntax_file.syntax.tree.root()
+fn (u UnusedImports) order(mut headers []string) {
+	mut start := 0
+	for i, header in headers {
+		if header !in u.pinned { continue }
+		headers[start..i].sort()
+		start = i + 1
+	}
+	headers[start..].sort()
+}
+
+struct ImportAnalysis {
+	project &Project
+	file    FileId
+mut:
+	effects map[FileId]bool
+	pending []FileId
+}
+
+fn (a &ImportAnalysis) scan(rows []ImportRow, parsed &File) !UnusedImports {
+	if !parsed.syntax.clean() { return UnusedImports{} }
+	root := parsed.syntax.tree.root()
+	project, file := a.project, a.file
 	mut usage := UnusedImports{}
-	for row in s.rows {
+	for row in rows {
 		usage.aliases[row.edge.alias] = true
 		for name in row.edge.symbols { usage.symbols[name] = true }
 	}
@@ -231,18 +166,18 @@ fn (s ImportSection) unused(project &Project, syntax_file &File,
 		token := next.token() or { continue }
 		if token.token == .dot { usage.aliases.delete(name) }
 	}
-	usage.retain_types(root, project, file)!
+	if usage.symbols.len > 0 { a.retain(root, mut usage)! }
 	return usage
 }
 
-fn (mut usage UnusedImports) retain_types(root Element,
-	project &Project, file FileId) ! {
+fn (a &ImportAnalysis) retain(root Element, mut usage UnusedImports) ! {
+	project, file := a.project, a.file
 	mut pending := map[string]SymbolId{}
 	for name, _ in usage.symbols {
 		target := project.world.lookup(file, name)
-		if target is Definition {
-			if target.is_type() { pending[name] = target.id }
-		}
+		if target !is Definition { continue }
+		decl := target as Definition
+		if decl.is_type() { pending[name] = decl.id }
 	}
 	mut walk := root.walk()
 	control := project.world.control
@@ -265,6 +200,116 @@ fn (mut usage UnusedImports) retain_types(root Element,
 		usage.symbols.delete(name)
 		pending.delete(name)
 	}
+}
+
+fn (mut a ImportAnalysis) dependencies(file FileId) bool {
+	source := a.project.source(file) or { return false }
+	mut children := source.queries.syntax.tree.root().children()
+	for {
+		node := children.node() or { break }
+		if node.kind == .module_declaration { continue }
+		if node.kind == .import_declaration { continue }
+		kind := DeclarationKind.of(node) or { return false }
+		if kind.needs_initialization(node) { return false }
+	}
+	surface := source.index().surface
+	if !surface.imports_complete { return false }
+	for edge in surface.imports {
+		target := a.project.world.import_file(file, edge.path)
+		a.pending << target or { return false }
+	}
+	return true
+}
+
+fn (mut a ImportAnalysis) pinned(edge &Import) !bool {
+	if edge.alias == '_' { return true }
+	world := a.project.world
+	first := world.import_file(a.file, edge.path) or { return true }
+	if known := a.effects[first] { return known }
+	a.pending.clear()
+	a.pending << first
+	mut seen := map[FileId]bool{}
+	for a.pending.len > 0 {
+		world.control.poll(0)!
+		root := a.pending.pop()
+		if root in seen { continue }
+		seen[root] = true
+		known := a.effects[root]
+		if root in a.effects && !known { continue }
+		files := world.file_ids(root)
+		if !known && files.all(a.dependencies(it)) { continue }
+		a.effects[first] = true
+		a.effects[root] = true
+		return true
+	}
+	for root, _ in seen { a.effects[root] = false }
+	return false
+}
+
+struct ImportSection {
+	source  string
+	newline string
+	at      int
+	rows    []ImportRow
+}
+
+fn ImportSection.read(document Source) ?ImportSection {
+	snapshot := document.view.text
+	source := snapshot.content
+	first := snapshot.line_containing(0)?
+	eol := source.substr_unsafe(first.end, first.next)
+	newline := if eol == '' { '\n' } else { eol }
+	root := document.queries.syntax.tree.root()
+	mut rows := []ImportRow{}
+	mut at := 0
+	for node in root.children() {
+		if node.token in [.bom, .shebang] { at = node.end }
+		imported := node.kind == .import_declaration
+		if !imported && node.kind != .module_declaration { continue }
+		if !node.has_complete_header() { return none }
+		if imported { rows << ImportRow.read(document, node)? }
+		at = node.line_end()
+	}
+	return ImportSection{source, newline, at, rows}
+}
+
+fn (s ImportSection) insert(entry Export,
+	binding ImportBinding) Replacement {
+	mut header := 'import ' + entry.path
+	if binding.alias != entry.path.all_after_last('.') {
+		header += ' as ' + Identifier.escape(binding.alias)
+	}
+	mut out := strings.new_builder(header.len + entry.name.len + 8)
+	at := s.at
+	start := at == 0 || s.source.substr_unsafe(0, at) == '\ufeff'
+	if !start { out.write_string(s.newline) }
+	names := if binding.selective { [entry.name] } else { []string{} }
+	s.write(mut out, header, names)
+	if start || (at < s.source.len && s.source[at] !in [`\r`, `\n`]) {
+		out.write_string(s.newline)
+	}
+	return Replacement{at, at, out.str()}
+}
+
+fn (section ImportSection) edits(mut analysis ImportAnalysis,
+	syntax_file &File) ![]Replacement {
+	if section.rows.len == 0 { return [] }
+	mut usage := analysis.scan(section.rows, syntax_file)!
+	for row in section.rows {
+		if analysis.pinned(row.edge)! { usage.pinned[row.header] = true }
+	}
+	mut edits := []Replacement{}
+	mut start := 0
+	rows := section.rows
+	for i, row in rows {
+		next := i + 1
+		if next < rows.len && section.joins(row, rows[next]) { continue }
+		group := rows[start..next]
+		start = next
+		if !row.movable { continue }
+		if edit := section.organize(group, usage) { edits << edit }
+	}
+	return edits
 }
 
 fn (s ImportSection) organize(rows []ImportRow,
@@ -297,90 +342,27 @@ fn (s ImportSection) organize(rows []ImportRow,
 	return Replacement{first, end, replacement}
 }
 
-fn (u UnusedImports) order(mut headers []string) {
-	mut start := 0
-	for i, header in headers {
-		if header !in u.pinned { continue }
-		headers[start..i].sort()
-		start = i + 1
-	}
-	headers[start..].sort()
+fn (s ImportSection) joins(row ImportRow, next ImportRow) bool {
+	if !row.movable || !next.movable { return false }
+	gap := Span{row.line.end, next.line.start}
+	return gap.text(s.source) in ['\r', '\n', '\r\n']
 }
 
-fn (s Source) dependencies(project &Project, mut pending []FileId) bool {
-	mut children := s.queries.syntax.tree.root().children()
-	for {
-		node := children.node() or { break }
-		if node.kind == .module_declaration { continue }
-		if node.kind == .import_declaration { continue }
-		kind := DeclarationKind.of(node) or { return false }
-		if kind.needs_initialization(node) { return false }
+fn (s ImportSection) write(mut out strings.Builder,
+	header string, names []string) {
+	out.write_string(header)
+	if names.len == 0 { return }
+	words := names.map(Identifier.escape(it))
+	mut width := header.len + 3 + 2 * words.len
+	for word in words { width += word.len }
+	wrapped := width > 80
+	space := if wrapped { s.newline } else { ' ' }
+	out.write_string2(' {', space)
+	for i, word in words {
+		if wrapped { out.write_u8(`\t`) }
+		out.write_string(word)
+		if wrapped || i + 1 < words.len { out.write_u8(`,`) }
+		out.write_string(space)
 	}
-	surface := s.index().surface
-	if !surface.imports_complete { return false }
-	file := s.view.id
-	world := project.world
-	for edge in surface.imports {
-		target := world.import_file(file, edge.path)
-		pending << target or { return false }
-	}
-	return true
-}
-
-fn (p &Project) pins_import(target ?FileId,
-	mut effects map[FileId]bool) !bool {
-	first := target or { return true }
-	if known := effects[first] { return known }
-	mut pending := [first]
-	mut seen := map[FileId]bool{}
-	for pending.len > 0 {
-		p.world.control.poll(0)!
-		root := pending.pop()
-		if root in seen { continue }
-		seen[root] = true
-		if pinned := effects[root] {
-			if pinned { return true }
-			continue
-		}
-		for member in p.world.file_ids(root) {
-			source := p.source(member) or { return true }
-			if source.dependencies(p, mut pending) { continue }
-			effects[first] = true
-			effects[root] = true
-			return true
-		}
-	}
-	for root, _ in seen { effects[root] = false }
-	return false
-}
-
-pub fn (p &Project) organize_imports(file FileId,
-	syntax_file &File) ![]Replacement {
-	source := p.source(file) or { return [] }
-	section := ImportSection.read(source) or { return [] }
-	if section.rows.len == 0 { return [] }
-	mut usage := section.unused(p, syntax_file, file)!
-	mut effects := map[FileId]bool{}
-	for row in section.rows {
-		target := p.world.import_file(file, row.edge.path)
-		explicit := row.edge.alias == '_'
-		if explicit || p.pins_import(target, mut effects)! {
-			usage.pinned[row.header] = true
-		}
-	}
-	mut edits := []Replacement{}
-	mut start := 0
-	for i, row in section.rows {
-		if !row.movable {
-			start = i + 1
-			continue
-		}
-		if next := section.rows[i + 1] {
-			if section.joins(row, next) { continue }
-		}
-		group := section.rows[start..i + 1]
-		start = i + 1
-		if edit := section.organize(group, usage) { edits << edit }
-	}
-	return edits
+	out.write_u8(`}`)
 }

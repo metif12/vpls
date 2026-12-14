@@ -19,13 +19,6 @@ fn DiagnosticSlots.within(issues []Diagnostic, range Span) DiagnosticSlots {
 	return DiagnosticSlots{first, end}
 }
 
-struct DelimiterPlan {
-	slots DiagnosticSlots
-	edits Replacements
-}
-
-const no_delimiters = &DelimiterPlan{}
-
 fn (s DiagnosticSlots) plan(file &Parse, mut files Files) !&DelimiterPlan {
 	source := file.tree.source
 	mut patch := DelimiterCheck{
@@ -47,6 +40,13 @@ fn (s DiagnosticSlots) plan(file &Parse, mut files Files) !&DelimiterPlan {
 	if !valid { return &DelimiterPlan{ slots: s } }
 	return &DelimiterPlan{s, patch.edits}
 }
+
+struct DelimiterPlan {
+	slots DiagnosticSlots
+	edits Replacements
+}
+
+const no_delimiters = &DelimiterPlan{}
 
 struct DelimiterCheck {
 	before  Diagnostics

@@ -67,6 +67,19 @@ pub:
 	message  string
 }
 
+pub fn Diagnostic.collect(file &CheckedFile, enc Encoding) ![]Diagnostic {
+	semantic := file.issues
+	count := file.syntax.lexical.len + file.syntax.diagnostics.len
+	mut report := DiagnosticSource{
+		cursor: file.text.cursor(enc)
+		items:  []Diagnostic{cap: count + semantic.len}
+	}
+	report.append('lexer', file.syntax.lexical)!
+	report.append('parser', file.syntax.diagnostics)!
+	report.append('semantic', semantic)!
+	return report.items
+}
+
 pub struct PublishDiagnosticsCapabilities {
 pub:
 	version_support bool @[json: 'versionSupport']
@@ -95,19 +108,6 @@ pub:
 pub fn DiagnosticReport.new(id string, items ?[]Diagnostic) DiagnosticReport {
 	kind := if items == none { ReportKind.unchanged } else { ReportKind.full }
 	return DiagnosticReport{kind, id, items}
-}
-
-pub fn Diagnostic.collect(file &CheckedFile, enc Encoding) ![]Diagnostic {
-	semantic := file.issues
-	count := file.syntax.lexical.len + file.syntax.diagnostics.len
-	mut report := DiagnosticSource{
-		cursor: file.text.cursor(enc)
-		items:  []Diagnostic{cap: count + semantic.len}
-	}
-	report.append('lexer', file.syntax.lexical)!
-	report.append('parser', file.syntax.diagnostics)!
-	report.append('semantic', semantic)!
-	return report.items
 }
 
 pub struct WorkspaceDocumentReport {

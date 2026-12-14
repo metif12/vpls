@@ -1,6 +1,5 @@
 module main
 
-import modules.testkit.semantic
 import modules.analysis { File }
 import modules.rpc { Codec, Request }
 import modules.testkit.protocol { Client }
@@ -10,7 +9,7 @@ import json2
 fn (b Benchmark) run_selections() ! {
 	unit := 'fn f(){consume(value+1)}\n'
 	source := unit.repeat(2000)
-	file := semantic.file(.file, Snapshot.new(source)!)!
+	file := File.parse(Snapshot.new(source)!, .file)!
 	if file.syntax.diagnostics.len != 0 {
 		panic('selection: benchmark expectation failed')
 	}

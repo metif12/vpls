@@ -2,11 +2,15 @@ module lsp
 
 import modules.rpc { Fault, Integer }
 import modules.formatting as fmt
-import modules.text { Encoding, Replacement, Snapshot }
+import modules.text { Encoding, Replacement, Snapshot, Range }
 
 pub struct FormattingParams {
 	DocumentParams
 	options FormattingOptions @[required]
+}
+
+pub fn (p FormattingParams) validate() ! {
+	p.options.indentation()!
 }
 
 pub struct RangeFormattingParams {
@@ -60,8 +64,10 @@ pub fn (o FormattingOptions) indentation() !fmt.IndentStyle {
 	return fmt.IndentStyle{u32(width), o.insert_spaces}
 }
 
-pub fn (p FormattingParams) validate() ! {
-	p.options.indentation()!
+pub struct TextEdit {
+pub:
+	range    Range
+	new_text string @[json: 'newText']
 }
 
 pub fn TextEdit.replacements(original &Snapshot, changes []Replacement,

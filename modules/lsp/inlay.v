@@ -15,8 +15,6 @@ pub enum HintFields as u8 {
 	location
 }
 
-pub const complete_hint = HintFields.parts | .tooltip | .location
-
 pub fn HintFields.negotiate(client ?InlayCapabilities) HintFields {
 	caps := client or { return HintFields.zero() }
 	properties := caps.resolve.properties
@@ -29,6 +27,8 @@ pub fn HintFields.negotiate(client ?InlayCapabilities) HintFields {
 pub fn (f HintFields) deferred() bool {
 	return f.has(.parts) && f != complete_hint
 }
+
+pub const complete_hint = HintFields.parts | .tooltip | .location
 
 pub struct HintPart {
 pub:
@@ -48,7 +48,6 @@ pub mut:
 }
 
 pub type InlayHint = Hint[string]
-pub type LinkedHint = Hint[[1]HintPart]
 
 pub fn InlayHint.at(hint Inlay, position Position) InlayHint {
 	parameter := hint is ParameterHint
@@ -56,6 +55,8 @@ pub fn InlayHint.at(hint Inlay, position Position) InlayHint {
 	label := if parameter { hint.label + ':' } else { ': ' + hint.label }
 	return InlayHint{position, kind, parameter, label, none, none}
 }
+
+pub type LinkedHint = Hint[[1]HintPart]
 
 pub fn (h LinkedHint) accepts(current LinkedHint) bool {
 	if h.kind != current.kind { return false }

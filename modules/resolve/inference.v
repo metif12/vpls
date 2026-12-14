@@ -1,13 +1,12 @@
 module resolve
 
+import modules.ast { FieldArgument }
 import modules.hir {
-	TypeClass,
 	Compatibility,
-	ItemId,
 	ReferenceId,
 	TypeHint,
-	TypeName,
 	TypeArguments,
+	ValueInput,
 }
 
 struct TypeBindings {
@@ -16,10 +15,41 @@ mut:
 	names []string
 }
 
+fn (mut b TypeBindings) unify(slot int, actual ValueType) TypeMatch {
+	known := b.types[slot] or {
+		b.types[slot] = actual
+		return .pattern
+	}
+	return if known.same(actual) { .pattern } else { .mismatch }
+}
+
+struct ArgumentPair {
+	left  &Substitution
+	right &Substitution
+}
+
+fn (p ArgumentPair) compare(mut nested []ArgumentPair) Compatibility {
+	a, b := p.left, p.right
+	if voidptr(a) == voidptr(b) { return .compatible }
+	same_owner := a.owner == b.owner
+	if !same_owner || a.types.len != b.types.len { return .mismatch }
+	for slot, entry in a.types {
+		left := entry or { return .unknown }
+		right := b.types[slot] or { return .unknown }
+		fit := left.identity(right)
+		if fit != .compatible { return fit }
+		if left.arguments == none && right.arguments == none { continue }
+		first := left.arguments or { return .unknown }
+		second := right.arguments or { return .unknown }
+		nested << ArgumentPair{first, second}
+	}
+	return .compatible
+}
+
 @[heap; noinit]
 pub struct Substitution {
 	TypeBindings
-	owner ItemId
+	owner hir.ItemId
 }
 
 pub fn (s &Substitution) extent() ?int {
@@ -39,39 +69,6 @@ pub fn (s &Substitution) extent() ?int {
 	return size
 }
 
-struct TypePair {
-	left  ValueType
-	right ValueType
-}
-
-struct ArgumentPair {
-	left  &Substitution
-	right &Substitution
-}
-
-fn (a ValueType) same(other ValueType) bool {
-	pair := TypePair{a, other}
-	if pair.identity() != .compatible { return false }
-	return pair.arguments() == .compatible
-}
-
-fn (p TypePair) identity() Compatibility {
-	a, b := p.left, p.right
-	if a.head != b.head { return .mismatch }
-	fit := a.shape.strip(b.shape) or { return .mismatch }
-	if fit.remainder.head() != .nominal { return .mismatch }
-	return if fit.known { .compatible } else { .unknown }
-}
-
-fn (p TypePair) arguments() Compatibility {
-	if p.left.arguments == none && p.right.arguments == none {
-		return .compatible
-	}
-	left := p.left.arguments or { return .unknown }
-	right := p.right.arguments or { return .unknown }
-	return left.compare(right)
-}
-
 pub fn (s &Substitution) compare(other &Substitution) Compatibility {
 	mut pair := ArgumentPair{s, other}
 	mut nested := []ArgumentPair{}
@@ -83,22 +80,16 @@ pub fn (s &Substitution) compare(other &Substitution) Compatibility {
 	return .unknown
 }
 
-fn (p ArgumentPair) compare(mut nested []ArgumentPair) Compatibility {
-	a, b := p.left, p.right
-	if voidptr(a) == voidptr(b) { return .compatible }
-	same_owner := a.owner == b.owner
-	if !same_owner || a.types.len != b.types.len { return .mismatch }
-	for slot, entry in a.types {
-		left := entry or { return .unknown }
-		right := b.types[slot] or { return .unknown }
-		fit := TypePair{left, right}.identity()
-		if fit != .compatible { return fit }
-		if left.arguments == none && right.arguments == none { continue }
-		first := left.arguments or { return .unknown }
-		second := right.arguments or { return .unknown }
-		nested << ArgumentPair{first, second}
-	}
-	return .compatible
+fn (s &Substitution) apply(slot int, shape hir.TypeShape) ?ValueType {
+	value := s.types[slot] or { return none }
+	return ValueType{ ...value, shape: shape.wrapping(value.shape) }
+}
+
+enum BoundCheck {
+	instance
+	receiver
+	partial
+	template
 }
 
 struct TypeEnvironment {
@@ -109,16 +100,12 @@ struct TypeEnvironment {
 	mode         BoundCheck
 }
 
-fn (w &World) type_scope(owner ItemId, args ?&Substitution,
-	mode BoundCheck) ?TypeEnvironment {
-	index := w.scope(owner.file)?.index
-	ctx := TypeContext.from(index, owner)?
-	return TypeEnvironment{
-		world:        w
-		context:      ctx
-		substitution: args
-		mode:         mode
+fn (env TypeEnvironment) declared(hint TypeHint) ?ValueType {
+	item := env.context.item()
+	if item.kind == .type_declaration && env.context.nearest != none {
+		return none
 	}
+	return env.instantiate(hint)
 }
 
 fn (e TypeEnvironment) instantiate(hint TypeHint) ?ValueType {
@@ -153,13 +140,13 @@ fn (e TypeEnvironment) arguments(arguments TypeArguments) []?ValueType {
 	return values[..end]
 }
 
-fn (e TypeEnvironment) resolve(name TypeName) ?ValueType {
+fn (e TypeEnvironment) resolve(name hir.TypeName) ?ValueType {
 	key := if name.qualifier == '' { name.name } else { name.qualifier }
 	if site := e.site {
 		local := site.body.names_at(site.id).visible(key)
 		if local != none { return site.parameter(local, name, e) }
 	}
-	if name.qualifier == '' && TypeClass.builtin(key) != none {
+	if name.qualifier == '' && hir.TypeClass.builtin(key) != none {
 		return ValueType{ head: key, shape: name.shape }
 	}
 	if args := e.substitution {
@@ -173,150 +160,38 @@ fn (e TypeEnvironment) resolve(name TypeName) ?ValueType {
 		if name.qualifier != '' || args.owner != param.owner { return none }
 		return args.apply(param.slot, name.shape)
 	}
-	definition := e.world.type_name(e.context, name)
+	file := e.world.scope(e.context.index.file)?
+	definition := file.type_name(e.context, name)
 	if definition !is Definition { return none }
 	return ValueType{ head: Nominal.from(definition)?, shape: name.shape }
 }
 
-fn (s &Substitution) apply(slot int, shape hir.TypeShape) ?ValueType {
-	value := s.types[slot] or { return none }
-	return ValueType{ ...value, shape: shape.wrapping(value.shape) }
+fn (env TypeEnvironment) substitute(bindings TypeBindings,
+	params &hir.TypeParameters) ?&Substitution {
+	owner := env.context.index.id(env.context.slot)
+	args := &Substitution{bindings, owner}
+	if params.bounds.len == 0 || env.mode == .template { return args }
+	mut facts := env.world.facts
+	if owner in facts.checking_bounds { return none }
+	facts.checking_bounds << owner
+	defer { facts.checking_bounds.delete_last() }
+	proof := TypeEnvironment{ ...env, substitution: args, mode: .template }
+	for slot, hint in params.bounds {
+		bound := hint or { continue }
+		value := args.types[slot]
+		if value == none && env.mode != .instance { continue }
+		actual := value or { return none }
+		expected := proof.instantiate(bound)?
+		TypePair{env.world, expected, actual}.check_bound()?
+	}
+	return args
 }
 
-fn (b &BodyBinder) callable(id ReferenceId, target BoundDefinition) ?MemberReceiver {
-	owner := target.id.owner
-	mut unbound := false
-	if target.kind == .method {
-		receiver := b.member_receiver(b.body.reference(id))?
-		unbound = receiver is TypeReceiver
-	}
-	index := b.world.scope(owner.file)?.index
-	item := index.item(owner)?
-	diverges := item.modifiers.has(.no_return)
-	call := Callable{owner, target.arguments, unbound, diverges}
-	params := item.parameters?
-	explicit := b.body.applications.get(id)
-	if params.names.len == 0 && explicit == none {
-		return MemberReceiver(call)
-	}
-	context := TypeContext.from(index, owner)?
-	env := TypeEnvironment{ world: b.world, context: context, mode: .partial }
-	mut inference := CallInference.start(env, params, target.arguments)
-	if inputs := explicit {
-		actual := b.type_environment(id)?.arguments(inputs)
-		inference.pin(actual)?
-	} else {
-		b.infer_actuals(id, call, mut inference)?
-	}
-	args := env.substitute(inference.bindings, params)?
-	return MemberReceiver(Callable{ ...call, arguments: args })
-}
-
-fn (b &BodyBinder) infer_actuals(id ReferenceId, call Callable,
-	mut inference CallInference) ? {
-	formula := b.body.actuals.get(id) or { return }
-	values := b.body.arguments(formula.range)
-	query := &b.values
-	mut args := CallEvidence{ sources: values }
-	if query is &ReceiverQuery && query.focus == ?ReferenceId(id) {
-		args.edit = query.edit
-	}
-	item := inference.env.context.item()
-	start := int(call.unbound)
-	for i, entry in item.formals {
-		at := i + start
-		if at >= args.sources.len { break }
-		formal := entry.typ or { continue }
-		if !inference.mentions(formal) { continue }
-		tail := i + 1 == item.formals.len && entry.passing == .variadic
-		end := if tail { args.sources.len } else { at + 1 }
-		for slot in at .. end {
-			if b.world.control.checkpoint(slot) { return none }
-			source := args.at(slot) or { continue }
-			value := b.instance(source) or { continue }
-			inference.unify(formal, value)?
-		}
-	}
-}
-
-fn (b &BodyBinder) mapped_type(id ReferenceId, base ValueType) ?ValueType {
-	inputs := b.body.actuals.get(id)?
-	args := b.body.arguments(inputs.range)
-	if args.len != 1 { return none }
-	source := args[0]
-	if source !is hir.ValueOrigin { return none }
-	mut item := b.projected(source)?
-	if item is Callable || item is TypedCall {
-		item = b.project(item, .call)?
-	}
-	if item !is ValueType { return none }
-	shape := base.shape.map_elements(item.shape)
-	return ValueType{ ...item, shape: shape }
-}
-
-fn (b &BodyBinder) compute(formula hir.Formula) ?MemberReceiver {
-	inputs := b.body.arguments(formula.range)
-	op := formula.op
-	if op is hir.ResultSlot {
-		source := inputs[0]
-		if source !is hir.ValueOrigin { return none }
-		results := b.projected(source)?
-		if results !is CallResults { return none }
-		tuple := results as CallResults
-		if tuple.layer != .nominal { return none }
-		hint := tuple.types.at(op)?
-		return MemberReceiver(tuple.env.instantiate(hint)?)
-	}
-	choice := op is hir.Operator && op == .choice
-	mut head := ?MemberReceiver(none)
-	mut complete := true
-	for slot, input in inputs {
-		if b.world.control.checkpoint(slot) { return none }
-		if input !is hir.ValueOrigin { return none }
-		value := b.projected(input) or {
-			complete = false
-			continue
-		}
-		if value is hir.Never && choice { continue }
-		if value !is ValueType && value !is CallResults { return none }
-		first := head or {
-			head = value
-			continue
-		}
-		if !first.agrees(value) { return none }
-	}
-	if !complete { return none }
-	if choice { return head or { MemberReceiver(hir.Never{}) } }
-	value := head?
-	if value !is ValueType { return none }
-	return MemberReceiver(value.operation(op, inputs.len)?)
-}
-
-fn (r MemberReceiver) agrees(other MemberReceiver) bool {
-	return match r {
-		ValueType { other is ValueType && r.same(other) }
-		CallResults { other is CallResults && r.same(other) }
-		else { false }
-	}
-}
-
-fn (first ValueType) operation(op hir.Operation, arity int) ?ValueType {
-	if op is hir.TypeLayer {
-		return ValueType{ ...first, shape: first.shape.prepend(op, 1) }
-	}
-	operator := op as hir.Operator
-	if arity != 2 || first.shape.head() != .nominal { return none }
-	name := first.head
-	if name !is string { return none }
-	kind := TypeClass.builtin(name) or { return none }
-	number := kind in [.integer, .floating]
-	valid := match operator {
-		.add { number || kind == .text }
-		.arithmetic { number }
-		.integral { kind == .integer }
-		else { false }
-	}
-	return if valid { first } else { none }
+fn (e TypeEnvironment) check_hint(left ?&TypeHint, other TypeEnvironment,
+	right ?&TypeHint) ? {
+	expected := e.instantiate(left?)?
+	actual := other.instantiate(right?)?
+	if !expected.same(actual) { return none }
 }
 
 enum TypeMatch as u8 {
@@ -326,11 +201,58 @@ enum TypeMatch as u8 {
 	unknown
 }
 
+struct CallEvidence {
+	sources []ValueInput
+mut:
+	edit ?FieldArgument
+}
+
+fn (e CallEvidence) at(slot int) ?ValueInput {
+	mut at := slot
+	if edit := e.edit {
+		if slot == edit.record { return none }
+		value := edit.positional or { edit.record }
+		if value != edit.record && slot >= value { at++ }
+	}
+	return e.sources[at] or { none }
+}
+
 struct CallInference {
 	env    TypeEnvironment
 	params &hir.TypeParameters
 mut:
 	bindings TypeBindings
+}
+
+fn CallInference.resolve(binder &BodyBinder, id ReferenceId,
+	target BoundDefinition) ?MemberReceiver {
+	owner := target.id.owner
+	mut unbound := false
+	if target.kind == .method {
+		receiver := binder.member_receiver(binder.body.reference(id))?
+		unbound = receiver is TypeReceiver
+	}
+	world := binder.world
+	index := world.scope(owner.file)?.index
+	item := index.item(owner)?
+	diverges := item.modifiers.has(.no_return)
+	call := Callable{owner, target.arguments, unbound, diverges}
+	params := item.parameters?
+	explicit := binder.body.applications.get(id)
+	if params.names.len == 0 && explicit == none {
+		return MemberReceiver(call)
+	}
+	context := TypeContext.from(index, owner)?
+	env := TypeEnvironment{ world: world, context: context, mode: .partial }
+	mut inference := CallInference.start(env, params, target.arguments)
+	if inputs := explicit {
+		actual := binder.type_environment(id)?.arguments(inputs)
+		inference.pin(actual)?
+	} else {
+		inference.infer(binder, id, int(unbound))?
+	}
+	args := env.substitute(inference.bindings, params)?
+	return MemberReceiver(Callable{ ...call, arguments: args })
 }
 
 fn CallInference.start(env TypeEnvironment, params &hir.TypeParameters,
@@ -341,6 +263,27 @@ fn CallInference.start(env TypeEnvironment, params &hir.TypeParameters,
 	}
 	types := []?ValueType{len: params.names.len, init: none}
 	return CallInference{env, params, TypeBindings{types, params.names}}
+}
+
+fn (mut i CallInference) infer(binder &BodyBinder, id ReferenceId,
+	start int) ? {
+	formula := binder.body.actuals.get(id) or { return }
+	values := binder.body.arguments(formula.range)
+	query := &binder.values
+	mut args := CallEvidence{ sources: values }
+	if query is &ReceiverQuery && query.focus == ?ReferenceId(id) {
+		args.edit = query.edit
+	}
+	item := i.env.context.item()
+	for slot in start .. values.len {
+		if binder.world.control.checkpoint(slot) { return none }
+		entry := item.formal_at(slot - start) or { break }
+		formal := entry.typ or { continue }
+		if !i.mentions(formal) { continue }
+		source := args.at(slot) or { continue }
+		value := binder.instance(source) or { continue }
+		i.unify(formal, value)?
+	}
 }
 
 fn (mut i CallInference) pin(actual []?ValueType) ? {
@@ -431,12 +374,4 @@ fn (mut i CallInference) match_term(term hir.TypeArgument, input ?ValueType,
 	if term.arity != args.types.len { return .mismatch }
 	children << args.types
 	return .exact
-}
-
-fn (mut b TypeBindings) unify(slot int, actual ValueType) TypeMatch {
-	known := b.types[slot] or {
-		b.types[slot] = actual
-		return .pattern
-	}
-	return if known.same(actual) { .pattern } else { .mismatch }
 }

@@ -11,7 +11,7 @@ fn verified_bindings(content string, library string) !BindingModel {
 	bound := model.SourceBindings
 	region := bound.semantics
 	for site in bound.names.values {
-		target := bound.world.source_target(region, site.id.symbol) or {
+		target := bound.target(site.id.symbol) or {
 			panic('missing binding target')
 		}
 		local := site.id.symbol.owner.file == region.index.file

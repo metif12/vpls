@@ -27,6 +27,37 @@ pub:
 	parent    int = -1
 }
 
+fn (row Symbol) shifted(bytes int, slots int) Symbol {
+	parent := if row.parent < 0 { row.parent } else { row.parent + slots }
+	return Symbol{
+		...row
+		start:     row.start + bytes
+		end:       row.end + bytes
+		selection: row.selection.shift(bytes)
+		parent:    parent
+	}
+}
+
+struct SymbolScope {
+	parent int
+	direct bool
+mut:
+	walk Walk
+}
+
+fn SymbolScope.container(kind Kind) bool {
+	return match kind {
+		.struct_type, .union_type, .member_list { true }
+		.global_declaration, .global_list, .named_variants { true }
+		.comptime_if, .comptime_for { true }
+		.comptime_block, .comptime_expression { true }
+		.match_expression, .match_body, .match_branch { true }
+		.reference_type, .option_type, .result_type { true }
+		.modified_type, .array_type, .fixed_array_type { true }
+		else { false }
+	}
+}
+
 fn (s SymbolScope) declared(node syntax.Element, name ast.Name,
 	kind DeclarationKind) Symbol {
 	method := kind == .method && name.syntax.kind == .declaration_name
@@ -89,39 +120,6 @@ fn (q SymbolScan) visit[T](walk Walk, start int, mut output T) ! {
 	}
 }
 
-@[noinit]
-pub struct Outline {
-	mode OutlineMode
-	end  int
-pub:
-	revision u64
-	items    []Symbol
-	entries  []int
-}
-
-fn (row Symbol) shifted(bytes int, slots int) Symbol {
-	parent := if row.parent < 0 { row.parent } else { row.parent + slots }
-	return Symbol{
-		...row
-		start:     row.start + bytes
-		end:       row.end + bytes
-		selection: row.selection.shift(bytes)
-		parent:    parent
-	}
-}
-
-pub fn (o Outline) at(offset int) ?Symbol {
-	slot := partition_point(o.items, offset, fn (row Symbol, at int) bool {
-		return row.selection.start < at
-	})
-	row := o.items[slot] or { return none }
-	return if row.selection.start == offset { row } else { none }
-}
-
-fn (o Outline) write[T](mut output T) ! {
-	for row in o.items { output.write(row)! }
-}
-
 fn (q SymbolScan) revise(old Outline, before &Tree, tree &Tree) !Outline {
 	if old.mode != q.mode { return q.collect(tree) }
 	if before.root().module_name() != tree.root().module_name() {
@@ -153,16 +151,44 @@ fn (q SymbolScan) revise(old Outline, before &Tree, tree &Tree) !Outline {
 	return rows.finish(q)
 }
 
-pub fn Outline.read(tree &Tree, control Control) !Outline {
-	return SymbolScan{ Control: control }.collect(tree)
-}
-
 fn (q SymbolScan) collect(tree &Tree) !Outline {
 	walk := tree.root().children()
 	mut rows := SymbolRows{}
 	if q.mode == .full { rows.ensure_cap(walk.count_nodes(q.Control)) }
 	q.visit(walk, 0, mut rows)!
 	return rows.finish(q)
+}
+
+@[noinit]
+pub struct Outline {
+	mode OutlineMode
+	end  int
+pub:
+	revision u64
+	items    []Symbol
+	entries  []int
+}
+
+pub fn (o Outline) at(offset int) ?Symbol {
+	slot := partition_point(o.items, offset, fn (row Symbol, at int) bool {
+		return row.selection.start < at
+	})
+	row := o.items[slot] or { return none }
+	return if row.selection.start == offset { row } else { none }
+}
+
+fn (o Outline) write[T](mut output T) ! {
+	for row in o.items { output.write(row)! }
+}
+
+pub fn Outline.read(tree &Tree, control Control) !Outline {
+	return SymbolScan{ Control: control }.collect(tree)
+}
+
+type SymbolRows = []Symbol
+
+fn (mut r SymbolRows) write(row Symbol) ! {
+	r << Symbol{ ...row, name: row.name.clone() }
 }
 
 fn (rows SymbolRows) finish(scan SymbolScan) Outline {
@@ -173,30 +199,4 @@ fn (rows SymbolRows) finish(scan SymbolScan) Outline {
 		if row.role in [.program, .test] { entries << i }
 	}
 	return Outline{scan.mode, end, scan.revision, rows, entries}
-}
-
-type SymbolRows = []Symbol
-
-fn (mut r SymbolRows) write(row Symbol) ! {
-	r << Symbol{ ...row, name: row.name.clone() }
-}
-
-struct SymbolScope {
-	parent int
-	direct bool
-mut:
-	walk Walk
-}
-
-fn SymbolScope.container(kind Kind) bool {
-	return match kind {
-		.struct_type, .union_type, .member_list { true }
-		.global_declaration, .global_list, .named_variants { true }
-		.comptime_if, .comptime_for { true }
-		.comptime_block, .comptime_expression { true }
-		.match_expression, .match_body, .match_branch { true }
-		.reference_type, .option_type, .result_type { true }
-		.modified_type, .array_type, .fixed_array_type { true }
-		else { false }
-	}
 }

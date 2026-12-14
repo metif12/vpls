@@ -2,46 +2,9 @@ module resolve
 
 import arrays
 import modules.ast
-import modules.hir {
-	Body,
-	ReferenceId,
-	Candidate,
-	Candidates,
-	Import,
-	NameScope,
-	Reference,
-	TypeHint,
-}
+import modules.hir { Body, Candidate, Candidates, NameScope, TypeHint }
 import modules.sequence { SortedStrings, sort_unique }
 import modules.vfs { FileId }
-
-pub struct CompletionFilter {
-	types_only bool
-	excluded   SortedStrings
-pub:
-	prefix string
-	limit  int
-}
-
-fn (f CompletionFilter) collect[T](keys []string, scope T) ?Candidates {
-	mut items := []Candidate{cap: int_min(keys.len, f.limit)}
-	for i, name in keys {
-		if scope.world.control.checkpoint(i) { return none }
-		if f.excluded.len > 0 && f.excluded.includes(name) { continue }
-		item := scope.candidate(name) or { continue }
-		if f.types_only && !item.kind.in_type_position() { continue }
-		if items.len == f.limit { return Candidates{items, true} }
-		items << item
-	}
-	return Candidates{items, false}
-}
-
-fn (f CompletionFilter) members(file FileScope, target ModuleName,
-	edit ?ImportSelection) ?Candidates {
-	mut symbols := file.world.symbols(target.slot)?
-	members := ModuleMembers{file, symbols, target.visibility, edit}
-	return f.collect(symbols.matching(f.prefix), members)
-}
 
 pub struct Namespace {
 pub:
@@ -69,7 +32,7 @@ fn (ns Namespace) candidates(file FileScope,
 
 pub struct ImportSelection {
 pub:
-	source  &Import @[required]
+	source  &hir.Import @[required]
 	editing string
 }
 
@@ -99,14 +62,14 @@ fn (m ModuleMembers) candidate(name string) ?Candidate {
 	return Candidate.declared(name, found.kind, found.id)
 }
 
-pub struct RecordFields {
-	ReferenceCursor
-	ast.FieldSlot
-}
-
 struct FieldScope {
 	owner ?ValueType
 	value ?NameScope
+}
+
+pub struct RecordFields {
+	ReferenceCursor
+	ast.FieldSlot
 }
 
 fn (s RecordFields) scope(file FileScope) FieldScope {
@@ -115,11 +78,6 @@ fn (s RecordFields) scope(file FileScope) FieldScope {
 	params := binder.parameters(s.id)
 	owner := if p := params { p.type_at(arg.record) } else { none }
 	return FieldScope{owner, s.arguments(binder.body, params)}
-}
-
-fn (b &BodyBinder) parameters(id ReferenceId) ?Parameters {
-	b.body.actuals.get(id)?
-	return b.value(id)?.callable()?.parameters(b.world)
 }
 
 fn (s RecordFields) arguments(body &Body, params ?Parameters) ?NameScope {
@@ -140,13 +98,6 @@ fn (s RecordFields) constructor(file FileScope) ?ValueType {
 	}
 	hint := TypeHint.reference(site.body, site.id)?
 	return env.instantiate(hint)
-}
-
-fn (f CompletionFilter) fields(file FileScope, typ ?ValueType) ?Candidates {
-	record := file.world.representation(typ?, .initializer)?
-	owner := TypeReceiver{record}
-	members := file.members(owner, .field)?
-	return members.candidates(f)
 }
 
 fn (s RecordFields) candidates(file FileScope,
@@ -173,58 +124,6 @@ struct VisibleNames {
 	FileScope
 	local ?NameScope
 	types ?TypeContext
-}
-
-pub type CompletionScope = ImportSelection
-	| Namespace
-	| RecordFields
-	| ReferenceCursor
-
-pub fn (s CompletionScope) locals(filter CompletionFilter) Candidates {
-	if s is RecordFields {
-		names := s.arguments(s.body, none) or { return Candidates{} }
-		return names.completions(filter.prefix, filter.limit)
-	}
-	if s !is ReferenceCursor { return Candidates{} }
-	if !s.body.reference(s.id).unqualified() { return Candidates{} }
-	names := s.body.names_at(s.id)
-	return names.completions(filter.prefix, filter.limit)
-}
-
-pub fn (w &World) completions(file FileId, scope CompletionScope,
-	filter CompletionFilter) ?Candidates {
-	caller := w.scope(file)?
-	if scope is ImportSelection {
-		target := caller.module_for(scope.source)
-		if target !is ModuleName { return none }
-		return filter.members(caller, target, scope)
-	}
-	if scope is RecordFields { return scope.candidates(caller, filter) }
-	if scope is Namespace { return scope.candidates(caller, filter) }
-	site := scope as ReferenceCursor
-	binder := site.binder(caller, none, none)
-	ref := site.body.reference(site.id)
-	if ref.unqualified() {
-		names := VisibleNames{caller, binder.body.names_at(site.id), none}
-		return names.candidates(filter)
-	}
-	return binder.selector_names(ref, filter)
-}
-
-fn (b &BodyBinder) selector_names(ref Reference,
-	filter CompletionFilter) ?Candidates {
-	target := b.namespace(ref) or {
-		return b.member(ref)?.candidates(filter)
-	}
-	exports := filter.members(b.FileScope, target, none)?
-	globals := b.world.globals(b.module)?
-	global := globals.resolve(target.name, .local)
-	if global !is Definition || global.kind != .global { return exports }
-	typ := b.world.value_type(global.id.owner, none) or { return exports }
-	members := b.members(typ, ref.kind) or { return exports }
-	names := SortedStrings(exports.candidates.map(it.name))
-	unique := CompletionFilter{ ...filter, excluded: names }
-	return filter.merge(exports, members.candidates(unique)?)
 }
 
 fn (s VisibleNames) keys(prefix string) []string {
@@ -304,21 +203,28 @@ fn (s VisibleNames) candidates(filter CompletionFilter) Candidates {
 	return Candidates{result.candidates, deferred || result.incomplete}
 }
 
-fn (f CompletionFilter) merge(top Candidates, rest Candidates) Candidates {
-	first, second := top.candidates, rest.candidates
-	more := top.incomplete || rest.incomplete
-	if first.len == 0 { return Candidates{second, more} }
-	if second.len == 0 { return Candidates{first, more} }
-	items := arrays.merge(first, second)
-	end := int_min(items.len, f.limit)
-	return Candidates{items[..end], more || end < items.len}
+fn (s VisibleNames) shadows(name string) bool {
+	if site := s.local {
+		if site.visible(name) != none { return true }
+	}
+	context := s.types or { return false }
+	return context.parameter(name) != none
 }
 
-pub struct ImportSearch {
-	VisibleNames
-pub:
-	qualifier  string
-	types_only bool
+pub type CompletionScope = ImportSelection
+	| Namespace
+	| RecordFields
+	| ReferenceCursor
+
+pub fn (s CompletionScope) locals(filter CompletionFilter) Candidates {
+	if s is RecordFields {
+		names := s.arguments(s.body, none) or { return Candidates{} }
+		return names.completions(filter.prefix, filter.limit)
+	}
+	if s !is ReferenceCursor { return Candidates{} }
+	if !s.body.reference(s.id).unqualified() { return Candidates{} }
+	names := s.body.names_at(s.id)
+	return names.completions(filter.prefix, filter.limit)
 }
 
 pub fn (s CompletionScope) imports(world &World, id FileId) ?ImportSearch {
@@ -350,12 +256,98 @@ pub fn (s CompletionScope) imports(world &World, id FileId) ?ImportSearch {
 	return ImportSearch{receiver_scope, receiver.name, false}
 }
 
-fn (s VisibleNames) shadows(name string) bool {
-	if site := s.local {
-		if site.visible(name) != none { return true }
+pub fn (w &World) completions(file FileId, scope CompletionScope,
+	filter CompletionFilter) ?Candidates {
+	caller := w.scope(file)?
+	if scope is ImportSelection {
+		target := caller.module_for(scope.source)
+		if target !is ModuleName { return none }
+		return filter.members(caller, target, scope)
 	}
-	context := s.types or { return false }
-	return context.parameter(name) != none
+	if scope is RecordFields { return scope.candidates(caller, filter) }
+	if scope is Namespace { return scope.candidates(caller, filter) }
+	site := scope as ReferenceCursor
+	binder := site.binder(caller, none, none)
+	ref := site.body.reference(site.id)
+	if ref.unqualified() {
+		names := VisibleNames{caller, binder.body.names_at(site.id), none}
+		return names.candidates(filter)
+	}
+	return filter.selector_names(&binder, ref)
+}
+
+pub struct CompletionFilter {
+	types_only bool
+	excluded   SortedStrings
+pub:
+	prefix string
+	limit  int
+}
+
+fn (f CompletionFilter) collect[T](keys []string, scope T) ?Candidates {
+	mut items := []Candidate{cap: int_min(keys.len, f.limit)}
+	for i, name in keys {
+		if scope.world.control.checkpoint(i) { return none }
+		if f.excluded.len > 0 && f.excluded.includes(name) { continue }
+		item := scope.candidate(name) or { continue }
+		if f.types_only && !item.kind.in_type_position() { continue }
+		if items.len == f.limit { return Candidates{items, true} }
+		items << item
+	}
+	return Candidates{items, false}
+}
+
+fn (f CompletionFilter) members(file FileScope, target ModuleName,
+	edit ?ImportSelection) ?Candidates {
+	mut symbols := file.world.symbols(target.slot)?
+	members := ModuleMembers{file, symbols, target.visibility, edit}
+	return f.collect(symbols.matching(f.prefix), members)
+}
+
+fn (f CompletionFilter) fields(file FileScope, typ ?ValueType) ?Candidates {
+	record := file.world.representation(typ?, .initializer)?
+	owner := TypeReceiver{record}
+	members := file.members(owner, .field)?
+	return members.candidates(f)
+}
+
+fn (filter CompletionFilter) selector_names(b &BodyBinder,
+	ref hir.Reference) ?Candidates {
+	target := b.namespace(ref) or {
+		return b.member(ref)?.candidates(filter)
+	}
+	exports := filter.members(b.FileScope, target, none)?
+	globals := b.world.globals(b.module)?
+	global := globals.resolve(target.name, .local)
+	if global !is Definition || global.kind != .global { return exports }
+	typ := b.world.value_type(global.id.owner, none) or { return exports }
+	members := b.members(typ, ref.kind) or { return exports }
+	names := SortedStrings(exports.candidates.map(it.name))
+	unique := CompletionFilter{ ...filter, excluded: names }
+	return filter.merge(exports, members.candidates(unique)?)
+}
+
+fn (f CompletionFilter) merge(top Candidates, rest Candidates) Candidates {
+	first, second := top.candidates, rest.candidates
+	more := top.incomplete || rest.incomplete
+	if first.len == 0 { return Candidates{second, more} }
+	if second.len == 0 { return Candidates{first, more} }
+	items := arrays.merge(first, second)
+	end := int_min(items.len, f.limit)
+	return Candidates{items[..end], more || end < items.len}
+}
+
+pub struct ImportBinding {
+pub:
+	alias     string
+	selective bool
+}
+
+pub struct ImportSearch {
+	VisibleNames
+pub:
+	qualifier  string
+	types_only bool
 }
 
 fn (s ImportSearch) available(name string) bool {
@@ -363,12 +355,6 @@ fn (s ImportSearch) available(name string) bool {
 	if s.lookup(name) != missing_name { return false }
 	if 'builtin' !in s.world.imports.bindings[s.module] { return true }
 	return s.world.imported(s.module, 'builtin', name) == missing_name
-}
-
-pub struct ImportBinding {
-pub:
-	alias     string
-	selective bool
 }
 
 pub fn (s ImportSearch) accepts_query(name string, exact bool) bool {

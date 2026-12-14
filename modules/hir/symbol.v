@@ -10,14 +10,6 @@ pub enum SymbolKind as u8 {
 	local
 }
 
-@[noinit]
-pub struct SymbolId {
-pub:
-	kind  SymbolKind
-	slot  int
-	owner ItemId @[required]
-}
-
 pub enum OccurrenceKind as u8 {
 	reference
 	call
@@ -30,14 +22,25 @@ pub:
 	symbol  SymbolId @[required]
 	kind    OccurrenceKind
 	mutable bool
+	local   LocalKind
+}
+
+@[noinit]
+pub struct SymbolId {
+pub:
+	kind  SymbolKind
+	slot  int
+	owner ItemId @[required]
 }
 
 pub fn (id SymbolId) occurrence(body &Body, kind OccurrenceKind) ?SymbolReference {
 	if id.kind != .local { return SymbolReference{ symbol: id, kind: kind } }
 	local := LocalId{id.slot}
-	binding := body.local(local)
 	original := body.original(local)?
-	return SymbolReference{original.symbol(body.owner), kind, binding.mutable}
+	symbol := original.symbol(body.owner)
+	binding := body.local(local)
+	role := body.local(original).kind
+	return SymbolReference{symbol, kind, binding.mutable, role}
 }
 
 pub struct Occurrence {
@@ -53,27 +56,10 @@ pub fn (a Occurrence) < (other Occurrence) bool {
 	return int(a.kind) < int(other.kind)
 }
 
-@[noinit]
-pub struct Occurrences {
-pub:
-	items []Occurrence
-}
-
-pub const no_occurrences = Occurrences{}
-
-pub fn Occurrences.sorted(mut items []Occurrence) Occurrences {
-	sort_unique(mut items)
-	return Occurrences{items}
-}
-
 pub struct ReferenceFiles {
 	items []Occurrence
 mut:
 	at int
-}
-
-pub fn (r Occurrences) by_file() ReferenceFiles {
-	return ReferenceFiles{ items: r.items }
 }
 
 pub fn (mut f ReferenceFiles) next() ?[]Occurrence {
@@ -87,14 +73,38 @@ pub fn (mut f ReferenceFiles) next() ?[]Occurrence {
 	return f.items[start..f.at]
 }
 
+@[noinit]
+pub struct Occurrences {
+pub:
+	items []Occurrence
+}
+
+pub fn Occurrences.sorted(mut items []Occurrence) Occurrences {
+	sort_unique(mut items)
+	return Occurrences{items}
+}
+
+pub fn (r Occurrences) by_file() ReferenceFiles {
+	return ReferenceFiles{ items: r.items }
+}
+
 pub fn (r Occurrences) in_file(scope ?FileId) Occurrences {
 	file := scope or { return r }
-	first := partition_point(r.items, file,
+	items := r.items
+	if items.len == 0 { return r }
+	outside := file < items[0].file || file > items.last().file
+	if outside { return no_occurrences }
+	if items[0].file == items.last().file { return r }
+	first := partition_point(items, file,
 		fn (entry Occurrence, id FileId) bool { return entry.file < id })
-	end := partition_point(r.items, file,
-		fn (entry Occurrence, id FileId) bool { return entry.file <= id })
-	return Occurrences{r.items[first..end]}
+	if items[first].file != file { return no_occurrences }
+	tail := items[first..]
+	end := partition_point(tail, file,
+		fn (entry Occurrence, id FileId) bool { return entry.file == id })
+	return Occurrences{tail[..end]}
 }
+
+pub const no_occurrences = Occurrences{}
 
 @[noinit]
 pub struct LocalOccurrences {
@@ -171,18 +181,6 @@ pub fn (m LocalMatch) signature(content string) string {
 	span := site.source.signatures.get(site.id) or { m.link.target.selection }
 	kind := site.source.local(site.id).kind.label()
 	return '${kind} ${span.text(content)}'
-}
-
-fn (kind LocalKind) label() string {
-	return match kind {
-		.receive { 'receive binding' }
-		.reflection { 'reflection binding' }
-		.type_name { 'local type' }
-		.type_parameter { 'type parameter' }
-		.guard { 'guard binding' }
-		.implicit { 'implicit binding' }
-		else { kind.str() }
-	}
 }
 
 pub struct DefinitionLink {

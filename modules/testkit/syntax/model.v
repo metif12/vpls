@@ -1,6 +1,6 @@
 module syntax
 
-import modules.lexer { Lexed }
+import modules.lexer { Lexed, Token }
 import modules.parser { EntryPoint, Parse }
 import modules.syntax { Element }
 import strconv
@@ -9,24 +9,6 @@ pub struct SyntaxModel {
 pub:
 	input &Lexed
 	entry EntryPoint = .expression
-}
-
-pub enum SyntaxResult {
-	accepted
-	rejected
-}
-
-pub fn (result SyntaxResult) parse(source string, entry EntryPoint) !&Parse {
-	parsed := entry.source(source)!
-	assert (parsed.diagnostics.len == 0) == (result == .accepted), source
-	root := parsed.tree.root()
-	assert root.end == source.len, source
-	assert root.text() == source, source
-	return parsed
-}
-
-pub fn (result SyntaxResult) check(sources []string, entry EntryPoint) ! {
-	for source in sources { result.parse(source, entry)! }
 }
 
 pub fn SyntaxModel.valid(source string, entry EntryPoint) !&Parse {
@@ -65,23 +47,15 @@ pub fn (m SyntaxModel) verify(parsed &Parse) {
 	assert root.start == 0
 	assert root.end == m.input.source.len
 	assert parsed.lexical == m.input.diagnostics
-	mut token_index := 0
-	mut walk := parsed.tree.walk()
-	for element in walk {
+
+	mut index := 0
+	for element in parsed.tree.walk() {
 		assert element.start >= 0
-		assert element.end <= m.input.source.len
 		assert element.start <= element.end
-		if element.kind == .token {
-			token := m.input.token(token_index)
-			assert element.token == token.kind
-			assert element.start == token.start
-			assert element.end == token.end
-			token_index++
-			continue
-		}
-		verify_node_extent(element)
+		assert element.end <= m.input.source.len
+		index = m.verify_element(element, index)
 	}
-	assert token_index == m.input.kinds.len
+	assert index == m.input.kinds.len
 	for diagnostic in parsed.diagnostics {
 		assert diagnostic.start >= 0
 		assert diagnostic.start <= diagnostic.end
@@ -89,7 +63,12 @@ pub fn (m SyntaxModel) verify(parsed &Parse) {
 	}
 }
 
-fn verify_node_extent(element Element) {
+fn (m SyntaxModel) verify_element(element Element, index int) int {
+	if element.kind == .token {
+		actual := Token{element.token, element.start, element.end}
+		assert actual == m.input.token(index)
+		return index + 1
+	}
 	mut offset := element.start
 	for child in element.children() {
 		assert child.start == offset
@@ -98,8 +77,9 @@ fn verify_node_extent(element Element) {
 	}
 	assert offset == element.end
 	if element.kind == .missing {
-		assert element.start == element.end
+		assert offset == element.start
 	}
+	return index
 }
 
 pub fn (m SyntaxModel) deterministic(parsed &Parse) ! {
@@ -109,38 +89,47 @@ pub fn (m SyntaxModel) deterministic(parsed &Parse) ! {
 }
 
 pub fn SyntaxModel.evaluate(element Element) !i64 {
-	literal := element.kind == .literal
-	mut values := []i64{}
-	mut operator := lexer.Kind.eof
 	mut children := element.children()
+	if element.kind == .literal {
+		token := children.token() or { return error('missing literal') }
+		if token.token != .number { return error('expected a number') }
+		return strconv.parse_int(token.borrowed_text(), 10, 64)
+	}
+
+	mut operator := lexer.Kind.eof
+	mut values := [2]i64{}
+	mut count := 0
 	for child in children {
-		numeric := child.kind == .token && child.token == .number
-		if literal && numeric {
-			return strconv.parse_int(child.text(), 10, 64)
-		}
-		if literal {
-			continue
-		}
-		if child.kind != .token {
-			values << SyntaxModel.evaluate(child)!
-		} else if child.token in [.plus, .minus, .star] {
-			operator = child.token
-		}
+		if child.token in [.plus, .minus, .star] { operator = child.token }
+		if child.kind == .token { continue }
+		if count == values.len { return error('too many operands') }
+		values[count] = SyntaxModel.evaluate(child)!
+		count++
 	}
-	if literal {
-		return error('missing numeric literal')
-	}
-	if values.len == 1 {
-		return values[0]
-	}
-	if values.len != 2 {
-		detail := '${element.kind}, ${values.len} operands'
-		return error('not an arithmetic expression: ${detail}')
-	}
+	if count == 0 { return error('missing operand') }
+	if count == 1 { return values[0] }
 	return match operator {
 		.plus { values[0] + values[1] }
 		.minus { values[0] - values[1] }
 		.star { values[0] * values[1] }
 		else { return error('unsupported arithmetic operator') }
 	}
+}
+
+pub enum SyntaxResult {
+	accepted
+	rejected
+}
+
+pub fn (result SyntaxResult) parse(source string, entry EntryPoint) !&Parse {
+	parsed := entry.source(source)!
+	assert (parsed.diagnostics.len == 0) == (result == .accepted), source
+	root := parsed.tree.root()
+	assert root.end == source.len, source
+	assert root.text() == source, source
+	return parsed
+}
+
+pub fn (result SyntaxResult) check(sources []string, entry EntryPoint) ! {
+	for source in sources { result.parse(source, entry)! }
 }

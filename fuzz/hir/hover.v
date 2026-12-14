@@ -4,7 +4,6 @@ import modules.analysis { Project, Source }
 import modules.project { Module }
 import modules.vfs { Store }
 import rand
-import encoding.utf8
 
 fn Campaign.hovers() ! {
 	newline := if rand.intn(2)! == 0 { '\n' } else { '\r\n' }
@@ -45,8 +44,5 @@ fn Campaign.hovers() ! {
 		assert hover.doc_lines().join('\n') == docs[point], content
 		assert hover.range.start == point
 	}
-	mutated := Campaign.mutate(content)!
-	if utf8.validate_str(mutated) {
-		Campaign.project_text(mutated)!
-	}
+	DefinitionSample.mutate(content)!
 }

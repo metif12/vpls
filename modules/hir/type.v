@@ -1,7 +1,7 @@
 module hir
 
 import modules.ast { Name, StaticMethod }
-import modules.syntax { Element, Tree }
+import modules.syntax { Element }
 
 pub struct HeaderReference {
 pub:
@@ -23,15 +23,6 @@ pub:
 	sites []NameSite[string]
 }
 
-pub type HeaderSource = DeclarationHeader | ast.Function | ast.TypeRef
-
-pub fn (index &Index) header_refs(owner ItemId, tree &Tree) ?HeaderRefs {
-	slot := index.slot(owner)?
-	span := index.surface.origins[slot].range
-	node := span.exact(tree, index.surface.items[slot].kind)?
-	return HeaderRefs.lower(DeclarationHeader{node})
-}
-
 pub fn HeaderRefs.lower(view HeaderSource) HeaderRefs {
 	root := view.syntax
 	mut refs := HeaderSites{}
@@ -47,6 +38,8 @@ pub fn HeaderRefs.lower(view HeaderSource) HeaderRefs {
 	}
 	return HeaderRefs{refs}
 }
+
+pub type HeaderSource = DeclarationHeader | ast.Function | ast.TypeRef
 
 type HeaderSites = []NameSite[string]
 

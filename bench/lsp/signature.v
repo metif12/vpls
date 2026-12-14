@@ -26,7 +26,7 @@ fn (b Benchmark) signature_parameters(size int) ! {
 	snapshot := Project.new(view.revision, inputs, none)!
 	point := content.last_index('1)') or { panic('missing argument') }
 	site := source.call(point) or { panic('missing call') }
-	help := snapshot.signature(site) or { panic('missing call') }
+	help := site.signature(snapshot) or { panic('missing call') }
 	options := SignatureOptions{}
 	mut sampling := Sampling{ batch: b }
 	mut checksum := u64(0)
@@ -65,14 +65,14 @@ fn (b Benchmark) signature_help_size(size int) ! {
 	mut checksum := u64(0)
 	for sampling.next() {
 		site := source.call(point) or { panic('missing call') }
-		help := snapshot.signature(site) or { panic('missing call') }
+		help := site.signature(snapshot) or { panic('missing call') }
 		active := help.active or { panic('missing active parameter') }
 		checksum += u64(active) + u64(help.parameters.len)
 	}
 	sampling.report('signature/${size}/query')
 	println('signature/${size}/query checksum=${checksum}')
 	site := source.call(point) or { panic('missing call') }
-	help := snapshot.signature(site) or { panic('missing call') }
+	help := site.signature(snapshot) or { panic('missing call') }
 	options := SignatureOptions{ offsets: true }
 	sampling = Sampling{ batch: b }
 	for sampling.next() {

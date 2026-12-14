@@ -94,19 +94,6 @@ pub enum RunMode as u8 {
 	test
 }
 
-@[noinit]
-pub struct Parameter {
-pub:
-	syntax Element
-}
-
-pub fn Parameter.cast(node Element) ?Parameter {
-	if node.kind != .parameter {
-		return none
-	}
-	return Parameter{node}
-}
-
 pub enum Passing as u8 {
 	value
 	writable
@@ -129,6 +116,19 @@ pub:
 	arity   int
 	passing Passing
 	typ     ?TypeRef
+}
+
+@[noinit]
+pub struct Parameter {
+pub:
+	syntax Element
+}
+
+pub fn Parameter.cast(node Element) ?Parameter {
+	if node.kind != .parameter {
+		return none
+	}
+	return Parameter{node}
 }
 
 pub fn (p Parameter) group() ParameterGroup {
@@ -160,8 +160,7 @@ pub:
 
 pub fn GenericParameter.cast(node Element) ?GenericParameter {
 	if node.kind != .generic_parameter { return none }
-	mut children := node.children()
-	name := children.token()?
+	name := node.children().first_token()?
 	if name.token != .identifier { return none }
 	return GenericParameter{name, Children.new[TypeRef](node).only()}
 }

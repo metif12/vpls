@@ -25,6 +25,20 @@ pub:
 	hierarchical bool
 }
 
+pub fn SymbolModel.request(mut session Session, query string) Response {
+	params := Payload.from(lsp.WorkspaceSymbolParams{query})
+	request := Request{Id(i32(1)), 'workspace/symbol', params}
+	return session.handle(request) as Response
+}
+
+pub fn SymbolModel.search(mut session Session,
+	query string) ![]SymbolInformation {
+	outcome := SymbolModel.request(mut session, query).outcome
+	if outcome is rpc.RemoteError { return error(outcome.message) }
+	payload := outcome as Payload
+	return payload.decode[[]SymbolInformation]()
+}
+
 pub fn (m SymbolModel) verify(payload Payload, expected []ExpectedSymbol) ! {
 	positions := (TextModel{m.source}).boundaries(m.encoding)
 	if !m.hierarchical {
@@ -79,14 +93,4 @@ fn (m SymbolModel) verify_flat(payload Payload, expected []ExpectedSymbol,
 		container := item.container_name or { panic('missing container') }
 		assert container == expected[parent].name
 	}
-}
-
-pub fn symbols(mut session Session, query string) ![]SymbolInformation {
-	params := Payload.from(lsp.WorkspaceSymbolParams{query})
-	request := Request{Id(i32(1)), 'workspace/symbol', params}
-	response := session.handle(request) as Response
-	outcome := response.outcome
-	if outcome is rpc.RemoteError { return error(outcome.message) }
-	payload := outcome as Payload
-	return payload.decode[[]SymbolInformation]()
 }

@@ -27,17 +27,11 @@ fn (mut p Parser) bindings(node Node) {
 		}
 		current := p.current()
 		named := current == .identifier || (closure && current == .kw_shared)
-		if !named {
-			p.expect(.identifier)
-		}
-		if named || p.cursor == cursor {
-			p.bump()
-		}
+		if !named { p.expect(.identifier) }
+		if named || p.cursor == cursor { p.bump() }
 		p.builder.complete(marker, kind)
 		required = false
-		if p.binding_boundary(closure) {
-			break
-		}
+		if p.binding_boundary(closure) { break }
 		p.expect(.comma)
 		required = true
 		p.progress(cursor)
@@ -47,16 +41,6 @@ fn (mut p Parser) bindings(node Node) {
 	}
 	p.expect(closing)
 	p.builder.complete(node.marker, node.kind)
-}
-
-fn (mut p Parser) binding_boundary(closure bool) bool {
-	return match p.current() {
-		.left_brace, .right_brace, .right_paren, .right_bracket { true }
-		.string_end, .interpolation_end, .eof, .semicolon, .kw_else { true }
-		.left_paren, .colon, .kw_or { closure }
-		.pipe { !closure }
-		else { p.declaration_start() }
-	}
 }
 
 fn (mut p Parser) lambda_expression(marker Marker) Dispatch {

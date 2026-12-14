@@ -1,12 +1,11 @@
 module main
 
-import modules.testkit.semantic
+import modules.analysis { File }
 import modules.rpc { Payload }
 import modules.testkit.protocol { Client, SelectionModel }
 import modules.testkit.text as textkit { TextModel }
 import modules.text { Encoding, Position, Snapshot }
 import json2
-import os
 import rand
 
 fn Campaign.selection_ranges() ! {
@@ -28,7 +27,7 @@ fn Campaign.selection_ranges() ! {
 
 fn Campaign.verify_selections(mut client Client, source string,
 	encoding Encoding) ! {
-	file := semantic.file(.file, Snapshot.new(source)!)!
+	file := File.parse(Snapshot.new(source)!, .file)!
 	model := SelectionModel{file.syntax.tree}
 	scalars := TextModel{source}
 	boundaries := scalars.boundaries(encoding)
@@ -45,32 +44,4 @@ fn Campaign.verify_selections(mut client Client, source string,
 		'"positions":${json2.encode(positions)}}'
 	response := client.request('textDocument/selectionRange', params)!
 	model.report(offsets, response.outcome as Payload, encoding)!
-}
-
-fn (d DocumentCheck) selections() !int {
-	source := d.text.content
-	mut offsets := [source.len, 0]
-	for part in 1 .. 8 {
-		mut at := source.len * part / 8
-		for at > 0 && source[at] & 0xc0 == 0x80 { at-- }
-		offsets << at
-	}
-	model := SelectionModel{d.syntax.tree}
-	selected := d.File.selections(offsets)!
-	model.verify(offsets, selected)!
-	for span in selected.ranges {
-		d.text.range(span.start, span.end, .utf16)!
-	}
-	return selected.ranges.len
-}
-
-fn (paths Corpus) selections() ! {
-	mut total := 0
-	for path in paths {
-		file := semantic.file(.file, Snapshot.new(os.read_file(path)!)!)!
-		count := DocumentCheck{file}.selections()!
-		total += count
-		println('file\t${path}\t${count}')
-	}
-	println('files=${paths.len}; ranges=${total}')
 }

@@ -1,7 +1,6 @@
 module main
 
-import modules.testkit.semantic
-import modules.analysis { Outline }
+import modules.analysis { File, Outline }
 import modules.lsp { SymbolInformation }
 import modules.rpc { Payload }
 import modules.testkit.protocol { Client }
@@ -43,7 +42,7 @@ fn Campaign.workspace_symbols() ! {
 }
 
 fn Campaign.symbol_query_mutation(content string) ! {
-	file := semantic.file(.file, Snapshot.new(content)!)!
+	file := File.parse(Snapshot.new(content)!, .file)!
 	rows := Outline.read(file.syntax.tree)!.items
 	for row in rows {
 		assert row.start <= row.selection.start

@@ -1,6 +1,6 @@
 module hir
 
-import modules.ast { Children, Function, NominalHead, Passing, StaticMethod }
+import modules.ast { Children, Function, NominalHead, Passing }
 import modules.lexer { Identifier }
 import modules.syntax { Element, Walk }
 
@@ -12,10 +12,73 @@ pub:
 	shape     TypeShape = nominal_shape
 }
 
+pub fn TypeName.named(spelling string) ?TypeName {
+	name := Identifier.unescape(spelling)
+	if name.starts_with('$') { return none }
+	dot := name.index_u8(`.`)
+	if dot == 0 { return none }
+	qualifier := name.substr_unsafe(0, int_max(0, dot))
+	member := Identifier.unescape(name.substr_unsafe(dot + 1, name.len))
+	if member.len == 0 || member.contains('.') { return none }
+	return TypeName{ name: member, qualifier: qualifier }
+}
+
+fn TypeName.from(typ ShapedType) ?TypeName {
+	head := typ.head
+	root := Identifier.unescape(head.path.root.text())
+	parts := head.path.members
+	if parts.len == 0 { return TypeName{ name: root, shape: typ.shape } }
+	if parts.len != 1 { return none }
+	name := Identifier.unescape(parts[0].text())
+	return TypeName{name, root, typ.shape}
+}
+
+fn TypeName.nominal(node Element) ?TypeName {
+	head := NominalHead.cast(node)?
+	if head.arguments != none { return none }
+	return TypeName.from(ShapedType{head, nominal_shape})
+}
+
 pub struct TypeHint {
 	TypeName
 pub:
 	arguments &TypeArguments = no_arguments
+}
+
+fn TypeHint.from(typ ShapedType) ?TypeHint {
+	name := TypeName.from(typ)?
+	walk := typ.head.arguments or { return TypeHint{ TypeName: name } }
+	args := TypeArguments.read(walk)?
+	return TypeHint{name, &args}
+}
+
+pub fn TypeHint.reference(body &Body, id ReferenceId) ?TypeHint {
+	ref := body.reference(id)
+	if ref.kind != .type_name { return none }
+	alias := if ref.unqualified() {
+		''
+	} else {
+		body.reference(ref.qualifier(body)?).name
+	}
+	name := TypeName{ name: ref.identifier(), qualifier: alias }
+	args := body.applications.get(id) or {
+		return TypeHint{ TypeName: name }
+	}
+	if args.arity == 0 { return none }
+	return TypeHint{name, &args}
+}
+
+pub fn (a TypeHint) == (other TypeHint) bool {
+	if a.TypeName != other.TypeName { return false }
+	if voidptr(a.arguments) == voidptr(other.arguments) { return true }
+	return *a.arguments == *other.arguments
+}
+
+fn (expected TypeHint) matches_constructor(node Element) bool {
+	shaped := ShapedType.constructed(node) or { return false }
+	hint := TypeHint.from(shaped) or { return false }
+	if hint != expected || hint.shape.depth() == none { return false }
+	return hint.arguments.terms.all(it.shape.depth() != none)
 }
 
 pub struct TypeArgument {
@@ -28,19 +91,6 @@ pub struct TypeArguments {
 pub:
 	terms []TypeArgument
 	arity int
-}
-
-const no_arguments = &TypeArguments{}
-
-struct ArgumentList {
-	parent int
-	walk   Walk
-}
-
-struct TypeBuilder {
-mut:
-	terms []TypeArgument
-	lists []ArgumentList
 }
 
 fn TypeArguments.alternatives(node Element) ?&TypeArguments {
@@ -62,6 +112,19 @@ fn TypeArguments.read(arguments Walk) ?TypeArguments {
 	return TypeArguments{builder.terms, arity}
 }
 
+const no_arguments = &TypeArguments{}
+
+struct ArgumentList {
+	parent int
+	walk   Walk
+}
+
+struct TypeBuilder {
+mut:
+	terms []TypeArgument
+	lists []ArgumentList
+}
+
 fn (mut b TypeBuilder) group(arguments Walk) ?int {
 	start := b.terms.len
 	mut walk := arguments
@@ -76,23 +139,6 @@ fn (mut b TypeBuilder) group(arguments Walk) ?int {
 	}
 	if start == b.terms.len { return none }
 	return b.terms.len - start
-}
-
-pub fn TypeName.named(spelling string) ?TypeName {
-	name := Identifier.unescape(spelling)
-	if name.starts_with('$') {
-		return none
-	}
-	dot := name.index_u8(`.`)
-	if dot == 0 {
-		return none
-	}
-	qualifier := name.substr_unsafe(0, int_max(0, dot))
-	member := Identifier.unescape(name.substr_unsafe(dot + 1, name.len))
-	if member.len == 0 || member.contains('.') {
-		return none
-	}
-	return TypeName{ name: member, qualifier: qualifier }
 }
 
 struct TypeTemplates {
@@ -138,41 +184,14 @@ fn (mut t TypeTemplates) template(typ ast.TypeRef) ?&TypeHint {
 	return &hint
 }
 
-fn TypeHint.from(typ ShapedType) ?TypeHint {
-	name := TypeName.from(typ)?
-	walk := typ.head.arguments or { return TypeHint{ TypeName: name } }
-	args := TypeArguments.read(walk)?
-	return TypeHint{name, &args}
-}
-
-pub fn TypeHint.reference(body &Body, id ReferenceId) ?TypeHint {
-	ref := body.reference(id)
-	if ref.kind != .type_name { return none }
-	alias := if ref.unqualified() {
-		''
-	} else {
-		body.reference(ref.qualifier(body)?).name
+fn (mut t TypeTemplates) returns(typ ast.TypeRef) ?DeclarationType {
+	tuple := ResultList.read(typ) or {
+		hint := t.template(typ)?
+		return DeclarationType(hint)
 	}
-	name := TypeName{ name: ref.identifier(), qualifier: alias }
-	args := body.applications.get(id) or { return TypeHint{ TypeName: name } }
-	if args.arity == 0 { return none }
-	return TypeHint{name, &args}
-}
-
-pub fn (a TypeHint) == (other TypeHint) bool {
-	if a.TypeName != other.TypeName { return false }
-	if voidptr(a.arguments) == voidptr(other.arguments) { return true }
-	return *a.arguments == *other.arguments
-}
-
-fn TypeName.from(typ ShapedType) ?TypeName {
-	head := typ.head
-	root := Identifier.unescape(head.path.root.text())
-	parts := head.path.members
-	if parts.len == 0 { return TypeName{ name: root, shape: typ.shape } }
-	if parts.len != 1 { return none }
-	name := Identifier.unescape(parts[0].text())
-	return TypeName{name, root, typ.shape}
+	mut hints := []?&TypeHint{}
+	for part in tuple.items { hints << t.template(part) }
+	return DeclarationType(&ResultTypes{tuple.layer, hints})
 }
 
 pub enum ReturnForm as u8 {
@@ -197,8 +216,7 @@ fn ReturnForm.from(node Element) ReturnForm {
 		result = inner.syntax
 	}
 	if result.kind != .named_type { return .typed }
-	mut tokens := result.children()
-	name := tokens.token() or { return .unverified }
+	name := result.children().first_token() or { return .unverified }
 	return if name.matches('void') { form } else { .typed }
 }
 
@@ -206,46 +224,6 @@ pub struct Formal {
 pub:
 	typ     ?&TypeHint
 	passing Passing
-}
-
-struct DeclarationParameters {
-	generics ?&TypeParameters
-mut:
-	formals []Formal
-	sites   []ParameterSite
-}
-
-fn (mut t TypeTemplates) signature(node Element, base int,
-	mut origins []Span) DeclarationParameters {
-	first := origins.len
-	generics := t.parameters(node, mut origins)
-	if generics == none { origins.trim(first) }
-	mut params := DeclarationParameters{ generics: generics }
-	function := Function.cast(node) or { return params }
-	for parameter in function.parameters() {
-		params.add(parameter, base, mut t)
-	}
-	return params
-}
-
-fn (mut f DeclarationParameters) add(parameter ast.Parameter, base int,
-	mut types TypeTemplates) {
-	node := parameter.syntax
-	group := parameter.group()
-	typ := if view := group.typ { types.template(view) } else { none }
-	formal := Formal{typ, group.passing}
-	whole := Span{node.start - base, node.trimmed_end() - base}
-	mut names := node.children()
-	for _ in 0 .. group.arity {
-		name := if child := names.seek(.parameter_name) {
-			Span{child.start - base, child.trimmed_end() - base}
-		} else {
-			Span{whole.start, whole.start}
-		}
-		label := if group.arity == 1 { whole } else { name }
-		f.sites << ParameterSite{label, name}
-		f.formals << formal
-	}
 }
 
 pub enum TypeClass as u8 {
@@ -284,20 +262,12 @@ struct ShapedType {
 fn ShapedType.lower(typ ast.TypeRef, outer TypeLayer) ?ShapedType {
 	mut node := typ
 	mut layers := []TypeLayer{}
-	if outer.kind() != .nominal {
-		layers << outer
-	}
+	if outer.kind() != .nominal { layers << outer }
 	for {
 		node = LayerKind.peel(node, mut layers) or { break }
 	}
 	head := NominalHead.cast(node.syntax)?
 	return ShapedType{head, TypeShape.from(layers)}
-}
-
-fn TypeName.nominal(node Element) ?TypeName {
-	head := NominalHead.cast(node)?
-	if head.arguments != none { return none }
-	return TypeName.from(ShapedType{head, nominal_shape})
 }
 
 fn ShapedType.constructed(node Element) ?ShapedType {
@@ -347,7 +317,7 @@ pub:
 	passing  Passing
 }
 
-fn MethodHint.lower(node Element, direct ?StaticMethod) ?&MethodHint {
+fn MethodHint.lower(node Element, direct ?ast.StaticMethod) ?&MethodHint {
 	if method := direct {
 		name := Identifier.unescape(method.owner.text())
 		receiver := TypeHint{ TypeName: TypeName{ name: name } }

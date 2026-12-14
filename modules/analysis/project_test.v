@@ -1,8 +1,8 @@
 module analysis
 
-import modules.testkit.tokens as tokenkit
-import modules.testkit.semantic
-import modules.task { Cancellation, Control }
+import modules.testkit.tokens { Highlights }
+import modules.testkit.semantic { ProjectModel }
+import modules.task { Control }
 import modules.project {
 	BuildConfig,
 	Discovery,
@@ -50,7 +50,8 @@ fn test_oversized_region_keeps_reusable_syntax_and_other_bodies() {
 	source.completions(last, 8)!
 	entry := region_entry(source, last)?
 	tree := entry.value.parsed?.tree
-	limit := old_cost + tree.packed_bytes() + 1
+	syntax_cost := tree.packed_bytes() + sizeof(RegionEntry)
+	limit := old_cost + syntax_cost
 	assert entry.value.cache_cost() > limit
 	files.budget(limit)
 	for _ in 0 .. 2 {
@@ -111,8 +112,8 @@ fn test_eof_syntax_queries_do_not_publish_partial_input_as_a_full_parse() {
 	mut cold_projects := Projects.new(Files.new(store))
 	cold := cold_projects.project(store.view(id)!)!
 	range := Span{0, content.len}
-	expected := tokenkit.highlights(cold, id, range)!
-	assert tokenkit.highlights(snapshot, id, range)! == expected
+	expected := Highlights.read(cold, id, range)!
+	assert Highlights.read(snapshot, id, range)! == expected
 	point := Span{content.len, content.len}
 	assert source.query_id(point)! != 0
 }
@@ -446,14 +447,8 @@ fn test_region_queries_equal_full_binding_at_every_identifier() {
 	root := parsed.syntax.tree.root()
 	whole := source.index().lower(root)!
 	bindings := snapshot.world.bind_source(whole)!
-	mut tokens := parsed.syntax.tree.walk()
-	for node in tokens {
-		if node.kind != .token {
-			continue
-		}
-		if node.token != .identifier {
-			continue
-		}
+	for node in parsed.syntax.tree.walk() {
+		if node.kind != .token || node.token != .identifier { continue }
 		expected := bindings.definition_at(node.start)
 		assert snapshot.definition(id, node.start) == expected, node.text()
 	}
@@ -541,7 +536,7 @@ fn test_whole_file_queries_rebuild_current_positions_and_binding_targets() {
 	source := files.source(view)!
 	inputs := [Module[Source]{'app', [source]}]
 	before := Project.new(view.revision, inputs, none)!
-	tokenkit.highlights(before, id, Span{0, content.len})!
+	Highlights.read(before, id, Span{0, content.len})!
 	old := before.source(id)?.queries.cached(0)?.value.bound?
 	assert old.semantics.region() == none
 	updated_text := '// moved\n' + content
@@ -552,8 +547,8 @@ fn test_whole_file_queries_rebuild_current_positions_and_binding_targets() {
 	after := Project.new(current.revision, changed, before)!
 	cold := Project.new(current.revision, changed, none)!
 	range := Span{0, updated_text.len}
-	actual := tokenkit.highlights(after, id, range)!
-	assert actual == tokenkit.highlights(cold, id, range)!
+	actual := Highlights.read(after, id, range)!
+	assert actual == Highlights.read(cold, id, range)!
 	bound := after.source(id)?.queries.cached(0)?.value.bound?
 	assert bound.semantics.region() == none
 	assert bound.semantics.bodies.len == 2
@@ -671,7 +666,7 @@ fn test_completion_and_calls_expand_only_the_requested_function() {
 	assert expanded_first.start == 0
 	second := content.index('first(beta)')? + 6
 	site := source.call(second)?
-	help := snapshot.signature(site)?
+	help := site.signature(snapshot)?
 	assert help.signature == 'fn first(alpha int)'
 
 	after := region_entry(snapshot.source(id)?, second)?.value.bound?
@@ -733,8 +728,7 @@ fn test_project_queries_validate_actual_inputs_and_preserve_old_snapshots() {
 	if _ := projects.project(store.view(app)!) {
 		assert false
 	}
-	app_memo := projects.projects[app] or { panic('missing app memo') }
-	assert voidptr(app_memo.value.query.value) == voidptr(after)
+	assert voidptr(projects.cached(app)?) == voidptr(after)
 }
 
 fn test_local_and_project_queries_share_body_facts() {
@@ -781,16 +775,8 @@ fn test_internal_trivia_preserves_body_facts_with_current_locations() {
 		fresh_files := Files.new(store)
 		mut fresh := Projects.new(fresh_files)
 		cold := fresh.project(store.view(id)!)!
-		for at in [offset, text.last_index('seed')?] {
-			actual := after.definition(id, at)?
-			expected := cold.definition(id, at)?
-			assert actual.source == expected.source
-			assert actual.target.range == expected.target.range
-			assert actual.target.selection == expected.target.selection
-			left, right := actual.target.symbol, expected.target.symbol
-			assert semantic.same_binding(left, right)
-			assert left.owner != right.owner
-		}
+		points := [offset, text.last_index('seed')?]
+		ProjectModel{after}.verify_fresh(cold, id, points)?
 
 		query := region_entry(after.source(id)?, offset)?.value.bound?
 		queried_body := query.semantics.bodies[0]
@@ -996,8 +982,7 @@ fn test_project_budget_releases_inactive_graphs_and_preserves_snapshots() {
 	current := projects.project(store.view(b)!)!
 	projects.trim()
 	assert a !in projects.projects
-	right_memo := projects.projects[b] or { panic('missing right memo') }
-	assert voidptr(right_memo.value.query.value) == voidptr(current)
+	assert voidptr(projects.cached(b)?) == voidptr(current)
 	assert voidptr(files.cached(left)?) == voidptr(parsed)
 	assert files.cached(right) != none
 	assert before.definition(a, offset)? == expected
@@ -1014,7 +999,37 @@ fn test_project_budget_releases_inactive_graphs_and_preserves_snapshots() {
 	assert files.cached(left) != none
 }
 
-fn test_dependency_focus_keeps_the_open_parent_until_eviction() {
+fn test_switching_roots_reuses_whole_file_bindings_within_budget() {
+	mut store := &Store{}
+	header := 'fn consume(value int) {}\n'
+	calls := 'consume(42)\n'.repeat(128)
+	code := header + 'fn run() {\n' + calls + '}'
+	app := store.open('untitled:large', 1, code)!
+	small := store.open('untitled:small', 1, 'fn idle() {}')!
+	mut files := Files.new(store)
+	mut projects := Projects.new(files)
+	range := Span{0, code.len}
+	view := store.view(app)!
+	files.parse(view, .file)!
+	before := projects.project(view)!
+	Highlights.read(before, app, range)!
+	source := before.source(app)?
+	bound := source.queries.cached(0)?.value.bound?
+	cost := files.bodies.cost
+	files.budget(cost)
+	projects.project(store.view(small)!)!
+	projects.trim()
+	assert files.bodies.cost == cost
+	after := projects.project(view)!
+	assert voidptr(after) == voidptr(before)
+	hints := after.inlay_hints(app, range)!
+	assert hints.len == 128
+	assert hints.all(it.label == 'value')
+	current := source.queries.cached(0)?.value.bound?
+	assert voidptr(current.semantics) == voidptr(bound.semantics)
+}
+
+fn test_switching_to_dependencies_and_peers_keeps_the_large_project() {
 	mut store := &Store{}
 	decls := []string{len: 512, init: 'fn f_${index}() {}'}
 	app := store.open('untitled:app', 1, decls.join('\n'))!
@@ -1031,10 +1046,16 @@ fn test_dependency_focus_keeps_the_open_parent_until_eviction() {
 	assert focused.source(app) == none
 	projects.trim()
 	assert voidptr(projects.cached(app)?) == voidptr(before)
+	peer := store.open('untitled:peer', 1, 'fn peer() {}')!
+	current := projects.project(store.view(peer)!)!
+	projects.trim()
+	assert voidptr(projects.cached(app)?) == voidptr(before)
+	assert voidptr(projects.cached(dep)?) == voidptr(focused)
 	files.budget(0)
 	projects.trim()
 	assert projects.cached(app) == none
-	assert voidptr(projects.cached(dep)?) == voidptr(focused)
+	assert projects.cached(dep) == none
+	assert voidptr(projects.cached(peer)?) == voidptr(current)
 	assert before.source(dep) != none
 }
 
@@ -1145,12 +1166,10 @@ fn test_shared_snapshot_candidates_retire_with_their_actual_owner() {
 	store.close('untitled:owner-a')!
 	projects.retain_open()
 	assert a !in projects.projects
-	right_memo := projects.projects[b] or { panic('missing right memo') }
-	assert right_memo.value.query.value.source(shared) != none
+	assert projects.cached(b)?.source(shared) != none
 	projects.install(SourceSelection{}.membership([[two]]))
 	projects.project(store.view(b)!)!
-	right_memo_2 := projects.projects[b] or { panic('missing right memo') }
-	assert right_memo_2.value.query.value.source(shared) == none
+	assert projects.cached(b)?.source(shared) == none
 	assert second.source(shared) != none
 }
 
@@ -1167,8 +1186,7 @@ fn test_local_query_preserves_inputs_of_the_installed_namespace() {
 	before := projects.project(store.view(a)!)!
 	parsed := files.cached(dependency)?
 	projects.project(store.view(b)!)!
-	left_memo := projects.projects[a] or { panic('missing left memo') }
-	after := left_memo.value.query.value
+	after := projects.cached(a)?
 	assert voidptr(after) == voidptr(before)
 	assert voidptr(files.cached(dependency)?) == voidptr(parsed)
 	projects.project(store.view(b)!)!

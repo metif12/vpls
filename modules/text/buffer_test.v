@@ -1,6 +1,6 @@
 module text
 
-import modules.testkit.text { line_offsets }
+import modules.testkit.text { TextModel }
 
 fn test_edit_buffer_defers_text_and_preserves_published_snapshots() {
 	for encoding in [Encoding.utf8, .utf16, .utf32] {
@@ -30,7 +30,7 @@ fn check_buffer_edits(encoding Encoding) ! {
 	current := buffer.snapshot()
 	cold := Snapshot.new(expected.content)!
 	assert current.content == expected.content
-	assert line_offsets(current)! == cold.suffix
+	assert TextModel.lines(current)! == cold.suffix
 	assert original.content == 'alpha\r\n中文😀\r\nomega\n'
 	assert voidptr(buffer.snapshot()) == voidptr(current)
 	full := Edit{ text: current.content }
@@ -69,7 +69,7 @@ fn test_edit_buffer_bounds_piece_growth_during_long_bursts() {
 	final := buffer.snapshot()
 	expected := original.content + 'tail\n'.repeat(1000)
 	assert final.content == expected
-	assert line_offsets(final)! == Snapshot.new(expected)!.suffix
+	assert TextModel.lines(final)! == Snapshot.new(expected)!.suffix
 	assert original.content == 'line\n'.repeat(1000)
 }
 
@@ -97,7 +97,7 @@ fn test_deferred_middle_edits_preserve_old_outputs_and_failed_transactions() {
 	}
 	assert EditBuffer(buffer) == before
 	assert buffer.snapshot().content == expected.content
-	assert line_offsets(buffer.snapshot())! == expected.suffix
+	assert TextModel.lines(buffer.snapshot())! == expected.suffix
 	assert original.content == 'first\r\n中文😀\r\nlast\n'
 }
 
@@ -150,8 +150,8 @@ fn test_equal_line_layout_reuses_storage_without_reusing_character_positions() {
 	buffer = buffer.apply([edit], .utf16)!
 	current := buffer.snapshot()
 	cold := Snapshot.new(edit.text)!
-	assert line_offsets(current)! == original.suffix
-	assert line_offsets(current)! == cold.suffix
+	assert TextModel.lines(current)! == original.suffix
+	assert TextModel.lines(current)! == cold.suffix
 	assert original.position(15, .utf16)! == Position{1, 4}
 	assert current.position(15, .utf16)! == Position{1, 5}
 	assert current.position(15, .utf32)! == Position{1, 4}
@@ -172,7 +172,7 @@ fn verify_line_layout_replacements(original &Snapshot, forms []string) ! {
 		text := 'prefix' + form + 'suffix\n'
 		mut current := buffer.apply([Edit{ text: text }], .utf16)!
 		cold := Snapshot.new(text)!
-		assert line_offsets(current.snapshot())! == cold.suffix
+		assert TextModel.lines(current.snapshot())! == cold.suffix
 	}
 }
 
@@ -185,12 +185,12 @@ fn test_published_tail_edits_branch_from_the_same_line_index() {
 		snapshot := current.snapshot()
 		assert snapshot.line(256 + i + 1) == snapshot.content.len
 	}
-	assert line_offsets(base)! == base.suffix
+	assert TextModel.lines(base)! == base.suffix
 	prior := current.snapshot()
 	offset := Position{2, 0}
 	change := Edit{Range{offset, offset}, '\r'}
 	mut branch := current.apply([change], .utf8)!
 	edited := branch.snapshot()
-	assert line_offsets(edited)! == Snapshot.new(edited.content)!.suffix
-	assert line_offsets(prior)! == Snapshot.new(prior.content)!.suffix
+	assert TextModel.lines(edited)! == Snapshot.new(edited.content)!.suffix
+	assert TextModel.lines(prior)! == Snapshot.new(prior.content)!.suffix
 }

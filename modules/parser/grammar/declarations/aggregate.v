@@ -51,9 +51,7 @@ fn (mut p Parser) member_item(scope Scope) Dispatch {
 	if p.current() == .dollar {
 		return p.comptime_start(Scoped{p.builder.start(), scope})
 	}
-	if p.member_section() || p.take(.semicolon) {
-		return p.advance()
-	}
+	if p.member_section() || p.take(.semicolon) { return p.advance() }
 	node := Node{p.builder.start(), scope.owner}
 	return p.then(AttributePlacement.leading, node, Parser.member_declaration)
 }
@@ -111,8 +109,7 @@ fn (mut p Parser) field_declaration(marker Marker, owner Kind) Dispatch {
 	if form == .embedded {
 		return p.typed_member(Node{marker, .embedded_type})
 	}
-	mut name := p.builder.start()
-	p.bump()
+	mut name := p.open()
 	ended := match p.current() {
 		.right_brace, .semicolon, .eof, .attribute_start { true }
 		else { p.line_break }
@@ -134,19 +131,6 @@ fn (mut p Parser) field_declaration(marker Marker, owner Kind) Dispatch {
 	return p.typed_member(Node{marker, .field_declaration})
 }
 
-fn (mut p Parser) member_form(owner Kind) MemberForm {
-	next := p.peek()
-	if next in [.dot, .assign] { return .embedded }
-	method := owner == .interface_declaration
-	if next == .left_paren && method { return .method }
-	if next != .left_bracket { return .field }
-	end := p.paired(p.next)
-	after := p.next_on_line(end) or { lexer.Kind.eof }
-	if after == .left_paren && method { return .method }
-	if after == .eof || !p.type_operand_at(p.next) { return .embedded }
-	return .field
-}
-
 fn (mut p Parser) member_section() bool {
 	match p.current() {
 		.kw_pub, .kw_mut, .kw_global, .kw_module {}
@@ -156,59 +140,12 @@ fn (mut p Parser) member_section() bool {
 	module_mut := p.word(p.next) == 'module_mut'
 	combined := p.current() == .kw_pub && (next == .kw_mut || module_mut)
 	section := combined && p.input.kinds[p.significant_after(p.next)] == .colon
-	if next != .colon && !section {
-		return false
-	}
+	if next != .colon && !section { return false }
 	marker := p.open()
-	if combined {
-		p.bump()
-	}
+	if combined { p.bump() }
 	p.expect(.colon)
 	p.builder.complete(marker, .member_section)
 	return true
-}
-
-fn (mut p Parser) inline_field_access() bool {
-	if p.current() !in [.kw_pub, .kw_mut] { return false }
-	next := p.peek()
-	if next in [.kw_mut, .attribute_start] { return true }
-	if !next.is_word() { return false }
-	after := p.next_on_line(p.next) or { return false }
-	if after == .left_bracket {
-		bracket := p.significant_after(p.next)
-		return p.word(p.next) != 'map' && p.type_operand_at(bracket)
-	}
-	return match after {
-		.dot, .assign, .attribute_start { false }
-		.eof, .semicolon, .right_brace { false }
-		else { true }
-	}
-}
-
-fn (mut p Parser) member_boundary(owner Kind) bool {
-	current := p.current()
-	if current in [.attribute_start, .kw_type, .kw_module, .kw_const] {
-		return false
-	}
-	if current == .kw_pub {
-		if p.peek() == .attribute_start { return false }
-		mut next := p.TokenCursor
-		next.cursor = p.next
-		return next.declaration_start()
-	}
-	if !current.is_keyword() {
-		return p.declaration_start()
-	}
-	named := p.peek() == .identifier
-	if !named && owner != .enum_declaration {
-		return p.declaration_start()
-	}
-	index := if named { p.next } else { p.cursor }
-	after := p.next_on_line(index) or { lexer.Kind.eof }
-	return match after {
-		.eof, .assign, .attribute_start, .semicolon, .right_brace { false }
-		else { p.declaration_start() }
-	}
 }
 
 fn (mut p Parser) aggregate_bases(node Node) Dispatch {

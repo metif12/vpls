@@ -2,7 +2,7 @@ module main
 
 import modules.analysis { Project, Source }
 import modules.project { Module }
-import modules.testkit.tokens
+import modules.testkit.tokens { Highlights }
 import modules.hir { Span }
 import modules.vfs { FileId, Store }
 
@@ -86,7 +86,7 @@ fn test_reference_index_is_independent_of_file_and_module_input_order() {
 	assert other_uses.map(it.range.start) == expected
 	imported := other_uses[0].range
 	for area in [imported, Span{0, second.len}] {
-		hits := tokens.highlights(before, other, area)!
+		hits := Highlights.read(before, other, area)!
 		selected := hits.filter(it.range == imported)
 		assert selected.len == 1
 		assert selected[0].kind == .function

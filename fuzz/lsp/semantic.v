@@ -8,28 +8,6 @@ import modules.testkit.protocol { Client, DocumentMethod }
 import modules.text { Position, Range }
 import rand
 
-fn (e PositionEncoding) units_in(word string) int {
-	if e.units == .utf8 { return word.len }
-	mut count := 0
-	for byte in word {
-		if byte & 0xc0 == 0x80 { continue }
-		count += 1 + int(e.units == .utf16 && byte >= 0xf0)
-	}
-	return count
-}
-
-fn (e PositionEncoding) locate(uri string, source string,
-	name string) !Location {
-	offset := source.index(name) or { return error('missing ${name}') }
-	prefix := source.substr_unsafe(0, offset)
-	line := prefix.count('\n')
-	start := prefix.last_index_u8(`\n`) + 1
-	column := e.units_in(prefix.substr_unsafe(start, offset))
-	begin := Position{line, column}
-	end := Position{line, column + e.units_in(name)}
-	return Location{uri, Range{begin, end}}
-}
-
 struct Predicate {
 	text   string
 	active bool
@@ -74,18 +52,6 @@ fn (mut files ModuleFiles) branch(start string, length int) string {
 	return path
 }
 
-struct GlobalProvider {
-	name string
-	site Location
-}
-
-struct ImportProgram {
-	header    string
-	gate      string
-	caller    Location
-	providers []GlobalProvider
-}
-
 fn (mut files ModuleFiles) imports(enc PositionEncoding) !ImportProgram {
 	root := '/app/main.v'
 	files['/app/v.mod'] = 'Module {}'
@@ -121,29 +87,34 @@ fn (mut files ModuleFiles) imports(enc PositionEncoding) !ImportProgram {
 	return ImportProgram{header, uri, caller, providers}
 }
 
-struct ImportRoute {
-	left  ?int
-	right int = 1
-	guard Predicate
+fn (mut files ModuleFiles) probes(enc PositionEncoding) !DiagnosticProbes {
+	mut lines := ['module main', 'fn inspect() {', 'record := Record{}']
+	mut probes := DiagnosticProbes{}
+	field := rand.element(field_forms)!
+	call := rand.element(call_forms)!
+	mut forms := [field, call]
+	for _ in 0 .. rand.intn(3)! {
+		forms << rand.element(probe_forms)!
+	}
+	rand.shuffle(mut forms)!
+	column := enc.units_in(probe_padding)
+	for form in forms { probes << form.emit(mut lines, column)! }
+	lines << '}'
+	files[probe_source_path] = lines.join(rand.element(['\n', '\r\n'])!)
+	files[probe_schema_path] = probes.schema(0)
+	return probes
 }
 
-fn (r ImportRoute) mutate(world &SemanticWorld) !ImportRoute {
-	choice := rand.intn(4)!
-	if r.left != none && choice == 0 {
-		return ImportRoute{ ...r, guard: Predicate.generate(world.arch)! }
-	}
-	if r.left != none && choice == 1 {
-		guard := Predicate{'!(${r.guard.text})', !r.guard.active}
-		return ImportRoute{ ...r, guard: guard }
-	}
-	count := world.imports.providers.len
-	previous := r.left or { count }
-	next := 1 + rand.intn(count)!
-	index := (previous + next) % (count + 1)
-	left := if index == count { none } else { index }
-	distance := 1 + rand.intn(count - 1)!
-	right := (index + distance) % count
-	return ImportRoute{left, right, r.guard}
+struct GlobalProvider {
+	name string
+	site Location
+}
+
+struct ImportProgram {
+	header    string
+	gate      string
+	caller    Location
+	providers []GlobalProvider
 }
 
 fn (p ImportProgram) source(route ImportRoute) string {
@@ -170,6 +141,31 @@ fn (p ImportProgram) verify(mut client Client, route ImportRoute) ! {
 	lookup.verify(mut client, p.caller, references)!
 }
 
+struct ImportRoute {
+	left  ?int
+	right int = 1
+	guard Predicate
+}
+
+fn (r ImportRoute) mutate(world &SemanticWorld) !ImportRoute {
+	choice := rand.intn(4)!
+	if r.left != none && choice == 0 {
+		return ImportRoute{ ...r, guard: Predicate.generate(world.arch)! }
+	}
+	if r.left != none && choice == 1 {
+		guard := Predicate{'!(${r.guard.text})', !r.guard.active}
+		return ImportRoute{ ...r, guard: guard }
+	}
+	count := world.imports.providers.len
+	previous := r.left or { count }
+	next := 1 + rand.intn(count)!
+	index := (previous + next) % (count + 1)
+	left := if index == count { none } else { index }
+	distance := 1 + rand.intn(count - 1)!
+	right := (index + distance) % count
+	return ImportRoute{left, right, r.guard}
+}
+
 struct EnumType {
 	name    string
 	members []string
@@ -181,13 +177,6 @@ fn EnumType.generate(slot int) !EnumType {
 	for i in 0 .. 1 + rand.intn(5)! { members << '${stem}_${i}' }
 	members.sort()
 	return EnumType{'Kind${slot}', members}
-}
-
-struct EnumResult {
-	domain EnumType
-	prefix string
-	before string
-	after  string
 }
 
 fn (domain EnumType) query(local string) !EnumResult {
@@ -206,9 +195,43 @@ fn (domain EnumType) query(local string) !EnumResult {
 	return EnumResult{domain, prefix, before, after}
 }
 
+struct EnumResult {
+	domain EnumType
+	prefix string
+	before string
+	after  string
+}
+
+fn (r EnumResult) verify(mut client Client, start Position) ! {
+	caret := Position{start.line, start.character + r.prefix.len}
+	method := DocumentMethod{ name: 'completion' }
+	reply := method.at(mut client.session, tuple_document, caret)
+	if reply.outcome !is Payload { return error(reply.encode()) }
+	payload := reply.outcome as Payload
+	list := payload.decode[lsp.CompletionList]()!
+	mut labels := list.items.map(it.label)
+	labels.sort()
+	expected := r.domain.members.filter(it.starts_with(r.prefix))
+	if labels != expected {
+		return error('${r.before}: expected ${expected}, got ${labels}')
+	}
+	for item in list.items {
+		edit := lsp.TextEdit{Range{start, caret}, item.label}
+		if item.kind == ?int(20) && item.text_edit == edit { continue }
+		return error('${r.before}: unexpected completion edit ${item}')
+	}
+}
+
 struct MutationSequence {
 	slots   []int @[required]
 	context u32
+}
+
+fn MutationSequence.pipeline() !MutationSequence {
+	count := 2 + rand.intn(5)!
+	mut slots := []int{cap: count}
+	for _ in 0 .. count { slots << rand.intn(array_steps.len)! }
+	return MutationSequence{slots, rand.u32()}
 }
 
 fn MutationSequence.tuple(count int) !MutationSequence {
@@ -287,26 +310,6 @@ fn (t MutationSequence) check_tuple(mut session SemanticSession) ! {
 	}
 }
 
-fn (r EnumResult) verify(mut client Client, start Position) ! {
-	caret := Position{start.line, start.character + r.prefix.len}
-	method := DocumentMethod{ name: 'completion' }
-	reply := method.at(mut client.session, tuple_document, caret)
-	if reply.outcome !is Payload { return error(reply.encode()) }
-	payload := reply.outcome as Payload
-	list := payload.decode[lsp.CompletionList]()!
-	mut labels := list.items.map(it.label)
-	labels.sort()
-	expected := r.domain.members.filter(it.starts_with(r.prefix))
-	if labels != expected {
-		return error('${r.before}: expected ${expected}, got ${labels}')
-	}
-	for item in list.items {
-		edit := lsp.TextEdit{Range{start, caret}, item.label}
-		if item.kind == ?int(20) && item.text_edit == edit { continue }
-		return error('${r.before}: unexpected completion edit ${item}')
-	}
-}
-
 const probe_source_path = '/app/probes.v'
 const probe_schema_path = '/app/schema.v'
 const probe_document = 'file://' + probe_source_path
@@ -319,6 +322,30 @@ enum ProbeForm {
 	initializer
 	call
 	method
+}
+
+fn (form ProbeForm) emit(mut lines []string, column int) !DiagnosticProbe {
+	prefix := match form {
+		.selector { '_ = record.' }
+		.grouped { '_ = (record).' }
+		.initializer { '_ = Record{' }
+		.call { '' }
+		.method { 'record.' }
+	}
+	row := lines.len
+	name := 'probe_${row}_${rand.u32()}'
+	start := Position{row, column + prefix.len}
+	end := Position{row, start.character + name.len}
+	range := Range{start, end}
+	base := probe_padding + prefix + name
+	if form !in [.call, .method] {
+		lines << if form == .initializer { base + ': 0}' } else { base }
+		return DiagnosticProbe{form, name, range, none}
+	}
+	call := CallProbe.generate()!
+	args := call.args.map(it.literal)
+	lines << base + '(${args.join(', ')})'
+	return DiagnosticProbe{form, name, range, call}
 }
 
 const field_forms = [ProbeForm.selector, .grouped, .initializer]
@@ -335,12 +362,6 @@ struct Scalar {
 	name    string
 	literal string
 }
-
-const probe_scalars = [
-	Scalar{'int', '7'},
-	Scalar{'string', "'bad'"},
-	Scalar{'bool', 'true'},
-]!
 
 fn (s Scalar) wrap() !Scalar {
 	value := s.literal
@@ -360,38 +381,16 @@ fn Scalar.generate() !Scalar {
 	return value
 }
 
+const probe_scalars = [
+	Scalar{'int', '7'},
+	Scalar{'string', "'bad'"},
+	Scalar{'bool', 'true'},
+]!
+
 struct CallShape {
 	required int
 	tail     ParameterTail
 	typ      string
-}
-
-struct CallProbe {
-	initial CallShape
-	changed CallShape
-	args    []Scalar
-}
-
-fn CallProbe.generate() !CallProbe {
-	tail := rand.element([ParameterTail.fixed, .optional, .variadic])!
-	required := rand.intn(5)!
-	maximum := required + int(tail == .optional)
-	actual := match rand.intn(4)! {
-		0 { int_max(0, required - 1) }
-		1 { maximum + 1 }
-		2 { required }
-		else { maximum + rand.intn(5)! }
-	}
-	typ := Scalar.generate()!
-	other := Scalar.generate()!.name
-	next := if typ.name == other { '[]' + other } else { other }
-	before := CallShape{required, tail, typ.name}
-	after := CallShape{required + 1, tail, next}
-	mut args := []Scalar{len: actual, init: typ}
-	for slot in 0 .. actual {
-		if rand.intn(3)! == 0 { args[slot] = Scalar.generate()! }
-	}
-	return CallProbe{before, after, args}
 }
 
 fn (c CallShape) parameters() string {
@@ -428,6 +427,34 @@ fn (c CallShape) check(mut out ProbeIssues, site Range, args []Scalar) ! {
 	}
 }
 
+struct CallProbe {
+	initial CallShape
+	changed CallShape
+	args    []Scalar
+}
+
+fn CallProbe.generate() !CallProbe {
+	tail := rand.element([ParameterTail.fixed, .optional, .variadic])!
+	required := rand.intn(5)!
+	maximum := required + int(tail == .optional)
+	actual := match rand.intn(4)! {
+		0 { int_max(0, required - 1) }
+		1 { maximum + 1 }
+		2 { required }
+		else { maximum + rand.intn(5)! }
+	}
+	typ := Scalar.generate()!
+	other := Scalar.generate()!.name
+	next := if typ.name == other { '[]' + other } else { other }
+	before := CallShape{required, tail, typ.name}
+	after := CallShape{required + 1, tail, next}
+	mut args := []Scalar{len: actual, init: typ}
+	for slot in 0 .. actual {
+		if rand.intn(3)! == 0 { args[slot] = Scalar.generate()! }
+	}
+	return CallProbe{before, after, args}
+}
+
 struct DiagnosticProbe {
 	form  ProbeForm
 	name  string
@@ -435,51 +462,19 @@ struct DiagnosticProbe {
 	call  ?CallProbe
 }
 
+fn (p DiagnosticProbe) check(mut issues ProbeIssues, enabled bool) ! {
+	if call := p.call {
+		signature := if enabled { call.changed } else { call.initial }
+		return signature.check(mut issues, p.range, call.args)
+	}
+	if enabled { return }
+	message := 'type `Record` has no member `${p.name}`'
+	issues.expect(p.range, 'unknown_member', message)!
+}
+
 const probe_padding = '/*中😀*/ '
 
-fn (form ProbeForm) emit(mut lines []string, column int) !DiagnosticProbe {
-	prefix := match form {
-		.selector { '_ = record.' }
-		.grouped { '_ = (record).' }
-		.initializer { '_ = Record{' }
-		.call { '' }
-		.method { 'record.' }
-	}
-	row := lines.len
-	name := 'probe_${row}_${rand.u32()}'
-	start := Position{row, column + prefix.len}
-	end := Position{row, start.character + name.len}
-	range := Range{start, end}
-	base := probe_padding + prefix + name
-	if form !in [.call, .method] {
-		lines << if form == .initializer { base + ': 0}' } else { base }
-		return DiagnosticProbe{form, name, range, none}
-	}
-	call := CallProbe.generate()!
-	args := call.args.map(it.literal)
-	lines << base + '(${args.join(', ')})'
-	return DiagnosticProbe{form, name, range, call}
-}
-
 type DiagnosticProbes = []DiagnosticProbe
-
-fn (mut files ModuleFiles) probes(enc PositionEncoding) !DiagnosticProbes {
-	mut lines := ['module main', 'fn inspect() {', 'record := Record{}']
-	mut probes := DiagnosticProbes{}
-	field := rand.element(field_forms)!
-	call := rand.element(call_forms)!
-	mut forms := [field, call]
-	for _ in 0 .. rand.intn(3)! {
-		forms << rand.element(probe_forms)!
-	}
-	rand.shuffle(mut forms)!
-	column := enc.units_in(probe_padding)
-	for form in forms { probes << form.emit(mut lines, column)! }
-	lines << '}'
-	files[probe_source_path] = lines.join(rand.element(['\n', '\r\n'])!)
-	files[probe_schema_path] = probes.schema(0)
-	return probes
-}
 
 fn (p DiagnosticProbes) schema(mask u32) string {
 	mut fields := ['module main', 'struct Record {']
@@ -498,6 +493,14 @@ fn (p DiagnosticProbes) schema(mask u32) string {
 	return fields.join('\n')
 }
 
+fn (p DiagnosticProbes) verify(report DiagnosticReport, mask u32) ! {
+	mut issues := ProbeIssues.from(report)!
+	for slot, probe in p {
+		probe.check(mut issues, mask & (u32(1) << slot) != 0)!
+	}
+	issues.finish()!
+}
+
 struct ProbeIssues {
 	items []Diagnostic
 mut:
@@ -512,16 +515,6 @@ fn (mut p ProbeIssues) expect(range Range, code string, message string) ! {
 	return error('expected ${message}, got ${json2.encode(issue)}')
 }
 
-fn (p DiagnosticProbe) check(mut issues ProbeIssues, enabled bool) ! {
-	if call := p.call {
-		signature := if enabled { call.changed } else { call.initial }
-		return signature.check(mut issues, p.range, call.args)
-	}
-	if enabled { return }
-	message := 'type `Record` has no member `${p.name}`'
-	issues.expect(p.range, 'unknown_member', message)!
-}
-
 fn ProbeIssues.from(report DiagnosticReport) !ProbeIssues {
 	if report.kind != .full || report.result_id == '' {
 		return error('expected a fresh diagnostic report')
@@ -533,12 +526,4 @@ fn ProbeIssues.from(report DiagnosticReport) !ProbeIssues {
 fn (issues ProbeIssues) finish() ! {
 	extra := issues.items[issues.next] or { return }
 	return error('unexpected ${json2.encode(extra)}')
-}
-
-fn (p DiagnosticProbes) verify(report DiagnosticReport, mask u32) ! {
-	mut issues := ProbeIssues.from(report)!
-	for slot, probe in p {
-		probe.check(mut issues, mask & (u32(1) << slot) != 0)!
-	}
-	issues.finish()!
 }

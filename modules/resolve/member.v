@@ -15,8 +15,6 @@ struct MemberSelection {
 	member ?BoundDefinition
 }
 
-const uncertain_member = MemberSelection{ fit: .unknown }
-
 fn (a MemberSelection) merge(other MemberSelection) MemberSelection {
 	if int(a.fit) > int(other.fit) { return a }
 	if int(a.fit) < int(other.fit) { return other }
@@ -25,6 +23,8 @@ fn (a MemberSelection) merge(other MemberSelection) MemberSelection {
 	if left.id == right.id { return a }
 	return MemberSelection{ fit: a.fit }
 }
+
+const uncertain_member = MemberSelection{ fit: .unknown }
 
 enum MemberAccess as u8 {
 	selector
@@ -40,8 +40,9 @@ struct MemberUse {
 	secondary DeclarationKind
 }
 
-fn (r MemberReceiver) use(role ReferenceKind, kind NominalKind) ?MemberUse {
-	instance := r is ValueType
+fn MemberUse.from(receiver MemberReceiver, role ReferenceKind,
+	kind NominalKind) ?MemberUse {
+	instance := receiver is ValueType
 	field := DeclarationKind.field
 	value := match true {
 		instance { field }
@@ -160,6 +161,18 @@ fn (q &ContainerQuery) bind(world &World,
 	return if base.head == actual.head { unknown } else { none }
 }
 
+const no_methods = []string{}
+const enum_conversions = ['from', 'from_string']
+const flag_conversions = arrays.concat(enum_conversions, 'zero')
+const enum_methods = ['str']
+const flag_methods = arrays.concat(enum_methods, 'all', 'clear', 'clear_all',
+	'has', 'is_empty', 'set', 'set_all', 'toggle')
+
+enum MemberIntent {
+	resolve
+	complete
+}
+
 @[noinit]
 struct MemberLookup {
 	MemberUse
@@ -171,65 +184,6 @@ struct MemberLookup {
 	base      ?ValueType
 }
 
-fn (s FileScope) members(receiver MemberReceiver,
-	role ReferenceKind) ?MemberLookup {
-	w := s.world
-	mut typ := match receiver {
-		ValueType { receiver }
-		TypeReceiver { receiver.ValueType }
-		else { return none }
-	}
-	head := typ.head
-	open := head is SymbolId && typ.shape.dereferenced().head() == .nominal
-	if open {
-		typ = w.bound(head as SymbolId)?
-	}
-	instance := receiver is ValueType
-	owner := if instance {
-		s.member_owner(typ)?
-	} else {
-		if typ.shape.dereferenced().head() != .nominal { return none }
-		typ.nominal()?
-	}
-	use := receiver.use(role, owner.kind)?
-	fields := use.access in [.initializer, .layout]
-	view := if fields { TypeView.initializer } else { .receiver }
-	mut base := w.representation(typ, view)
-	if fields && base?.nominal()?.kind != .aggregate { return none }
-	root := w.member_scope(owner.owner)?
-	promote := instance || role == .field
-	reach := if promote { MemberReach.promoted } else { .aliases }
-	if open { base = none }
-	return MemberLookup{use, w, root, s.module, typ.arguments, reach, base}
-}
-
-fn (s FileScope) member_owner(typ ValueType) ?Nominal {
-	shape := typ.shape.dereferenced().head()
-	head := typ.head
-	if shape == .nominal && head is Nominal { return head }
-	name := match shape {
-		.nominal {
-			if head is string { head } else { return none }
-		}
-		.array, .fixed_array { 'array' }
-		.map { 'map' }
-		else { return none }
-	}
-	w := s.world
-	builtin := w.imports.bindings[s.module]['builtin'] or { return none }
-	found := w.symbols(builtin)?.resolve(name, .exported)
-	if found !is Definition || found.kind != .structure { return none }
-	return Nominal.from(found)
-}
-
-fn (w &World) member_at(source &hir.Region, offset int) ?MemberLookup {
-	file := w.source_scope(source)?
-	body := source.enclosing(hir.Span{offset, offset})?
-	site := ReferenceCursor.at(body, offset)?
-	binder := site.binder(file, none, none)
-	return binder.member(body.reference(site.id))
-}
-
 fn (m MemberLookup) enum_type(members hir.EnumMembers) ?ValueType {
 	base := m.base?
 	if base.nominal()?.kind != .enumeration { return none }
@@ -238,11 +192,6 @@ fn (m MemberLookup) enum_type(members hir.EnumMembers) ?ValueType {
 		m.find(.enum_member, name).member?
 	}
 	return base
-}
-
-enum MemberIntent {
-	resolve
-	complete
 }
 
 fn (m MemberLookup) select(name string, use MemberIntent) MemberSelection {
@@ -256,7 +205,7 @@ fn (m MemberLookup) select(name string, use MemberIntent) MemberSelection {
 	return m.find(.method, name)
 }
 
-fn (m &MemberLookup) find(kind DeclarationKind, name string) MemberSelection {
+fn (m MemberLookup) find(kind DeclarationKind, name string) MemberSelection {
 	key := kind.member_name(name)
 	query := MemberQuery{kind, m.access, m.module_id, key, m.arguments}
 	selected := query.search(m.world, m.root, m.reach)
@@ -267,14 +216,14 @@ fn (m &MemberLookup) find(kind DeclarationKind, name string) MemberSelection {
 	return extensions.select(method, m.world)
 }
 
-fn (m &MemberLookup) container() ?ValueType {
+fn (m MemberLookup) container() ?ValueType {
 	if m.access != .selector || m.reach != .promoted { return none }
 	typ := m.base?
 	layer := typ.shape.head()
 	return if layer in [.array, .fixed_array, .map] { typ } else { none }
 }
 
-fn (m &MemberLookup) missing(ref hir.Reference) ?MissingMember {
+fn (m MemberLookup) missing(ref hir.Reference) ?MissingMember {
 	name := ref.name
 	if name == '' { return none }
 	base := m.base?
@@ -336,14 +285,7 @@ fn (m &MemberLookup) collect_names(start int, prefixes [2]string,
 	return slot
 }
 
-const no_methods = []string{}
-const enum_conversions = ['from', 'from_string']
-const flag_conversions = arrays.concat(enum_conversions, 'zero')
-const enum_methods = ['str']
-const flag_methods = arrays.concat(enum_methods, 'all', 'clear', 'clear_all',
-	'has', 'is_empty', 'set', 'set_all', 'toggle')
-
-fn (m &MemberLookup) enum_methods() []string {
+fn (m MemberLookup) enum_methods() []string {
 	if m.primary == m.secondary { return no_methods }
 	root := m.world.facts.members.scopes[m.root].Nominal
 	if root.kind !in [.alias, .enumeration] { return no_methods }

@@ -20,6 +20,13 @@ pub enum TreeOutput {
 	discard
 }
 
+@[noinit]
+pub struct BodyMark {
+	offset   int
+	entries  int
+	overflow int
+}
+
 pub struct Builder {
 mut:
 	output  TreeOutput
@@ -75,13 +82,6 @@ pub fn (mut b Builder) token(kind lexer.Kind, width int) {
 	if b.output == .discard { return }
 	b.offset += width
 	b.entries.append(NativeEntry{.token, kind, width, 1})
-}
-
-@[noinit]
-pub struct BodyMark {
-	offset   int
-	entries  int
-	overflow int
 }
 
 pub fn (b &Builder) mark_body() BodyMark {

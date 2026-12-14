@@ -39,12 +39,6 @@ pub fn Binding.cast(node Element) ?Binding {
 	return Binding{token, mutable}
 }
 
-pub struct Bindings {
-	Walk
-mut:
-	mutable bool
-}
-
 pub fn Binding.names(node Element) Bindings {
 	walk := match node.kind {
 		.expression_list, .guard_bindings, .lambda_parameters {
@@ -53,6 +47,12 @@ pub fn Binding.names(node Element) Bindings {
 		else { Walk.single(node) }
 	}
 	return Bindings{ Walk: walk }
+}
+
+pub struct Bindings {
+	Walk
+mut:
+	mutable bool
 }
 
 pub fn (mut b Bindings) next() ?Binding {
@@ -78,8 +78,8 @@ pub:
 pub fn VariantPattern.cast(list Element) ?VariantPattern {
 	pattern := list.children().only_node()?
 	call := pattern.lookup(.call_expression)?
-	mut children := call.children()
-	selector := Selector.cast(children.node()?)?
+	head, children := call.split_node()?
+	selector := Selector.cast(head)?
 	owner := NominalHead.cast(selector.receiver?)?
 	arg := children.only_node()?
 	mutable := arg.kind == .argument && arg.after(.kw_mut) != none
@@ -87,6 +87,33 @@ pub fn VariantPattern.cast(list Element) ?VariantPattern {
 	bound := Binding.cast(name)?
 	payload := Binding{bound.token, mutable || bound.mutable}
 	return VariantPattern{owner, selector.name()?, payload}
+}
+
+struct Separated {
+	left      ?Element
+	separator Element
+	right     Element
+}
+
+fn Separated.read(node Element, separator lexer.Kind) ?Separated {
+	mut left := ?Element(none)
+	mut marker := ?Element(none)
+	mut right := ?Element(none)
+	for part in node.children() {
+		if part.kind == .token && part.token.is_trivia() { continue }
+		if right != none { return none }
+		if marker != none {
+			right = part
+			continue
+		}
+		if part.token == separator {
+			marker = part
+			continue
+		}
+		if left != none { return none }
+		left = part
+	}
+	return Separated{left, marker?, right?}
 }
 
 pub struct KeyValue {
@@ -97,15 +124,14 @@ pub:
 
 pub fn KeyValue.read(node Element, form Kind) ?KeyValue {
 	if node.kind != form { return none }
-	mut parts := node.children()
-	key := parts.part()?
-	if parts.part()?.token != .colon { return none }
-	value := parts.part()?
-	if value.kind == .token || parts.part() != none { return none }
+	parts := Separated.read(node, .colon)?
+	key := parts.left?
+	if parts.right.kind == .token { return none }
 	if form != .map_entry {
-		if form != .field_initializer || !key.token.is_word() { return none }
+		if form != .field_initializer { return none }
+		if !key.token.is_word() { return none }
 	}
-	return KeyValue{key, value}
+	return KeyValue{key, parts.right}
 }
 
 pub enum AssignmentMode as u8 {
@@ -113,6 +139,12 @@ pub enum AssignmentMode as u8 {
 	parallel
 	compound
 	iteration
+}
+
+pub struct BindingLayout {
+pub:
+	offset int
+	width  int = 1
 }
 
 @[noinit]
@@ -155,12 +187,6 @@ pub fn Assignment.cast(node Element) ?Assignment {
 	mut names := Binding.names(left)
 	names.mutable = mutable
 	return Assignment{names, values, mode}
-}
-
-pub struct BindingLayout {
-pub:
-	offset int
-	width  int = 1
 }
 
 pub fn (a Assignment) layout(control Control) ?BindingLayout {
@@ -238,16 +264,16 @@ pub fn Name.embedded(node Element) ?Element {
 pub fn Name.spelling(node Element) ?Name {
 	mut tokens := node.children()
 	if node.kind == .token { tokens = Walk.single(node) }
-	first := tokens.token()?
-	mut last := first
-	mut width := first.end - first.start
-	for {
-		token := tokens.token() or { break }
+	mut start := node.end
+	mut width := 0
+	mut last := ?lexer.Token(none)
+	for token in tokens {
+		if !token.is_significant_token() { continue }
+		if last == none { start = token.start }
 		width += token.end - token.start
-		last = token
+		last = lexer.Token{token.token, token.start, token.end}
 	}
-	tail := lexer.Token{last.token, last.start, last.end}
-	return Name{width, node, first.start, tail}
+	return Name{width, node, start, last?}
 }
 
 pub fn (n Name) text() string {
@@ -278,12 +304,13 @@ pub:
 }
 
 pub fn NamePath.cast(node Element) ?NamePath {
-	if node.kind in [.name, .guard_binding] {
+	if node.kind == .guard_binding {
 		binding := Binding.cast(node)?
 		return NamePath{ root: binding.token }
 	}
-	if node.kind !in [.named_type, .qualified_type, .member_expression] {
-		return none
+	match node.kind {
+		.name, .named_type, .qualified_type, .member_expression {}
+		else { return none }
 	}
 	mut root := node
 	mut members := []Element{}
@@ -328,9 +355,8 @@ pub fn NominalHead.cast(node Element) ?NominalHead {
 	if node.kind !in [.generic_type, .bracket_application, .index_expression] {
 		return NominalHead{ path: NamePath.cast(node)? }
 	}
-	mut children := node.children()
-	path := NamePath.cast(children.node()?)?
-	return NominalHead{path, children}
+	head, args := node.split_node()?
+	return NominalHead{NamePath.cast(head)?, args}
 }
 
 @[noinit]
@@ -378,16 +404,11 @@ pub:
 
 pub fn Selector.cast(node Element) ?Selector {
 	if node.kind != .member_expression { return none }
-	mut parts := node.children()
-	mut dot := parts.part()?
-	mut receiver := ?Element(none)
-	if dot.kind != .token {
-		receiver = dot
-		dot = parts.part()?
-	}
-	if dot.token != .dot { return none }
-	name := parts.part()?
-	if parts.part() != none { return none }
+	parts := Separated.read(node, .dot)?
+	receiver := parts.left
+	if receiver != none && receiver.kind == .token { return none }
+	dot := parts.separator
+	name := parts.right
 	if name.kind == .missing { return Selector{receiver, dot.start, dot} }
 	if name.kind != .token || !name.token.is_word() { return none }
 	return Selector{receiver, dot.start, name}

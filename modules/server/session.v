@@ -1,12 +1,10 @@
 module server
 
+import modules.analysis { File }
 import modules.formatting { DocumentFormatter }
 import modules.lsp {
-	FoldingRange,
-	SymbolDocument,
 	DocumentParams,
-	DocumentRangeParams,
-	NavigationCapabilities,
+	PositionParams,
 	ServerCapabilities,
 	TokenDeltaParams,
 }
@@ -21,23 +19,15 @@ import modules.rpc {
 }
 import modules.task { Control }
 import modules.vfs
-import modules.project {
-	WorkspaceInputs,
-	RenamePlan,
-	PathRenames,
-	ImportInputs,
-	ImportLookup,
-	RunFile,
-	Workspace,
-}
+import modules.project { WorkspaceInputs, RenamePlan, PathRenames }
 
 pub interface WorkspaceSource {
 	project.PathResolver
 
 	read(uri string) !string
-	run_file(uri string) !RunFile
-	imports(uri string, inputs ImportInputs) !ImportLookup
-	discover(input WorkspaceInputs) !Workspace
+	run_file(uri string) !project.RunFile
+	imports(uri string, inputs project.ImportInputs) !project.ImportLookup
+	discover(input WorkspaceInputs) !project.Workspace
 	rename_files(moves PathRenames, input WorkspaceInputs) !RenamePlan
 }
 
@@ -105,6 +95,84 @@ fn (mut q RefreshQueue) dispatch() Action {
 	return Silent{}
 }
 
+pub struct Silent {}
+
+pub struct Exit {
+pub:
+	code int
+}
+
+pub type Action = DocumentJob | Exit | Silent | rpc.Notification | rpc.Request | rpc.Response
+
+@[params]
+pub struct RequestContext {
+	Control
+	output     ?&Outbox
+	background ?Registration
+}
+
+const request_cancelled = Fault{.request_cancelled, 'request cancelled'}
+
+struct Call {
+	Request
+	RequestContext
+}
+
+fn (call Call) execute(mut session Session) Action {
+	call.poll(0) or { return Response.failure(call.id, request_cancelled) }
+	action := session.request(call) or {
+		Action(Response.failure(call.id, err))
+	}
+	call.poll(0) or { return Response.failure(call.id, request_cancelled) }
+	return action
+}
+
+type RequestHandler = fn (mut Session, Call) !Payload
+
+const request_handlers = map[string]RequestHandler{
+	'textDocument/diagnostic':           DiagnosticReports.document
+	'workspace/diagnostic':              DiagnosticReports.workspace
+	'textDocument/documentSymbol':       StructureReports.serve
+	'workspace/willRenameFiles':         WorkspaceRename.relocate
+	'workspace/symbol':                  SymbolIndexer.search
+	'workspaceSymbol/resolve':           SymbolIndexer.resolve
+	'textDocument/selectionRange':       StructureReports.selection
+	folding_method:                      StructureReports.serve
+	'textDocument/semanticTokens/full':  TokenCache.serve[DocumentParams]
+	token_range_method:                  range_tokens
+	token_delta_method:                  TokenCache.serve[TokenDeltaParams]
+	'textDocument/hover':                DocumentPosition.hover
+	'completionItem/resolve':            Suggestions.resolve
+	'textDocument/completion':           Suggestions.list
+	'textDocument/signatureHelp':        DocumentPosition.signature
+	'textDocument/documentColor':        DocumentColors.list
+	'textDocument/colorPresentation':    DocumentColors.present
+	'textDocument/documentLink':         StructureReports.links
+	'documentLink/resolve':              StructureReports.resolve_link
+	'textDocument/inlayHint':            InlayQuery.list
+	'inlayHint/resolve':                 InlayQuery.resolve
+	goto_declaration:                    DocumentPosition.navigate
+	'textDocument/definition':           DocumentPosition.navigate
+	goto_type:                           DocumentPosition.navigate
+	goto_impl:                           DocumentPosition.navigate
+	prepare_calls_method:                DocumentPosition.prepare
+	'textDocument/prepareTypeHierarchy': DocumentPosition.prepare
+	incoming_calls_method:               HierarchyQuery.request
+	outgoing_calls_method:               HierarchyQuery.request
+	supertypes_method:                   HierarchyQuery.request
+	'typeHierarchy/subtypes':            HierarchyQuery.request
+	'textDocument/references':           ReferenceSet.request
+	'codeLens/resolve':                  FileLenses.resolve
+	'textDocument/codeLens':             FileLenses.list
+	'workspace/executeCommand':          FileLenses.execute
+	'textDocument/codeAction':           CodeActions.list
+	'codeAction/resolve':                CodeActions.resolve
+	'textDocument/prepareRename':        RenameBinding.prepare
+	'textDocument/rename':               WorkspaceRename.request
+	'textDocument/documentHighlight':    DocumentPosition.highlights
+	'textDocument/onTypeFormatting':     DocumentJob.on_type
+}
+
 @[heap; noinit]
 pub struct Session {
 	formatter ?DocumentFormatter
@@ -113,7 +181,7 @@ mut:
 	documents          Documents
 	outline_options    lsp.SymbolOptions
 	fold_options       lsp.FoldingOptions
-	navigation         NavigationCapabilities
+	navigation         lsp.NavigationCapabilities
 	hover_format       lsp.MarkupKind
 	token_options      lsp.TokenOptions
 	refresh            RefreshQueue
@@ -136,98 +204,17 @@ pub fn Session.new(store &vfs.Store, source WorkspaceSource,
 	}
 }
 
-pub struct Silent {}
-
-pub struct Exit {
-pub:
-	code int
-}
-
-pub type Action = DocumentJob | Exit | Silent | rpc.Notification | rpc.Request | rpc.Response
-
-@[params]
-pub struct RequestContext {
-	Control
-	output     ?&Outbox
-	background ?Registration
-}
-
-struct Call {
-	Request
-	RequestContext
-}
-
-const request_cancelled = Fault{.request_cancelled, 'request cancelled'}
-
-fn (call Call) execute(mut session Session) Action {
-	call.poll(0) or { return Response.failure(call.id, request_cancelled) }
-	action := session.request(call) or {
-		Action(Response.failure(call.id, err))
-	}
-	call.poll(0) or { return Response.failure(call.id, request_cancelled) }
-	return action
-}
-
-pub fn (mut s Session) handle(message Message, context RequestContext) Action {
-	s.documents.files.cancel_with(context.token)
+pub fn (mut s Session) handle(message Message, ctx RequestContext) Action {
+	s.documents.files.cancel_with(ctx.token)
 	defer {
 		s.documents.files.cancel_with(none)
 		s.documents.trim()
 	}
 	return match message {
-		Request {
-			call := Call{message, context}
-			call.execute(mut s)
-		}
+		Request { Call{message, ctx}.execute(mut s) }
 		Notification { s.notification(message) }
 		Response { s.acknowledged(message) }
 	}
-}
-
-type RequestHandler = fn (mut Session, Call) !Payload
-
-const request_handlers = map[string]RequestHandler{
-	'textDocument/diagnostic':           Session.diagnostic
-	'workspace/diagnostic':              Session.workspace_diagnostics
-	'textDocument/documentSymbol':       Session.structure[SymbolDocument]
-	'workspace/willRenameFiles':         Session.will_rename_files
-	'workspace/symbol':                  Session.workspace_symbols
-	'workspaceSymbol/resolve':           Session.resolve_symbol
-	'textDocument/selectionRange':       Session.selection_ranges
-	'textDocument/foldingRange':         Session.structure[FoldingRange]
-	'textDocument/semanticTokens/full':  Session.tokens[DocumentParams]
-	token_range_method:                  Session.tokens[DocumentRangeParams]
-	token_delta_method:                  Session.tokens[TokenDeltaParams]
-	'textDocument/hover':                Session.hover
-	'completionItem/resolve':            Session.resolve_completion
-	'textDocument/completion':           Session.completion
-	'textDocument/signatureHelp':        Session.signature_help
-	'textDocument/documentColor':        Session.document_colors
-	'textDocument/colorPresentation':    Session.color_presentation
-	'textDocument/documentLink':         Session.document_links
-	'documentLink/resolve':              Session.resolve_link
-	'textDocument/inlayHint':            Session.inlay_hints
-	'inlayHint/resolve':                 Session.resolve_inlay
-	goto_declaration:                    Session.navigate
-	'textDocument/definition':           Session.navigate
-	goto_type:                           Session.navigate
-	goto_impl:                           Session.navigate
-	prepare_calls_method:                Session.prepare_hierarchy
-	'textDocument/prepareTypeHierarchy': Session.prepare_hierarchy
-	incoming_calls_method:               Session.hierarchy
-	outgoing_calls_method:               Session.hierarchy
-	supertypes_method:                   Session.hierarchy
-	'typeHierarchy/subtypes':            Session.hierarchy
-	'textDocument/references':           Session.references
-	'codeLens/resolve':                  Session.resolve_lens
-	'textDocument/codeLens':             Session.code_lenses
-	'workspace/executeCommand':          Session.execute_command
-	'textDocument/codeAction':           Session.code_actions
-	'codeAction/resolve':                Session.resolve_action
-	'textDocument/prepareRename':        Session.prepare_rename
-	'textDocument/rename':               Session.rename
-	'textDocument/documentHighlight':    Session.document_highlights
-	'textDocument/onTypeFormatting':     Session.on_type_formatting
 }
 
 fn (mut s Session) request(request Call) !Action {
@@ -248,13 +235,12 @@ fn (mut s Session) request(request Call) !Action {
 		s.state = .shutdown
 		return Response{request.id, Payload{}}
 	}
-	if format := external_formats[request.method] {
-		return format(mut s, request)
+	method := request.method
+	if handler := request_handlers[method] {
+		return Response{request.id, handler(mut s, request)!}
 	}
-	handler := request_handlers[request.method] or {
-		return Fault{.method_not_found, 'unknown method: ${request.method}'}
-	}
-	return Response{request.id, handler(mut s, request)!}
+	if format := external_formats[method] { return format(mut s, request) }
+	return Fault{.method_not_found, 'unknown method: ${method}'}
 }
 
 fn (mut s Session) initialize(request Request) !Payload {
@@ -328,6 +314,41 @@ fn (mut s Session) configure(params lsp.InitializeParams) !ServerCapabilities {
 	}
 }
 
+fn (s &Session) watch_workspace() Action {
+	if !s.watch_files {
+		return Silent{}
+	}
+	watcher := lsp.FileSystemWatcher{'**/{*.v,v.mod,.v.mod.stop}'}
+	options := lsp.FileWatchOptions{[watcher]}
+	registration := lsp.Registration{
+		id:               'workspace-files'
+		method:           'workspace/didChangeWatchedFiles'
+		register_options: options
+	}
+	params := lsp.RegistrationParams{[registration]}
+	return Request{
+		id:     'workspace-files'
+		method: 'client/registerCapability'
+		params: Payload.from(params)
+	}
+}
+
+fn (mut s Session) acknowledged(response Response) Action {
+	id := response.id or { return Silent{} }
+	if id !is string { return Silent{} }
+	if id != 'workspace-files' {
+		return s.refresh.acknowledge(id, response)
+	}
+	if response.outcome !is RemoteError {
+		return Silent{}
+	}
+	detail := response.outcome.message
+	message := lsp.LogMessage{
+		message: 'file watching registration failed: ${detail}'
+	}
+	return Notification{'window/logMessage', Payload.from(message)}
+}
+
 fn (mut s Session) notification(note Notification) Action {
 	if note.method == 'exit' {
 		return Exit{if s.state == .shutdown { 0 } else { 1 }}
@@ -340,12 +361,37 @@ fn (mut s Session) notification(note Notification) Action {
 		return Silent{}
 	}
 	mut d := &s.documents
-	before := d.workspace_version()
+	before := WorkspaceVersion.of(d)
 	d.synchronize(note) or {
 		message := lsp.LogMessage{ message: '${note.method}: ${err.msg()}' }
 		return Notification{'window/logMessage', rpc.Payload.from(message)}
 	}
 	if s.refresh.len == 0 { return Silent{} }
-	scope := d.refresh_scope(before) or { return Silent{} }
+	scope := before.refresh(d) or { return Silent{} }
 	return s.refresh.changed(scope)
+}
+
+fn (mut s Session) prime_workspace() ! {
+	mut d := &s.documents
+	read := WorkspaceRead.open(mut d, .consumers)!
+	indexer := SymbolIndexer{d.files.OutlineScanner, &read}
+	indexer.prepare()!
+	if !s.completion_options.auto_import { return }
+	open := d.store.open_files()
+	if open.len == 0 { return }
+	view := d.project_view(open.last())!
+	ExportRequest.open(mut d, view.uri)!
+}
+
+fn (mut s Session) position(params PositionParams) !DocumentPosition {
+	view := s.documents.view(params.text_document.uri)!
+	encoding := s.documents.encoding
+	offset := params.position.offset(view.text, encoding)!
+	source := s.documents.files.source(view)!
+	return DocumentPosition{source, offset, &s.documents}
+}
+
+fn (mut s Session) analysis(uri string) !File {
+	view := s.documents.view(uri)!
+	return s.documents.files.parse(view, .file)
 }

@@ -23,14 +23,16 @@ struct FileLenses {
 	entry DeclarationRole
 }
 
-fn (s &Session) file_lenses(view View, has_entries bool) FileLenses {
-	options := s.lenses
+fn FileLenses.from(session &Session, view View,
+	has_entries bool) FileLenses {
+	options := session.lenses
 	local := FileLenses{view, options, .ordinary}
 	if !has_entries { return local }
 	if !options.runnables() && !options.references_to(.function) {
 		return local
 	}
-	run := s.documents.workspace_source.run_file(view.uri) or { return local }
+	source := session.documents.workspace_source
+	run := source.run_file(view.uri) or { return local }
 	return FileLenses{view, options, DeclarationRole.entry(run.mode)}
 }
 
@@ -82,33 +84,33 @@ fn (f &FileLenses) encode(outline Outline,
 	return output.finish()
 }
 
-fn (mut s Session) code_lenses(request Call) !Payload {
+fn FileLenses.list(mut session Session, request Call) !Payload {
 	params := request.arguments[lsp.DocumentParams]()!
-	if s.lenses.provider() == none {
+	if session.lenses.provider() == none {
 		return Payload.from([]DeferredLens[Range]{})
 	}
-	mut d := &s.documents
+	mut d := &session.documents
 	view := d.view(params.text_document.uri)!
-	all := s.lenses.locations != ''
+	all := session.lenses.locations != ''
 	mode := if all { OutlineMode.full } else { .entries }
 	outline := d.files.symbols(view, mode)!
-	file := s.file_lenses(view, outline.entries.len > 0)
+	file := FileLenses.from(session, view, outline.entries.len > 0)
 	report := file.encode(outline, mut d)!
-	s.refresh.observe(lens_refresh, .document)
+	session.refresh.observe(lens_refresh, .document)
 	return report
 }
 
-fn (mut s Session) resolve_lens(request Call) !Payload {
+fn FileLenses.resolve(mut session Session, request Call) !Payload {
 	lens := request.arguments[DeferredLens[lsp.InputRange]]()!
 	invalid := Fault{.invalid_params, 'invalid code lens'}
 	range := lens.range.range() or { return invalid }
 	data := lens.data or { return request.params or { return invalid } }
-	mut d := &s.documents
+	mut d := &session.documents
 	view := d.snapshot(data.source)!
 	offset := view.text.offset(range.start, d.encoding) or { return invalid }
 	outline := d.files.symbols(view, .full)!
 	row := outline.at(offset) or { return invalid }
-	file := s.file_lenses(view, row.role == .test)
+	file := FileLenses.from(session, view, row.role == .test)
 	if !file.offers(row, data.kind) { return invalid }
 	source := d.files.source(view)!
 	if source.range(row.selection, d.encoding)! != range { return invalid }
@@ -122,19 +124,18 @@ fn (mut s Session) resolve_lens(request Call) !Payload {
 		}
 	}
 	targets := LensLocations{document.uri, range.start, hits}
-	return Payload.from(targets.lens(s.lenses.locations, data.kind, range))
+	command := session.lenses.locations
+	return Payload.from(targets.lens(command, data.kind, range))
 }
 
-fn (mut s Session) execute_command(request Call) !Payload {
+fn FileLenses.execute(mut session Session, request Call) !Payload {
 	params := request.arguments[lsp.ExecuteRunnableParams]()!
-	if !s.lenses.runnables() || params.command != lsp.resolve_runnable {
+	allowed := session.lenses.runnables()
+	if !allowed || params.command != lsp.resolve_runnable {
 		return Fault{.invalid_params, 'unknown command'}
 	}
-	plan := s.documents.run_plan(params.arguments[0])!
-	return Payload.from(plan)
-}
-
-fn (mut d Documents) run_plan(anchor RunnableAnchor) !lsp.RunPlan {
+	mut d := &session.documents
+	anchor := params.arguments[0]
 	stale := Fault{.content_modified, 'runnable document has changed'}
 	id := d.store.id(anchor.uri) or { return stale }
 	view := d.snapshot(FileAnchor{id, anchor.revision})!
@@ -147,5 +148,5 @@ fn (mut d Documents) run_plan(anchor RunnableAnchor) !lsp.RunPlan {
 	row := outline.at(anchor.offset) or { return invalid }
 	if row.role != DeclarationRole.entry(run.mode) { return invalid }
 	invocation := run.invocation(row.name)
-	return lsp.RunPlan{invocation, document}
+	return Payload.from(lsp.RunPlan{invocation, document})
 }

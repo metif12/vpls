@@ -68,7 +68,7 @@ pub fn (s Selection) format(uri string, driver DocumentFormatter,
 	input := Document{uri, s.source.content}
 	output := driver.format(input, control)!
 	control.poll(0)!
-	change := s.source.formatted_edit(output)!
+	change := text.FormattedEdit.between(s.source, output)!
 	edit := change.Replacement
 	if edit.start == edit.end && edit.text.len == 0 { return [] }
 	mut pending := s

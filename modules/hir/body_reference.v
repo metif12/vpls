@@ -13,6 +13,10 @@ pub fn (a ReferenceId) < (other ReferenceId) bool {
 	return a.index < other.index
 }
 
+fn (id ReferenceId) bit() u64 {
+	return u64(1) << (id.index % input_word_bits)
+}
+
 enum OperandKind as u8 {
 	none
 	reference
@@ -33,64 +37,31 @@ pub:
 	kind ReferenceKind
 }
 
-struct Spelling {
-pub:
-	name string
+pub fn (r ReferenceUse) operand(body &Body) ?ExpectedType {
+	if r.source == .none { return none }
+	if r.source == .stored { return body.operands[r.slot] }
+	origin := ValueOrigin{ root: ReferenceId{r.slot} }
+	return ExpectedType{ source: origin }
 }
 
-type InternedName = &Spelling
-
-type NamePool = map[string]InternedName
-
-const unnamed = &Spelling{}
-
-fn (mut names NamePool) intern(word string) InternedName {
-	if known := names[word] { return known }
-	spelling := &Spelling{word.clone()}
-	names[word] = spelling
-	return spelling
-}
-
-@[noinit]
-pub struct Reference {
-	ReferenceUse
-	InternedName = unnamed
+struct ReferenceFacts {
 pub:
-	scope      ScopeId
+	name       string
 	refinement ?&Refinement
 }
 
-pub fn (a Reference) == (other Reference) bool {
-	if a.ReferenceUse != other.ReferenceUse { return false }
-	if a.scope != other.scope { return false }
-	return a.name == other.name && a.refinement == other.refinement
+type SharedReference = &ReferenceFacts
+
+type NamePool = map[string]SharedReference
+
+fn (mut names NamePool) intern(word string) SharedReference {
+	if known := names[word] { return known }
+	facts := &ReferenceFacts{ name: word.clone() }
+	names[word] = facts
+	return facts
 }
 
-pub fn (r Reference) identifier() string {
-	return Identifier.unescape(r.name)
-}
-
-pub fn (r Reference) unqualified() bool {
-	if r.source != .none { return false }
-	return r.kind !in [.implicit_member, .pattern, .field, .computed]
-}
-
-pub fn (r ReferenceUse) operand(body &Body) ?ExpectedType {
-	return match r.source {
-		.none { none }
-		.reference, .path {
-			origin := ValueOrigin{ root: ReferenceId{r.slot} }
-			ExpectedType{ source: origin }
-		}
-		.stored { body.operands[r.slot] }
-	}
-}
-
-pub fn (r Reference) qualifier(body &Body) ?ReferenceId {
-	if r.source != .path { return none }
-	id := ReferenceId{r.slot}
-	return if body.reference(id).unqualified() { id } else { none }
-}
+const unnamed = &ReferenceFacts{}
 
 pub enum ReferenceKind as u8 {
 	value
@@ -107,8 +78,53 @@ pub enum ReferenceKind as u8 {
 	pattern
 }
 
+fn ReferenceKind.sql(word string) ?ReferenceKind {
+	return match word {
+		'insert', 'upsert', 'update', 'create', 'drop' { .value }
+		'limit', 'offset' { .value }
+		'from', 'into', 'join' { .type_name }
+		'left', 'right', 'inner', 'full', 'cross' { .type_name }
+		else { none }
+	}
+}
+
 pub fn (kind ReferenceKind) enum_shorthand() bool {
 	return kind in [.implicit_member, .pattern]
+}
+
+@[noinit]
+pub struct Reference {
+	ReferenceUse
+	SharedReference = unnamed
+pub:
+	scope ScopeId
+}
+
+pub fn (a Reference) == (other Reference) bool {
+	if a.scope != other.scope { return false }
+	if a.ReferenceUse != other.ReferenceUse { return false }
+	return a.name == other.name && a.refinement == other.refinement
+}
+
+fn (r Reference) refined(proof ?&Refinement) Reference {
+	if proof == none && r.refinement == none { return r }
+	facts := &ReferenceFacts{r.name, proof}
+	return Reference{r.ReferenceUse, facts, r.scope}
+}
+
+pub fn (r Reference) identifier() string {
+	return Identifier.unescape(r.name)
+}
+
+pub fn (r Reference) unqualified() bool {
+	if r.source != .none { return false }
+	return r.kind !in [.implicit_member, .pattern, .field, .computed]
+}
+
+pub fn (r Reference) qualifier(body &Body) ?ReferenceId {
+	if r.source != .path { return none }
+	id := ReferenceId{r.slot}
+	return if body.reference(id).unqualified() { id } else { none }
 }
 
 pub fn (r Reference) occurrence(body &Body) OccurrenceKind {
@@ -127,22 +143,11 @@ struct InputWord {
 
 type InputSet = []u64
 
-fn (id ReferenceId) bit() u64 {
-	return u64(1) << (id.index % input_word_bits)
-}
-
 fn (mut s InputSet) include(root ValueRoot) {
 	if root !is ReferenceId { return }
 	index := root.index / input_word_bits
 	for s.len <= index { s << u64(0) }
 	s[index] |= root.bit()
-}
-
-@[noinit]
-pub struct BodyInputs {
-	words []InputWord
-pub:
-	len int
 }
 
 fn (mut s InputSet) resolve(body &BodyDetails) BodyInputs {
@@ -164,6 +169,13 @@ fn (mut s InputSet) resolve(body &BodyDetails) BodyInputs {
 		count += ones_count_64(bits)
 	}
 	return BodyInputs{words, count}
+}
+
+@[noinit]
+pub struct BodyInputs {
+	words []InputWord
+pub:
+	len int
 }
 
 pub fn (b BodyInputs) slot(id ReferenceId) ?int {

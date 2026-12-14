@@ -1,7 +1,6 @@
 module main
 
-import encoding.utf8
-import modules.analysis { Project, Source }
+import modules.analysis { File, Project, Source }
 import modules.project { Module }
 import modules.testkit.semantic { ProjectModel }
 import modules.vfs { FileId, Store }
@@ -29,7 +28,7 @@ fn (s &BodyNameSample) verify(library string) ! {
 	mut lr := analysis.Files.new(store)
 	mut ar := analysis.Files.new(store)
 	view := store.view(app)!
-	file := semantic.file(.file, view.text)!
+	file := File.parse(view.text, .file)!
 	assert file.syntax.diagnostics.len == 0, s.content
 	source := ar.source(view)!
 	dependency := store.view(lib)!
@@ -214,7 +213,7 @@ fn (mut s BodyNameSample) embedding_flow() !string {
 	return declarations
 }
 
-fn Campaign.body_names() ! {
+fn BodyNameSample.run() ! {
 	forms := {
 		'api.make()':                                   'make'
 		'consume(value)':                               'blocked_value'
@@ -346,8 +345,5 @@ fn Campaign.body_names() ! {
 		'pub fn mapped() map[string]Item {}\n' + shape +
 		'pub const value = 42\npub enum Color { red }\n' + aliases + embeds
 	sample.verify(library)!
-	mutated := Campaign.mutate(sample.content)!
-	if utf8.validate_str(mutated) {
-		Campaign.project_text(mutated)!
-	}
+	DefinitionSample.mutate(sample.content)!
 }

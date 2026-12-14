@@ -21,8 +21,7 @@ pub fn (root Element) module_name() string {
 
 pub fn (root Element) module_identifier() ?Element {
 	header := root.lookup(.module_declaration)?
-	mut tokens := header.after(.kw_module)?
-	return tokens.token()
+	return header.after(.kw_module)?.first_token()
 }
 
 pub fn (list Element) has_attribute(name string) bool {
@@ -32,6 +31,13 @@ pub fn (list Element) has_attribute(name string) bool {
 		mut parts := attr.walk()
 		word := parts.token() or { continue }
 		if word.matches(name) && parts.token() == none { return true }
+	}
+	return false
+}
+
+pub fn (e Element) contains(kind Kind) bool {
+	for index in e.index .. e.limit {
+		if e.tree.entry(index).kind == kind { return true }
 	}
 	return false
 }
@@ -159,15 +165,29 @@ pub fn (e Element) ungroup() ?Element {
 }
 
 pub fn (e Element) lookup(kind Kind) ?Element {
-	mut children := e.children()
-	return children.seek(kind)
+	for child in e.children() {
+		if child.kind == kind { return child }
+	}
+	return none
+}
+
+pub fn (e Element) following(child Element) Walk {
+	assert voidptr(e.tree) == voidptr(child.tree)
+	assert child.index > e.index && child.limit <= e.limit
+	return Walk{e.tree, e.limit, false, child.limit, child.end}
+}
+
+pub fn (e Element) split_node() ?(Element, Walk) {
+	for child in e.children() {
+		if child.kind != .token { return child, e.following(child) }
+	}
+	return none
 }
 
 pub fn (e Element) after(kind lexer.Kind) ?Walk {
-	mut tokens := e.children()
-	for {
-		token := tokens.token()?
-		if token.token == kind { return tokens }
+	for child in e.children() {
+		if child.token != kind { continue }
+		if child.is_significant_token() { return e.following(child) }
 	}
 	return none
 }

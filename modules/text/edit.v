@@ -10,16 +10,19 @@ pub:
 	after  int
 }
 
-enum Edge {
-	prefix
-	suffix
-}
-
 pub fn Change.between(before string, after string) Change {
 	limit := int_min(before.len, after.len)
+	if after.starts_with(before) || before.starts_with(after) {
+		return Change{limit, before.len, after.len}
+	}
 	start := Edge.prefix.common(before, after, limit)
 	shared := Edge.suffix.common(before, after, limit - start)
 	return Change{start, before.len - shared, after.len - shared}
+}
+
+enum Edge {
+	prefix
+	suffix
 }
 
 fn (edge Edge) common(before string, after string, limit int) int {
@@ -62,11 +65,6 @@ pub fn Replacement.between(old string, new string, base int) !Replacement {
 pub fn (e Replacement) changes_lines(source string) bool {
 	removed := source.substr_unsafe(e.start, e.end)
 	return e.text.contains_any('\r\n') || removed.contains_any('\r\n')
-}
-
-fn (s Source) splits_position(at int) bool {
-	if at == 0 || at >= s.content.len { return false }
-	return s.content[at] & 0xc0 == 0x80 || s.inside_crlf(at)
 }
 
 fn (e Replacement) validate(source Source, from int) ! {

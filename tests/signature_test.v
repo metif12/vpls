@@ -1,6 +1,5 @@
 module main
 
-import modules.testkit.semantic
 import modules.analysis
 import modules.project { Module }
 import modules.text { Edit }
@@ -19,19 +18,18 @@ fn test_signature_keeps_old_snapshots_and_matches_fresh_analysis_after_edits() {
 	before := files.snapshot(inputs, none)!
 	point := content.last_index('2)')?
 	previous_call := source.call(point)?
-	old := before.signature(previous_call)?
+	old := previous_call.signature(before)?
 	original_name := content.last_index('read')?
 	identity := before.definition(id, original_name)?.target.symbol
 	docs := content.replace('// Original.', '// Updated 中😀.\n// Second.')
 	changed := docs.replace('second T', '  next T')
 	store.change(view.uri, 2, [Edit{ text: changed }], .utf16)!
 	current := store.view(id)!
-	updated_file := semantic.file(.file, current.text)!
 	updated := files.source(current)!
 	after := files.snapshot(inputs, none)!
 	offset := changed.last_index('2)')?
 	current_call := updated.call(offset)?
-	warm := after.signature(current_call)?
+	warm := current_call.signature(after)?
 	assert warm.doc_lines() == ['Updated 中😀.', 'Second.']
 	assert warm.signature == old.signature.replace('second T', '  next T')
 	assert warm.parameters[1].name.text(warm.signature) == 'next'
@@ -43,10 +41,10 @@ fn test_signature_keeps_old_snapshots_and_matches_fresh_analysis_after_edits() {
 	mut fresh := analysis.Files.new(store)
 	cold := fresh.snapshot(inputs, none)!
 	cold_call := cold.source(id)?.call(offset)?
-	result := cold.signature(cold_call)?
+	result := cold_call.signature(cold)?
 	assert result.signature == warm.signature
 	assert result.parameters == warm.parameters
 	assert result.doc_lines() == warm.doc_lines()
 	assert old.doc_lines() == ['Original.']
-	assert before.signature(previous_call)?.active? == 1
+	assert previous_call.signature(before)?.active? == 1
 }

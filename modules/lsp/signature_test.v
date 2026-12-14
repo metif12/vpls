@@ -25,7 +25,7 @@ fn test_signature_capabilities_and_utf16_label_offsets() {
 	snapshot := Project.new(view.revision, inputs, none)!
 	offset := content.last_index('"x"')?
 	site := source.call(offset)?
-	help := snapshot.signature(site)?
+	help := site.signature(snapshot)?
 	report := options.report(help)
 	assert report.active_signature == 0
 	assert report.active_parameter? == 1
@@ -61,7 +61,7 @@ fn test_signature_empty_parameters_omit_active_parameter_and_documentation() {
 	snapshot := Project.new(view.revision, inputs, none)!
 	offset := content.last_index(')')?
 	site := source.call(offset)?
-	help := snapshot.signature(site)?
+	help := site.signature(snapshot)?
 	report := SignatureOptions{}.report(help)
 	encoded := json2.encode(report)
 	assert !encoded.contains('activeParameter')

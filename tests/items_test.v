@@ -1,5 +1,6 @@
 module main
 
+import modules.analysis { File }
 import modules.testkit.semantic
 import modules.hir { Registry, Surface }
 import modules.syntax { Kind }
@@ -13,12 +14,12 @@ fn test_declarations_follow_vfs_edits_without_mutating_old_maps() {
 	file_id := store.open(uri, 1, source)!
 	mut registry := Registry{ file: file_id }
 	initial := store.view(file_id)!
-	file := semantic.file(.file, initial.text)!
+	file := File.parse(initial.text, .file)!
 	before := registry.revise(file.syntax.tree)
 	changed := '// 中😀\n' + source.replace('return 1', 'return 200')
 	store.change(uri, 2, [Edit{ text: changed }], .utf16)!
 	current := store.view(file_id)!
-	updated := semantic.file(.file, current.text)!
+	updated := File.parse(current.text, .file)!
 	after := registry.revise(updated.syntax.tree)
 	assert before.surface.items == after.surface.items
 	assert before.same_declarations(after)
@@ -26,7 +27,7 @@ fn test_declarations_follow_vfs_edits_without_mutating_old_maps() {
 	store.close(uri)!
 	store.open(uri, 1, 'fn replacement() {}')!
 	latest := store.view(file_id)!
-	replacement := semantic.file(.file, latest.text)!
+	replacement := File.parse(latest.text, .file)!
 	replaced := registry.revise(replacement.syntax.tree)
 	assert before.item(replaced.id(0)) == none
 	assert replaced.origin(before.id(before.surface.items.len - 1)) == none
@@ -54,7 +55,7 @@ fn test_declaration_snapshot_matches_a_fresh_analysis_after_edits() {
 		edit := Edit{ text: source }
 		store.change('untitled:cold', i32(version + 2), [edit], .utf16)!
 		view := store.view(id)!
-		file := semantic.file(.file, view.text)!
+		file := File.parse(view.text, .file)!
 		warm := registry.revise(file.syntax.tree)
 		mut fresh := Registry{ file: id }
 		cold := fresh.revise(file.syntax.tree)
@@ -67,7 +68,7 @@ fn test_declaration_snapshot_matches_a_fresh_analysis_after_edits() {
 fn test_declaration_classification_is_independent_of_imported_enum_names() {
 	content := '#flag linux -pthread\nimport os\ntype Alias = int\n' +
 		'fn f() { type Local = Alias }'
-	file := semantic.file(.file, Snapshot.new(content)!)!
+	file := File.parse(Snapshot.new(content)!, .file)!
 	assert file.syntax.diagnostics.len == 0
 	surface := Surface.lower(file.syntax.tree)
 	expected := [

@@ -1,7 +1,7 @@
 module project
 
 import modules.task { Control }
-import modules.sequence { SortedStrings, sort_unique }
+import modules.sequence { SortedStrings }
 import os
 import net.urllib
 import strings { equal_fold }
@@ -13,6 +13,17 @@ fn (root SourceRoot) contains(path string) bool {
 	if root.len == path.len { return true }
 	if root.len > 0 && os.is_path_separator(root[root.len - 1]) { return true }
 	return os.is_path_separator(path[root.len])
+}
+
+pub interface PathResolver {
+	resolve_path(path string) !string
+}
+
+@[noinit]
+pub struct WorkspaceRoot {
+	prefix string
+pub:
+	path LocalPath
 }
 
 pub type LocalPath = string
@@ -45,10 +56,6 @@ pub fn (path LocalPath) affects_discovery(entry_changed bool) bool {
 	return os.file_name(path) in ['v.mod', '.v.mod.stop']
 }
 
-pub interface PathResolver {
-	resolve_path(path string) !string
-}
-
 pub fn LocalPath.has_scheme(uri string) bool {
 	scheme := 'file:'
 	if uri.len < scheme.len { return false }
@@ -59,25 +66,6 @@ pub fn LocalPath.canonical(uri string, resolver PathResolver) !string {
 	if !LocalPath.has_scheme(uri) { return uri }
 	path := LocalPath.from_uri(uri)!
 	return LocalPath.uri(resolver.resolve_path(path)!)
-}
-
-pub fn (env Discovery) resolve_path(path string) !string {
-	mut parent := path
-	for {
-		root := env.fs.canonical(parent) or {
-			if !os.is_not_exist(err) { return err }
-			next := os.dir(parent)
-			if next == parent { return err }
-			parent = next
-			continue
-		}
-		if root == parent { return path }
-		if parent == path { return root }
-		offset := if parent == '.' { 0 } else { parent.len }
-		tail := path.substr_unsafe(offset, path.len)
-		return os.join_path_single(root, tail)
-	}
-	return error('missing filesystem root')
 }
 
 pub fn LocalPath.from_uri(uri string) !LocalPath {
@@ -101,16 +89,33 @@ pub fn LocalPath.from_uri(uri string) !LocalPath {
 	return LocalPath(os.norm_path(url.path))
 }
 
-@[noinit]
-pub struct WorkspaceRoot {
-	prefix string
-pub:
-	path LocalPath
-}
-
 pub fn (path LocalPath) workspace_root() !WorkspaceRoot {
 	prefix := LocalPath.uri(path.trim_right('/') + '/')!
 	return WorkspaceRoot{prefix, path}
+}
+
+fn (path LocalPath) parent() ?LocalPath {
+	dir := os.dir(path)
+	return if dir == path { none } else { LocalPath(dir) }
+}
+
+fn (path LocalPath) rebase(parent string, root string) LocalPath {
+	if root == parent { return path }
+	if parent == path { return LocalPath(root) }
+	offset := if parent == '.' { 0 } else { parent.len }
+	tail := path.substr_unsafe(offset, path.len)
+	return LocalPath(os.join_path_single(root, tail))
+}
+
+fn (path LocalPath) importable_from(caller string) bool {
+	mut dir := path
+	for {
+		parent := dir.parent() or { break }
+		if SourceRoot(parent).contains(caller) { break }
+		if os.file_name(dir) == 'internal' { return false }
+		dir = parent
+	}
+	return true
 }
 
 pub type WorkspaceRoots = []WorkspaceRoot
@@ -159,6 +164,16 @@ fn (p EntryPath) stem() string {
 	return p.name.substr_unsafe(0, end)
 }
 
+enum DirectoryScope {
+	imports
+	workspace
+}
+
+enum ScanDepth {
+	directory
+	recursive
+}
+
 @[noinit]
 pub struct DirectoryListing {
 	path    string
@@ -190,19 +205,31 @@ fn (d DirectoryListing) entry(name string) !EntryPath {
 	return EntryPath{name, path, kind}
 }
 
-fn (dir DirectoryListing) matching_directories(pattern string) ![]string {
-	mut paths := []string{}
+fn (dir DirectoryListing) scan(relative string, scope DirectoryScope,
+	mut pending []string) bool {
+	mut source := false
 	for name in dir.entries {
-		if !name.match_glob(pattern) { continue }
-		entry := dir.entry(name)!
-		if entry.kind.has(.directory) { paths << entry.resolve(dir.fs)! }
+		source = source || name == 'v.mod' || name.ends_with('.v')
+		if name.starts_with('.') { continue }
+		if scope == .imports && !name.is_identifier() { continue }
+		entry := dir.entry(name) or { continue }
+		if entry.kind != .directory { continue }
+		pending << os.join_path_single(relative, name)
 	}
-	return paths
+	return source
 }
 
-enum ScanDepth {
-	directory
-	recursive
+fn (dir DirectoryListing) expand(pattern string, mut matches []string,
+	mut pending []string) ! {
+	recursive := pattern == '**'
+	if recursive { matches << dir.path }
+	for name in dir.entries {
+		if !recursive && !name.match_glob(pattern) { continue }
+		entry := dir.entry(name)!
+		if !entry.kind.has(.directory) { continue }
+		path := entry.resolve(dir.fs)!
+		if recursive { pending << path } else { matches << path }
+	}
 }
 
 pub fn (d DirectoryListing) sources(config BuildConfig) ![]string {
@@ -214,40 +241,6 @@ pub fn (d DirectoryListing) sources(config BuildConfig) ![]string {
 type SourcePaths = map[string]bool
 
 type SourceDirectories = map[string]DirectoryListing
-
-pub struct SourceSelection {
-	config      ?BuildConfig
-	directories SourceDirectories
-}
-
-pub fn (s &SourceSelection) admits(uri string, use WorkspaceScope) bool {
-	local := use == .dependencies
-	config := s.config or { return !local }
-	path := LocalPath.from_uri(uri) or { return !local }
-	if local && os.dir(path) !in s.directories { return false }
-	return config.accepts(os.file_name(path))
-}
-
-pub fn (s &SourceSelection) tests(uri string, opened []string) ![]string {
-	config := s.config or { return [] }
-	path := LocalPath.from_uri(uri) or { return [] }
-	if !config.accepts(os.file_name(path)) { return [] }
-	dir := s.directories[os.dir(path)] or { return [] }
-	mut tests := []string{}
-	for name in dir.entries {
-		if !config.test_file(name) { continue }
-		entry := dir.entry(name)!
-		if !entry.kind.has(.file) { continue }
-		tests << LocalPath.uri(entry.resolve(dir.fs)!)!
-	}
-	for overlay in opened {
-		if !config.test_file(overlay) { continue }
-		target := LocalPath.from_uri(overlay) or { continue }
-		if os.dir(target) == dir.path { tests << overlay }
-	}
-	sort_unique(mut tests)
-	return tests
-}
 
 struct SourceInventory {
 	config   BuildConfig @[required]

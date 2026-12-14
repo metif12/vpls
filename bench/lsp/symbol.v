@@ -1,7 +1,6 @@
 module main
 
-import modules.testkit.semantic
-import modules.analysis { Outline }
+import modules.analysis { File, Outline }
 import modules.testkit.protocol { Client }
 import modules.text { Snapshot }
 import modules.lsp { DocumentIdentifier, DocumentSymbolParams }
@@ -11,7 +10,7 @@ fn (b Benchmark) run_symbols() ! {
 	member := 'struct Item { x int\n y int }\n'
 	body := 'fn f() {\n' + ' local := 1\n'.repeat(100) + '}\n'
 	source := (member + body).repeat(200)
-	file := semantic.file(.file, Snapshot.new(source)!)!
+	file := File.parse(Snapshot.new(source)!, .file)!
 	batch := b.scaled(100)
 	mut sampling := Sampling{ batch: batch }
 	mut checksum := 0

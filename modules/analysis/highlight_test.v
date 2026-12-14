@@ -1,10 +1,10 @@
 module analysis
 
-import modules.testkit.tokens
+import modules.testkit.tokens { Highlights }
 import modules.testkit.semantic
 import modules.hir { Span }
 import modules.project { Module }
-import modules.vfs { Store }
+import modules.vfs { Store, FileId }
 import modules.text { Edit }
 
 fn test_highlights_combine_lexical_and_resolved_symbol_roles() {
@@ -20,11 +20,11 @@ fn test_highlights_combine_lexical_and_resolved_symbol_roles() {
 	id := store.open('untitled:tokens', 1, content)!
 	view := store.view(id)!
 	mut registry := Files.new(store)
-	parsed := registry.parse(view, .file)!
+	registry.parse(view, .file)!
 	source := registry.source(view)!
 	inputs := [Module[Source]{'app', [source]}]
 	snapshot := Project.new(view.revision, inputs, none)!
-	highlights := tokens.highlights(snapshot, id, Span{0, content.len})!
+	highlights := Highlights.read(snapshot, id, Span{0, content.len})!
 	expected := {
 		'// docs':       HighlightKind.comment
 		'struct':        .keyword
@@ -72,10 +72,10 @@ fn test_highlights_combine_lexical_and_resolved_symbol_roles() {
 	assert usage.modifiers.has(.readonly)
 	assert !by_start[content.index('total)')?].modifiers.has(.readonly)
 	assert content.index('unknown')? !in by_start
-	assert tokens.highlights(snapshot, id, Span{8, 8})!.len == 0
+	assert Highlights.read(snapshot, id, Span{8, 8})!.len == 0
 	point := content.index('limit)')?
 	selection := Span{point + 1, point + 2}
-	assert tokens.highlights(snapshot, id, selection)! == [usage]
+	assert Highlights.read(snapshot, id, selection)! == [usage]
 }
 
 fn test_highlights_keep_operator_tokens_and_skip_ambiguous_names() {
@@ -85,19 +85,20 @@ fn test_highlights_keep_operator_tokens_and_skip_ambiguous_names() {
 	id := store.open('untitled:operators', 1, content)!
 	view := store.view(id)!
 	mut registry := Files.new(store)
-	parsed := registry.parse(view, .file)!
+	registry.parse(view, .file)!
 	source := registry.source(view)!
 	inputs := [Module[Source]{'app', [source]}]
 	snapshot := Project.new(view.revision, inputs, none)!
 	operator := content.index('[]')?
-	highlights := tokens.highlights(snapshot, id, Span{operator, operator + 2})!
+	range := Span{operator, operator + 2}
+	highlights := Highlights.read(snapshot, id, range)!
 	assert highlights.len == 2
 	assert highlights.all(it.kind == .method)
 	assert highlights.all(it.modifiers.has(.declaration))
 	assert highlights[0].range == Span{operator, operator + 1}
 	assert highlights[1].range == Span{operator + 1, operator + 2}
 	point := content.last_index('value')?
-	assert tokens.highlights(snapshot, id, Span{point, point + 5})!.len == 0
+	assert Highlights.read(snapshot, id, Span{point, point + 5})!.len == 0
 }
 
 fn test_highlights_own_complete_syntax_without_promoting_the_file_cache() {
@@ -112,11 +113,11 @@ fn test_highlights_own_complete_syntax_without_promoting_the_file_cache() {
 	source := snapshot.source(id)?
 	assert source.queries.syntax.entry == .declarations
 	range := Span{0, content.len}
-	assert tokens.highlights(snapshot, id, range)!.len > 0
+	assert Highlights.read(snapshot, id, range)!.len > 0
 	prepared := source.queries.cached(0)?.value.prepared?
 	assert source.queries.parsed()?.entry == .file
 	assert files.cached(id)?.entry == .declarations
-	assert tokens.highlights(snapshot, id, range)!.len > 0
+	assert Highlights.read(snapshot, id, range)!.len > 0
 	again := source.queries.cached(0)?.value.prepared?
 	assert voidptr(again) == voidptr(prepared)
 	point := content.index('return value')? + 7
@@ -132,7 +133,7 @@ fn test_complete_semantic_syntax_preserves_diagnostics_and_survives_promotion() 
 	mut projects := Projects.new(files)
 	mut snapshot := projects.project(view)!
 	range := Span{0, content.len}
-	expected := tokens.highlights(snapshot, id, range)!
+	expected := Highlights.read(snapshot, id, range)!
 	assert expected.len > 0
 	source := snapshot.source(id)?
 	prepared := source.queries.cached(0)?.value.prepared?
@@ -141,12 +142,12 @@ fn test_complete_semantic_syntax_preserves_diagnostics_and_survives_promotion() 
 	assert complete.diagnostics.len > 0
 	promoted := files.parse(view, .file)!
 	assert voidptr(promoted.syntax) == voidptr(complete)
-	cold := semantic.file(.file, view.text)!
+	cold := File.parse(view.text, .file)!
 	assert promoted.syntax.diagnostics == cold.syntax.diagnostics
 	assert promoted.syntax.lexical == cold.syntax.lexical
 	assert voidptr(files.source(view)!.queries) == voidptr(source.queries)
 	files.clear()
-	assert tokens.highlights(snapshot, id, range)! == expected
+	assert Highlights.read(snapshot, id, range)! == expected
 	assert promoted.syntax.diagnostics == cold.syntax.diagnostics
 	assert promoted.syntax.lexical == cold.syntax.lexical
 }
@@ -164,13 +165,13 @@ fn test_file_parse_enrichment_reaches_existing_project_sources() {
 	complete := files.parse(view, .file)!
 	assert voidptr(source.queries.parsed()?) == voidptr(complete.syntax)
 	range := Span{0, content.len}
-	expected := tokens.highlights(snapshot, id, range)!
+	expected := Highlights.read(snapshot, id, range)!
 	prepared := source.queries.cached(0)?.value.prepared?
 	assert prepared.region() == none
 	assert voidptr(source.queries.parsed()?) == voidptr(complete.syntax)
 	files.clear()
 	assert source.queries.parsed() == none
-	assert tokens.highlights(snapshot, id, range)! == expected
+	assert Highlights.read(snapshot, id, range)! == expected
 }
 
 fn test_whole_single_function_queries_share_the_root_parse() {
@@ -185,7 +186,7 @@ fn test_whole_single_function_queries_share_the_root_parse() {
 	partial := snapshot.source(id)?.bind(Span{point, point}, snapshot.world)!
 	assert partial.semantics.id != 0
 	range := Span{0, content.len}
-	assert tokens.highlights(snapshot, id, range)!.len > 0
+	assert Highlights.read(snapshot, id, range)!.len > 0
 	source := snapshot.source(id)?
 	query := source.queries.cached(0)?
 	assert query.value.id == 0
@@ -205,7 +206,7 @@ fn test_whole_single_function_queries_preserve_semantics_across_trivia_edits() {
 	mut projects := Projects.new(files)
 	mut before := projects.project(store.view(id)!)!
 	range := Span{0, content.len}
-	tokens.highlights(before, id, range)!
+	Highlights.read(before, id, range)!
 	old := before.source(id)?.queries.cached(0)?.value.bound?
 	body := old.semantics.bodies[0]
 	header := content.replace(')int{', ') int /* header */ {')
@@ -214,7 +215,7 @@ fn test_whole_single_function_queries_preserve_semantics_across_trivia_edits() {
 	view := store.view(id)!
 	mut after := projects.project(view)!
 	updated := Span{0, changed.len}
-	actual := tokens.highlights(after, id, updated)!
+	actual := Highlights.read(after, id, updated)!
 	bound := after.source(id)?.queries.cached(0)?.value.bound?
 	assert bound.semantics.region() == none
 	queried_body := bound.semantics.bodies[0]
@@ -223,11 +224,11 @@ fn test_whole_single_function_queries_preserve_semantics_across_trivia_edits() {
 
 	assert queried_body.types == body.types
 	mut registry := Files.new(store)
-	cold_file := registry.parse(view, .file)!
+	registry.parse(view, .file)!
 	cold_source := registry.source(view)!
 	input := Module[Source]{uri, [cold_source]}
 	cold := Project.new(view.revision, [input], none)!
-	assert actual == tokens.highlights(cold, id, updated)!
+	assert actual == Highlights.read(cold, id, updated)!
 	computed := cold.source(id)?.queries.cached(0)?.value.bound?
 	assert bound.semantics.bodies[0].range == computed.semantics.bodies[0].range
 	expected := computed.semantics.fragments[0].references
@@ -245,7 +246,7 @@ fn test_mutable_bindings_fields_and_writes_have_independent_modifiers() {
 		'for key, mut item in list { item = key } }'
 	model := semantic.LocalModel.new(content)!
 	range := Span{0, content.len}
-	found := tokens.highlights(model.project, model.id, range)!
+	found := Highlights.read(model.project, model.id, range)!
 	mut by_start := map[int]HighlightModifiers{}
 	for token in found {
 		by_start[token.range.start] = token.modifiers
@@ -274,6 +275,38 @@ fn test_mutable_bindings_fields_and_writes_have_independent_modifiers() {
 		assert pos in by_start, site
 		assert by_start[pos] == flags, site
 	}
+}
+
+fn test_range_bindings_follow_dependencies_and_cache_eviction() {
+	padding := ' '.repeat(8192)
+	content := 'import lib\nfn run() { lib.take(1) }' + padding
+	header := 'pub fn take(first int) {}'
+	mut store := &Store{}
+	app := store.open('untitled:caller', 1, content)!
+	lib := store.set_disk('file:///lib.v', header)!
+	mut files := Files.new(store)
+	files.budget(4096)
+	caller := Module[FileId]{'app', [app]}
+	library := Module[FileId]{'lib', [lib]}
+	inputs := [caller, library]
+	before := files.snapshot(inputs, none)!
+	whole := Span{0, content.len}
+	Highlights.read(before, app, whole)!
+	source := before.source(app)?
+	at := content.index('take')?
+	id := source.query_id(Span{at, at})!
+	entry := source.queries.cached(id)?
+	prior := entry.value.display?
+	assert before.inlay_hints(app, whole)![0].label == 'first'
+	assert voidptr(entry.value.display?) == voidptr(prior)
+	store.set_disk('file:///lib.v', header.replace('first', 'next'))!
+	after := files.snapshot(inputs, before)!
+	assert after.inlay_hints(app, whole)![0].label == 'next'
+	assert before.inlay_hints(app, whole)![0].label == 'first'
+	files.budget(0)
+	files.trim()
+	assert source.queries.slots.len == 0
+	assert after.inlay_hints(app, whole)![0].label == 'next'
 }
 
 fn test_highlights_match_full_syntax_across_outline_boundaries() {
@@ -310,8 +343,8 @@ fn check_outline_highlights(content string) ! {
 	mut reference := Projects.new(full)
 	expected := reference.project(view)!
 	for range in [Span{0, content.len}, Span{3, content.len - 2}] {
-		whole := tokens.highlights(expected, id, range)!
+		whole := Highlights.read(expected, id, range)!
 		assert whole.len > 0
-		assert tokens.highlights(actual, id, range)! == whole
+		assert Highlights.read(actual, id, range)! == whole
 	}
 }

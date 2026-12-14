@@ -60,23 +60,6 @@ fn (grammar ExpressionGrammar) generate() !&Parse {
 	return parsed
 }
 
-fn (paths Corpus) grammar() ! {
-	mut clean := 0
-	mut bytes := i64(0)
-	mut lexical := 0
-	mut diagnostics := 0
-	for path in paths {
-		parsed := Campaign.inspect_grammar_file(path)!
-		bytes += parsed.tree.source.len
-		lexical += parsed.lexical.len
-		diagnostics += parsed.diagnostics.len
-		valid := parsed.lexical.len == 0 && parsed.diagnostics.len == 0
-		clean += int(valid)
-	}
-	println('files=${paths.len}; clean=${clean}; bytes=${bytes}')
-	println('lexical=${lexical}; syntax=${diagnostics}')
-}
-
 fn Campaign.inspect_grammar_file(path string) !&Parse {
 	source := os.read_file(path)!
 	input := Lexed.new(source)

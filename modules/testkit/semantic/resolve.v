@@ -86,49 +86,11 @@ fn (mut m MarkedSource) record(at int, label string, tail string) {
 	}
 }
 
-pub struct BindingModel {
-	SourceBindings
-pub:
-	content string
-}
-
 fn (m MarkedSource) region(id FileId) !hir.Region {
 	parsed := EntryPoint.file.source(m.text)!
 	assert parsed.diagnostics.len == 0, m.text
 	mut registry := Registry{ file: id }
 	return registry.source(parsed.tree)
-}
-
-pub fn BindingModel.read(content string, library ?string) !BindingModel {
-	app := MarkedSource.parse(content)
-	region := app.region(FileId(1))!
-	mut inputs := [Module[&Index]{'app', [region.index]}]
-	mut external := map[string]int{}
-	if dependency := library {
-		lib := MarkedSource.parse(dependency)
-		source := lib.region(FileId(2))!
-		inputs << Module[&Index]{'lib', [source.index]}
-		external = lib.targets
-	}
-	world := World.new(inputs, none)!
-	bound := world.bind_source(region)!
-	lookup := fn [bound] (at int) ?DefinitionLink {
-		return bound.definition_at(at)
-	}
-	app.verify(lookup, external)
-	return BindingModel{bound, app.text}
-}
-
-pub fn BodyModel.bindings(marked string) !&hir.Body {
-	source := MarkedSource.parse(marked)
-	body := source.region(FileId(1))!.bodies[0]
-	lookup := fn [body] (point int) ?DefinitionLink {
-		link := body.definition_at(point)?.link
-		assert link.target.symbol.owner == body.owner
-		return link
-	}
-	source.verify(lookup, {})
-	return body
 }
 
 fn (s MarkedSource) verify(lookup fn (int) ?DefinitionLink,
@@ -149,6 +111,32 @@ fn (s MarkedSource) verify(lookup fn (int) ?DefinitionLink,
 		assert target.symbol.owner.file == FileId(2), name
 		assert target.selection.start == external[name] or { panic(name) }, name
 	}
+}
+
+pub struct BindingModel {
+	SourceBindings
+pub:
+	content string
+}
+
+pub fn BindingModel.read(content string, library ?string) !BindingModel {
+	app := MarkedSource.parse(content)
+	region := app.region(FileId(1))!
+	mut inputs := [Module[&Index]{'app', [region.index]}]
+	mut external := map[string]int{}
+	if dependency := library {
+		lib := MarkedSource.parse(dependency)
+		source := lib.region(FileId(2))!
+		inputs << Module[&Index]{'lib', [source.index]}
+		external = lib.targets
+	}
+	world := World.new(inputs, none)!
+	bound := world.bind_source(region)!
+	lookup := fn [bound] (at int) ?DefinitionLink {
+		return bound.definition_at(at)
+	}
+	app.verify(lookup, external)
+	return BindingModel{bound, app.text}
 }
 
 pub fn (m BindingModel) expect(targets map[string]int) {

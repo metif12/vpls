@@ -3,9 +3,9 @@ module lsp
 import modules.analysis { Signature }
 import modules.text { Encoding }
 
-pub struct SignatureCapabilities {
+pub struct ParameterCapabilities {
 pub:
-	information ?SignatureInfoCapabilities @[json: 'signatureInformation']
+	label_offsets bool @[json: 'labelOffsetSupport']
 }
 
 pub struct SignatureInfoCapabilities {
@@ -14,9 +14,9 @@ pub:
 	parameters           ?ParameterCapabilities @[json: 'parameterInformation']
 }
 
-pub struct ParameterCapabilities {
+pub struct SignatureCapabilities {
 pub:
-	label_offsets bool @[json: 'labelOffsetSupport']
+	information ?SignatureInfoCapabilities @[json: 'signatureInformation']
 }
 
 pub fn (c SignatureCapabilities) options() SignatureOptions {
@@ -29,12 +29,6 @@ pub fn (c SignatureCapabilities) options() SignatureOptions {
 pub struct SignatureProvider {
 pub:
 	trigger_characters []string = ['(', ','] @[json: 'triggerCharacters']
-}
-
-pub struct SignatureOptions {
-pub:
-	format  MarkupKind
-	offsets bool
 }
 
 pub type LabelOffsets = [2]u32
@@ -58,6 +52,12 @@ pub:
 	signatures       []SignatureInformation
 	active_signature u32  @[json: 'activeSignature']
 	active_parameter ?u32 @[json: 'activeParameter']
+}
+
+pub struct SignatureOptions {
+pub:
+	format  MarkupKind
+	offsets bool
 }
 
 pub fn (o SignatureOptions) report(help Signature) SignatureHelp {

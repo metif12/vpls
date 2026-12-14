@@ -3,6 +3,16 @@ module lsp
 import json2 { decode_standard }
 import modules.text { Encoding }
 
+pub struct WorkspaceFolder {
+pub:
+	uri  string @[required]
+	name string @[required]
+}
+
+pub struct SaveFormat {
+	enabled bool @[json: 'formatOnSave']
+}
+
 pub struct InitializeParams {
 pub:
 	options           string = 'null'    @[json: 'initializationOptions'; raw]
@@ -24,42 +34,17 @@ pub fn (p InitializeParams) lenses() LensOptions {
 	return LensOptions{ ...options, locations: '' }
 }
 
-pub struct WorkspaceFolder {
-pub:
-	uri  string @[required]
-	name string @[required]
-}
-
 pub fn (p InitializeParams) roots() []string {
 	if folders := p.workspace_folders { return folders.map(it.uri) }
 	if uri := p.root_uri { return [uri] }
 	return []
 }
 
-pub struct ClientCapabilities {
-pub:
-	workspace     WorkspaceCapabilities
-	general       ?GeneralCapabilities
-	text_document TextDocumentCapabilities @[json: 'textDocument']
-}
-
-pub fn (c ClientCapabilities) encoding() Encoding {
-	general := c.general or { return .utf16 }
-	names := general.position_encodings or { return .utf16 }
-	for name in names {
-		match name {
-			'utf-8' { return .utf8 }
-			'utf-16' { return .utf16 }
-			'utf-32' { return .utf32 }
-			else {}
-		}
+pub fn (p InitializeParams) formatting(available bool) ?SaveFormat {
+	if !available { return none }
+	return decode_standard[SaveFormat](p.options, strict: true) or {
+		SaveFormat{}
 	}
-	return .utf16
-}
-
-pub fn (c ClientCapabilities) tokens() !TokenOptions {
-	capabilities := c.text_document.semantic_tokens or { return TokenOptions{} }
-	return capabilities.options()
 }
 
 pub struct WorkspaceCapabilities {
@@ -196,15 +181,27 @@ pub struct SyncCapabilities {
 	save_edits bool @[json: 'willSaveWaitUntil']
 }
 
-pub struct SaveFormat {
-	enabled bool @[json: 'formatOnSave']
+pub struct ClientCapabilities {
+pub:
+	workspace     WorkspaceCapabilities
+	general       ?GeneralCapabilities
+	text_document TextDocumentCapabilities @[json: 'textDocument']
 }
 
-pub fn (p InitializeParams) formatting(available bool) ?SaveFormat {
-	if !available { return none }
-	return decode_standard[SaveFormat](p.options, strict: true) or {
-		SaveFormat{}
+pub fn (c ClientCapabilities) encoding() Encoding {
+	general := c.general or { return .utf16 }
+	names := general.position_encodings or { return .utf16 }
+	for name in names {
+		if name == 'utf-8' { return .utf8 }
+		if name == 'utf-16' { return .utf16 }
+		if name == 'utf-32' { return .utf32 }
 	}
+	return .utf16
+}
+
+pub fn (c ClientCapabilities) tokens() !TokenOptions {
+	tokens := c.text_document.semantic_tokens or { return TokenOptions{} }
+	return tokens.options()
 }
 
 pub fn (c ClientCapabilities) negotiate(tool ?SaveFormat) ServerCapabilities {
@@ -232,7 +229,7 @@ pub fn (c ClientCapabilities) negotiate(tool ?SaveFormat) ServerCapabilities {
 		text_document_sync:  sync
 		position_encoding:   c.encoding()
 		diagnostic_provider: DiagnosticOptions.negotiate(c)
-		rename:              RenameOptions{c.text_document.rename.prepare_support}
+		rename:              RenameOptions{document.rename.prepare_support}
 		code_actions:        actions
 	}
 }

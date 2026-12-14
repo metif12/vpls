@@ -1,17 +1,38 @@
 module analysis
 
+import modules.lexer { Identifier }
+import modules.text { Replacement }
 import modules.project { Module }
-import modules.resolve { HierarchyType, MemberSite, World }
+import modules.resolve {
+	HierarchyType,
+	RenameCheck,
+	MemberSite,
+	World,
+	Diagnostics,
+}
 import modules.vfs { FileId }
 import modules.hir {
 	DefinitionLink,
-	DefinitionTarget,
 	ItemId,
-	NameSite,
 	SymbolId,
 	Occurrence,
 	Occurrences,
 	Span,
+}
+
+pub type DefinitionSite = hir.DefinitionLink | resolve.MemberSite
+
+@[noinit]
+pub struct ImplementationQuery {
+	owner  ItemId
+	method ?ItemId
+pub:
+	source Span
+}
+
+pub struct TypeDeclaration {
+	HierarchyType
+	Declaration
 }
 
 @[heap; noinit]
@@ -26,6 +47,17 @@ pub:
 	declarations_at u64
 }
 
+pub fn Project.new(revision u64, inputs []Module[Source],
+	previous ?&Project) !&Project {
+	for input in inputs {
+		mixed := input.files.any(it.view.revision != revision)
+		if mixed { return error('mixed revisions') }
+	}
+	prior := if base := previous { ?&World(base.world) } else { none }
+	world := World.new(inputs, prior)!
+	return Project.indexed(world, revision)
+}
+
 fn Project.indexed(world &World, revision u64) &Project {
 	return &Project{
 		world:           world
@@ -34,26 +66,25 @@ fn Project.indexed(world &World, revision u64) &Project {
 	}
 }
 
+pub fn (p &Project) diagnostics(id FileId, file &File,
+	previous ?&Diagnostics) !&Diagnostics {
+	source := p.source(id) or { return error('diagnostic source missing') }
+	if voidptr(file.text) != voidptr(source.view.text) {
+		return error('diagnostic source changed')
+	}
+	return p.world.diagnostics(id, file.syntax, previous)
+}
+
 pub fn (p &Project) source(file FileId) ?Source {
 	source := p.world.input[Source](file)?
 	view := source.view.at_revision(p.revision)
 	return Source{ ...source, view: view }
 }
 
-fn (p &Project) source_bytes() uint {
-	mut bytes := uint(0)
-	for id in p.world.file_ids() {
-		source := p.world.input[Source](id) or { continue }
-		bytes += uint(source.view.text.content.len)
-	}
-	return bytes
-}
-
 pub fn (p &Project) refresh(revision u64, sources []Source) !&Project {
 	if revision < p.revision { return error('stale project revision') }
-	if sources.any(it.view.revision != revision) {
-		return error('mixed revisions')
-	}
+	mixed := sources.any(it.view.revision != revision)
+	if mixed { return error('mixed revisions') }
 	world := p.world.refresh(sources)!
 	if !world.same_declarations(p.world) {
 		return Project.indexed(world, revision)
@@ -68,18 +99,17 @@ pub fn (p &Project) refresh(revision u64, sources []Source) !&Project {
 	}
 }
 
-pub fn Project.new(revision u64, modules []Module[Source], previous ?&Project) !&Project {
-	for input in modules {
-		if input.files.any(it.view.revision != revision) {
-			return error('mixed revisions')
-		}
-	}
-	prior_world := if prior := previous { ?&World(prior.world) } else { none }
-	world := World.new(modules, prior_world)!
-	return Project.indexed(world, revision)
+fn (p &Project) named(file FileId, alias string, name string) ?Declaration {
+	found := p.world.lookup(file, name, alias)
+	if found !is resolve.Definition { return none }
+	return p.declared(found.id)
 }
 
-pub type DefinitionSite = hir.DefinitionLink | resolve.MemberSite
+pub fn (p &Project) declared(symbol SymbolId) ?Declaration {
+	if symbol.kind != .declaration { return none }
+	source := p.source(symbol.owner.file)?
+	return Declaration.from(source, source.index().definition(symbol)?)
+}
 
 pub fn (p &Project) definition_site(file FileId, offset int) ?DefinitionSite {
 	if p.world.control.checkpoint(0) { return none }
@@ -93,7 +123,7 @@ pub fn (p &Project) definition_site(file FileId, offset int) ?DefinitionSite {
 	}
 	source := input.bind(owner.body, p.world) or { return none }
 	if link := source.definition_at(offset) { return link }
-	return NameSite.at(source.dependent, offset)
+	return hir.NameSite.at(source.dependent, offset)
 }
 
 pub fn (p &Project) definition(file FileId, offset int) ?DefinitionLink {
@@ -104,6 +134,47 @@ pub fn (p &Project) definition(file FileId, offset int) ?DefinitionLink {
 	if targets.len != 1 { return none }
 	target := p.world.definition(targets[0])?
 	return DefinitionLink{member.selection, target}
+}
+
+pub fn (p &Project) members(member MemberSite) MemberBinding {
+	empty := MemberBinding{}
+	owner := p.declared(member.body.owner.symbol()) or { return empty }
+	mut binding := InstanceGraph.bindings(p, owner) or { return empty }
+	at := member.selection.start
+	if cached := binding.members[at] { return cached }
+	mut hits := []SymbolId{}
+	for i, args in binding.types {
+		if p.world.control.checkpoint(i) { return MemberBinding{} }
+		symbol := member.symbol(p.world, args) or { continue }
+		if !hits.any(it == symbol) { hits << symbol }
+	}
+	result := MemberBinding{binding.external, hits}
+	if !p.world.control.checkpoint(0) { binding.members[at] = result }
+	return result
+}
+
+pub fn (p &Project) hover(file FileId, offset int) ?Hover {
+	link := p.definition(file, offset)?
+	symbol := link.target.symbol
+	source := p.source(symbol.owner.file)?
+	if symbol.kind == .declaration {
+		decl := Declaration.from(source, link.target)
+		module_name := source.index().surface.module_name
+		owner := source.view.id
+		path := p.world.import_path(file, owner) or { module_name }
+		return Hover{decl.describe(.members), link.source, path}
+	}
+	if symbol.kind == .parameter {
+		name := link.target.selection.text(source.view.text.content)
+		description := Description{ signature: 'type parameter ${name}' }
+		return Hover{description, link.source, ''}
+	}
+	point := Span{offset, offset}
+	bound := source.bind(point, p.world) or { return none }
+	local := bound.semantics.local(symbol)?
+	resolved := Resolved{hir.LocalMatch{local, link}, source}
+	typ := bound.local_label(resolved.LocalMatch)
+	return resolved.hover(typ)
 }
 
 pub fn (p &Project) type_definition(file FileId,
@@ -120,15 +191,8 @@ pub fn (p &Project) type_definition(file FileId,
 	return DefinitionLink{link.source, target}
 }
 
-@[noinit]
-pub struct ImplementationQuery {
-	owner  ItemId
-	method ?ItemId
-pub:
-	source Span
-}
-
-pub fn (p &Project) implementation_at(file FileId, offset int) ?ImplementationQuery {
+pub fn (p &Project) implementation_at(file FileId,
+	offset int) ?ImplementationQuery {
 	link := p.definition(file, offset)?
 	symbol := link.target.symbol
 	if symbol.kind != .declaration { return none }
@@ -138,18 +202,14 @@ pub fn (p &Project) implementation_at(file FileId, offset int) ?ImplementationQu
 		return ImplementationQuery{symbol.owner, none, link.source}
 	}
 	if item.kind != .interface_method || item.parent < 0 { return none }
-	return ImplementationQuery{index.id(item.parent), symbol.owner, link.source}
+	parent := index.id(item.parent)
+	return ImplementationQuery{parent, symbol.owner, link.source}
 }
 
 pub fn (p &Project) implementations(query ImplementationQuery) ![]ItemId {
 	p.world.control.poll(0)!
 	root := p.world.hierarchy_type(query.owner) or { return [] }
 	return root.implementations(query.method)
-}
-
-pub struct TypeDeclaration {
-	HierarchyType
-	Declaration
 }
 
 pub fn (p &Project) type_declaration(owner ItemId) ?TypeDeclaration {
@@ -224,10 +284,66 @@ pub fn (mut p Project) declaration_references(symbol SymbolId,
 	if include {
 		search.entries << Occurrence{file, decl.selection, .declaration}
 	}
-	decl.regions(p).visit(mut search, changed)
+	query := NamedRegions.of(p, decl)
+	query.visit(mut search, changed)
 	if p.world.control.checkpoint(0) { return References{} }
 	uses := Occurrences.sorted(mut search.entries)
 	found := References{uses, search.dispatch}
 	if only == none { p.occurrences = ReferenceMemo{symbol, found, {}} }
 	return found
+}
+
+pub fn (p &Project) rename(symbol SymbolId, name Identifier) !References {
+	decl := p.declared(symbol) or { return error('stale declaration') }
+	decl.check_rename()!
+	spelling := decl.item.names[symbol.slot]
+	if hir.TypeClass.builtin(name.name) != none {
+		return error('reserved type name')
+	}
+	if spelling[0].is_capital() != name.name[0].is_capital() {
+		return error('rename must preserve V type and value naming')
+	}
+	check := RenameCheck.new(p.world, symbol, name)!
+	found := p.declaration_references(symbol)
+	if found.dispatch.has(.shared) {
+		return error('generic member has multiple targets')
+	}
+	control := p.world.control
+	control.poll(0)!
+	if found.items.len == 0 { return error('no declaration occurrences') }
+	mut preview := RenamePreview{
+		NamedRegions: NamedRegions.of(p, decl)
+		RenameCheck:  check
+		expected:     []Occurrence{cap: found.items.len}
+	}
+	preview.verify(found)!
+	return found
+}
+
+pub fn (p &Project) organize_imports(file FileId,
+	parsed &File) ![]Replacement {
+	source := p.source(file) or { return [] }
+	section := ImportSection.read(source) or { return [] }
+	mut analysis := ImportAnalysis{ project: p, file: file }
+	return section.edits(mut analysis, parsed)
+}
+
+pub fn (p &Project) highlights[T](file FileId, range Span, mut output T) ! {
+	mut query := RangeQuery.open(p, file, range)!
+	for {
+		node := query.next() or { return p.world.control.poll(0) }
+		query.highlight(node, mut output)!
+	}
+}
+
+pub fn (p &Project) inlay_hints(file FileId, range Span) ![]Inlay {
+	mut query := RangeQuery.open(p, file, range)!
+	labels := p.world.type_labels(file) or { return error('missing source') }
+	mut hints := InlayHints{ types: labels }
+	for {
+		node := query.next() or { break }
+		if node.kind != .token { hints.region(query.bind(node)!)! }
+	}
+	p.world.control.poll(0)!
+	return hints.finish()
 }

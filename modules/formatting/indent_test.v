@@ -65,17 +65,17 @@ fn test_newlines_and_braces_in_literal_text_and_comments_are_untouched() {
 }
 
 fn test_indent_style_expands_mixed_tab_stops_within_the_edit_budget() {
-	assert two_spaces.indent(' \t ', '', true)? == '     '
+	assert two_spaces.indent(' \t ', '', .nested)? == '     '
 	tabs := IndentStyle{4, false}
-	assert tabs.indent(' \t ', '', true)? == '\t\t '
+	assert tabs.indent(' \t ', '', .nested)? == '\t\t '
 	wide := IndentStyle{max_i32, true}
-	assert wide.indent('\t', '', true) == none
-	assert wide.indent(' ', '', false)? == ' '
-	assert tabs.indent('     ', '\t ', false) == none
-	assert tabs.indent('     ', ' \t', false)? == '\t '
+	assert wide.indent('\t', '', .nested) == none
+	assert wide.indent(' ', '', .aligned)? == ' '
+	assert tabs.indent('     ', '\t ', .aligned) == none
+	assert tabs.indent('     ', ' \t', .aligned)? == '\t '
 	zero := IndentStyle{0, false}
-	assert zero.indent(' \t', '', true)? == ' \t\t'
-	assert zero.indent(' \t', '    ', true) == none
+	assert zero.indent(' \t', '', .nested)? == ' \t\t'
+	assert zero.indent(' \t', '    ', .nested) == none
 }
 
 fn test_newlines_preserve_labels_continuations_and_formatting_directives() {

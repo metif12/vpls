@@ -131,16 +131,6 @@ pub:
 	text_document VersionedDocument @[json: 'textDocument'; required]
 }
 
-pub struct DidChangeParams {
-pub:
-	text_document VersionedDocument @[json: 'textDocument'; required]
-	changes       []ContentChange   @[json: 'contentChanges'; required]
-}
-
-pub fn (p DidChangeParams) edits() ![]Edit {
-	return p.changes.map(it.edit()!)
-}
-
 pub struct ContentChange {
 	range ?string @[raw]
 	text  string  @[required]
@@ -176,12 +166,6 @@ pub enum FileChangeType {
 	deleted
 }
 
-pub struct FileEvent {
-pub:
-	uri  string         @[required]
-	kind FileChangeType @[json: 'type'; required]
-}
-
 pub fn (mut kind FileChangeType) from_json_number(raw string) ! {
 	value := Integer.parse(raw)!
 	kind = FileChangeType.from(int(value)) or {
@@ -191,6 +175,12 @@ pub fn (mut kind FileChangeType) from_json_number(raw string) ! {
 
 pub fn (mut kind FileChangeType) from_json_string(_ string) ! {
 	return error('expected an integer file change type')
+}
+
+pub struct FileEvent {
+pub:
+	uri  string         @[required]
+	kind FileChangeType @[json: 'type'; required]
 }
 
 pub struct FileSystemWatcher {
@@ -218,4 +208,14 @@ pub:
 pub struct DidChangeWatchedFilesParams {
 pub:
 	changes []FileEvent @[required]
+}
+
+pub struct DidChangeParams {
+pub:
+	text_document VersionedDocument @[json: 'textDocument'; required]
+	changes       []ContentChange   @[json: 'contentChanges'; required]
+}
+
+pub fn (p DidChangeParams) edits() ![]Edit {
+	return p.changes.map(it.edit()!)
 }

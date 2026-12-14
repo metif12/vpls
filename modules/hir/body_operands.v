@@ -7,6 +7,36 @@ struct ElementContext {
 	expected ?ExpectedType
 }
 
+fn (context ElementContext) visit(node Element, scope ScopeId,
+	mut lowering BodyLowering) {
+	if field := KeyValue.read(node, .field_initializer) {
+		context.array_field(field, scope, mut lowering)
+		return
+	}
+	value := lowering.element_value(node, scope)
+	expected := context.expected or {
+		lowering.visit(value, scope, .value)
+		return
+	}
+	lowering.expected_value(value, scope, expected)
+}
+
+fn (context ElementContext) array_field(field KeyValue, parent ScopeId,
+	mut lowering BodyLowering) {
+	walk := Walk.single(field.value)
+	if field.key.matches('init') {
+		scope := lowering.scope(parent)
+		visible := lowering.references.len
+		index := Local{'index', scope, visible, .implicit, false}
+		lowering.locals << index
+		lowering.frames << BodyFrame{context, scope, walk}
+		return
+	}
+	if field.key.matches('len') || field.key.matches('cap') {
+		lowering.visit(field.value, parent, .value)
+	}
+}
+
 struct Operands {
 	op Operation
 mut:
@@ -14,7 +44,7 @@ mut:
 	needed bool = true
 }
 
-fn (input Operand) operands() ?Operands {
+fn Operands.from(input Operand) ?Operands {
 	node := input.node
 	if node.kind != .binary_expression {
 		view := Collection.read(node)?
@@ -34,40 +64,6 @@ fn (input Operand) operands() ?Operands {
 	return Operands{op, items, true}
 }
 
-fn (mut l BodyLowering) element_value(node Element, scope ScopeId) Element {
-	entry := KeyValue.read(node, .map_entry) or { return node }
-	key := entry.key
-	if key.kind != .token {
-		l.frames << BodyFrame.region(key, scope)
-	} else if key.token.is_binding_name() {
-		l.path_part(key, scope, ReferenceUse{})
-	}
-	return entry.value
-}
-
-fn (context ElementContext) visit(node Element, scope ScopeId,
-	mut lowering BodyLowering) {
-	if field := KeyValue.read(node, .field_initializer) {
-		context.array_field(field, scope, mut lowering)
-		return
-	}
-	value := lowering.element_value(node, scope)
-	expected := context.expected or {
-		lowering.visit(value, scope, .value)
-		return
-	}
-	lowering.expected_value(value, scope, expected)
-}
-
-fn (run &ValueRun) element_context(seed ValueInput,
-	mut lowering BodyLowering) ?EnumContext {
-	if seed is ValueOrigin {
-		return EnumContext{ source: TypeSource(seed) }
-	}
-	if seed as InputKind != .contextual { return none }
-	return lowering.enum_context(run, 1)
-}
-
 fn (inputs Operands) finish(run &ValueRun, seed ValueInput,
 	mut lowering BodyLowering) {
 	scope := run.scope
@@ -79,10 +75,15 @@ fn (inputs Operands) finish(run &ValueRun, seed ValueInput,
 		lowering.frames << BodyFrame{context, scope, inputs.items}
 		return
 	}
-	mut hint := ?EnumContext(none)
 	collection := inputs.op is TypeLayer
-	if collection {
-		hint = run.element_context(seed, mut lowering)
+	hint := if !collection {
+		?EnumContext(none)
+	} else if seed is ValueOrigin {
+		EnumContext{ source: seed }
+	} else if seed as InputKind == .contextual {
+		lowering.enum_context(run, 1)
+	} else {
+		none
 	}
 	mut items := inputs.items
 	first := lowering.evidence.len
@@ -100,6 +101,17 @@ fn (inputs Operands) finish(run &ValueRun, seed ValueInput,
 	}
 	range := Span{first, lowering.evidence.len}
 	lowering.value_steps[at] = Formula{inputs.op, range}
+}
+
+fn (mut l BodyLowering) element_value(node Element, scope ScopeId) Element {
+	entry := KeyValue.read(node, .map_entry) or { return node }
+	key := entry.key
+	if key.kind != .token {
+		l.frames << BodyFrame.region(key, scope)
+	} else if key.token.is_binding_name() {
+		l.path_part(key, scope, ReferenceUse{})
+	}
+	return entry.value
 }
 
 fn (mut l BodyLowering) container(node Element,
@@ -122,22 +134,6 @@ fn (mut l BodyLowering) container(node Element,
 		}
 		l.frames << BodyFrame.region(child, scope)
 	}
-	l.frames[start..].reverse_in_place()
+	l.order_frames(start)
 	return origin
-}
-
-fn (context ElementContext) array_field(field KeyValue, parent ScopeId,
-	mut lowering BodyLowering) {
-	walk := Walk.single(field.value)
-	if field.key.matches('init') {
-		scope := lowering.scope(parent)
-		visible := lowering.references.len
-		index := Local{'index', scope, visible, .implicit, false}
-		lowering.locals << index
-		lowering.frames << BodyFrame{context, scope, walk}
-		return
-	}
-	if field.key.matches('len') || field.key.matches('cap') {
-		lowering.visit(field.value, parent, .value)
-	}
 }

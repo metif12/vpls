@@ -1,7 +1,6 @@
 module main
 
-import encoding.utf8
-import modules.analysis { Project, Source }
+import modules.analysis { File, Project, Source }
 import modules.hir { Registry }
 import modules.project { Module }
 import modules.testkit.semantic { ProjectModel }
@@ -142,7 +141,7 @@ fn (mut s RegionSample) enumeration(slot int) ! {
 	s.content += '}\n'
 }
 
-fn Campaign.regions() ! {
+fn RegionSample.run() ! {
 	prefix := '/* 中😀 */ '.repeat(rand.intn(3)!)
 	mut sample := RegionSample{
 		content: prefix + 'struct Item {}\nconst index = 42\n'
@@ -155,7 +154,7 @@ fn Campaign.regions() ! {
 	mut store := &Store{}
 	id := store.open('untitled:regions', 1, sample.content)!
 	view := store.view(id)!
-	file := semantic.file(.file, view.text)!
+	file := File.parse(view.text, .file)!
 	assert file.syntax.diagnostics.len == 0, sample.content
 	mut registry := Registry{ file: id }
 	semantics := registry.source(file.syntax.tree)!
@@ -179,8 +178,5 @@ fn Campaign.regions() ! {
 		sample.check(snapshot, source, offset, target)
 	}
 	ProjectModel{snapshot}.verify(source)
-	mutated := Campaign.mutate(sample.content)!
-	if utf8.validate_str(mutated) {
-		Campaign.project_text(mutated)!
-	}
+	DefinitionSample.mutate(sample.content)!
 }

@@ -4,7 +4,6 @@ import modules.analysis { Project, Source }
 import modules.project { Module }
 import modules.vfs { FileId, Store }
 import rand
-import encoding.utf8
 
 struct ReferenceSample {
 mut:
@@ -62,7 +61,7 @@ fn (s ReferenceSample) check(snapshot &Project, id FileId, declaration int) {
 	}
 }
 
-fn Campaign.reference_sets() ! {
+fn ReferenceSample.run() ! {
 	mut sample := ReferenceSample{
 		text: '/* 中😀 */ '.repeat(rand.intn(4)!)
 	}
@@ -90,8 +89,5 @@ fn Campaign.reference_sets() ! {
 	}
 	sample.use(generic, 'scalar as ', 'T', '\nreturn scalar }')
 	sample.verify()!
-	mutated := Campaign.mutate(sample.text)!
-	if utf8.validate_str(mutated) {
-		Campaign.project_text(mutated)!
-	}
+	DefinitionSample.mutate(sample.text)!
 }

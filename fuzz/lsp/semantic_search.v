@@ -31,44 +31,6 @@ mut:
 	scope MutationSequence
 }
 
-@[heap]
-struct SemanticWorld {
-	encoding    PositionEncoding
-	arch        string
-	files       ModuleFiles
-	imports     ImportProgram
-	diagnostics DiagnosticProbes
-	domains     []EnumType
-}
-
-fn SemanticSession.generate() !&SemanticSession {
-	encoding := rand.element(position_encodings)!
-	arch := rand.element(['amd64', 'arm64'])!
-	mut files := ModuleFiles{}
-	imports := files.imports(encoding)!
-	probes := files.probes(encoding)!
-	count := 2 + rand.intn(5)!
-	mut domains := []EnumType{cap: count}
-	for slot in 0 .. count { domains << EnumType.generate(slot)! }
-	files['/vlib/builtin/builtin.v'] = 'module builtin'
-	files['/scope/v.mod'] = 'Module {}'
-	files['/scope/main.v'] = 'module main'
-	world := &SemanticWorld{
-		encoding:    encoding
-		arch:        arch
-		files:       files
-		imports:     imports
-		diagnostics: probes
-		domains:     domains
-	}
-	route := ImportRoute{ guard: Predicate.generate(world.arch)! }
-	mask := u32(rand.intn(1 << world.diagnostics.len)!)
-	tuple := MutationSequence.tuple(world.domains.len)!
-	scope := MutationSequence.pipeline()!
-	state := SemanticState{route, mask, tuple, scope}
-	return world.session(state)
-}
-
 fn (s SemanticState) validate(world &SemanticWorld) ! {
 	route := s.route
 	count := world.imports.providers.len
@@ -83,6 +45,27 @@ fn (s SemanticState) validate(world &SemanticWorld) ! {
 	if s.mask >> world.diagnostics.len != 0 {
 		return error('invalid diagnostic schema')
 	}
+}
+
+@[heap]
+struct SemanticWorld {
+	encoding    PositionEncoding
+	arch        string
+	files       ModuleFiles
+	imports     ImportProgram
+	diagnostics DiagnosticProbes
+	domains     []EnumType
+}
+
+fn (world &SemanticWorld) session(state SemanticState) !&SemanticSession {
+	disk := Memory.from_files(world.files)
+	config := BuildConfig.from_platform('linux', world.arch)!
+	builtin := Directory{'builtin', '/vlib/builtin'}
+	source := Discovery{ fs: disk, config: config, implicit: [builtin] }
+	client := Client.start(world.encoding.wire, source: source)!
+	steps := []SemanticStep{cap: semantic_targets.len}
+	trace := SemanticTrace{world, &SemanticState{ ...state }, steps}
+	return &SemanticSession{ client: client, trace: trace }
 }
 
 struct SemanticStep {
@@ -128,32 +111,32 @@ mut:
 	focus   ?SemanticTarget
 }
 
-fn (world &SemanticWorld) session(state SemanticState) !&SemanticSession {
-	disk := Memory.from_files(world.files)
-	config := BuildConfig.from_platform('linux', world.arch)!
-	builtin := Directory{'builtin', '/vlib/builtin'}
-	source := Discovery{ fs: disk, config: config, implicit: [builtin] }
-	client := Client.start(world.encoding.wire, source: source)!
-	steps := []SemanticStep{cap: semantic_targets.len}
-	trace := SemanticTrace{world, &SemanticState{ ...state }, steps}
-	return &SemanticSession{ client: client, trace: trace }
-}
-
-fn (mut s SemanticSearch) apply(mut session SemanticSession,
-	step SemanticStep) !bool {
-	session.trace.steps << step
-	bit := u32(1) << int(step.target)
-	mut fresh := Features{}
-	if session.visited & bit == 0 {
-		session.check(step.target, *session.trace.start)!
-		s.coverage.observe(mut fresh)
-		session.visited |= bit
+fn SemanticSession.generate() !&SemanticSession {
+	encoding := rand.element(position_encodings)!
+	arch := rand.element(['amd64', 'arm64'])!
+	mut files := ModuleFiles{}
+	imports := files.imports(encoding)!
+	probes := files.probes(encoding)!
+	count := 2 + rand.intn(5)!
+	mut domains := []EnumType{cap: count}
+	for slot in 0 .. count { domains << EnumType.generate(slot)! }
+	files['/vlib/builtin/builtin.v'] = 'module builtin'
+	files['/scope/v.mod'] = 'Module {}'
+	files['/scope/main.v'] = 'module main'
+	world := &SemanticWorld{
+		encoding:    encoding
+		arch:        arch
+		files:       files
+		imports:     imports
+		diagnostics: probes
+		domains:     domains
 	}
-	session.check(step.target, step.state)!
-	s.coverage.observe(mut fresh)
-	if fresh.len == 0 { return false }
-	s.seeds << TraceSample{session.trace, fresh}
-	return true
+	route := ImportRoute{ guard: Predicate.generate(world.arch)! }
+	mask := u32(rand.intn(1 << world.diagnostics.len)!)
+	tuple := MutationSequence.tuple(world.domains.len)!
+	scope := MutationSequence.pipeline()!
+	state := SemanticState{route, mask, tuple, scope}
+	return world.session(state)
 }
 
 fn (mut s SemanticSession) update(uri string, source string) ! {
@@ -185,6 +168,18 @@ fn (mut s SemanticSession) check(target SemanticTarget,
 	return probes.verify(report, state.mask)
 }
 
+fn (s &SemanticSession) next_target() !SemanticTarget {
+	if target := s.focus { return target }
+	count := semantic_targets.len
+	start := rand.intn(count)!
+	for offset in 0 .. count {
+		slot := (start + offset) % count
+		if s.visited & (u32(1) << slot) != 0 { continue }
+		return semantic_targets[slot]
+	}
+	return semantic_targets[start]
+}
+
 struct TraceSample {
 	trace    SemanticTrace
 	features Features
@@ -198,6 +193,23 @@ mut:
 	fresh    int
 }
 
+fn (mut s SemanticSearch) apply(mut session SemanticSession,
+	step SemanticStep) !bool {
+	session.trace.steps << step
+	bit := u32(1) << int(step.target)
+	mut fresh := Features{}
+	if session.visited & bit == 0 {
+		session.check(step.target, *session.trace.start)!
+		s.coverage.observe(mut fresh)
+		session.visited |= bit
+	}
+	session.check(step.target, step.state)!
+	s.coverage.observe(mut fresh)
+	if fresh.len == 0 { return false }
+	s.seeds << TraceSample{session.trace, fresh}
+	return true
+}
+
 fn (s &SemanticSearch) splice(target SemanticTarget) []int {
 	if target !in [.tuple, .scope] || rand.u32() % 4 != 0 { return [] }
 	parent := rand.element(s.seeds) or { return [] }
@@ -205,18 +217,6 @@ fn (s &SemanticSearch) splice(target SemanticTarget) []int {
 	plan := if target == .tuple { state.tuple } else { state.scope }
 	cut := rand.intn(plan.slots.len) or { return [] }
 	return plan.slots[cut..]
-}
-
-fn (s &SemanticSession) next_target() !SemanticTarget {
-	if target := s.focus { return target }
-	count := semantic_targets.len
-	start := rand.intn(count)!
-	for offset in 0 .. count {
-		slot := (start + offset) % count
-		if s.visited & (u32(1) << slot) != 0 { continue }
-		return semantic_targets[slot]
-	}
-	return semantic_targets[start]
 }
 
 fn (s &SemanticSearch) mutation(session &SemanticSession) !SemanticStep {
@@ -277,13 +277,9 @@ fn (mut s SemanticSearch) exercise(seed u32) ! {
 	s.active = if done { none } else { session }
 }
 
-struct ProjectCorpus {
-	path  string
-	build u64
-mut:
-	search &SemanticSearch
-	stamp  ?u64
-	saved  map[int]u64
+fn (mut s SemanticSearch) replay(trace SemanticTrace) ! {
+	mut session := trace.world.session(*trace.start)!
+	for step in trace.steps { s.apply(mut session, step)! }
 }
 
 struct PathSample {
@@ -305,11 +301,6 @@ struct SemanticArchive {
 mut:
 	worlds []&SemanticWorld @[required]
 	runs   []ArchivedRun    @[required]
-}
-
-fn (mut s SemanticSearch) replay(trace SemanticTrace) ! {
-	mut session := trace.world.session(*trace.start)!
-	for step in trace.steps { s.apply(mut session, step)! }
 }
 
 struct ArchiveBuilder {
@@ -347,6 +338,15 @@ fn (mut b ArchiveBuilder) include(seed &TraceSample, hits []u64) {
 	if length > run.steps.len { run.steps = trace.steps }
 	counts := seed.features.map(hits[it])
 	run.paths << PathSample{seed.features, length, counts}
+}
+
+struct ProjectCorpus {
+	path  string
+	build u64
+mut:
+	search &SemanticSearch
+	stamp  ?u64
+	saved  map[int]u64
 }
 
 fn (mut c ProjectCorpus) restore() ! {

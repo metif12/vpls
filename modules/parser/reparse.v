@@ -1,11 +1,12 @@
 module parser
 
 import modules.task { Control }
-import modules.text
+import modules.text { Change }
 import modules.lexer { Kind, Lexed, Scanner }
 import modules.syntax { Element, Tree, Walk }
 
 struct Reparse {
+	Change
 	source   string
 	control  Control
 	previous &Parse
@@ -13,47 +14,30 @@ mut:
 	buffer &ParseBuffer
 }
 
-pub fn (mut b ParseBuffer) revise(previous &Parse, source string,
-	control Control) !&Parse {
-	control.poll(0)!
-	original := previous.tree.source
-	if source == original { return previous }
-	entry := previous.entry
-	mut edit := Reparse{source, control, previous, &b}
-	change := Change(text.Change.between(original, source))
-	tree := edit.reparse(change) or {
-		return b.source(source, entry, control)
-	}
-	control.poll(0)!
-	shift := source.len - original.len
-	lexical := change.relocate(previous.lexical, shift)
-	diagnostics := change.relocate(previous.diagnostics, shift)
-	return &Parse{Diagnostics{lexical, diagnostics}, entry, tree}
-}
-
-fn (mut p Reparse) reparse(change Change) ?&Tree {
+fn (mut p Reparse) reparse() ?&Tree {
 	if p.previous.entry !in [.file, .declarations] { return none }
 	mut walk := p.previous.tree.root().children()
 	mut prior := ?EditAnchor(none)
 	mut region := walk
 	mut node := walk.next()?
-	for node.kind == .token || node.end < change.start {
+	for {
+		if node.kind != .token && node.end >= p.start { break }
 		if node.kind != .token { prior = EditAnchor{region, .stable_tail} }
 		region = walk
 		node = walk.next() or { return prior?.replace(mut p) }
 	}
-	if prior == none && change.start <= node.start {
-		return p.prefix(node, change)
+	if prior == none && p.start <= node.start {
+		return p.prefix(node)
 	}
-	if tree := p.trailing(node, change) { return tree }
-	anchor := change.anchor(node, region) or { prior? }
+	if tree := p.trailing(node) { return tree }
+	anchor := p.anchor(node, region) or { prior? }
 	return anchor.replace(mut p)
 }
 
-fn (mut p Reparse) trailing(node Element, change Change) ?&Tree {
+fn (mut p Reparse) trailing(node Element) ?&Tree {
 	if node.end != p.previous.tree.source.len { return none }
 	if !p.previous.clean() { return none }
-	region, start := node.trailing(change.start, change.before)?
+	region, start := node.trailing(p.start, p.before)?
 	trivia := p.source.substr_unsafe(start, p.source.len)
 	end := Lexed.leading(trivia, Kind.is_trivia, p.control) or { return none }
 	if end != trivia.len { return none }
@@ -67,12 +51,12 @@ fn (mut p Reparse) fragment(source string) ?Element {
 	return parsed.tree.root()
 }
 
-fn (mut p Reparse) prefix(first Element, change Change) ?&Tree {
-	if change.before > first.start { return none }
+fn (mut p Reparse) prefix(first Element) ?&Tree {
+	if p.before > first.start { return none }
 	if p.previous.overlaps(0, first.start) { return none }
 	mut old := first.walk()
 	head := old.token()?
-	start := first.start + change.after - change.before
+	start := first.start + p.after - p.before
 	mut scan := Scanner{ source: p.source }
 	for step := 0; ; step++ {
 		if p.control.checkpoint(step) { return none }
@@ -86,9 +70,8 @@ fn (mut p Reparse) prefix(first Element, change Change) ?&Tree {
 	return region.replace(p.source, fragment) or { none }
 }
 
-type Change = text.Change
-
-fn (c Change) relocate[T](diagnostics []T, shift int) []T {
+fn (c &Reparse) relocate[T](diagnostics []T) []T {
+	shift := c.after - c.before
 	if diagnostics.len == 0 || shift == 0 { return diagnostics }
 	mut relocated := diagnostics.clone()
 	for mut issue in relocated {
@@ -99,7 +82,7 @@ fn (c Change) relocate[T](diagnostics []T, shift int) []T {
 	return relocated
 }
 
-fn (c Change) anchor(node Element, region Walk) ?EditAnchor {
+fn (c &Reparse) anchor(node Element, region Walk) ?EditAnchor {
 	if node.start > c.start { return none }
 	mut declaration := node
 	mut walk := node.children()
@@ -109,7 +92,9 @@ fn (c Change) anchor(node Element, region Walk) ?EditAnchor {
 	body := declaration.lookup(.block)?
 	end := body.end - 1
 	if c.start <= body.start || c.start >= end { return none }
-	if c.before < end { return EditAnchor{Walk.single(declaration), .function} }
+	if c.before < end {
+		return EditAnchor{Walk.single(declaration), .function}
+	}
 	if node.kind != .function_declaration { return none }
 	return EditAnchor{region, .body_tail}
 }
@@ -133,14 +118,21 @@ fn (a EditAnchor) replace(mut reparse Reparse) ?&Tree {
 	previous := reparse.previous
 	if single && previous.overlaps(first.start, first.end) { return none }
 	if !single && !previous.clean() { return none }
-	shift := source.len - previous.tree.source.len
-	end := if single { first.end + shift } else { source.len }
+	shift := reparse.after - reparse.before
+	region, guard := a.region.through_next(reparse.before)
+	mut end := if single { first.end + shift } else { source.len }
+	if guard != none { end = guard.end + shift }
 	fragment := reparse.fragment(source.substr_unsafe(first.start, end))?
 	mut children := fragment.children()
 	head := children.node()?
 	if single && children.node() != none { return none }
 	if head.kind != first.kind { return none }
 	if a.boundary == .stable_tail && !first.same_syntax(head) { return none }
+	if guard != none {
+		offset := guard.start + shift - first.start
+		last := children.at_offset(offset, guard.kind)?
+		if !guard.same_syntax(last) { return none }
+	}
 	replacement := if single { head } else { fragment }
-	return a.region.replace(source, replacement) or { return none }
+	return region.replace(source, replacement) or { none }
 }

@@ -1,12 +1,11 @@
 module analysis
 
-import modules.testkit.semantic
 import modules.text { Snapshot }
 
 fn test_folds_preserve_delimiters_and_group_adjacent_headers() {
 	source := 'import os\nimport math\n\n// first\n// second\n\n' +
 		'fn f(){\n consume(\n  value\n )\n}\n'
-	file := semantic.file(.file, Snapshot.new(source)!)!
+	file := File.parse(Snapshot.new(source)!, .file)!
 	assert file.syntax.diagnostics.len == 0
 	folds := file.folds()!
 	expected := [
@@ -27,7 +26,7 @@ fn test_grouping_respects_blank_lines_comments_and_conditional_branches() {
 		'\$if linux {\nimport a\n} \$else {\nimport b\n}'
 	for newline in ['\n', '\r', '\r\n'] {
 		snapshot := Snapshot.new(source.replace('\n', newline))!
-		file := semantic.file(.file, snapshot)!
+		file := File.parse(snapshot, .file)!
 		folds := file.folds()!
 		imports := folds.filter(it.kind == .imports)
 		assert imports.len == 2
@@ -44,7 +43,7 @@ fn test_unclosed_regions_do_not_claim_later_declarations() {
 		'fn broken(){\n fail()\nfn good(){\n ok()\n}',
 	]
 	for source in sources {
-		file := semantic.file(.file, Snapshot.new(source)!)!
+		file := File.parse(Snapshot.new(source)!, .file)!
 		assert file.syntax.diagnostics.len > 0
 		folds := file.folds()!
 		assert folds.len == 1
@@ -56,7 +55,7 @@ fn test_sql_asm_strings_and_comments_keep_distinct_boundaries() {
 	source := 'fn f(){\n sql db {\nselect from Item\n}\n' +
 		'asm amd64 {\nmov rax, rbx\n}\n' +
 		"a := '{\ntext\n}'\nb := r'raw\ntext'\n/* one\ntwo */\n}"
-	file := semantic.file(.file, Snapshot.new(source)!)!
+	file := File.parse(Snapshot.new(source)!, .file)!
 	assert file.syntax.diagnostics.len == 0
 	folds := file.folds()!
 	assert folds.len == 6
@@ -71,7 +70,7 @@ fn test_deep_folds_are_iterative_and_subtree_walks_keep_offsets() {
 	depth := 10000
 	source := 'fn f(){\n' + '(\n'.repeat(depth) + 'x' +
 		'\n)'.repeat(depth) + '\n}\nfn tail(){}'
-	file := semantic.file(.file, Snapshot.new(source)!)!
+	file := File.parse(Snapshot.new(source)!, .file)!
 	assert file.syntax.diagnostics.len == 0
 	folds := file.folds()!
 	assert folds.len == depth + 1

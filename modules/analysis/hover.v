@@ -1,14 +1,7 @@
 module analysis
 
-import modules.hir {
-	DefinitionTarget,
-	Item,
-	LocalMatch,
-	Origin,
-	Span,
-	SymbolId,
-}
-import modules.vfs { FileId }
+import modules.task { Control }
+import modules.hir { DefinitionTarget, LocalMatch, Span, LocalRename }
 import modules.lexer { Identifier }
 
 pub struct Destination {
@@ -17,16 +10,43 @@ pub:
 	source Source
 }
 
+pub enum SignatureExtent {
+	header
+	members
+}
+
+pub struct Description {
+pub:
+	signature string
+	comments  string
+}
+
+pub fn (d Description) doc_lines() []string {
+	source := d.comments
+	if source.len == 0 { return [] }
+	mut lines := []string{cap: 1 + source.count('\n')}
+	mut start := 0
+	for start < source.len {
+		tail := source.substr_unsafe(start, source.len)
+		stop := tail.index_any('\r\n')
+		end := if stop < 0 { source.len } else { start + stop }
+		line := source.substr_unsafe(start, end)
+		at := if marker := line.index('//') { marker + 2 } else { 0 }
+		space := at < line.len && line[at] == ` `
+		lines << line.substr_unsafe(at + int(space), line.len)
+		start = end + 1
+		if start >= source.len || source[end] != `\r` { continue }
+		start += int(source[start] == `\n`)
+	}
+	return lines
+}
+
 @[noinit]
 pub struct Declaration {
 	Destination
 pub:
-	item   &Item
-	origin &Origin
-}
-
-pub fn (d Declaration) name() string {
-	return Identifier.unescape(d.item.names[d.symbol.slot])
+	item   &hir.Item
+	origin &hir.Origin
 }
 
 fn Declaration.from(source Source, target DefinitionTarget) Declaration {
@@ -36,31 +56,8 @@ fn Declaration.from(source Source, target DefinitionTarget) Declaration {
 	return Declaration{hit, &surface.items[slot], &surface.origins[slot]}
 }
 
-pub fn (s Source) declaration(ordinal int, slot int) ?Declaration {
-	index := s.index()
-	if ordinal <= 0 || ordinal > index.surface.items.len { return none }
-	owner := index.id(ordinal - 1)
-	target := index.definition(index.declaration(owner, slot)?)?
-	return Declaration.from(s, target)
-}
-
-pub fn (s Source) declaration_at(offset int) ?Declaration {
-	point := Span{offset, offset}
-	index := s.index()
-	owner := index.enclosing(point)?
-	link := index.declaration_at(owner, point)?
-	return Declaration.from(s, link.target)
-}
-
-pub fn (p &Project) declared(symbol SymbolId) ?Declaration {
-	if symbol.kind != .declaration { return none }
-	source := p.source(symbol.owner.file)?
-	return Declaration.from(source, source.index().definition(symbol)?)
-}
-
-pub enum SignatureExtent {
-	header
-	members
+pub fn (d Declaration) name() string {
+	return Identifier.unescape(d.item.names[d.symbol.slot])
 }
 
 pub fn (d Declaration) describe(extent SignatureExtent) Description {
@@ -71,21 +68,37 @@ pub fn (d Declaration) describe(extent SignatureExtent) Description {
 	return Description{signature, d.origin.documentation.text(content)}
 }
 
-pub struct Description {
-pub:
-	signature string
-	comments  string
+pub fn (d Declaration) local_search(project &Project) bool {
+	if !d.item.module_local() { return false }
+	if d.item.is_template() {
+		binding := InstanceGraph.bindings(project, d) or { return false }
+		return !binding.external
+	}
+	if !d.is_member() { return true }
+	found := project.declaration_references(d.symbol)
+	return !found.dispatch.has(.external)
 }
 
-pub fn (d Description) doc_lines() []string {
-	mut lines := d.comments.split_into_lines()
-	for mut line in lines {
-		marker := line.index_('//')
-		start := if marker >= 0 { marker + 2 } else { 0 }
-		space := start < line.len && line[start] == ` `
-		line = line.substr_unsafe(start + int(space), line.len)
+pub fn (d Declaration) check_rename() ! {
+	item := d.item
+	Identifier.new(item.names[d.symbol.slot])!
+	if item.modifiers.has(.conditional) || item.modifiers.has(.incomplete) {
+		return error('ambiguous declaration')
 	}
-	return lines
+	foreign := item.kind in [.foreign_function, .foreign_struct]
+	union_type := item.kind == .foreign_union
+	if foreign || union_type || item.kind == .embedded_type {
+		return error('rename requires an independent V declaration')
+	}
+	if item.parent < 0 { return }
+	parent := d.source.index().surface.items[item.parent]
+	if parent.kind == .interface_declaration {
+		return error('interface contracts require coordinated renames')
+	}
+}
+
+fn (d Declaration) is_member() bool {
+	return d.item.modifiers.has(.method) || d.item.parent >= 0
 }
 
 @[noinit]
@@ -102,9 +115,12 @@ pub struct Resolved {
 	source Source
 }
 
-pub fn (r Resolved) inferred_in(project &Project) ?string {
+pub fn (r Resolved) inferred_type(provider LocalProjects) ?string {
+	if r.site.has_explicit_type() { return none }
+	mut projects := provider
+	project := projects.project(r.source.view) or { return none }
 	bound := r.source.bind(r.link.source, project.world) or { return none }
-	return bound.local_label(r.link.target)
+	return bound.local_label(r.LocalMatch)
 }
 
 pub fn (r Resolved) hover(inferred ?string) Hover {
@@ -113,25 +129,21 @@ pub fn (r Resolved) hover(inferred ?string) Hover {
 	return Hover{Description{ signature: label }, r.link.source, ''}
 }
 
-pub fn (p &Project) hover(file FileId, offset int) ?Hover {
-	link := p.definition(file, offset)?
-	symbol := link.target.symbol
-	source := p.source(symbol.owner.file)?
-	if symbol.kind == .declaration {
-		decl := Declaration.from(source, link.target)
-		module_name := source.index().surface.module_name
-		path := p.world.import_path(file, symbol.owner.file) or { module_name }
-		return Hover{decl.describe(.members), link.source, path}
+pub fn (r Resolved) prepare_rename(parsed &File,
+	control Control) !RenameTarget {
+	if voidptr(r.source.view.text) != voidptr(parsed.text) {
+		return error('rename snapshot mismatch')
 	}
-	if symbol.kind == .parameter {
-		name := link.target.selection.text(source.view.text.content)
-		description := Description{ signature: 'type parameter ${name}' }
-		return Hover{description, link.source, ''}
+	if parsed.syntax.entry != .file {
+		return error('rename requires complete syntax')
 	}
-	point := Span{offset, offset}
-	bound := source.bind(point, p.world) or { return none }
-	local := bound.semantics.local(symbol)?
-	resolved := Resolved{LocalMatch{local, link}, source}
-	typ := bound.local_label(link.target)
-	return resolved.hover(typ)
+	site := r.site
+	origin := r.source.index().origin(site.source.owner) or {
+		return error('missing enclosing declaration')
+	}
+	region := parsed.rename_region(origin.range)!
+	local := LocalRename.new(site, control)!
+	target := RenameTarget{local, region, r.link.source}
+	target.coverage(local.name)!
+	return target
 }

@@ -159,7 +159,7 @@ fn test_replacement_preserves_mixed_entry_storage_and_old_readers() {
 	assert after.primary.block.overflow.len == 1
 	assert after.segments.any(it.block.overflow.len == 0)
 	assert wide.root().same_syntax(compact.root())
-	assert wide.root().same_syntax(compact.root())
+	assert wide.root().lookup(.name)?.contains(.name)
 	mut decoded := []NativeEntry{cap: after.len()}
 	for index in 0 .. after.len() {
 		decoded << after.entry(index)
@@ -170,6 +170,7 @@ fn test_replacement_preserves_mixed_entry_storage_and_old_readers() {
 	}
 	flat := Tree.from(flattened, after.source)
 	assert after.root().same_syntax(flat.root())
-	assert after.root().same_syntax(flat.root())
+	assert after.root().contains(.name)
+	assert !after.root().lookup(.name)?.contains(.root)
 	assert flat.root().same_syntax(after.root())
 }

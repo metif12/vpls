@@ -1,17 +1,11 @@
 module semantic
 
 import modules.analysis { File, Project, Completions }
-import modules.hir { Span, SymbolId }
+import modules.hir { Span }
 import modules.lexer { Identifier, Kind }
 import modules.project { Module }
 import modules.vfs { FileId, Store }
 import strings
-
-pub fn same_binding(left SymbolId, right SymbolId) bool {
-	if left.owner.file != right.owner.file { return false }
-	same_owner := left.owner.ordinal == right.owner.ordinal
-	return same_owner && left.kind == right.kind && left.slot == right.slot
-}
 
 pub struct LocalModel {
 pub:
@@ -60,7 +54,8 @@ pub fn (m &LocalModel) verify(ranges []Span, name Identifier) !string {
 		original := before or { continue }
 		renamed := current or { continue }
 		identity := original.target.symbol
-		assert same_binding(identity, renamed.target.symbol), changed
+		current_id := renamed.target.symbol
+		assert ProjectModel.same_binding(identity, current_id), changed
 	}
 	assert right.seek(.token) == none, changed
 	return changed

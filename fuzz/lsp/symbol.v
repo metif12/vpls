@@ -1,14 +1,16 @@
 module main
 
-import modules.testkit.semantic { ItemModel }
-import modules.hir { Surface }
 import modules.server { Silent }
-import modules.analysis { File, Outline, Symbol }
+import modules.analysis { File, Outline, Symbol, Folding }
 import modules.rpc { Payload }
-import modules.testkit.protocol { Client, ExpectedSymbol, SymbolModel }
+import modules.testkit.protocol {
+	Client,
+	ExpectedSymbol,
+	SymbolModel,
+	FoldingModel,
+	SelectionModel,
+}
 import modules.text { Snapshot }
-import modules.parser { Parse }
-import os
 import rand
 
 fn Campaign.document_symbols() ! {
@@ -43,18 +45,16 @@ fn Campaign.document_symbols() ! {
 	model.verify(payload, expected)!
 	cut := rand.intn(source.len + 1)!
 	mut boundary := cut
-	for boundary > 0 && boundary < source.len {
-		if source[boundary] & 0xc0 != 0x80 {
-			break
-		}
+	for boundary < source.len {
+		if boundary == 0 || source[boundary] & 0xc0 != 0x80 { break }
 		boundary--
 	}
 	truncated := source[..boundary]
 	assert client.change('untitled:symbols', 2, truncated)! is Silent
 	recovered := client.request('textDocument/documentSymbol', params)!
 	snapshot := Snapshot.new(truncated)!
-	file := semantic.file(.file, snapshot)!
-	declarations := semantic.file(.declarations, snapshot)!
+	file := File.parse(snapshot, .file)!
+	declarations := File.parse(snapshot, .declarations)!
 	symbols := Outline.read(file.syntax.tree)!.items
 	assert Outline.read(declarations.syntax.tree)!.items == symbols
 	remaining := symbols.map(ExpectedSymbol{it.name, it.parent})
@@ -64,22 +64,6 @@ fn Campaign.document_symbols() ! {
 
 struct DocumentCheck {
 	File
-}
-
-fn (r Revision) inspect(other &Parse) ! {
-	ItemModel.compare(Surface.lower(other.tree), r.surface)!
-	full := r.parse.entry == .file
-	parsed := if full { r.parse } else { other }
-	declared := if full { other } else { r.parse }
-	symbols := Outline.read(parsed.tree)!.items
-	if Outline.read(declared.tree)!.items != symbols {
-		return error('outline symbols')
-	}
-	snapshot := Snapshot.new(parsed.tree.source) or { return }
-	doc := DocumentCheck{File.from(snapshot, parsed)!}
-	doc.validate_symbols(symbols)!
-	doc.folds()!
-	doc.selections()!
 }
 
 fn (d DocumentCheck) validate_symbols(rows []Symbol) ! {
@@ -107,21 +91,27 @@ fn (d DocumentCheck) validate(row Symbol, prior []Symbol) ! {
 	}
 }
 
-fn (paths Corpus) symbols() ! {
-	mut total := 0
-	for path in paths {
-		snapshot := Snapshot.new(os.read_file(path)!)!
-		file := semantic.file(.file, snapshot)!
-		symbols := Outline.read(file.syntax.tree)!.items
-		DocumentCheck{file}.validate_symbols(symbols)!
-		outline := semantic.file(.declarations, snapshot)!
-		assert Outline.read(outline.syntax.tree)!.items == symbols, path
-		declared := Surface.lower(outline.syntax.tree)
-		complete := Surface.lower(file.syntax.tree)
-		ItemModel.compare(declared, complete)!
-		assert Outline.read(file.syntax.tree)!.items == symbols
-		total += symbols.len
-		println('file\t${path}\t${symbols.len}')
+fn (d DocumentCheck) folds() ![]Folding {
+	folds := d.File.folds()!
+	model := FoldingModel{ source: d.text.content }
+	model.verify(folds)!
+	for fold in folds { d.text.range(fold.start, fold.end, .utf16)! }
+	return folds
+}
+
+fn (d DocumentCheck) selections() !int {
+	source := d.text.content
+	mut offsets := [source.len, 0]
+	for part in 1 .. 8 {
+		mut at := source.len * part / 8
+		for at > 0 && source[at] & 0xc0 == 0x80 { at-- }
+		offsets << at
 	}
-	println('files=${paths.len}; symbols=${total}')
+	model := SelectionModel{d.syntax.tree}
+	selected := d.File.selections(offsets)!
+	model.verify(offsets, selected)!
+	for span in selected.ranges {
+		d.text.range(span.start, span.end, .utf16)!
+	}
+	return selected.ranges.len
 }

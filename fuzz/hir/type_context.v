@@ -6,7 +6,6 @@ import modules.parser { EntryPoint }
 import modules.resolve { World }
 import modules.testkit.semantic { ItemModel, TypeBindingModel }
 import modules.vfs { FileId }
-import os
 import rand
 
 fn Campaign.type_contexts() ! {
@@ -62,17 +61,4 @@ fn Campaign.inspect_type_contexts(source string) !(int, int) {
 		index.file: source
 	}}
 	return bindings.contexts(index) or { return error(@FN) }
-}
-
-fn (paths Corpus) type_contexts() ! {
-	mut accepted := 0
-	mut rejected := 0
-	for path in paths {
-		source := os.read_file(path)!
-		valid, invalid := Campaign.inspect_type_contexts(source)!
-		accepted += valid
-		rejected += invalid
-		println('file\t${path}\t${valid}\t${invalid}')
-	}
-	println('files=${paths.len}; contexts=${accepted}; rejected=${rejected}')
 }

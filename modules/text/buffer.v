@@ -185,7 +185,11 @@ fn (b EditBuffer) edit(edit Edit, encoding Encoding) !EditBuffer {
 		&Snapshot { PieceText([Piece{b, 0, b.line_count()}]) }
 	}
 	start := parts.point(range.start, encoding)!
-	end := parts.point(range.end, encoding)!
+	end := if range.start == range.end {
+		start
+	} else {
+		parts.point(range.end, encoding)!
+	}
 	if parts.matches(inserted.content, start, end) { return b }
 	return parts.splice(start, end, inserted)
 }

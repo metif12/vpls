@@ -25,7 +25,10 @@ pub fn (p &Pattern) contains(content string) bool {
 	if content.len < p.text.len { return false }
 	if p.text.len == 0 { return true }
 	last := p.text[p.text.len - 1]
-	if !last.is_letter() && !content.contains_u8(last) { return false }
+	if !content.contains_u8(last) {
+		if !last.is_letter() { return false }
+		if !content.contains_u8(last - (`a` - `A`)) { return false }
+	}
 	mut matched := 0
 	for value in content {
 		byte := value + u8(value.is_capital()) * (`a` - `A`)

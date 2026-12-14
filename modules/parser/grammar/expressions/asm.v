@@ -3,6 +3,32 @@ module parser
 import modules.syntax { Marker, Kind }
 import modules.lexer
 
+struct AsmGroup {
+	marker  Marker @[required]
+	closing ?lexer.Kind
+}
+
+fn (group AsmGroup) resume(mut state Parser) Dispatch {
+	current := state.current()
+	boundary := current in [.eof, .semicolon, .right_brace]
+	if close := group.closing {
+		outer := state.line_break && state.declaration_start()
+		done := boundary || outer || current == close
+		if !done { return state.wrap(group, Entry{Parser.asm_token}) }
+		state.expect(close)
+		return state.complete(group.marker, .asm_operand)
+	}
+	if !boundary && !state.line_break && current != .comma {
+		return state.wrap(group, Entry{Parser.asm_token})
+	}
+	operand := state.builder.complete(group.marker, .asm_operand)
+	comma := state.take(.comma)
+	if comma && state.current() in [.right_brace, .semicolon, .eof] {
+		state.report(.expected_expression, .eof)
+	}
+	return state.emit(operand)
+}
+
 fn (mut p Parser) assembly(marker Marker) Dispatch {
 	p.bump()
 	p.take(.kw_goto)
@@ -77,33 +103,6 @@ fn (mut p Parser) asm_line(node Node) Dispatch {
 	}
 	operand := AsmGroup{ marker: p.builder.start() }
 	return p.then(operand, node, Parser.asm_line)
-}
-
-struct AsmGroup {
-	marker  Marker @[required]
-	closing ?lexer.Kind
-}
-
-fn (group AsmGroup) resume(mut state Parser) Dispatch {
-	current := state.current()
-	boundary := current in [.eof, .semicolon, .right_brace]
-	if close := group.closing {
-		outer := state.line_break && state.declaration_start()
-		if !boundary && !outer && current != close {
-			return state.wrap(group, Entry{Parser.asm_token})
-		}
-		state.expect(close)
-		return state.complete(group.marker, .asm_operand)
-	}
-	if !boundary && !state.line_break && current != .comma {
-		return state.wrap(group, Entry{Parser.asm_token})
-	}
-	operand := state.builder.complete(group.marker, .asm_operand)
-	comma := state.take(.comma)
-	if comma && state.current() in [.right_brace, .semicolon, .eof] {
-		state.report(.expected_expression, .eof)
-	}
-	return state.emit(operand)
 }
 
 fn (mut p Parser) asm_token() Dispatch {

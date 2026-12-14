@@ -1,13 +1,11 @@
 module main
 
-import modules.testkit.semantic
-import modules.analysis { Folding }
+import modules.analysis { File, Folding }
 import modules.rpc { Payload }
 import modules.testkit.protocol { Client, FoldingModel }
 import modules.testkit.text as textkit { TextModel }
 import modules.text { Snapshot }
 import json2
-import os
 import rand
 
 fn Campaign.folding_ranges() ! {
@@ -56,14 +54,14 @@ fn Campaign.folding_ranges() ! {
 	boundaries := (TextModel{source}).boundaries(.utf8)
 	cut := boundaries[rand.intn(boundaries.len)!].offset
 	changed := source[..cut]
-	file := semantic.file(.file, Snapshot.new(changed)!)!
+	file := File.parse(Snapshot.new(changed)!, .file)!
 	mutated := FoldingModel{changed, encoding.units, line_only, limit, kinds}
 	Campaign.check_folding(mut client, mutated, file.folds()!, 2)!
 }
 
 fn Campaign.check_folding(mut client Client, model FoldingModel,
 	expected []Folding, version int) ! {
-	file := semantic.file(.file, Snapshot.new(model.source)!)!
+	file := File.parse(Snapshot.new(model.source)!, .file)!
 	folds := file.folds()!
 	assert folds == expected
 	model.verify(folds)!
@@ -76,24 +74,4 @@ fn Campaign.check_folding(mut client Client, model FoldingModel,
 	params := '{"textDocument":{"uri":"untitled:fold"}}'
 	response := client.request('textDocument/foldingRange', params)!
 	model.report(expected, response.outcome as Payload)!
-}
-
-fn (d DocumentCheck) folds() ![]Folding {
-	folds := d.File.folds()!
-	model := FoldingModel{ source: d.text.content }
-	model.verify(folds)!
-	for fold in folds { d.text.range(fold.start, fold.end, .utf16)! }
-	return folds
-}
-
-fn (paths Corpus) folds() ! {
-	mut total := 0
-	for path in paths {
-		file := semantic.file(.file, Snapshot.new(os.read_file(path)!)!)!
-		folds := DocumentCheck{file}.folds()!
-		assert file.folds()! == folds
-		total += folds.len
-		println('file\t${path}\t${folds.len}')
-	}
-	println('files=${paths.len}; folds=${total}')
 }

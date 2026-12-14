@@ -13,37 +13,10 @@ pub:
 
 pub type RenamePlan = map[string]ChangedHeader
 
-pub fn (env Discovery) rename_files(moves PathRenames,
-	input WorkspaceInputs) !RenamePlan {
-	paths := moves.resolved(env)!
-	preview := paths.preview(env.fs)
-	mut before := Capture.open(env, input.sources)!
-	future := Discovery{ ...env, fs: preview }
-	sources := SourceInputs{ control: input.sources.control }
-	overlays := input.sources.entries(env.config, preview.paths.forward)!
-	after := &Capture{ Discovery: future, inputs: sources, overlays: overlays }
-	mut rename := ModuleRelocation{
-		paths:  preview.paths
-		before: before
-		after:  after
-	}
-	rename.index(input)!
-	for _, mut loader in before.loaders { rename.resolve(mut loader)! }
-	return rename.plan
-}
-
 struct HeaderFile {
 	content string
 	root    Element
 	dest    ModuleSite
-}
-
-struct ModuleMoves {
-	home &Loader
-mut:
-	target  string
-	files   map[string]HeaderFile
-	checked bool
 }
 
 struct ModuleRelocation {
@@ -131,6 +104,36 @@ fn (mut r ModuleRelocation) resolve(mut loader Loader) ! {
 	}
 }
 
+fn (mut r ModuleRelocation) resident_name(layout ModuleLayout) !string {
+	source := r.after.inventory(layout)!
+	base := layout.base
+	mut name := ''
+	for uri in source.files {
+		path := LocalPath.from_uri(uri)!
+		if r.paths.reverse.project(path) != path { continue }
+		member := r.resident(uri, base)!
+		if member == '' { continue }
+		if name == '' { name = member }
+		if name != member { return error('conflicting modules in ${base}') }
+	}
+	return name
+}
+
+fn (mut r ModuleRelocation) resident(uri string, base string) !string {
+	if group := r.modules[base] {
+		if file := group.files[uri] { return file.root.module_name() }
+	}
+	return r.before.file(uri)!.module_name
+}
+
+struct ModuleMoves {
+	home &Loader
+mut:
+	target  string
+	files   map[string]HeaderFile
+	checked bool
+}
+
 fn (mut m ModuleMoves) check(source ModuleSite, context ?&Loader,
 	mut relocation ModuleRelocation) ! {
 	mut routes := map[string]&ModuleTransfer{}
@@ -212,12 +215,6 @@ fn (t &ModuleTransfer) spelling(name string) !string {
 	return error('cannot resolve moved import ${name} from ${caller}')
 }
 
-fn (mut c Capture) module_directory(base string) !string {
-	owner := c.enclosing(c.known(base)!)!
-	if c.package(owner)!.sources.base == base { return owner.path }
-	return base
-}
-
 fn (mut t ModuleTransfer) module_name(name string) !string {
 	old, dest := t.source.layout.base, t.dest.layout
 	if old == dest.base { return name }
@@ -235,27 +232,4 @@ fn (mut t ModuleTransfer) module_name(name string) !string {
 	if !next.is_identifier() { next = name }
 	t.names[name] = next
 	return next
-}
-
-fn (mut r ModuleRelocation) resident_name(layout ModuleLayout) !string {
-	source := r.after.inventory(layout)!
-	mut name := ''
-	for uri in source.files {
-		path := LocalPath.from_uri(uri)!
-		if r.paths.reverse.project(path) != path { continue }
-		member := r.resident(uri, layout.base)!
-		if member == '' { continue }
-		if name != '' && name != member {
-			return error('conflicting module declarations in ${layout.base}')
-		}
-		name = member
-	}
-	return name
-}
-
-fn (mut r ModuleRelocation) resident(uri string, base string) !string {
-	if group := r.modules[base] {
-		if file := group.files[uri] { return file.root.module_name() }
-	}
-	return r.before.file(uri)!.module_name
 }

@@ -22,6 +22,33 @@ struct Consumer {
 	site    lsp.Location
 }
 
+fn Consumer.generate(uri string) !Consumer {
+	dependency := rand.element([Library.left, .right])!
+	prefix := '// 中😀\n'.repeat(rand.intn(3)!)
+	padding := '/* 中😀 */ '.repeat(rand.intn(3)!)
+	alias := if rand.intn(2)! == 0 { 'api' } else { 'renamed' }
+	content := prefix + 'import ${dependency.str()} as ${alias}\n' +
+		'fn consumer() { ${padding}println(${alias}.shared()) }\n'
+	site := workspace_encoding.locate(uri, content, 'shared')!
+	return Consumer{content, dependency, site}
+}
+
+fn (doc Consumer) verify(mut s WorkspaceSequence,
+	mut uses []lsp.Location) !DocumentState {
+	target := s.libs[int(doc.library)]
+	definition := NavigationCheck.definition
+	references := NavigationCheck.references
+	if doc.library == .left { uses << doc.site }
+	if rand.intn(2)! == 0 {
+		references.verify(mut s.client, s.main, uses)!
+	}
+	hits := definition.verify(mut s.client, doc.site, [target])!
+	right := s.libs[int(Library.right)]
+	if hits[0] != right { return DocumentState.zero() }
+	references.verify(mut s.client, doc.site, [target, doc.site])!
+	return .right_definition
+}
+
 const workspace_encoding = PositionEncoding{'utf-16', .utf16}
 
 struct WorkspaceSequence {
@@ -135,15 +162,47 @@ fn (mut s WorkspaceSequence) watch(kind int) ! {
 	assert action is Silent
 }
 
-fn Consumer.generate(uri string) !Consumer {
-	dependency := rand.element([Library.left, .right])!
-	prefix := '// 中😀\n'.repeat(rand.intn(3)!)
-	padding := '/* 中😀 */ '.repeat(rand.intn(3)!)
-	alias := if rand.intn(2)! == 0 { 'api' } else { 'renamed' }
-	content := prefix + 'import ${dependency.str()} as ${alias}\n' +
-		'fn consumer() { ${padding}println(${alias}.shared()) }\n'
-	site := workspace_encoding.locate(uri, content, 'shared')!
-	return Consumer{content, dependency, site}
+fn (mut s WorkspaceSequence) verify() !DocumentState {
+	mut state := DocumentState.zero()
+	if s.overlay != none { state.set(.opened) }
+	if disk := s.disk {
+		state.set(.saved)
+		if disk.library == .right { state.set(.disk_right) }
+	}
+	left := s.libs[int(Library.left)]
+	mut uses := [left, s.main]
+	mut visible := s.disk
+	if overlay := s.overlay { visible = overlay }
+	if doc := visible {
+		state |= doc.verify(mut s, mut uses)!
+	}
+	NavigationCheck.definition.verify(mut s.client, s.main, [left])!
+	hits := NavigationCheck.references.verify(mut s.client, s.main, uses)!
+	if hits.len > 2 { state.set(.listed_consumer) }
+	return state
+}
+
+enum WorkspaceAction {
+	open
+	edit
+	save
+	close
+	delete
+	query
+}
+
+fn (a WorkspaceAction) enabled(state DocumentState) bool {
+	return match a {
+		.open { !state.has(.opened) }
+		.edit, .save, .close { state.has(.opened) }
+		.delete { state.has(.saved) }
+		.query { true }
+	}
+}
+
+enum NavigationCheck {
+	definition
+	references
 }
 
 fn (kind NavigationCheck) verify(mut client Client, site lsp.Location,
@@ -168,56 +227,6 @@ fn (kind NavigationCheck) verify(mut client Client, site lsp.Location,
 		uri:    site.uri
 		detail: '${kind} at ${site}: expected ${want}, got ${got}'
 	}
-}
-
-fn (mut s WorkspaceSequence) verify() !DocumentState {
-	mut state := DocumentState.zero()
-	if s.overlay != none { state.set(.opened) }
-	if disk := s.disk {
-		state.set(.saved)
-		if disk.library == .right { state.set(.disk_right) }
-	}
-	left := s.libs[int(Library.left)]
-	mut uses := [left, s.main]
-	mut visible := s.disk
-	if overlay := s.overlay { visible = overlay }
-	if doc := visible {
-		state |= doc.verify(mut s, mut uses)!
-	}
-	NavigationCheck.definition.verify(mut s.client, s.main, [left])!
-	hits := NavigationCheck.references.verify(mut s.client, s.main, uses)!
-	if hits.len > 2 { state.set(.listed_consumer) }
-	return state
-}
-
-fn (doc Consumer) verify(mut s WorkspaceSequence,
-	mut uses []lsp.Location) !DocumentState {
-	target := s.libs[int(doc.library)]
-	definition := NavigationCheck.definition
-	references := NavigationCheck.references
-	if doc.library == .left { uses << doc.site }
-	if rand.intn(2)! == 0 {
-		references.verify(mut s.client, s.main, uses)!
-	}
-	hits := definition.verify(mut s.client, doc.site, [target])!
-	right := s.libs[int(Library.right)]
-	if hits[0] != right { return DocumentState.zero() }
-	references.verify(mut s.client, doc.site, [target, doc.site])!
-	return .right_definition
-}
-
-enum WorkspaceAction {
-	open
-	edit
-	save
-	close
-	delete
-	query
-}
-
-enum NavigationCheck {
-	definition
-	references
 }
 
 struct WorkspaceFailure {
@@ -261,6 +270,35 @@ mut:
 	steps []WorkspaceStep @[required]
 }
 
+fn WorkspacePlan.replay(path string) ! {
+	mut plan := json2.decode[WorkspacePlan](os.read_file(path)!)!
+	plan.run(none)!
+}
+
+fn (mut p WorkspacePlan) run(guide ?&WorkspaceSearch) ! {
+	rand.seed([p.seed, p.seed >> 16])
+	name := 'vpls-sequence-${os.getpid()}-${p.seed} 中'
+	root := os.join_path(os.temp_dir(), name)
+	os.mkdir(root)!
+	defer { os.rmdir_all(root) or { panic(err) } }
+	mut session := WorkspaceSequence.new(root)!
+	mut state := session.verify()!
+	for step in p.steps { state = session.apply(step)! }
+	if mut search := guide { search.extend(mut p, mut session, state)! }
+	session.close()!
+	document := lsp.DocumentIdentifier{session.main.uri}
+	params := json2.encode(lsp.DocumentParams{document})
+	session.client.notify('textDocument/didClose', params)!
+	session.verify()!
+}
+
+fn (mut p WorkspacePlan) reproduces(failure IError) bool {
+	p.run(none) or { return WorkspaceFailure.same(failure, err) }
+	return false
+}
+
+const workspace_steps = 20
+
 const workspace_actions = [
 	WorkspaceAction.open,
 	.edit,
@@ -269,15 +307,6 @@ const workspace_actions = [
 	.delete,
 	.query,
 ]!
-
-fn (a WorkspaceAction) enabled(state DocumentState) bool {
-	return match a {
-		.open { !state.has(.opened) }
-		.edit, .save, .close { state.has(.opened) }
-		.delete { state.has(.saved) }
-		.query { true }
-	}
-}
 
 struct WorkspaceSearch {
 	SearchCorpus[WorkspacePlan]
@@ -304,8 +333,6 @@ fn (mut s WorkspaceSearch) next(state DocumentState) WorkspaceStep {
 	return WorkspaceStep{best, s.rng.u32()}
 }
 
-const workspace_steps = 20
-
 fn (mut s WorkspaceSearch) extend(mut p WorkspacePlan,
 	mut session WorkspaceSequence, initial DocumentState) ! {
 	mut state := initial
@@ -317,33 +344,6 @@ fn (mut s WorkspaceSearch) extend(mut p WorkspacePlan,
 		s.retain(route, Witness[WorkspacePlan]{p, p.steps.len, 1})
 		state = updated
 	}
-}
-
-fn WorkspacePlan.replay(path string) ! {
-	mut plan := json2.decode[WorkspacePlan](os.read_file(path)!)!
-	plan.run(none)!
-}
-
-fn (mut p WorkspacePlan) run(guide ?&WorkspaceSearch) ! {
-	rand.seed([p.seed, p.seed >> 16])
-	name := 'vpls-sequence-${os.getpid()}-${p.seed} 中'
-	root := os.join_path(os.temp_dir(), name)
-	os.mkdir(root)!
-	defer { os.rmdir_all(root) or { panic(err) } }
-	mut session := WorkspaceSequence.new(root)!
-	mut state := session.verify()!
-	for step in p.steps { state = session.apply(step)! }
-	if mut search := guide { search.extend(mut p, mut session, state)! }
-	session.close()!
-	document := lsp.DocumentIdentifier{session.main.uri}
-	params := json2.encode(lsp.DocumentParams{document})
-	session.client.notify('textDocument/didClose', params)!
-	session.verify()!
-}
-
-fn (mut p WorkspacePlan) reproduces(failure IError) bool {
-	p.run(none) or { return WorkspaceFailure.same(failure, err) }
-	return false
 }
 
 fn (mut search WorkspaceSearch) exercise(seed u32) ! {

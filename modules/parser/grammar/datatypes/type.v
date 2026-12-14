@@ -2,24 +2,6 @@ module parser
 
 import modules.syntax { Kind, Marker }
 
-fn (mut p Parser) lifetime() {
-	marker := p.open()
-	p.take(.identifier)
-	p.builder.complete(marker, .lifetime)
-}
-
-struct TypeOperand {
-	marker Marker @[required]
-	kind   Kind
-	mode   TypeMode
-}
-
-fn (operand TypeOperand) resume(mut state Parser) Dispatch {
-	state.expect(.right_bracket)
-	node := Node{operand.marker, operand.kind}
-	return state.wrap(node, operand.mode)
-}
-
 enum TypeMode as u8 {
 	normal
 	literal
@@ -32,9 +14,7 @@ fn (mode TypeMode) resume(mut state Parser) Dispatch {
 	if keyword == .caret {
 		state.lifetime()
 		node := Node{marker, .lifetime_type}
-		if state.type_start() {
-			return state.wrap(node, mode)
-		}
+		if state.type_start() { return state.wrap(node, mode) }
 		return state.complete(marker, node.kind)
 	}
 	if keyword in [.kw_struct, .kw_union] && state.peek() == .left_brace {
@@ -76,9 +56,27 @@ fn (mode TypeMode) resume(mut state Parser) Dispatch {
 		.bang { Kind.result_type }
 		.kw_shared, .kw_atomic, .kw_mut { Kind.modified_type }
 		.ellipsis { Kind.variadic_type }
-		else { return state.operand_error(marker, .expected_type) }
+		else { return state.recover(marker, .expected_type) }
 	}
 	return state.type_prefix(Node{marker, kind}, mode)
+}
+
+struct TypeOperand {
+	marker Marker @[required]
+	kind   Kind
+	mode   TypeMode
+}
+
+fn (operand TypeOperand) resume(mut state Parser) Dispatch {
+	state.expect(.right_bracket)
+	node := Node{operand.marker, operand.kind}
+	return state.wrap(node, operand.mode)
+}
+
+fn (mut p Parser) lifetime() {
+	marker := p.open()
+	p.take(.identifier)
+	p.builder.complete(marker, .lifetime)
 }
 
 fn (mut p Parser) type_array(marker Marker, mode TypeMode) Dispatch {
@@ -87,9 +85,7 @@ fn (mut p Parser) type_array(marker Marker, mode TypeMode) Dispatch {
 		return p.type_prefix(Node{marker, .array_type}, mode)
 	}
 	operand := TypeOperand{marker, .fixed_array_type, mode}
-	if p.take(.range) {
-		return operand.resume(mut p)
-	}
+	if p.take(.range) { return operand.resume(mut p) }
 	return p.wrap(operand, Expression{})
 }
 
@@ -136,9 +132,7 @@ fn (mut p Parser) type_name(marker Marker, mode TypeMode) Dispatch {
 	}
 	p.type_qualification()
 	left := p.builder.complete(marker, name)
-	if p.current() != .left_bracket {
-		return p.emit(left)
-	}
+	if p.current() != .left_bracket { return p.emit(left) }
 	if mode == .literal && !p.generic_before_literal() {
 		return p.emit(left)
 	}
@@ -157,14 +151,4 @@ fn (mut p Parser) generic_member() Dispatch {
 
 fn (mut p Parser) type_qualification() {
 	for p.take(.dot) { p.expect_word() }
-}
-
-fn (p &Parser) type_start() bool {
-	return match p.current() {
-		.identifier, .ampersand, .logical_and, .question, .bang, .caret { true }
-		.left_bracket, .left_paren, .kw_fn, .kw_typeof { true }
-		.kw_shared, .kw_atomic, .kw_mut, .kw_nil, .kw_none, .ellipsis { true }
-		.kw_struct, .kw_union { true }
-		else { false }
-	}
 }

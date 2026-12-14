@@ -3,23 +3,6 @@ module main
 import strconv
 import time
 
-@[flag]
-enum Suite {
-	all
-	bodies
-	inference
-	coverage
-	tokens
-	symbols
-	signature
-	parser
-	refresh
-	references
-	validation
-	memory
-	interactive
-}
-
 type Workload = fn (Benchmark) !
 
 type SizedWorkload = fn (Benchmark, int) !
@@ -80,6 +63,23 @@ const workloads = [
 	Case{Benchmark.run_dependency_validation, .validation},
 	Case{Benchmark.run_memory, .memory},
 ]
+
+@[flag]
+enum Suite {
+	all
+	bodies
+	inference
+	coverage
+	tokens
+	symbols
+	signature
+	parser
+	refresh
+	references
+	validation
+	memory
+	interactive
+}
 
 fn (suite Suite) run(args []string) ! {
 	if args.len > 1 {

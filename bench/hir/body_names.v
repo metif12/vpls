@@ -22,29 +22,6 @@ fn BodyWorkspace.new(content string, dependency string) !BodyWorkspace {
 	return BodyWorkspace{store, store.view(app)!, library, snapshot}
 }
 
-fn (b Benchmark) body_name_size(count int) ! {
-	header := 'import lib as api\nfn f[T](seed int) {'
-	names := header + '{ api.make()\nseed as api.Item }'.repeat(count) + '}'
-	b.body_name_case(names, 'names/${count}')!
-	captures := header + 'call(fn [seed] (p T) {'.repeat(count) +
-		'api.make()\nseed as api.Item' + '})'.repeat(count) + '}'
-	b.body_name_case(captures, 'captures/${count}')!
-}
-
-fn (b Benchmark) body_name_case(content string, label string) ! {
-	library := 'pub fn make() {}\npub struct Item {}'
-	workspace := BodyWorkspace.new(content, library)!
-	points := {
-		'value': content.last_index('make') or { panic('make') }
-		'type':  content.last_index('Item') or { panic('Item') }
-	}
-	for kind, offset in points {
-		workspace.measure(b, offset, '${label}/${kind}')
-	}
-	construction := b.scaled(1000)
-	workspace.build(construction, label)!
-}
-
 fn (w BodyWorkspace) measure(batch Benchmark, offset int, label string) {
 	mut sampling := Sampling{ batch: batch }
 	mut checksum := 0
@@ -70,4 +47,27 @@ fn (w BodyWorkspace) build(benchmark Benchmark, label string) ! {
 	}
 	sampling.report('body-name-build/${label}')
 	println('body-name-build/${label} checksum=${checksum}')
+}
+
+fn (b Benchmark) body_name_size(count int) ! {
+	header := 'import lib as api\nfn f[T](seed int) {'
+	names := header + '{ api.make()\nseed as api.Item }'.repeat(count) + '}'
+	b.body_name_case(names, 'names/${count}')!
+	captures := header + 'call(fn [seed] (p T) {'.repeat(count) +
+		'api.make()\nseed as api.Item' + '})'.repeat(count) + '}'
+	b.body_name_case(captures, 'captures/${count}')!
+}
+
+fn (b Benchmark) body_name_case(content string, label string) ! {
+	library := 'pub fn make() {}\npub struct Item {}'
+	workspace := BodyWorkspace.new(content, library)!
+	points := {
+		'value': content.last_index('make') or { panic('make') }
+		'type':  content.last_index('Item') or { panic('Item') }
+	}
+	for kind, offset in points {
+		workspace.measure(b, offset, '${label}/${kind}')
+	}
+	construction := b.scaled(1000)
+	workspace.build(construction, label)!
 }

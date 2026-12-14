@@ -1,6 +1,6 @@
 module main
 
-import modules.testkit.semantic
+import modules.analysis { File }
 
 fn (b Benchmark) value_flow_size(count int) ! {
 	library := 'struct Leaf { pub: value int }\n' +
@@ -27,6 +27,6 @@ fn (b Benchmark) value_flow_case(content string, library string,
 	workspace.measure(b, point, 'flow/${label}')
 	construction := b.scaled(1000)
 	workspace.build(construction, 'flow/${label}')!
-	file := semantic.file(.file, workspace.view.text)!
+	file := File.parse(workspace.view.text, .file)!
 	construction.measure_body_build(file.syntax.tree, 'flow/${label}')!
 }

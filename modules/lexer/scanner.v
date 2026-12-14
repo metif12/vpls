@@ -13,6 +13,34 @@ mut:
 	braces int
 }
 
+@[flag]
+enum ByteClass as u8 {
+	word
+	decimal
+	space
+	line
+}
+
+fn ByteClass.table() [256]ByteClass {
+	mut table := [256]ByteClass{}
+	for i in 0 .. table.len {
+		c := u8(i)
+		if c.is_alnum() || c == `_` { table[i].set(.word) }
+		if c.is_digit() || c == `_` { table[i].set(.decimal) }
+		if c in [` `, `\t`, `\r`, `\n`] { table[i].set(.space) }
+		if c !in [`\r`, `\n`] { table[i].set(.line) }
+	}
+	return table
+}
+
+const byte_classes = ByteClass.table()
+
+enum Quoting {
+	raw
+	escaped
+	interpolated
+}
+
 pub struct Scanner {
 pub:
 	source string @[required]
@@ -107,28 +135,6 @@ fn (mut s Scanner) identifier() Kind {
 	return Kind.word(word)
 }
 
-@[flag]
-enum ByteClass as u8 {
-	word
-	decimal
-	space
-	line
-}
-
-const byte_classes = ByteClass.table()
-
-fn ByteClass.table() [256]ByteClass {
-	mut table := [256]ByteClass{}
-	for i in 0 .. table.len {
-		c := u8(i)
-		if c.is_alnum() || c == `_` { table[i].set(.word) }
-		if c.is_digit() || c == `_` { table[i].set(.decimal) }
-		if c in [` `, `\t`, `\r`, `\n`] { table[i].set(.space) }
-		if c !in [`\r`, `\n`] { table[i].set(.line) }
-	}
-	return table
-}
-
 @[direct_array_access; inline]
 fn (mut s Scanner) skip(class ByteClass) {
 	source := s.source
@@ -212,12 +218,6 @@ fn (mut s Scanner) hash() Kind {
 	shebang := leading && s.peek(1) == `!`
 	s.skip(.line)
 	return if shebang { .shebang } else { .directive }
-}
-
-enum Quoting {
-	raw
-	escaped
-	interpolated
 }
 
 fn (mut s Scanner) string_part(quote u8) Kind {

@@ -8,46 +8,17 @@ enum AttributePlacement {
 }
 
 fn (site AttributePlacement) resume(mut state Parser) Dispatch {
-	if site == .trailing && state.line_break {
-		return state.advance()
-	}
-	for site == .leading && state.current() == .semicolon {
-		state.bump()
-	}
-	if state.current() != .attribute_start {
-		return state.advance()
-	}
+	if site == .trailing && state.line_break { return state.advance() }
+	for site == .leading && state.current() == .semicolon { state.bump() }
+	if state.current() != .attribute_start { return state.advance() }
 	state.pending << site
 	return Sequence{ marker: state.open(), kind: .attribute_list }
 }
 
-fn (mut p Parser) attribute_boundary(args bool) bool {
-	current := p.current()
-	keyword := !args && current.is_keyword()
-	named := keyword && p.peek() in [
-		.colon,
-		.semicolon,
-		.right_bracket,
-		.left_paren,
-	]
-	if named {
-		return false
-	}
-	return match current {
-		.eof { true }
-		.right_bracket, .right_paren { true }
-		.left_brace, .right_brace { true }
-		.string_end, .interpolation_end { true }
-		.semicolon, .colon, .range { args }
-		.kw_else, .kw_or { args }
-		else { p.declaration_start() }
-	}
-}
-
-fn (mut p Parser) attribute_item(args bool) Dispatch {
+fn (mut p Parser) attribute_item(kind Kind) Dispatch {
+	args := kind == .attribute_argument
 	marker := p.builder.start()
 	current := p.current()
-	kind := if args { Kind.attribute_argument } else { Kind.attribute }
 	node := Node{marker, kind}
 	if !args && current == .kw_if {
 		condition := Node{p.builder.start(), .attribute_condition}
@@ -67,9 +38,7 @@ fn (mut p Parser) attribute_item(args bool) Dispatch {
 		p.bump()
 		return p.complete(marker, kind)
 	}
-	if !named {
-		return p.wrap(node, Expression{})
-	}
+	if !named { return p.wrap(node, Expression{}) }
 	p.bump()
 	if !args { p.type_qualification() }
 	if p.take(.colon) { return p.wrap(node, Expression{}) }

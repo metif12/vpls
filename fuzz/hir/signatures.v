@@ -7,7 +7,6 @@ import modules.vfs { FileId }
 import modules.parser { EntryPoint }
 import modules.resolve { World }
 import modules.testkit.semantic { TypeModel }
-import os
 import rand
 
 fn Campaign.signatures() ! {
@@ -64,17 +63,4 @@ fn Campaign.signatures() ! {
 	mutated := Campaign.mutate(source)!
 	recovered := EntryPoint.file.source(mutated)!
 	TypeModel.signatures(recovered.tree)
-}
-
-fn (paths Corpus) signatures() ! {
-	mut roots := 0
-	mut nodes := 0
-	for path in paths {
-		parsed := EntryPoint.file.source(os.read_file(path)!)!
-		file_roots, file_nodes := TypeModel.signatures(parsed.tree)
-		roots += file_roots
-		nodes += file_nodes
-		println('file\t${path}\t${file_roots}\t${file_nodes}')
-	}
-	println('files=${paths.len}; signatures=${roots}; nodes=${nodes}')
 }

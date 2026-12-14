@@ -8,6 +8,8 @@ import math.bits { trailing_zeros_64 }
 __global execution_start &u8
 __global execution_size int
 
+type Features = []int
+
 struct ExecutionCoverage {
 mut:
 	counters []u64
@@ -36,8 +38,6 @@ fn ExecutionCoverage.new() !ExecutionCoverage {
 fn ExecutionCoverage.begin() {
 	unsafe { C.memset(execution_start, 0, execution_size) }
 }
-
-type Features = []int
 
 @[direct_array_access]
 fn (mut c ExecutionCoverage) count(word int, hits u64, mut new Features) {

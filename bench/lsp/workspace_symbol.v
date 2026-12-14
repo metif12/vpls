@@ -1,7 +1,6 @@
 module main
 
-import modules.testkit.semantic
-import modules.analysis { Outline, Symbol }
+import modules.analysis { File, Outline, Symbol }
 import modules.lsp { WorkspaceSymbolParams }
 import modules.rpc { Id, Payload, Request, Response }
 import modules.testkit.protocol { Client }
@@ -18,7 +17,7 @@ fn (b Benchmark) workspace_symbol_size(size int) ! {
 	builder.write_string('local := 1\n'.repeat(size))
 	builder.write_string('}\n')
 	content := builder.str()
-	file := semantic.file(.file, Snapshot.new(content)!)!
+	file := File.parse(Snapshot.new(content)!, .file)!
 	rows := Outline.read(file.syntax.tree)!.items
 	queries := ['item9', 'value', 'missing']
 	for text in queries {

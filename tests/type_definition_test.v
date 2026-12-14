@@ -1,6 +1,5 @@
 module main
 
-import modules.testkit.semantic
 import modules.analysis
 import modules.project { Module }
 import modules.text { Edit }
@@ -21,7 +20,6 @@ fn test_type_navigation_matches_fresh_build_and_retains_old_world() {
 	changed := '// 中😀\n' + content.replace('input Old', 'input New')
 	store.change(view.uri, 2, [Edit{ text: changed }], .utf16)!
 	current := store.view(id)!
-	parsed := semantic.file(.file, current.text)!
 	after := files.snapshot(inputs, none)!
 	offset := changed.last_index('copy')?
 	warm := after.type_definition(id, offset)?

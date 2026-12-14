@@ -112,9 +112,9 @@ fn test_manifest_normalization_preserves_words_and_field_separators() {
 		"Module { base_url:\n'source' }",
 	]
 	for source in forms {
-		assert parse_manifest(source)!.base_url == 'source'
+		assert Package.parse_manifest(source)!.base_url == 'source'
 	}
-	if _ := parse_manifest('Mod/* gap */ule {}') {
+	if _ := Package.parse_manifest('Mod/* gap */ule {}') {
 		assert false
 	}
 }

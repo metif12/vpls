@@ -1,12 +1,20 @@
 module protocol
 
+import modules.lsp { DiagnosticReport }
 import modules.server { Action, RequestContext, Session }
 import modules.host { Toolchain }
 import json2
 import modules.rpc { Codec, Id, Payload, Response }
 import modules.text { Position }
 import modules.vfs { Store }
-import modules.project { RenamePlan, PathRenames, WorkspaceInputs }
+import modules.project {
+	RenamePlan,
+	PathRenames,
+	WorkspaceInputs,
+	ModuleSet,
+	ModuleInputs,
+	CapturedSources,
+}
 
 pub const save_caps = '{"textDocument":{"synchronization":{"didSave":true}}}'
 
@@ -25,6 +33,84 @@ pub fn (m DocumentMethod) at(mut session Session, uri string, point Position) Re
 		'"method":"textDocument/${m.name}","params":{${args}${context}}}'
 	message := Codec{}.decode(packet) or { panic(err) }
 	return session.handle(message) as Response
+}
+
+@[params]
+pub struct ClientOptions {
+pub:
+	source ?server.WorkspaceSource
+	root   ?string
+}
+
+@[heap]
+pub struct Workspace {
+pub:
+	store &Store
+pub mut:
+	groups [][]project.Module[vfs.FileId]
+}
+
+pub fn (w &Workspace) resolve_path(path string) !string {
+	return path
+}
+
+pub fn (w &Workspace) read(uri string) !string {
+	id := w.store.id(uri) or { return error('missing source') }
+	return w.store.view(id)!.text.content
+}
+
+pub fn (w &Workspace) run_file(uri string) !project.RunFile {
+	return error('no configured build target')
+}
+
+pub fn (w &Workspace) rename_files(moves PathRenames,
+	input WorkspaceInputs) !RenamePlan {
+	return RenamePlan{}
+}
+
+pub fn (w &Workspace) discover(entries WorkspaceInputs) !project.Workspace {
+	mut groups := []ModuleSet{cap: w.groups.len}
+	mut files := CapturedSources{}
+	for group in w.groups { groups << w.capture(group, mut files)! }
+
+	for uri in entries.files {
+		if uri in files { continue }
+		input := project.Module[string]{uri, [uri]}
+		groups << ModuleSet([input])
+		files[uri] = project.CapturedFile{}
+	}
+	return project.Workspace{
+		groups: groups
+		files:  files
+		local:  files.keys()
+	}
+}
+
+fn (w &Workspace) capture(group ModuleInputs,
+	mut files CapturedSources) !ModuleSet {
+	mut modules := ModuleSet{ cap: group.len }
+	for input in group {
+		uris := input.files.map(w.store.uri(it)!)
+		modules << project.Module[string]{input.path, uris}
+		for uri in uris { files[uri] = project.CapturedFile{} }
+	}
+	return modules
+}
+
+pub fn (w &Workspace) imports(uri string,
+	inputs project.ImportInputs) !project.ImportLookup {
+	caller := w.store.id(uri) or { return project.ImportModules{} }
+	mut paths := project.ImportModules{}
+	mut modules := []project.Module[vfs.FileId]{}
+	for group in w.groups {
+		if group.any(caller in it.files) { modules << group }
+	}
+	for item in modules {
+		if caller in item.files { continue }
+		path := item.path.identity()
+		paths[path] = item.files.map(w.store.uri(it)!)
+	}
+	return paths
 }
 
 @[heap; noinit]
@@ -47,13 +133,6 @@ pub fn Client.start(encoding string, options ClientOptions) !&Client {
 		'{"positionEncodings":[${json2.encode(encoding)}]},' +
 		'"textDocument":{"diagnostic":{}}}'
 	return Client.initialize(capabilities, options)
-}
-
-@[params]
-pub struct ClientOptions {
-pub:
-	source ?server.WorkspaceSource
-	root   ?string
 }
 
 pub fn Client.initialize(capabilities string, options ClientOptions) !&Client {
@@ -115,65 +194,11 @@ pub fn (mut c Client) modules(groups ...[]project.Module[vfs.FileId]) {
 	workspace.groups = groups
 }
 
-@[heap]
-pub struct Workspace {
-pub:
-	store &Store
-pub mut:
-	groups [][]project.Module[vfs.FileId]
-}
-
-pub fn (w &Workspace) resolve_path(path string) !string {
-	return path
-}
-
-pub fn (w &Workspace) read(uri string) !string {
-	id := w.store.id(uri) or { return error('missing source') }
-	return w.store.view(id)!.text.content
-}
-
-pub fn (w &Workspace) run_file(uri string) !project.RunFile {
-	return error('no configured build target')
-}
-
-pub fn (w &Workspace) rename_files(moves PathRenames,
-	input WorkspaceInputs) !RenamePlan {
-	return RenamePlan{}
-}
-
-pub fn (w &Workspace) discover(entries WorkspaceInputs) !project.Workspace {
-	mut groups := []project.ModuleSet{}
-	mut files := project.CapturedSources{}
-	for group in w.groups {
-		mut modules := project.ModuleSet{}
-		for input in group {
-			uris := input.files.map(w.store.uri(it)!)
-			modules << project.Module[string]{input.path, uris}
-			for uri in uris { files[uri] = project.CapturedFile{} }
-		}
-		groups << modules
+pub fn (mut c Client) pull(uri string, prior ?string) !DiagnosticReport {
+	document := lsp.DocumentIdentifier{uri}
+	params := lsp.DiagnosticParams{
+		text_document:      document
+		previous_result_id: prior
 	}
-	for uri in entries.files {
-		if uri in files { continue }
-		input := project.Module[string]{uri, [uri]}
-		groups << project.ModuleSet([input])
-		files[uri] = project.CapturedFile{}
-	}
-	return project.Workspace{ groups: groups, files: files, local: files.keys() }
-}
-
-pub fn (w &Workspace) imports(uri string,
-	inputs project.ImportInputs) !project.ImportLookup {
-	caller := w.store.id(uri) or { return project.ImportModules{} }
-	mut paths := project.ImportModules{}
-	mut modules := []project.Module[vfs.FileId]{}
-	for group in w.groups {
-		if group.any(caller in it.files) { modules << group }
-	}
-	for item in modules {
-		if caller in item.files { continue }
-		path := item.path.identity()
-		paths[path] = item.files.map(w.store.uri(it)!)
-	}
-	return paths
+	return c.result[DiagnosticReport](pull_method, json2.encode(params))
 }

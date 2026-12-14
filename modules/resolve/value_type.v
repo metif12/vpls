@@ -2,24 +2,16 @@ module resolve
 
 import strings
 import modules.hir {
-	ConstantType,
-	EnumMembers,
-	Literal,
 	TypeClass,
-	Region,
 	ResultTypes,
-	Index,
 	ItemId,
 	SymbolId,
 	TypeHint,
-	TypeName,
 	TypeShape,
-	HeaderReference,
-	ValueUse,
 	DefinitionLink,
 	DefinitionTarget,
+	Compatibility,
 }
-import modules.lexer { Identifier }
 import modules.vfs { FileId }
 import modules.syntax { Kind }
 import modules.ast { DeclarationKind }
@@ -61,14 +53,29 @@ pub:
 	diverges  bool
 }
 
-struct Parameters {
-	TypeEnvironment
-	unbound bool
-}
-
 fn (c Callable) parameters(world &World) ?Parameters {
 	env := world.type_scope(c.owner, c.arguments, .instance)?
 	return Parameters{env, c.unbound}
+}
+
+fn (c Callable) result(world &World) ?MemberReceiver {
+	if c.diverges { return MemberReceiver(hir.Never{}) }
+	args := c.arguments
+	if args != none && args.types.any(it == none) { return none }
+	if typ := world.value_type(c.owner, args) { return MemberReceiver(typ) }
+	env := world.type_scope(c.owner, args, .instance)?
+	types := env.context.item().typ[ResultTypes]()?
+	return MemberReceiver(CallResults{env, types, types.layer})
+}
+
+enum ParameterPresence {
+	required
+	optional
+}
+
+struct Parameters {
+	TypeEnvironment
+	unbound bool
 }
 
 fn (p Parameters) at(slot int) ?hir.Formal {
@@ -83,6 +90,21 @@ fn (p Parameters) at(slot int) ?hir.Formal {
 fn (p Parameters) type_at(slot int) ?ValueType {
 	formal := p.at(slot)?
 	return p.instantiate(formal.typ?)
+}
+
+fn (e Parameters) presence(formal hir.Formal) ?ParameterPresence {
+	if formal.passing == .variadic { return .optional }
+	value := e.instantiate(formal.typ?)?
+	typ := e.world.representation(value, .value)?
+	match typ.shape.head() {
+		.optional { return .optional }
+		.nominal {}
+		else { return .required }
+	}
+	head := typ.nominal() or { return .required }
+	file := e.world.scope(head.owner.file)?
+	item := file.index.item(head.owner)?
+	return if item.modifiers.has(.options) { .optional } else { .required }
 }
 
 struct VariantConstructor {
@@ -108,16 +130,6 @@ struct CallResults {
 	env   TypeEnvironment
 	types &hir.ResultTypes
 	layer hir.LayerKind
-}
-
-fn (c Callable) result(world &World) ?MemberReceiver {
-	if c.diverges { return MemberReceiver(hir.Never{}) }
-	args := c.arguments
-	if args != none && args.types.any(it == none) { return none }
-	if typ := world.value_type(c.owner, args) { return MemberReceiver(typ) }
-	env := world.type_scope(c.owner, args, .instance)?
-	types := env.context.item().typ[ResultTypes]()?
-	return MemberReceiver(CallResults{env, types, types.layer})
 }
 
 fn (r CallResults) same(other CallResults) bool {
@@ -149,6 +161,40 @@ fn (r MemberReceiver) callable() ?Callable {
 	}
 }
 
+fn (r MemberReceiver) agrees(other MemberReceiver) bool {
+	return match r {
+		ValueType { other is ValueType && r.same(other) }
+		CallResults { other is CallResults && r.same(other) }
+		else { false }
+	}
+}
+
+fn (call MemberReceiver) arity_violation(world &World, count int) ?int {
+	if call is TypedCall {
+		input := call.input
+		if input == .unknown { return none }
+		optional := input == .comparison && count == 0
+		expected := int(input != .empty && !optional)
+		return if count == expected { none } else { expected }
+	}
+	if call !is Callable { return none }
+	params := call.parameters(world)?
+	item := params.context.item()
+	formals := item.formals
+	declared := formals.len + int(call.unbound)
+	if count == declared || item.modifiers.has(.incomplete) { return none }
+	if count > declared {
+		variadic := formals.len > 0 && formals.last().passing == .variadic
+		return if variadic { none } else { declared }
+	}
+	for end := declared; end > count; end-- {
+		formal := params.at(end - 1)?
+		presence := params.presence(formal) or { continue }
+		if presence == .required { return end }
+	}
+	return none
+}
+
 @[noinit]
 struct Nominal {
 	owner ItemId      @[required]
@@ -164,12 +210,20 @@ fn (n Nominal) value() ValueType {
 	return ValueType{ head: n, shape: hir.nominal_shape }
 }
 
+type TypeHead = Nominal | hir.SymbolId | string
+
 fn (head TypeHead) alias_owner() ?ItemId {
 	if head !is Nominal { return none }
 	return if head.kind == .alias { head.owner } else { none }
 }
 
-type TypeHead = Nominal | hir.SymbolId | string
+fn (head TypeHead) symbol() ?SymbolId {
+	return match head {
+		Nominal { head.owner.symbol() }
+		SymbolId { head }
+		string { none }
+	}
+}
 
 @[noinit]
 struct ValueType {
@@ -186,17 +240,9 @@ fn ValueType.parameter(symbol SymbolId, shape TypeShape,
 	return bound.apply(symbol.slot, shape)
 }
 
-fn ValueType.literal(literal Literal) ValueType {
+fn ValueType.literal(literal hir.Literal) ValueType {
 	typ := literal.builtin()
 	return ValueType{ head: typ.name, shape: typ.shape }
-}
-
-fn (head TypeHead) symbol() ?SymbolId {
-	return match head {
-		Nominal { head.owner.symbol() }
-		SymbolId { head }
-		string { none }
-	}
 }
 
 fn (typ ValueType) value_class() TypeClass {
@@ -228,8 +274,62 @@ fn (t ValueType) nominal() ?Nominal {
 	return none
 }
 
-fn (t ValueType) project(use ValueUse) ?ValueType {
+fn (t ValueType) project(use hir.ValueUse) ?ValueType {
 	return ValueType{ ...t, shape: t.shape.project(use)? }
+}
+
+fn (a ValueType) identity(b ValueType) Compatibility {
+	if a.head != b.head { return .mismatch }
+	fit := a.shape.strip(b.shape) or { return .mismatch }
+	if fit.remainder.head() != .nominal { return .mismatch }
+	return if fit.known { .compatible } else { .unknown }
+}
+
+fn (a ValueType) compare_arguments(b ValueType) Compatibility {
+	if a.arguments == none && b.arguments == none {
+		return .compatible
+	}
+	left := a.arguments or { return .unknown }
+	right := b.arguments or { return .unknown }
+	return left.compare(right)
+}
+
+fn (a ValueType) same(other ValueType) bool {
+	if a.identity(other) != .compatible { return false }
+	return a.compare_arguments(other) == .compatible
+}
+
+fn (first ValueType) operation(op hir.Operation, arity int) ?ValueType {
+	if op is hir.TypeLayer {
+		return ValueType{ ...first, shape: first.shape.prepend(op, 1) }
+	}
+	operator := op as hir.Operator
+	if arity != 2 || first.shape.head() != .nominal { return none }
+	name := first.head
+	if name !is string { return none }
+	kind := TypeClass.builtin(name) or { return none }
+	number := kind in [.integer, .floating]
+	valid := match operator {
+		.add { number || kind == .text }
+		.arithmetic { number }
+		.integral { kind == .integer }
+		else { false }
+	}
+	return if valid { first } else { none }
+}
+
+fn (v ValueType) map_call(name string, method ?Callable) ?TypedCall {
+	if name in ['clone', 'move'] { return TypedCall{v, method, .empty} }
+	if name !in ['keys', 'values'] { return none }
+	mut element := v.project(.index)?
+	if name == 'keys' {
+		key := v.shape.map_key()
+		if key == none { return TypedCall{none, method, .empty} }
+		element = ValueType{key, hir.nominal_shape, none}
+	}
+	shape := element.shape.prepend(hir.LayerKind.array, 1)
+	result := ValueType{ ...element, shape: shape }
+	return TypedCall{result, method, .empty}
 }
 
 @[heap]
@@ -239,74 +339,16 @@ mut:
 	alias AliasTarget = unchecked_alias
 }
 
-fn (w &World) type_fact(owner ItemId) ?&TypeFact {
-	file := w.scope(owner.file)?
-	index := file.index
-	item := index.item(owner)?
-	mut facts := w.facts
-	if known := facts.types[item] { return known }
-	value := if item.kind == .enum_variant {
-		nominal := Nominal{index.id(item.parent), .enumeration}
-		?ValueType(nominal.value())
-	} else if init := item.typ[ConstantType]() {
-		file.constant_type(owner, init)
-	} else {
-		hint := item.typ[TypeHint]()?
-		w.declared_type(index, owner, hint, none)
-	}
-	if w.control.checkpoint(0) { return none }
-	fact := &TypeFact{ value: value }
-	facts.types[item] = fact
-	return fact
+pub struct InferredType {
+pub:
+	offset int
+	label  string
+	typ    ?SymbolId
 }
 
-fn (s FileScope) constant_type(id ItemId, init &ConstantType) ?ValueType {
-	head := init.head
-	typ := match head {
-		Literal { ValueType.literal(head) }
-		TypeHint {
-			env := s.world.type_scope(id, none, .instance)?
-			value := env.instantiate(head)?
-			if !s.world.constructible(value) { return none }
-			value
-		}
-		EnumMembers {
-			env := s.world.type_scope(id, none, .instance)?
-			value := env.resolve(head.owner)?
-			members := s.members(TypeReceiver{value}, .value)?
-			members.enum_type(head)?
-		}
-	}
-	return ValueType{ ...typ, shape: init.shape.wrapping(typ.shape) }
-}
-
-fn (w &World) declared_type(index &Index, owner ItemId,
-	hint TypeHint, args ?&Substitution) ?ValueType {
-	context := TypeContext.from(index, owner)?
-	item := index.item(owner)?
-	if item.kind == .type_declaration && context.nearest != none {
-		return none
-	}
-	env := TypeEnvironment{ world: w, context: context, substitution: args }
-	return env.instantiate(hint)
-}
-
-fn (w &World) value_type(owner ItemId, env ?&Substitution) ?ValueType {
-	if env == none { return w.type_fact(owner)?.value }
-	index := w.scope(owner.file)?.index
-	hint := index.item(owner)?.typ[TypeHint]()?
-	return w.declared_type(index, owner, hint, env)
-}
-
-fn (w &World) type_name(context TypeContext, hint TypeName) Resolution {
-	file := w.scope(context.index.file) or { return incomplete_scope }
-	alias := hint.qualifier
-	if alias == '' {
-		if context.parameter(hint.name) != none { return incomplete_scope }
-		return file.unqualified(hint.name)
-	}
-	target := file.namespace(alias, context) or { return incomplete_scope }
-	return target.member(w, hint.name)
+struct LabelArguments {
+	args &Substitution
+	slot int
 }
 
 @[noinit]
@@ -314,10 +356,6 @@ pub struct TypeLabels {
 	FileScope
 mut:
 	names map[&hir.Item]string
-}
-
-pub fn (w &World) type_labels(file FileId) ?TypeLabels {
-	return TypeLabels{ FileScope: w.scope(file)? }
 }
 
 fn (s &TypeLabels) spelling(owner ItemId, name string) ?string {
@@ -334,16 +372,9 @@ fn (s &TypeLabels) spelling(owner ItemId, name string) ?string {
 	return none
 }
 
-pub struct InferredType {
-pub:
-	offset int
-	label  string
-	typ    ?SymbolId
-}
-
-pub fn (mut labels TypeLabels) collect[T](source &SourceBindings,
+pub fn (mut labels TypeLabels) collect[T](source &RangeBindings,
 	range hir.Span, mut out []T) ! {
-	control := source.world.control
+	control := labels.world.control
 	first := hir.NameSite.first_at(source.inferred, range.start - 1)
 	for slot in first .. source.inferred.len {
 		control.poll(slot)!
@@ -376,11 +407,6 @@ fn (mut labels TypeLabels) head(typ ValueType) ?string {
 	return typ.shape.label(name)
 }
 
-struct LabelArguments {
-	args &Substitution
-	slot int
-}
-
 fn (mut labels TypeLabels) format(value ValueType) ?string {
 	head := labels.head(value)?
 	args := value.arguments or { return head }
@@ -403,86 +429,26 @@ fn (mut labels TypeLabels) format(value ValueType) ?string {
 	return text.str()
 }
 
-pub fn (w &World) header_definition(reference HeaderReference) ?DefinitionLink {
-	index := reference.index
-	file := w.scope(index.file) or { return none }
-	if voidptr(file.index) != voidptr(index) { return none }
-	context := TypeContext.from(index, reference.owner)?
-	target := w.header_name(context, reference.spelling)?
-	return DefinitionLink{reference.range, target}
-}
-
-fn (w &World) header_name(context TypeContext,
-	spelling string) ?DefinitionTarget {
-	binding := w.header_binding(context, spelling)?
-	if binding is SymbolId { return w.definition(binding) }
-	return none
-}
-
-fn (w &World) header_binding(context TypeContext,
-	spelling string) ?ReferenceTarget {
-	item := context.item()
-	if item.kind == .import_declaration {
-		edge := item.imported?
-		file := w.scope(context.index.file)?
-		target := file.module_for(edge)
-		if target !is ModuleName { return none }
-		name := Identifier.unescape(spelling)
-		found := target.member(w, name)
-		if found is Definition && found.importable() { return found.id }
-		if !edge.complete { return none }
-		if found is Definition { return InvalidImport(edge.alias) }
-		if found == missing_name {
-			return MissingExport{edge.path}
-		}
-		return none
-	}
-	hint := TypeName.named(spelling)?
-	name := hint.name
-	if hint.qualifier == '' {
-		if symbol := context.parameter(name) { return symbol }
-		if TypeClass.builtin(name) != none { return none }
-	}
-	found := w.type_name(context, hint)
-	if found is Definition {
-		if found.is_type() { return found.id }
-		return none
-	}
-	if found != missing_name { return none }
-	if hint.qualifier != '' { return MissingExport{hint.qualifier} }
-	if context.receiver_parameter(name) { return none }
-	return MissingName.type_name
-}
-
-pub fn (w &World) definition(symbol SymbolId) ?DefinitionTarget {
-	file := w.scope(symbol.owner.file)?
-	return file.index.definition(symbol)
-}
-
-fn (w &World) source_target(source &Region,
-	symbol SymbolId) ?DefinitionTarget {
-	if symbol.kind != .local {
-		return w.definition(symbol)
-	}
-	local := source.local(symbol)?
-	selection := local.source.local_sites.selection(local.id)?
-	return DefinitionTarget{selection, symbol, selection}
-}
+pub type TypeDestination = BodyType | hir.DefinitionTarget
 
 pub enum BodyType {
 	local
 	field
 }
 
-pub fn (kind BodyType) at(bound &SourceBindings, link DefinitionLink) ?DefinitionTarget {
+pub fn (kind BodyType) at(bound &SourceBindings,
+	link DefinitionLink) ?DefinitionTarget {
 	if kind == .local { return bound.local_type(link.target) }
-	lookup := bound.world.member_at(bound.semantics, link.source.start)?
+	file := bound.world.index_scope(bound.semantics.index)?
+	lookup := file.member_at(bound.semantics, link.source.start)?
 	owner := link.target.symbol.owner
 	typ := bound.world.value_type(owner, lookup.arguments?)?
 	return bound.world.definition(typ.head.symbol()?)
 }
 
-pub type TypeDestination = BodyType | hir.DefinitionTarget
+pub fn (w &World) type_labels(file FileId) ?TypeLabels {
+	return TypeLabels{ FileScope: w.scope(file)? }
+}
 
 pub fn (w &World) type_destination(target DefinitionTarget) ?TypeDestination {
 	symbol := target.symbol

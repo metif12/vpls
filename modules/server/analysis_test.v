@@ -52,7 +52,8 @@ fn test_report_converts_unicode_ranges_in_all_encodings() {
 		.utf32:             14
 	} {
 		session.documents.encoding = encoding
-		payload := session.diagnostic(Call{ Request: request })!
+		call := Call{ Request: request }
+		payload := DiagnosticReports.document(mut session, call)!
 		report := payload.decode[lsp.DiagnosticReport]()!
 		items := report.items?.filter(it.code == 'lexer.unexpected_character')
 		assert items.len == 1

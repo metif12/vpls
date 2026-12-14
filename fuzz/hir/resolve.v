@@ -6,7 +6,6 @@ import modules.parser { EntryPoint }
 import modules.resolve { World }
 import modules.testkit.semantic { ResolveModel }
 import modules.vfs { FileId }
-import os
 import rand
 
 fn Campaign.resolve_index(file int, source string) !&Index {
@@ -54,18 +53,4 @@ fn Campaign.module_resolution() ! {
 	changed := World.new([broken], none)!
 	model := ResolveModel{recovered, changed, mutated}
 	model.verify() or { return error(@FN) }
-}
-
-fn (paths Corpus) definitions() ! {
-	mut count := 0
-	for path in paths {
-		source := os.read_file(path)!
-		index := Campaign.resolve_index(0, source)!
-		input := Module[&hir.Index]{path, [index]}
-		world := World.new([input], none)!
-		model := ResolveModel{index, world, source}
-		count += model.verify() or { return error(@FN) }
-		println('file\t${path}')
-	}
-	println('files=${paths.len}; definitions=${count}')
 }

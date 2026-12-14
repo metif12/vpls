@@ -1,5 +1,6 @@
 module project
 
+import modules.vfs { DiskChanges, Store, FileId }
 import modules.sequence { SortedStrings }
 import modules.ast { ImportSummary }
 
@@ -29,16 +30,6 @@ fn (l ModuleLayout) owner(path string) ModuleLayout {
 	return ModuleLayout{ base: path }
 }
 
-@[noinit]
-pub struct ResolvedModule {
-	ModuleLayout
-pub:
-	targets     []Directory
-	import_path string
-	conditions  BuildConditions
-	globals     bool
-}
-
 pub type ModulePath = &ResolvedModule | string
 
 pub fn (p ModulePath) == (other ModulePath) bool {
@@ -56,12 +47,14 @@ pub fn (p ModulePath) identity() string {
 	}
 }
 
-fn (p &ResolvedModule) target(path string) ?string {
-	for index := p.targets.len - 1; index >= 0; index-- {
-		edge := p.targets[index]
-		if edge.module_path == path { return edge.path }
-	}
-	return none
+@[noinit]
+pub struct ResolvedModule {
+	ModuleLayout
+pub:
+	targets     []Directory
+	import_path string
+	conditions  BuildConditions
+	globals     bool
 }
 
 fn (p &ResolvedModule) bindings(modules map[string]int) !map[string]int {
@@ -75,7 +68,35 @@ fn (p &ResolvedModule) bindings(modules map[string]int) !map[string]int {
 	return bindings
 }
 
+type ModuleMask = []bool
+
+fn (mut mask ModuleMask) cover(linked []int, mut builds map[int]ModuleSet) {
+	for slot in linked {
+		if slot >= mask.len { continue }
+		mask[slot] = true
+		builds.delete(slot)
+	}
+}
+
+fn (mut seen ModuleMask) enqueue(slots []int, mut queue []int) {
+	for slot in slots {
+		if seen[slot] { continue }
+		seen[slot] = true
+		queue << slot
+	}
+}
+
 type ModuleEdges = [][]int
+
+fn (edges ModuleEdges) visit(mut queue []int, extra ...int) ModuleMask {
+	mut seen := ModuleMask{ len: edges.len }
+	for root in queue { seen[root] = true }
+	seen.enqueue(extra, mut queue)
+	for cursor := 0; cursor < queue.len; cursor++ {
+		seen.enqueue(edges[queue[cursor]], mut queue)
+	}
+	return seen
+}
 
 pub struct ModuleImports {
 mut:
@@ -95,18 +116,11 @@ pub fn ModuleImports.new(size int) ModuleImports {
 	}
 }
 
-pub fn (g &ModuleImports) linked(slot int) []int {
-	if g.providers.len == 0 { return [] }
-	mut modules := [slot]
-	g.callers.visit(mut modules)
-	active := g.imports.visit(mut modules)
-	return g.providers.filter(active[it])
-}
-
 pub fn ModuleImports.from[T](modules []Module[T]) !ModuleImports {
 	mut graph := ModuleImports.new(modules.len)
 	graph.bindings = []map[string]int{cap: modules.len}
 	mut paths := map[string]int{}
+	paths.reserve(u32(modules.len))
 	for slot, group in modules {
 		name := group.path.identity()
 		if name == '' || name in paths {
@@ -135,26 +149,6 @@ pub fn (mut g ModuleImports) connect(from int, to int) {
 	g.callers[to] << from
 }
 
-type ModuleMask = []bool
-
-fn (mut seen ModuleMask) enqueue(slots []int, mut queue []int) {
-	for slot in slots {
-		if seen[slot] { continue }
-		seen[slot] = true
-		queue << slot
-	}
-}
-
-fn (edges ModuleEdges) visit(mut queue []int, extra ...int) ModuleMask {
-	mut seen := ModuleMask{ len: edges.len }
-	for root in queue { seen[root] = true }
-	seen.enqueue(extra, mut queue)
-	for cursor := 0; cursor < queue.len; cursor++ {
-		seen.enqueue(edges[queue[cursor]], mut queue)
-	}
-	return seen
-}
-
 pub fn (g &ModuleImports) extend(mut queue []int, scope Reachability) {
 	if queue.len == 0 { return }
 	edges, seeds, all := if scope == .consumers {
@@ -164,6 +158,14 @@ pub fn (g &ModuleImports) extend(mut queue []int, scope Reachability) {
 	}
 	seen := edges.visit(mut queue, ...seeds)
 	if all.any(seen[it]) { queue = []int{len: edges.len, init: index} }
+}
+
+pub fn (g &ModuleImports) linked(slot int) []int {
+	if g.providers.len == 0 { return [] }
+	mut modules := [slot]
+	g.callers.visit(mut modules)
+	active := g.imports.visit(mut modules)
+	return g.providers.filter(active[it])
 }
 
 pub type ModuleSet = []Module[string]
@@ -187,44 +189,53 @@ fn ModuleSet.coalesce(groups []ModuleSet) []ModuleSet {
 	return [ModuleSet(modules.values())]
 }
 
+fn (modules ModuleSet) require_sources(store &Store, disk &DiskChanges) ! {
+	if disk.len == 0 { return }
+	for group in modules {
+		files := group.files
+		loaded := files.all(it in disk || store.find(it, .loaded) != none)
+		if !loaded { return error('missing workspace source') }
+	}
+}
+
+pub fn (modules ModuleSet) inputs(store &Store) !ModuleInputs {
+	mut inputs := ModuleInputs{ cap: modules.len }
+	for group in modules {
+		ids := store.loaded(group.files)!
+		inputs << Module[FileId]{group.path, ids}
+	}
+	return inputs
+}
+
+pub type Builds = []ModuleSet
+
+pub fn (sets Builds) inputs(store &Store) ![]ModuleInputs {
+	mut result := []ModuleInputs{cap: sets.len}
+	for modules in sets { result << modules.inputs(store)! }
+	return result
+}
+
 pub enum Reachability {
 	dependencies
 	consumers
 }
 
-pub struct ModuleContext {
-	modules ModuleSet
-	slot    int
-}
-
-pub fn (c ModuleContext) import_uri(path string) ?string {
-	caller := c.modules[c.slot].path
-	target := if caller is &ResolvedModule {
-		caller.target(path)?
-	} else {
-		path
-	}
-	for group in c.modules {
-		if group.path.identity() != target { continue }
-		return group.files[0] or { none }
-	}
-	return none
-}
-
-fn (c ModuleContext) reachable(scope ?Reachability) !ModuleSet {
-	direction := scope or { return c.modules }
-	imports := ModuleImports.from(c.modules)!
-	mut required := [c.slot]
-	if direction == .consumers { imports.extend(mut required, direction) }
-	if required.len == c.modules.len { return c.modules }
-	imports.extend(mut required, .dependencies)
-	required.sort()
-	return required.map(c.modules[it])
-}
-
 struct ModuleSlot {
 	context int
 	index   int
+}
+
+fn (s ModuleSlot) select(g &WorkspaceGraph, via ?Reachability) !ModuleSet {
+	modules := g.contexts[s.context]
+	direction := via or { return modules }
+	links := g.imports(s.context)!
+	mut required := [s.index]
+	if direction == .consumers { links.extend(mut required, direction) }
+	if required.len == modules.len { return modules }
+	links.extend(mut required, .dependencies)
+	if required.len == modules.len { return modules }
+	required.sort()
+	return required.map(modules[it])
 }
 
 pub struct WorkspaceFile {
@@ -237,8 +248,27 @@ pub fn (f WorkspaceFile) context() ?int {
 	return if f.slots.len == 1 { f.slots[0].context } else { none }
 }
 
+fn (file WorkspaceFile) join(slots []ModuleSlot) []ModuleSlot {
+	if file.slots.len == 0 { return slots }
+	mut owners := map[int]ModuleSlot{}
+	for slot in file.slots { owners[slot.context] = slot }
+	for slot in slots {
+		prior := owners[slot.context]
+		if slot.index >= prior.index { owners[slot.context] = slot }
+	}
+	mut merged := owners.values()
+	merged.sort(a.context < b.context)
+	return merged
+}
+
+struct ContextLinks {
+mut:
+	by_context map[int]&ModuleImports
+}
+
 pub struct WorkspaceGraph {
 	SourceSelection
+	links &ContextLinks = &ContextLinks{}
 pub:
 	contexts []ModuleSet
 	files    map[string]WorkspaceFile
@@ -249,26 +279,32 @@ pub fn (g &WorkspaceGraph) membership(uri string) WorkspaceFile {
 	return g.files[uri] or { WorkspaceFile{} }
 }
 
-pub fn (g &WorkspaceGraph) context(uri string) ?ModuleContext {
-	file := g.files[uri] or { return none }
-	modules := g.contexts[file.context()?]
-	return ModuleContext{modules, file.slots[0].index}
-}
-
-pub type Builds = []ModuleSet
-
 pub fn (g &WorkspaceGraph) builds(uri string, via ?Reachability) !Builds {
 	file := g.files[uri] or { return [] }
 	mut sets := Builds{ cap: file.slots.len }
-	for slot in file.slots {
-		modules := g.contexts[slot.context]
-		context := ModuleContext{modules, slot.index}
-		sets << context.reachable(via)!
-	}
+	for slot in file.slots { sets << slot.select(g, via)! }
 	return sets
 }
 
 pub fn (g &WorkspaceGraph) dependencies(uri string) ?ModuleSet {
-	context := g.context(uri)?
-	return context.reachable(Reachability.dependencies) or { none }
+	file := g.files[uri] or { return none }
+	if file.slots.len != 1 { return none }
+	return file.slots[0].select(g, Reachability.dependencies) or { none }
+}
+
+pub fn (g &WorkspaceGraph) import_uri(uri string, path string) ?string {
+	file := g.files[uri] or { return none }
+	context := file.context()?
+	links := g.imports(context) or { return none }
+	caller := file.slots[0].index
+	target := links.bindings[caller][path] or { return none }
+	return g.contexts[context][target].files[0] or { none }
+}
+
+fn (g &WorkspaceGraph) imports(context int) !&ModuleImports {
+	mut links := g.links
+	if ready := links.by_context[context] { return ready }
+	imports := ModuleImports.from(g.contexts[context])!
+	links.by_context[context] = &imports
+	return &imports
 }

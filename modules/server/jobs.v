@@ -1,77 +1,180 @@
 module server
 
-import modules.formatting { DocumentFormatter }
-import modules.lsp { FileAnchor, InputRange }
-import modules.rpc { Id, Response }
-import modules.text { Encoding }
-import modules.vfs { View }
+import sync
+import modules.task { Cancellation, Control }
+import modules.rpc { Codec, Id, Message, Notification, Request }
 
-struct DocumentJob {
+struct Registration {
+	Control
+	key   string
+	bytes int
+}
+
+struct Scheduled {
 	Registration
-	id        Id
-	anchor    FileAnchor
-	formatter DocumentFormatter
-	ranges    ?[]InputRange
+	message Message
 }
 
-fn (job DocumentJob) run(view View, encoding Encoding, mut inbox Mailbox) {
-	response := if data := job.execute(view, encoding) {
-		Response{job.id, data}
-	} else {
-		Response.failure(job.id, err)
-	}
-	inbox.put(response, 0)
+struct InputFailure {
+	error IError
+	fatal bool
 }
 
-struct ActiveJob {
-	DocumentJob
-	worker thread
+type Incoming = InputFailure | Scheduled | rpc.Response
+
+struct IncomingBatch {
 mut:
-	failure ?IError
+	items []Incoming
+	bytes int
 }
 
-fn (mut job ActiveJob) check(session &Session) {
-	if job.failure != none { return }
-	job.validate(session) or {
-		job.failure = err
-		if mut token := job.token { token.cancel() }
+struct CancelParams {
+	id Id
+}
+
+@[heap]
+struct Mailbox {
+	limit int
+	ready &sync.Semaphore = sync.new_semaphore()
+mut:
+	mutex      sync.Mutex
+	requests   map[string]&Cancellation
+	background ?&Cancellation
+	pending    IncomingBatch
+	bytes      int
+	closed     bool
+}
+
+fn Mailbox.key(id Id) string {
+	return match id {
+		i32 { 'n${id}' }
+		string { 's${id}' }
 	}
 }
 
-fn (job DocumentJob) validate(session &Session) ! {
-	if session.state != .running || job.checkpoint(0) {
-		return request_cancelled
-	}
-	session.documents.validate(job.anchor)!
+fn (mut r Mailbox) cancel(note Notification) {
+	payload := note.params or { return }
+	params := payload.decode[CancelParams]() or { return }
+	r.mutex.lock()
+	defer { r.mutex.unlock() }
+	mut token := r.requests[Mailbox.key(params.id)] or { return }
+	token.cancel()
 }
 
-fn (mut s Server) start_jobs(mut inbox Mailbox) ! {
-	if mut active := s.active {
-		active.check(s.session)
-		return
-	}
-	for !s.pending.is_empty() {
-		job := s.pending.pop()!
-		job.validate(s.session) or {
-			inbox.finish(job.Registration, job.bytes)
-			reply := Response.failure(job.id, err)
-			s.send(...reply.fragments())!
-			continue
-		}
-		view := s.session.documents.store.view(job.anchor.file)!
-		encoding := s.session.documents.encoding
-		worker := spawn job.run(view, encoding, mut inbox)
-		s.active = &ActiveJob{ DocumentJob: job, worker: worker }
-		return
+fn (mut r Mailbox) finish(item Registration, released int) {
+	token := item.token or { return }
+	r.mutex.lock()
+	defer { r.mutex.unlock() }
+	r.bytes -= released
+	current := r.requests[item.key] or { return }
+	if voidptr(current) == voidptr(token) {
+		r.requests.delete(item.key)
 	}
 }
 
-fn (mut s Server) completed(result Response, mut inbox Mailbox) !Response {
-	mut active := s.active or { return error('no pending operation') }
-	active.worker.wait()
-	s.active = none
-	active.check(s.session)
-	inbox.finish(active.Registration, active.bytes)
-	if fault := active.failure { return Response.failure(active.id, fault) }
-	return result
+fn (mut r Mailbox) close_requests() {
+	r.closed = true
+	for _, mut token in r.requests { token.cancel() }
+	r.requests.clear()
+}
+
+fn (mut m Mailbox) read[T](codec Codec, input T) {
+	mut connection := input
+	m.receive(codec, mut connection) or {
+		m.put(InputFailure{err, true}, 0)
+	}
+}
+
+fn (mut m Mailbox) receive[T](codec Codec, mut connection T) ! {
+	for {
+		body := connection.receive()!
+		if !m.enqueue(codec, body) { return }
+	}
+}
+
+fn (mut m Mailbox) enqueue(codec Codec, body string) bool {
+	message := codec.decode(body) or {
+		failure := Incoming(InputFailure{err, false})
+		return m.put(failure, body.len)
+	}
+	if message is Notification && message.method == '$/cancelRequest' {
+		m.cancel(message)
+		return true
+	}
+	scheduled := if message is Request {
+		key := Mailbox.key(message.id)
+		control := Control{ token: &Cancellation{} }
+		Scheduled{Registration{control, key, body.len}, message}
+	} else {
+		Scheduled{ message: message }
+	}
+	if !m.put(scheduled, body.len) { return false }
+	return !(message is Notification && message.method == 'exit')
+}
+
+fn (mut m Mailbox) idle() ?&Cancellation {
+	m.mutex.lock()
+	defer { m.mutex.unlock() }
+	if m.closed || m.pending.items.len > 0 { return none }
+	token := &Cancellation{}
+	m.background = token
+	return token
+}
+
+fn (mut m Mailbox) put(input Incoming, bytes int) bool {
+	m.mutex.lock()
+	if m.closed {
+		m.mutex.unlock()
+		return false
+	}
+	if mut token := m.background {
+		token.cancel()
+		m.background = none
+	}
+	wake := m.pending.items.len == 0
+	defer {
+		m.mutex.unlock()
+		if wake { m.ready.post() }
+	}
+	if bytes > m.limit - m.bytes {
+		failure := error('pending messages exceed byte budget')
+		m.pending.items << InputFailure{failure, true}
+		m.close_requests()
+		return false
+	}
+	m.pending.items << input
+	m.pending.bytes += bytes
+	m.bytes += bytes
+	if input is Scheduled {
+		token := input.token or { return true }
+		if mut previous := m.requests[input.key] { previous.cancel() }
+		m.requests[input.key] = token
+	}
+	return true
+}
+
+fn (mut m Mailbox) take() IncomingBatch {
+	m.ready.wait()
+	m.mutex.lock()
+	batch := m.pending
+	m.pending = IncomingBatch{}
+	m.mutex.unlock()
+	return batch
+}
+
+fn (mut m Mailbox) stop() {
+	m.mutex.lock()
+	defer { m.mutex.unlock() }
+	m.close_requests()
+	m.pending = IncomingBatch{}
+	m.bytes = 0
+}
+
+fn (mut m Mailbox) complete(mut batch IncomingBatch) {
+	bytes := batch.bytes
+	unsafe { batch.items.free() }
+	batch = IncomingBatch{}
+	m.mutex.lock()
+	defer { m.mutex.unlock() }
+	m.bytes -= bytes
 }

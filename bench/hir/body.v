@@ -1,6 +1,6 @@
 module main
 
-import modules.testkit.tokens
+import modules.testkit.tokens { Highlights }
 import time
 import modules.project { Module }
 import modules.analysis { Files, Project, Source }
@@ -124,7 +124,7 @@ fn (b Benchmark) measure_body_prefix(count int) ! {
 			panic('missing local definition')
 		}
 		watch := time.new_stopwatch()
-		result := tokens.highlights(snapshot, id, Span{0, content.len})!
+		result := Highlights.read(snapshot, id, Span{0, content.len})!
 		samples << watch.elapsed().nanoseconds()
 		if result.len <= count * 10 {
 			panic('missing full highlights')

@@ -7,12 +7,13 @@ import modules.project { Module }
 import modules.vfs { Store }
 import rand
 
-fn Campaign.signature_help() ! {
+struct SignatureModel {
+	content string
+}
+
+fn SignatureModel.run() ! {
 	count := rand.intn(8)! + 1
-	mut parameters := []string{cap: count}
-	for index in 0 .. count {
-		parameters << 'p${index} int'
-	}
+	parameters := []string{len: count, init: 'p${index} int'}
 	newline := if rand.intn(2)! == 0 { '\n' } else { '\r\n' }
 	header := 'fn target[T](/* 中😀 */' + newline +
 		parameters.join(', ' + newline) + ') T'
@@ -23,9 +24,7 @@ fn Campaign.signature_help() ! {
 	for index in 0 .. count {
 		fields := index == count - 1 && rand.intn(3)! == 0
 		separator := if fields { newline } else { ', /* , */ ' }
-		if index > 0 {
-			content += separator
-		}
+		if index > 0 { content += separator }
 		points << content.len
 		content += if fields {
 			'a: 1' + newline + 'b: 2'
@@ -33,20 +32,13 @@ fn Campaign.signature_help() ! {
 			values[rand.intn(values.len)!]
 		}
 	}
-	complete := rand.intn(2)! == 0
-	if complete {
-		content += ') }'
-	}
+	if rand.intn(2)! == 0 { content += ') }' }
 	model := SignatureModel{content}
 	model.check(header, parameters, points)!
 	mutated := Campaign.mutate(content)!
 	if utf8.validate_str(mutated) {
 		SignatureModel{mutated}.check('', []string{}, []int{})!
 	}
-}
-
-struct SignatureModel {
-	content string
 }
 
 fn (m SignatureModel) check(header string, labels []string, points []int) ! {
@@ -59,7 +51,7 @@ fn (m SignatureModel) check(header string, labels []string, points []int) ! {
 	snapshot := Project.new(view.revision, inputs, none)!
 	for active, offset in points {
 		site := source.call(offset) or { panic(m.content) }
-		help := snapshot.signature(site) or { panic(m.content) }
+		help := site.signature(snapshot) or { panic(m.content) }
 		assert help.signature == header, m.content
 		assert help.active == ?u32(u32(active)), m.content
 		assert help.doc_lines() == ['Docs.']
@@ -69,7 +61,7 @@ fn (m SignatureModel) check(header string, labels []string, points []int) ! {
 	}
 	for offset in [0, m.content.len / 2, m.content.len] {
 		site := source.call(offset) or { continue }
-		help := snapshot.signature(site) or { continue }
+		help := site.signature(snapshot) or { continue }
 		label := help.signature
 		mut previous := 0
 		for span in help.parameters {

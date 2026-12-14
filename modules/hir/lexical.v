@@ -57,8 +57,6 @@ fn LocalNames.from(locals []Local) LocalNames {
 	return names
 }
 
-type LocalGroup = []ScopedLocal
-
 fn (names LocalNames) group(name string) LocalGroup {
 	start := names.lower_bound(name)
 	if start == names.len || names[start].local.name != name {
@@ -74,6 +72,8 @@ fn (names LocalNames) group_at(start int) LocalGroup {
 	end := partition_point(tail, name, ScopedLocal.has_name)
 	return tail[..end]
 }
+
+type LocalGroup = []ScopedLocal
 
 fn (group LocalGroup) visible(lookup NameScope) ?LocalEntry {
 	mut scope := lookup.scope

@@ -1,21 +1,13 @@
 module analysis
 
+import modules.vfs { FileId }
 import modules.ast { ImportSummary }
-import modules.hir {
-	Body,
-	BodyId,
-	IndexRevision,
-	NameSite,
-	Region,
-	Span,
-	HeaderRefs,
-}
+import modules.hir { Body, BodyId, Region, Span }
 import modules.parser { Parse, ParseBuffer }
-import modules.resolve { BindingFacts, SourceBindings }
+import modules.resolve { BindingFacts, RangeBindings, World }
 import modules.storage { Cache }
 import modules.task { Control }
 import modules.syntax { Element, Tree, Walk }
-import modules.vfs { FileId }
 
 type RegionEntry = storage.CacheEntry[RegionMemo]
 
@@ -30,22 +22,31 @@ struct RegionMemo {
 mut:
 	epoch    u64
 	parsed   ?ParsedRegion
-	header   ?HeaderRefs
+	header   ?hir.HeaderRefs
 	prepared ?&Region
-	bound    ?BindingFacts
+	bound    ?&BindingFacts
+	display  ?&RangeBindings
+}
+
+fn (m &RegionMemo) bindings(world &World) ?RangeBindings {
+	if bound := m.bound {
+		if bound.valid(world) { return bound.RangeBindings }
+	}
+	cached := m.display?
+	return if cached.valid(world) { *cached } else { none }
 }
 
 fn (v &RegionMemo) cache_cost() uint {
-	mut cost := uint(1)
+	mut cost := sizeof(RegionEntry)
 	if types := v.header {
-		cost += uint(types.sites.cap) * sizeof(NameSite[string])
+		cost += uint(types.sites.cap) * sizeof(hir.NameSite[string])
 		for site in types.sites { cost += uint(site.id.len) }
 	}
-	if bound := v.bound { cost += bound.cache_cost() }
-	if parsed := v.parsed {
-		cost += parsed.tree.packed_bytes()
-		if file := parsed.file { cost += uint(file.tree.source.len) }
+	if bound := v.bound {
+		cost += sizeof(BindingFacts) + bound.cache_cost()
 	}
+	if display := v.display { cost += display.cache_cost() }
+	if parsed := v.parsed { cost += parsed.tree.packed_bytes() }
 	prepared := v.prepared or { return cost }
 	for body in prepared.bodies { cost += body.cache_cost() }
 	return cost
@@ -70,7 +71,7 @@ struct PreparedRegion {
 struct Regions {
 	syntax   &Parse @[required]
 	parsing  &ParseBuffer = &ParseBuffer{ limit: 1024 * 1024 }
-	revision &IndexRevision @[required]
+	revision &hir.IndexRevision @[required]
 mut:
 	published ?&Parse
 	imports   ?&ImportSummary
@@ -166,84 +167,87 @@ fn (mut q Regions) remove(id BodyId) {
 
 struct BoundRange {
 	project &Project
-	source  SourceBindings
+	source  RangeBindings
 	root    Element
 	range   Span
 }
 
 struct RegionBuffers {
+	index &hir.Index
 mut:
+	slot     int
 	bodies   hir.BodyLowering
 	bindings resolve.BindingBuffer
 }
 
-struct SyntaxWindow {
-	range   Span
-	control Control
-	kind    ?syntax.Kind
-mut:
-	walk Walk
-	step int
+fn (mut b RegionBuffers) matches(node Element) bool {
+	surface := &b.index.surface
+	origins := surface.origins
+	for b.slot < origins.len {
+		if origins[b.slot].range.end > node.start { break }
+		b.slot++
+	}
+	if b.slot == origins.len { return false }
+	if surface.items[b.slot].kind != node.kind { return false }
+	return origins[b.slot].range == Span{node.start, node.end}
 }
 
-fn (mut w SyntaxWindow) next() ?Element {
-	for {
-		if w.control.checkpoint(w.step) { return none }
-		w.step++
-		node := w.walk.next()?
-		if node.start >= w.range.end { return none }
-		before := node.end <= w.range.start
-		if before { w.walk.skip_children(node) }
-		kind := w.kind or { node.kind }
-		if !before && kind == node.kind { return node }
+fn (mut b RegionBuffers) bind(q &RangeQuery, node Element) !RangeBindings {
+	mut queries := q.input.queries
+	world := q.project.world
+	id := BodyId(b.slot + 1)
+	if entry := queries.cached(id) {
+		if prior := entry.value.bindings(world) { return prior }
 	}
-	return none
+	region := b.bodies.region(b.index, node, {})!
+	bound := b.bindings.bind(world, &region)!
+	facts := bound.RangeBindings
+	cache := queries.cache or { return facts }
+	limit := queries.parsing.limit
+	if cache.cost >= limit { return facts }
+	cost := facts.cache_cost() + sizeof(RegionEntry)
+	if cost > limit - cache.cost { return facts }
+	mut entry := queries.query(id)
+	entry.value.display = &facts
+	entry.changed()
+	return facts
 }
 
 struct RangeQuery {
-	SyntaxWindow
 	project &Project
 	input   Source
+	range   Span
 mut:
+	walk    Walk
 	buffers ?&RegionBuffers
-	slot    int
 }
 
-fn (p &Project) regions(file FileId, range Span,
-	detail resolve.BindingDetail) !RangeQuery {
-	input := p.source(file) or { return error('missing source') }
-	id := input.query_id(range)!
-	root := input.select_region(id)
+fn RangeQuery.open(project &Project, id FileId, span Span) !RangeQuery {
+	input := project.source(id) or { return error('missing source') }
+	root := input.select_region(input.query_id(span)!)
 	limit := input.queries.parsing.limit
 	bytes := uint(input.view.text.content.len)
 	large := root.tree.packed_bytes() + bytes > limit
-	mut walk := Walk.single(root)
-	mut buffers := ?&RegionBuffers(none)
-	if large && root.kind == .root {
-		bindings := resolve.BindingBuffer{ detail: detail }
-		bodies := hir.BodyLowering{ control: p.world.control }
-		buffers = &RegionBuffers{bodies, bindings}
-		walk = root.walk()
+	if !large || root.kind != .root {
+		walk := Walk.single(root)
+		return RangeQuery{project, input, span, walk, none}
 	}
-	window := SyntaxWindow{range, p.world.control, none, walk, 0}
-	return RangeQuery{window, p, input, buffers, 0}
+	bodies := hir.BodyLowering{ control: project.world.control }
+	buffers := &RegionBuffers{ index: input.index(), bodies: bodies }
+	return RangeQuery{project, input, span, root.walk(), buffers}
 }
 
 fn (mut q RangeQuery) next() ?Element {
 	if q.range.start == q.range.end { return none }
-	surface := &q.input.index().surface
-	origins := surface.origins
-	for {
-		node := q.SyntaxWindow.next()?
-		if q.buffers == none { return node }
+	control := q.project.world.control
+	for step := 0; ; step++ {
+		if control.checkpoint(step) { return none }
+		q.walk.skip_siblings(q.range.start)
+		node := q.walk.next()?
+		if node.start >= q.range.end { return none }
+		mut regions := q.buffers or { return node }
 		if node.kind in [.token, .unparsed_body] { return node }
-		for q.slot < origins.len {
-			if origins[q.slot].range.end > node.start { break }
-			q.slot++
-		}
-		if q.slot == origins.len { continue }
-		if origins[q.slot].range != Span{node.start, node.end} { continue }
-		if surface.items[q.slot].kind != node.kind { continue }
+		if !regions.matches(node) { continue }
 		q.walk.skip_children(node)
 		return node
 	}
@@ -260,11 +264,34 @@ fn (mut q RangeQuery) bind(node Element) !BoundRange {
 		q.buffers = none
 	}
 	source := if mut buffers := q.buffers {
-		index := input.index()
-		region := buffers.bodies.region(index, root, {})!
-		buffers.bindings.bind(world, &region)!
+		buffers.bind(&q, root)!
 	} else {
-		input.bind(root, world)!
+		input.bind(root, world)!.RangeBindings
 	}
 	return BoundRange{q.project, source, root, portion}
+}
+
+fn (mut q RangeQuery) highlight[T](node Element, mut output T) ! {
+	if node.kind == .token {
+		kind := HighlightKind.lexical(node.token)
+		if kind == .none { return }
+		span := Span{node.start, node.end}
+		return output.write(Highlight{ range: span, kind: kind })
+	}
+	region := q.bind(node)!
+	range := region.range
+	source := region.source
+	names := source.names.within(range)
+	mut query := HighlightQuery{q.project, q.input.index(), names, 0}
+	mut walk := region.root.walk()
+	walk.skip_before(range.start)
+	control := region.project.world.control
+	for step := 0; ; step++ {
+		control.poll(step)!
+		token := walk.seek(.token) or { break }
+		if token.start >= range.end { break }
+		if token.end <= range.start { continue }
+		highlight := query.highlight(token)
+		if highlight.kind != .none { output.write(highlight)! }
+	}
 }

@@ -1,5 +1,10 @@
 module lexer
 
+import math.bits
+
+const byte_lanes = u64(0x0101010101010101)
+const low_bits = u64(0x7f7f7f7f7f7f7f7f)
+
 @[noinit]
 pub struct Identifier {
 pub:
@@ -35,21 +40,43 @@ pub fn Identifier.unescape(text string) string {
 }
 
 pub fn Identifier.find(source string, name string, from int) ?int {
-	if from < 0 || from > source.len - name.len { return none }
+	limit := source.len - name.len
+	if from < 0 || from > limit { return none }
 	if name == '' { return from }
 	if !name.is_identifier() { return source.index_after(name, from) }
-	anchor := int_max(0, name.last_index_u8(`_`))
-	key := name.substr_unsafe(anchor, name.len)
-	mut start := from + anchor
-	for {
-		at := source.index_after(key, start)?
-		end := at + key.len
+	mut start := from
+	for start <= limit {
+		at := Identifier.candidate(source, name, start)?
 		start = at + 1
+		end := at + name.len
 		after := if end < source.len { source[end] } else { u8(0) }
-		if after.is_alnum() || after == `_` { continue }
-		if anchor == 0 || source.substr_unsafe(at - anchor, end) == name {
-			return at - anchor
-		}
+		if byte_classes[after].has(.word) { continue }
+		if source.substr_unsafe(at, end) == name { return at }
 	}
 	return none
+}
+
+@[inline]
+fn Identifier.candidate(source string, name string, from int) ?int {
+	last := name.len - 1
+	if last == 0 { return source.index_after(name, from) }
+	first_byte := byte_lanes * name[0]
+	last_byte := byte_lanes * name[last]
+	limit := source.len - last - 8
+	mut pos := from
+	for ; pos <= limit; pos += 8 {
+		left := Identifier.mask(source, pos, first_byte)
+		right := Identifier.mask(source, pos + last, last_byte)
+		hits := left & right
+		if hits != 0 { return pos + bits.trailing_zeros_64(hits) / 8 }
+	}
+	return source.index_after(name, pos)
+}
+
+@[direct_array_access; inline]
+fn Identifier.mask(source string, start int, pattern u64) u64 {
+	mut word := u64(0)
+	for i in 0 .. 8 { word |= u64(source[start + i]) << u32(8 * i) }
+	diff := word ^ pattern
+	return ~(((diff & low_bits) + low_bits) | diff | low_bits)
 }

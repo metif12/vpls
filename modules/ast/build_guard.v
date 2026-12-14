@@ -2,14 +2,36 @@ module ast
 
 import modules.syntax { Element, Walk }
 
-pub type BuildGuard = string
-
 pub const unresolved_guard = BuildGuard('?')
 
 struct ImportBranch {
 	guard BuildGuard
 mut:
 	walk Walk
+}
+
+fn (b ImportBranch) enclosing(node Element, offset int) ?ImportBranch {
+	mut parts := node.children()
+	test := parts.node()?
+	mut body := parts.seek(.comptime_block)?
+	mut code := []string{}
+	if b.guard != '' { code << b.guard }
+	if offset >= body.end {
+		body = parts.node()?
+		code << '!'
+	}
+	mut nodes := test.walk()
+	for {
+		part := nodes.node() or { break }
+		if part.kind == .group_expression { continue }
+		op := BuildGuard.instruction(part) or { unresolved_guard }
+		code << op
+		if op == unresolved_guard { break }
+		if part.kind == .postfix_expression { nodes.skip_children(part) }
+	}
+	mut walk := body.children()
+	if body.kind == .comptime_if { walk = Walk.single(body) }
+	return ImportBranch{BuildGuard(code.join(' ')), walk}
 }
 
 pub type ImportBranches = []ImportBranch
@@ -40,39 +62,15 @@ pub fn (mut b ImportBranches) bind(path ImportPath, guarded bool) BuildImport {
 	return BuildImport{name, unresolved_guard}
 }
 
-fn (b ImportBranch) enclosing(node Element, offset int) ?ImportBranch {
-	mut parts := node.children()
-	test := parts.node()?
-	mut body := parts.seek(.comptime_block)?
-	mut code := []string{}
-	if b.guard != '' { code << b.guard }
-	if offset >= body.end {
-		body = parts.node()?
-		code << '!'
-	}
-	mut nodes := test.walk()
-	for {
-		part := nodes.node() or { break }
-		if part.kind == .group_expression { continue }
-		op := BuildGuard.instruction(part) or { unresolved_guard }
-		code << op
-		if op == unresolved_guard { break }
-		if part.kind == .postfix_expression { nodes.skip_children(part) }
-	}
-	mut walk := body.children()
-	if body.kind == .comptime_if { walk = Walk.single(body) }
-	return ImportBranch{BuildGuard(code.join(' ')), walk}
-}
+pub type BuildGuard = string
 
 fn BuildGuard.instruction(node Element) ?string {
-	mut parts := node.children()
-	token := parts.token()?
+	token := node.children().first_token()?
 	if node.kind == .postfix_expression {
 		if token.token != .question { return none }
 		flag := node.children().only_node()?
 		if flag.kind != .name { return none }
-		mut name := flag.children()
-		return name.token()?.borrowed_text() + '?'
+		return flag.children().first_token()?.borrowed_text() + '?'
 	}
 	valid := match node.kind {
 		.binary_expression { token.token in [.logical_and, .logical_or] }

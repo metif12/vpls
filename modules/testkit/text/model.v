@@ -36,6 +36,16 @@ pub:
 	content string
 }
 
+pub fn TextModel.lines(snapshot &Snapshot) ![]int {
+	mut rows := []int{}
+	mut offset := 0
+	for offset <= snapshot.content.len {
+		rows << offset
+		offset = snapshot.next_line(offset)!
+	}
+	return rows
+}
+
 pub fn (m TextModel) boundaries(encoding Encoding) Coordinates {
 	mut boundaries := Coordinates{ len: 1, cap: m.content.len + 1 }
 	mut offset := 0
@@ -63,14 +73,4 @@ pub fn (m TextModel) verify(snapshot &Snapshot) ! {
 		points := m.boundaries(encoding)
 		points.verify(snapshot, encoding)!
 	}
-}
-
-pub fn line_offsets(snapshot &Snapshot) ![]int {
-	mut rows := []int{}
-	mut offset := 0
-	for offset <= snapshot.content.len {
-		rows << offset
-		offset = snapshot.next_line(offset)!
-	}
-	return rows
 }

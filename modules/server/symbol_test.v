@@ -1,31 +1,43 @@
 module server
 
-import modules.testkit.protocol
-import modules.rpc { Id, Payload, Request, Response }
-import modules.lsp
-import modules.vfs { Store }
+import modules.lsp { SymbolInformation }
+import modules.testkit.protocol { Client }
 
 fn test_symbol_and_diagnostic_queries_share_the_same_parse() {
-	mut store := &Store{}
-	store.open('untitled:x', 1, 'struct Item { value int }')!
-	mut session_workspace := &protocol.Workspace{ store: store }
-	mut session := Session.new(store, session_workspace)
-	session.state = .running
-	before := session.analysis('untitled:x')!
-	identifier := lsp.DocumentIdentifier{ uri: 'untitled:x' }
-	params := lsp.DocumentSymbolParams{ text_document: identifier }
-	payload := Payload.from(params)
-	for method in ['textDocument/documentSymbol', 'textDocument/diagnostic'] {
-		request := Request{Id(i32(1)), method, payload}
-		response := session.handle(request) as Response
-		assert response.outcome is Payload
-		if method == 'textDocument/documentSymbol' {
-			result := response.outcome as Payload
-			items := result.decode[[]lsp.SymbolInformation]()!
-			assert items.map(it.name) == ['Item', 'value']
-		}
-		after := session.analysis('untitled:x')!
-		assert voidptr(after.syntax) == voidptr(before.syntax)
-		assert voidptr(after.text) == voidptr(before.text)
-	}
+	mut client := Client.start('utf-16')!
+	uri := 'untitled:x'
+	client.open(uri, 1, 'struct Item { value int }')!
+	before := client.session.analysis(uri)!
+	params := '{"textDocument":{"uri":"${uri}"}}'
+	method := 'textDocument/documentSymbol'
+	items := client.result[[]SymbolInformation](method, params)!
+	assert items.map(it.name) == ['Item', 'value']
+	listed := client.session.analysis(uri)!
+	assert voidptr(listed.syntax) == voidptr(before.syntax)
+	assert voidptr(listed.text) == voidptr(before.text)
+	client.pull(uri, none)!
+	after := client.session.analysis(uri)!
+	assert voidptr(after.syntax) == voidptr(before.syntax)
+	assert voidptr(after.text) == voidptr(before.text)
+}
+
+fn test_symbol_reports_follow_layout_across_revisions() {
+	mut client := Client.start('utf-16')!
+	uri := 'untitled:layout'
+	method := 'textDocument/documentSymbol'
+	params := '{"textDocument":{"uri":"${uri}"}}'
+	content := '/*中*/ fn first() {}'
+	client.open(uri, 1, content)!
+	first := client.result[[]SymbolInformation](method, params)!
+	anchor := client.session.documents.structure.symbols.anchor?
+	client.change(uri, 2, content + '\n// tail')!
+	assert client.result[[]SymbolInformation](method, params)! == first
+	assert client.session.documents.structure.symbols.anchor? == anchor
+	client.change(uri, 3, content.replace('中', 'abc'))!
+	updated := client.result[[]SymbolInformation](method, params)!
+	assert updated.len == 1
+	before := first[0].location.range
+	after := updated[0].location.range
+	assert after.start.character == before.start.character + 2
+	assert after.end.character == before.end.character + 2
 }

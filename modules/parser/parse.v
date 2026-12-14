@@ -1,13 +1,9 @@
 module parser
 
+import modules.text { Change }
 import modules.task { Control }
-import modules.lexer { Lexed, TokenBuffer }
-import modules.syntax { Builder, Element, Marker, Tree, TreeOutput }
-
-struct Node {
-	marker Marker @[required]
-	kind   syntax.Kind
-}
+import modules.lexer { Lexed, TokenBuffer, Kind }
+import modules.syntax { Element, Tree }
 
 pub enum EntryPoint as u8 {
 	file
@@ -82,6 +78,28 @@ pub fn (p &Parse) declaration_in(decl Element) ?Element {
 	return if child.kind == decl.kind { child } else { none }
 }
 
+fn (p &Parse) is_import_section(source string, control Control) !bool {
+	if !p.clean() { return false }
+	mut children := p.tree.root().children()
+	mut declared := false
+	for {
+		node := children.node() or { break }
+		if node.kind == .import_declaration { continue }
+		if node.kind != .module_declaration { return false }
+		declared = true
+	}
+	end := p.tree.source.len
+	return declared || !Lexed.has_keyword(source, 'module', end, control)!
+}
+
+fn Parse.import_token(kind Kind) bool {
+	return match kind {
+		.kw_module, .kw_import, .kw_as, .identifier { true }
+		.dot, .left_brace, .right_brace, .comma, .semicolon { true }
+		else { kind.is_trivia() }
+	}
+}
+
 pub struct ParseBuffer {
 pub mut:
 	limit uint = max_u32
@@ -118,127 +136,31 @@ pub fn (mut b ParseBuffer) read[T](source string, entry EntryPoint,
 	return b.tokens.with_tokens[T, Parser](source, control, mut b.parser)
 }
 
-struct Parser {
-	TokenCursor = TokenCursor{ input: lexer.empty_input }
-mut:
-	entry       EntryPoint
-	builder     Builder
-	result      ?syntax.Completed
-	pending     []Dispatch
-	diagnostics []Diagnostic
-	line_break  bool
-}
-
-fn (w &Parser) capacity() uint {
-	tasks := uint(w.pending.cap) * sizeof(Dispatch)
-	issues := uint(w.diagnostics.cap) * sizeof(Diagnostic)
-	return w.builder.capacity() + tasks + issues
-}
-
-fn (mut p Parser) reset(input &Lexed, output TreeOutput) {
-	p.TokenCursor = TokenCursor{ input: input }
-	p.result = none
-	p.line_break = false
-	p.builder.reset(output)
-	capacity := if p.entry == .declarations { 0 } else { input.kinds.len * 2 }
-	p.builder.reserve(capacity)
-	p.pending.clear()
-	p.diagnostics.clear()
-}
-
-fn (mut p Parser) parse[T](input &Lexed) !T {
-	$if T is Diagnostics {
-		return p.recognize(input, .discard)
-	} $else {
-		issues := p.recognize(input, .record)!
-		tree := p.builder.build(input.source)!
-		return &Parse{issues, p.entry, tree}
+pub fn (mut b ParseBuffer) imports(source string, control Control) !&Parse {
+	end := Lexed.leading(source, Parse.import_token, control)!
+	if end == source.len { return b.source(source, .declarations, control) }
+	late := Lexed.has_keyword(source, 'import', end, control)!
+	if !late && !Lexed.has_keyword(source, '__global', end, control)! {
+		prefix := source.substr_unsafe(0, end)
+		header := b.source(prefix, .declarations, control)!
+		if header.is_import_section(source, control)! { return header }
 	}
+	return b.source(source, .declarations, control)
 }
 
-fn (mut p Parser) recognize(input &Lexed, output TreeOutput) !Diagnostics {
-	input.control.poll(0)!
-	p.reset(input, output)
-	root := p.builder.start()
-	p.trivia()
-	first := match p.entry {
-		.file, .declarations { Dispatch(Sequence{ marker: root, kind: .root }) }
-		.expression { Expression{} }
-		.type_expression { TypeMode.normal }
+pub fn (mut b ParseBuffer) revise(previous &Parse, source string,
+	control Control) !&Parse {
+	control.poll(0)!
+	original := previous.tree.source
+	if source == original { return previous }
+	entry := previous.entry
+	change := Change.between(original, source)
+	mut edit := Reparse{change, source, control, previous, &b}
+	tree := edit.reparse() or {
+		return b.source(source, entry, control)
 	}
-	p.drive(first)
-	input.control.poll(0)!
-	if p.current() != .eof {
-		p.report(.unexpected_token, .eof)
-		remainder := p.builder.start()
-		for p.current() != .eof {
-			p.bump()
-		}
-		p.builder.complete(remainder, .error)
-	}
-	input.control.poll(0)!
-	p.builder.token(.eof, 0)
-	p.builder.complete(root, .root)
-	issues := p.diagnostics[..p.diagnostics.len].clone()
-	return Diagnostics{input.diagnostics, issues}
-}
-
-fn (p &Parser) completed() syntax.Completed {
-	return p.result or { panic('missing grammar result') }
-}
-
-fn (mut p Parser) open() Marker {
-	marker := p.builder.start()
-	p.bump()
-	return marker
-}
-
-fn (mut p Parser) missing(code DiagnosticCode, expected lexer.Kind) {
-	p.report(code, expected)
-	p.builder.complete(p.builder.start(), .missing)
-}
-
-fn (mut p Parser) bump() {
-	token := p.input.token(p.cursor)
-	if token.kind == .eof { return }
-	width := token.end - token.start
-	p.builder.token(token.kind, width)
-	p.cursor++
-	p.trivia()
-}
-
-fn (mut p Parser) trivia() {
-	p.line_break = false
-	source := p.input.source
-	for p.current().is_trivia() {
-		token := p.input.token(p.cursor)
-		gap := source.substr_unsafe(token.start, token.end)
-		scan := token.kind == .whitespace && !p.line_break
-		p.line_break = p.line_break || (scan && gap.contains_any('\r\n'))
-		width := token.end - token.start
-		p.builder.token(token.kind, width)
-		p.cursor++
-	}
-}
-
-fn (mut p Parser) report(code DiagnosticCode, expected lexer.Kind) {
-	token := p.input.token(p.cursor)
-	end := if code == .unexpected_token { token.end } else { token.start }
-	p.diagnostics << Diagnostic{code, expected, token.start, end}
-}
-
-fn (mut p Parser) take(kind lexer.Kind) bool {
-	if p.current() != kind { return false }
-	p.bump()
-	return true
-}
-
-fn (mut p Parser) expect_word() {
-	if p.current().is_keyword() { p.bump() } else { p.expect(.identifier) }
-}
-
-fn (mut p Parser) expect(kind lexer.Kind) bool {
-	if p.take(kind) { return true }
-	p.missing(.expected_token, kind)
-	return false
+	control.poll(0)!
+	lexical := edit.relocate(previous.lexical)
+	diagnostics := edit.relocate(previous.diagnostics)
+	return &Parse{Diagnostics{lexical, diagnostics}, entry, tree}
 }

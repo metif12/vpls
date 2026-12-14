@@ -1,8 +1,12 @@
 module host
 
-import modules.formatting { DocumentFormatter }
+import modules.task.process
+import modules.task { Control }
+import modules.formatting { DocumentFormatter, Document }
 import modules.project { BuildConfig, Directory, Discovery, Disk }
 import os
+import rand
+import strings
 
 type Compiler = string
 
@@ -11,6 +15,48 @@ fn Compiler.find(name string) ?Compiler {
 	path := os.find_abs_path_of_executable(entry) or { return none }
 	if !os.is_file(path) || !os.is_executable(path) { return none }
 	return Compiler(path)
+}
+
+fn (v Compiler) library() ?Library {
+	mut path := string(v)
+	mut links := map[string]bool{}
+	for os.is_link(path) {
+		dir := os.real_path(os.dir(path))
+		if local := Library.at(dir) { return local }
+		if path in links { return none }
+		links[path] = true
+		path = os.readlink(path) or { break }
+		if !os.is_abs_path(path) { path = os.join_path_single(dir, path) }
+	}
+	return Library.installed(os.real_path(path))
+}
+
+pub fn (v Compiler) format(document Document, control Control) !string {
+	source := document.content
+	if source.len == 0 { return source }
+	local := Document.path(document.uri) or { return source }
+	control.poll(0)!
+	folder := os.join_path(os.temp_dir(), 'vpls-fmt-' + rand.uuid_v4())
+	os.mkdir(folder, mode: 0o700)!
+	defer { os.rmdir_all(folder) or {} }
+	script := local.ends_with('.vsh')
+	name := if script { os.file_name(local) } else { 'source.v' }
+	path := os.join_path_single(folder, name)
+	os.write_file(path, source)!
+	mut environment := os.environ()
+	environment.delete('VEXE')
+	environment['VTMP'] = folder
+	mut args := ['fmt', '-no-migrate-json2']
+	if script { args << path }
+	command := process.Command{
+		program:     v
+		args:        args
+		environment: environment
+		stdin_path:  if script { none } else { path }
+	}
+	mut output := strings.new_builder(source.len)
+	command.run(control, output.write_string)!
+	return output.str()
 }
 
 type Library = string
@@ -50,21 +96,6 @@ fn Library.installed(driver string) ?Library {
 		root = os.parent_dir(root)
 	}
 	return none
-}
-
-fn (v Compiler) library() ?Library {
-	mut path := string(v)
-	mut links := map[string]bool{}
-	for os.is_link(path) {
-		dir := os.real_path(os.dir(path))
-		if local := Library.at(dir) { return local }
-		if path in links { return none }
-		links[path] = true
-		target := os.readlink(path) or { break }
-		path = target
-		if !os.is_abs_path(target) { path = os.join_path_single(dir, target) }
-	}
-	return Library.installed(os.real_path(path))
 }
 
 fn Library.select(compiler ?Compiler, override ?string) ?Library {

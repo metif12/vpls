@@ -5,6 +5,10 @@ import modules.syntax { Element }
 import strconv
 import strings
 
+const basic_shapes = LayerKind.shapes()
+pub const nominal_shape = basic_shapes[int(LayerKind.nominal)]
+pub const reference_shape = basic_shapes[int(LayerKind.reference)]
+
 pub enum LayerKind as u8 {
 	nominal
 	reference
@@ -15,8 +19,59 @@ pub enum LayerKind as u8 {
 	fallible
 }
 
+fn LayerKind.peel(node ast.TypeRef, mut layers []TypeLayer) ?ast.TypeRef {
+	layer := match node.syntax.kind {
+		.reference_type { LayerKind.reference }
+		.array_type { LayerKind.array }
+		.fixed_array_type { LayerKind.fixed_array }
+		.map_type { LayerKind.map }
+		.option_type { LayerKind.optional }
+		.result_type { LayerKind.fallible }
+		.parenthesized_type { LayerKind.nominal }
+		else { return none }
+	}
+	mut children := Children.new[ast.TypeRef](node.syntax)
+	mut dimension := TypeLayer(layer)
+	if layer == .map { dimension = TypeLayer.key(children.next()?) }
+	if layer == .fixed_array { dimension = TypeLayer.array(node.syntax)? }
+	inner := children.only()?
+	if layer == .nominal { return inner }
+	layers << dimension
+	if layer != .reference { return inner }
+	token := node.syntax.children().first_token()?
+	if token.token == .logical_and { layers << layer }
+	return inner
+}
+
+fn LayerKind.shapes() []TypeShape {
+	mut shapes := []TypeShape{}
+	$for value in LayerKind.values {
+		kind := LayerKind(value.value)
+		run := &LayerRun{ layer: kind }
+		shapes << TypeShape{run, int(kind != .nominal)}
+	}
+	return shapes
+}
+
+pub fn (layer LayerKind) unwraps(use ValueUse) bool {
+	return match use {
+		.dereference { layer == .reference }
+		.option { layer == .optional }
+		.result { layer == .fallible }
+		.unwrap { layer in [.optional, .fallible] }
+		else { false }
+	}
+}
+
 type FixedLength = i64
+
 type MapKey = string
+
+pub enum Compatibility as u8 {
+	unknown
+	compatible
+	mismatch
+}
 
 pub type TypeLayer = FixedLength | MapKey | LayerKind
 
@@ -44,12 +99,6 @@ fn (d TypeLayer) known() bool {
 	return d !is LayerKind || d.kind() !in [.map, .fixed_array]
 }
 
-pub enum Compatibility as u8 {
-	unknown
-	compatible
-	mismatch
-}
-
 fn (left TypeLayer) compare(right TypeLayer) Compatibility {
 	return match true {
 		left.kind() != right.kind() { Compatibility.mismatch }
@@ -71,8 +120,7 @@ fn TypeLayer.array(node Element) ?TypeLayer {
 		return FixedLength(values.children().count_nodes())
 	}
 	if size.kind != .literal { return LayerKind.fixed_array }
-	mut number := size.children()
-	word := number.token()?
+	word := size.children().first_token()?
 	if word.token != .number { return LayerKind.fixed_array }
 	length := strconv.parse_int(word.borrowed_text(), 0, 64) or {
 		return LayerKind.fixed_array
@@ -82,38 +130,10 @@ fn TypeLayer.array(node Element) ?TypeLayer {
 
 fn TypeLayer.key(typ ast.TypeRef) TypeLayer {
 	if typ.syntax.kind != .named_type { return LayerKind.map }
-	mut words := typ.syntax.children()
-	name := words.token() or { return LayerKind.map }
+	name := typ.syntax.children().first_token() or { return LayerKind.map }
 	word := name.borrowed_text()
 	if TypeClass.builtin(word) == none { return LayerKind.map }
 	return MapKey(word.clone())
-}
-
-fn LayerKind.peel(node ast.TypeRef, mut layers []TypeLayer) ?ast.TypeRef {
-	layer := match node.syntax.kind {
-		.reference_type { LayerKind.reference }
-		.array_type { LayerKind.array }
-		.fixed_array_type { LayerKind.fixed_array }
-		.map_type { LayerKind.map }
-		.option_type { LayerKind.optional }
-		.result_type { LayerKind.fallible }
-		.parenthesized_type { LayerKind.nominal }
-		else { return none }
-	}
-	mut children := Children.new[ast.TypeRef](node.syntax)
-	mut dimension := TypeLayer(layer)
-	if layer == .map { dimension = TypeLayer.key(children.next()?) }
-	if layer == .fixed_array { dimension = TypeLayer.array(node.syntax)? }
-	inner := children.only()?
-	if layer == .nominal {
-		return inner
-	}
-	layers << dimension
-	mut tokens := node.syntax.children()
-	if layer == .reference && tokens.token()?.token == .logical_and {
-		layers << layer
-	}
-	return inner
 }
 
 struct LayerRun {
@@ -121,25 +141,16 @@ struct LayerRun {
 	tail  ?TypeShape
 }
 
+pub struct ShapeMatch {
+pub:
+	remainder TypeShape
+	known     bool
+}
+
 @[noinit]
 pub struct TypeShape {
 	layers &LayerRun @[required]
 	count  int
-}
-
-const basic_shapes = LayerKind.shapes()
-
-pub const nominal_shape = basic_shapes[int(LayerKind.nominal)]
-pub const reference_shape = basic_shapes[int(LayerKind.reference)]
-
-fn LayerKind.shapes() []TypeShape {
-	mut shapes := []TypeShape{}
-	$for value in LayerKind.values {
-		kind := LayerKind(value.value)
-		run := &LayerRun{ layer: kind }
-		shapes << TypeShape{run, int(kind != .nominal)}
-	}
-	return shapes
 }
 
 fn (s TypeShape) drop(count int) TypeShape {
@@ -207,16 +218,6 @@ pub fn (s TypeShape) map_elements(element TypeShape) TypeShape {
 	return element.prepend(s.layers.layer, 1)
 }
 
-pub fn (layer LayerKind) unwraps(use ValueUse) bool {
-	return match use {
-		.dereference { layer == .reference }
-		.option { layer == .optional }
-		.result { layer == .fallible }
-		.unwrap { layer in [.optional, .fallible] }
-		else { false }
-	}
-}
-
 pub fn (s TypeShape) label(name string) ?string {
 	if s.count == 0 { return name }
 	mut text := strings.new_builder(name.len)
@@ -228,12 +229,6 @@ pub fn (s TypeShape) label(name string) ?string {
 	}
 	text.write_string(name)
 	return text.str()
-}
-
-pub struct ShapeMatch {
-pub:
-	remainder TypeShape
-	known     bool
 }
 
 pub fn (mut s TypeShape) align(mut other TypeShape) Compatibility {

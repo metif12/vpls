@@ -57,6 +57,14 @@ fn test_cursor_failure_preserves_ascii_and_line_state() {
 	}
 	assert cursor.range(0, 2)! == source.range(0, 2, .utf16)!
 	assert cursor.advance(5)! == Position{1, 1}
+	if _ := cursor.range_at(0, 4) {
+		assert false
+	}
+	assert cursor.offset == 5
+	if _, _ := cursor.segment(5, 8) {
+		assert false
+	}
+	assert cursor.offset == 5
 	if _ := cursor.advance(10) {
 		assert false
 	}

@@ -1,29 +1,27 @@
 module main
 
+import modules.syntax { Tree }
+import modules.testkit.protocol { Client, DiagnosticModel }
+import modules.testkit.semantic {
+	ItemModel,
+	TypeModel,
+	ResolveModel,
+	TypeBindingModel,
+	TypeSourceModel,
+}
+import modules.testkit.syntax as syntaxkit { AstModel }
+import modules.text { Snapshot }
+import modules.analysis { File, Outline }
+import modules.resolve { World }
+import modules.project { Module }
+import modules.vfs { FileId }
+import modules.parser { ParseBuffer }
+import modules.hir { Registry, Surface }
 import json2
 import rand
 import os
 
 type Corpus = []string
-
-type CorpusCheck = fn (Corpus) !
-
-const corpus_checks = map[string]CorpusCheck{
-	'--diagnostic-corpus':   Corpus.diagnostics
-	'--symbol-corpus':       Corpus.symbols
-	'--ast-corpus':          Corpus.ast
-	'--selection-corpus':    Corpus.selections
-	'--folding-corpus':      Corpus.folds
-	'--item-corpus':         Corpus.items
-	'--resolve-corpus':      Corpus.definitions
-	'--type-corpus':         Corpus.types
-	'--type-binding-corpus': Corpus.type_bindings
-	'--type-context-corpus': Corpus.type_contexts
-	'--project-corpus':      Corpus.projects
-	'--type-source-corpus':  Corpus.type_sources
-	'--signature-corpus':    Corpus.signatures
-	'--grammar-corpus':      Corpus.grammar
-}
 
 fn Corpus.discover(directory string, extensions ...string) !Corpus {
 	mut paths := Corpus([]string{})
@@ -35,6 +33,151 @@ fn Corpus.discover(directory string, extensions ...string) !Corpus {
 		return error('corpus contains no V sources')
 	}
 	return paths
+}
+
+fn (paths Corpus) grammar() ! {
+	mut clean := 0
+	mut bytes := i64(0)
+	mut lexical := 0
+	mut diagnostics := 0
+	for path in paths {
+		parsed := Campaign.inspect_grammar_file(path)!
+		bytes += parsed.tree.source.len
+		lexical += parsed.lexical.len
+		diagnostics += parsed.diagnostics.len
+		valid := parsed.lexical.len == 0 && parsed.diagnostics.len == 0
+		clean += int(valid)
+	}
+	println('files=${paths.len}; clean=${clean}; bytes=${bytes}')
+	println('lexical=${lexical}; syntax=${diagnostics}')
+}
+
+fn (paths Corpus) diagnostics() ! {
+	mut client := Client.start('utf-16')!
+	mut count := 0
+	for path in paths {
+		source := os.read_file(path)!
+		client.store.set_disk('untitled:corpus', source)!
+		report := client.pull('untitled:corpus', none)!
+		model := DiagnosticModel{source, .utf16}
+		model.verify(report) or { return error('${path}: ${err}') }
+		items := report.items or { return error('expected diagnostics') }
+		count += items.len
+		println('file\t${path}\t${source.len}\t${items.len}')
+	}
+	println('files=${paths.len}; diagnostics=${count}')
+}
+
+enum FileMetric {
+	diagnostics
+	grammar
+	symbols
+	functions
+	ranges
+	folds
+	items
+	definitions
+	roots
+	bindings
+	contexts
+	links
+	names
+	signatures
+}
+
+fn (metric FileMetric) run(paths Corpus) ! {
+	if metric == .diagnostics { return paths.diagnostics() }
+	if metric == .grammar { return paths.grammar() }
+	mut buffer := ParseBuffer{}
+	mut total, mut extra := 0, 0
+	paired := metric in [.roots, .signatures, .contexts]
+	for path in paths {
+		count, other := metric.inspect(path, mut buffer)!
+		total += count
+		extra += other
+		prefix := 'file\t${path}'
+		plain := metric == .definitions
+		row := if plain { prefix } else { '${prefix}\t${count}' }
+		println(if paired { '${row}\t${other}' } else { row })
+	}
+	label := if metric == .bindings { 'names' } else { metric.str() }
+	result := 'files=${paths.len}; ${label}=${total}'
+	key := if metric == .contexts { 'rejected' } else { 'nodes' }
+	println(if paired { '${result}; ${key}=${extra}' } else { result })
+}
+
+fn (m FileMetric) inspect(path string, mut buffer ParseBuffer) !(int, int) {
+	source := os.read_file(path)!
+	if m == .links { return DefinitionSample.inspect(source)!, 0 }
+	if m == .contexts { return Campaign.inspect_type_contexts(source) }
+	parsed := buffer.source(source, .file)!
+	tree := parsed.tree
+	if m == .roots { return TypeModel.tree(tree) }
+	if m == .signatures { return TypeModel.signatures(tree) }
+	if m == .functions { return AstModel{tree}.verify(), 0 }
+	if m == .items {
+		surface := Surface.lower(tree)
+		model := ItemModel{tree}
+		model.verify(surface)
+		model.identities(surface)!
+		return surface.items.len, 0
+	}
+	if m in [.names, .bindings, .definitions] {
+		return m.resolve(tree, path)!, 0
+	}
+	snapshot := Snapshot.new(source)!
+	doc := DocumentCheck{File.from(snapshot, parsed)!}
+	if m == .ranges { return doc.selections()!, 0 }
+	if m == .folds {
+		folds := doc.folds()!
+		assert doc.File.folds()! == folds
+		return folds.len, 0
+	}
+	outline := buffer.source(source, .declarations)!
+	revision := Revision{parsed, Surface.lower(tree)}
+	rows := revision.symbols(outline)!
+	doc.validate_symbols(rows)!
+	assert Outline.read(tree)!.items == rows
+	return rows.len, 0
+}
+
+fn (m FileMetric) resolve(tree &Tree, path string) !int {
+	id := FileId(1)
+	mut registry := Registry{ file: id }
+	index := registry.revise(tree)
+	if m == .names {
+		region := index.lower(tree.root())!
+		return TypeSourceModel{tree}.verify(region)
+	}
+	input := Module[&hir.Index]{path, [index]}
+	world := World.new([input], none)!
+	if m == .definitions {
+		model := ResolveModel{index, world, tree.source}
+		return model.verify() or { return error(path) }
+	}
+	sources := {
+		id: tree.source
+	}
+	model := TypeBindingModel{world, sources}
+	region := index.lower(tree.root())!
+	return model.verify(region) or { return error(path) }
+}
+
+const corpus_checks = {
+	'--diagnostic-corpus':   FileMetric.diagnostics
+	'--grammar-corpus':      FileMetric.grammar
+	'--symbol-corpus':       FileMetric.symbols
+	'--ast-corpus':          FileMetric.functions
+	'--selection-corpus':    FileMetric.ranges
+	'--folding-corpus':      FileMetric.folds
+	'--item-corpus':         FileMetric.items
+	'--resolve-corpus':      FileMetric.definitions
+	'--type-corpus':         FileMetric.roots
+	'--type-binding-corpus': FileMetric.bindings
+	'--type-context-corpus': FileMetric.contexts
+	'--project-corpus':      FileMetric.links
+	'--type-source-corpus':  FileMetric.names
+	'--signature-corpus':    FileMetric.signatures
 }
 
 struct Witness[T] {

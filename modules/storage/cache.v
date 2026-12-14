@@ -1,16 +1,16 @@
 module storage
 
+pub enum Retention {
+	evictable
+	pinned
+}
+
 @[heap]
 pub struct Cache[T] {
 pub mut:
 	oldest ?&storage.CacheEntry[T]
 	latest ?&storage.CacheEntry[T]
 	cost   uint
-}
-
-pub enum Retention {
-	evictable
-	pinned
 }
 
 pub fn (mut c Cache[T]) insert(value T, policy Retention) &CacheEntry[T] {
@@ -25,14 +25,19 @@ pub fn (c &Cache[T]) excess(limit uint) ?&CacheEntry[T] {
 	return if limit > 0 && recent.cost > limit { recent } else { c.oldest }
 }
 
-pub fn (c &Cache[T]) oldest_fitting(bytes uint) ?&CacheEntry[T] {
-	if bytes >= c.cost { return c.oldest }
-	mut cursor := c.oldest
+pub fn (c &Cache[T]) cutoff[U](limit uint, state &U) ?&CacheEntry[T] {
+	mut total := u64(0)
+	mut largest := uint(0)
+	mut cursor := c.latest
 	for cursor != none {
-		if cursor.cost >= bytes { return cursor }
-		cursor = cursor.next
+		extra := cursor.value.overhead(state) or { return cursor }
+		if cursor.cost > largest { largest = cursor.cost }
+		total += u64(cursor.cost) + extra
+		spent := total - largest
+		if cursor.next != none && spent > limit { return cursor }
+		cursor = cursor.previous
 	}
-	return c.oldest
+	return none
 }
 
 fn (mut c Cache[T]) link(mut entry CacheEntry[T]) {

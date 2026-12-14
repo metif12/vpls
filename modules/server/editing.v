@@ -1,11 +1,7 @@
 module server
 
 import modules.text { Replacement }
-import modules.analysis {
-	Declaration,
-	Project,
-	RenameTarget,
-}
+import modules.analysis { RenameTarget, ImportQuery, ImportCandidate }
 import modules.lexer { Identifier }
 import modules.hir { Span }
 import modules.vfs { FileId, View }
@@ -13,7 +9,7 @@ import modules.lsp {
 	ActionAnchor,
 	CodeAction,
 	FileAnchor,
-	PositionParams,
+	RenameFilesParams,
 	TextEdit,
 	WorkspaceEdit,
 }
@@ -21,7 +17,7 @@ import modules.rpc { Fault, Payload }
 
 type RenameBinding = WorkspaceDeclaration | analysis.RenameTarget
 
-fn (p DocumentPosition) rename_target() !RenameBinding {
+fn RenameBinding.at(p DocumentPosition) !RenameBinding {
 	mut documents := p.documents
 	if binding := p.local_binding() {
 		parsed := documents.files.parse(p.view, .file)!
@@ -31,7 +27,8 @@ fn (p DocumentPosition) rename_target() !RenameBinding {
 	}
 	query := p.resolve()!
 	missing := Fault{.request_failed, 'no declaration at rename position'}
-	target := query.target(query.site(.symbol)) or { return missing }
+	site := query.site(.symbol) or { return missing }
+	target := query.target(site) or { return missing }
 	if target.member == none { return target }
 	decls := target.declarations()!
 	if decls.len == 0 { return missing }
@@ -41,39 +38,30 @@ fn (p DocumentPosition) rename_target() !RenameBinding {
 	return WorkspaceDeclaration{decls[0], query, target.range, none}
 }
 
-fn (mut s Session) prepare_rename(request Call) !Payload {
-	point := s.position(request.arguments[PositionParams]()!)!
-	selected := point.rename_target()!
+fn RenameBinding.prepare(mut s Session, call Call) !Payload {
+	point := s.position(call.arguments[lsp.PositionParams]()!)!
+	selected := RenameBinding.at(point)!
 	if selected is WorkspaceDeclaration {
-		selected.check_rename() or { return Fault{.request_failed, err.msg()} }
+		decl := selected.Declaration
+		decl.check_rename() or { return Fault{.request_failed, err.msg()} }
 	}
-	range := point.Source.range(selected.range, s.documents.encoding)!
+	range := point.Source.range(selected.range, point.documents.encoding)!
 	content := point.view.text.content
 	name := selected.range.text(content)
 	return Payload.from(lsp.PrepareRenameResult{range, name})
 }
 
-fn (mut s Session) rename(request Call) !Payload {
-	params := request.arguments[lsp.RenameParams]()!
-	name := Identifier.new(params.new_name) or {
-		return Fault{.invalid_params, err.msg()}
-	}
-	point := s.position(params.PositionParams)!
-	target := point.rename_target()!
+fn (target RenameBinding) plan(file FileId,
+	name Identifier) !WorkspaceRename {
 	if target is WorkspaceDeclaration {
-		plan := target.rename(name) or {
-			if err is Fault { return err }
-			return Fault{.request_failed, err.msg()}
-		}
-		return s.rename_edit(plan)
+		return WorkspaceRename.plan(target, name)
 	}
 	local := target as RenameTarget
-	ranges := local.edits(name) or { return Fault{.request_failed, err.msg()} }
-	change := FileRename{ ranges: ranges }
+	change := FileRename{ ranges: local.edits(name)! }
 	files := {
-		point.view.id: change
+		file: change
 	}
-	return s.rename_edit(WorkspaceRename{name, files})
+	return WorkspaceRename{name, files}
 }
 
 struct FileRename {
@@ -87,17 +75,53 @@ mut:
 	files map[FileId]FileRename
 }
 
-fn (mut r WorkspaceRename) record(found analysis.References) ! {
-	for group in found.by_file() {
-		file := group[0].file
-		ranges := group.map(it.range)
-		prior := r.files[file] or { FileRename{ranges, 0} }
-		if prior.ranges != ranges { return error('conflicting rename edits') }
-		r.files[file] = FileRename{ranges, prior.contexts + 1}
+fn WorkspaceRename.request(mut session Session, request Call) !Payload {
+	params := request.arguments[lsp.RenameParams]()!
+	name := Identifier.new(params.new_name) or {
+		return Fault{.invalid_params, err.msg()}
 	}
+	point := session.position(params.PositionParams)!
+	target := RenameBinding.at(point)!
+	plan := target.plan(point.view.id, name) or {
+		if err is Fault { return err }
+		return Fault{.request_failed, err.msg()}
+	}
+	return plan.encode(mut session)
 }
 
-fn (decl WorkspaceDeclaration) rename(name Identifier) !WorkspaceRename {
+fn WorkspaceRename.relocate(mut s Session, request Call) !Payload {
+	params := request.arguments[RenameFilesParams]()!
+	moves := params.paths() or { return Fault{.invalid_params, err.msg()} }
+	if !moves.affects_modules() { return Payload{} }
+	mut d := &s.documents
+	for id, _ in d.lost {
+		if d.store.uri(id)!.starts_with('file:') { return lost_document }
+	}
+	input := d.workspace_inputs(d.store.open_uris())
+	plan := d.workspace_source.rename_files(moves, input) or {
+		return Fault{.request_failed, err.msg()}
+	}
+
+	if plan.len == 0 { return Payload{} }
+	mut edit := WorkspaceEdit.new(s.versioned_edits)
+	mut uris := plan.keys()
+	uris.sort()
+	for uri in uris {
+		d.files.poll(0)!
+		change := plan[uri]
+		known := d.store.find(uri, .loaded)
+		id := known or { d.store.set_disk(uri, change.original)! }
+		view := d.project_view(id)!
+		if view.text.content != change.original { return stale_target }
+		document := d.target(view, .editor)!
+		edits := TextEdit.replacements(view.text, change.edits, d.encoding)!
+		edit.add(document, edits)
+	}
+	return Payload.from(edit)
+}
+
+fn WorkspaceRename.plan(decl WorkspaceDeclaration,
+	name Identifier) !WorkspaceRename {
 	mut documents := decl.at.documents
 	mut plan := WorkspaceRename{ name: name }
 	builds := decl.builds(name)!
@@ -121,13 +145,23 @@ fn (decl WorkspaceDeclaration) rename(name Identifier) !WorkspaceRename {
 	return plan
 }
 
-fn (mut s Session) rename_edit(plan WorkspaceRename) !Payload {
-	encoding := s.documents.encoding
-	mut workspace := WorkspaceEdit.new(s.versioned_edits)
+fn (mut r WorkspaceRename) record(found analysis.References) ! {
+	for group in found.by_file() {
+		file := group[0].file
+		ranges := group.map(it.range)
+		prior := r.files[file] or { FileRename{ranges, 0} }
+		if prior.ranges != ranges { return error('conflicting edits') }
+		r.files[file] = FileRename{ranges, prior.contexts + 1}
+	}
+}
+
+fn (plan WorkspaceRename) encode(mut session Session) !Payload {
+	encoding := session.documents.encoding
+	mut workspace := WorkspaceEdit.new(session.versioned_edits)
 	for id, change in plan.files {
 		ranges := change.ranges
-		view := s.documents.project_view(id)!
-		document := s.documents.target(view, .editor)!
+		view := session.documents.project_view(id)!
+		document := session.documents.target(view, .editor)!
 		mut edits := []TextEdit{cap: ranges.len}
 		mut cursor := view.text.cursor(encoding)
 		for span in ranges {
@@ -139,117 +173,118 @@ fn (mut s Session) rename_edit(plan WorkspaceRename) !Payload {
 	return Payload.from(workspace)
 }
 
-fn (mut s Session) completion(request Call) !Payload {
-	params := request.arguments[lsp.CompletionParams]()!
-	point := s.position(params.PositionParams)!
-
-	source := point.Source
-	if path := source.module_path_at(point.offset) {
-		return Payload.from(s.module_paths(point, path)!)
-	}
-	control := request.Control
-	query := source.completion(point.offset, control) or {
-		control.poll(0)!
-		return Payload.from(lsp.CompletionList{})
-	}
-	return Payload.from(s.completions(query)!)
+struct CodeActions {
+	view      View
+	documents &Documents
+	versioned bool
 }
 
-fn (mut s Session) resolve_completion(request Call) !Payload {
-	invalid := Fault{.invalid_params, 'invalid completion item'}
-	payload := request.params or { return invalid }
-	mut item := payload.decode[lsp.CompletionItem]() or { return invalid }
-	anchor := item.data or { return payload }
-	mut d := &s.documents
-	view := d.snapshot(anchor.source)!
-	source := d.files.source(view)!
-	stale := Fault{.content_modified, 'completion declaration has changed'}
-	offset, control := anchor.offset, d.files.Control
-	decl := if origin := anchor.import_from {
-		at := source.completion(offset, control) or {
-			return stale_import
-		}
-		s.resolve_import(at, origin, mut item)!
-	} else {
-		source.declaration_at(offset) or { return stale }
-	}
-	item.describe(decl, s.completion_options, .resolve)
-	return Payload.from(item)
-}
-
-const completion_limit = 128
-
-fn (mut s Session) code_actions(request Call) !Payload {
+fn CodeActions.list(mut session Session, request Call) !Payload {
 	params := request.arguments[lsp.CodeActionParams]()!
 	mut actions := []CodeAction{}
-	options := s.action_options
+	options := session.action_options
 	kinds := params.context.requested(options.kinds)
 	if kinds.len == 0 { return Payload.from(actions) }
-	mut d := &s.documents
+	mut d := &session.documents
 	uri := d.uri(params.text_document.uri)!
 	id := d.store.id(uri) or { return Payload.from(actions) }
 	if !d.store.is_open(id) { return Payload.from(actions) }
 	view := d.project_view(id)!
 	selection := params.range.span(view.text, d.encoding)!
 	file := FileAnchor{view.id, view.revision}
+	editor := CodeActions{view, d, session.versioned_edits}
+	deferred := options.resolve_provider
 	for kind in kinds {
-		if kind == lsp.quickfix {
-			actions << s.import_fixes(view, selection)!
-		}
+		if kind == lsp.quickfix { actions << editor.imports(selection)! }
 		span := kind.scope(selection, view.text.content.len)
-		fixes := d.action_edits(view, kind, span)!
+		fixes := editor.fixes(kind, span)!
 		anchor := ActionAnchor{file, span.start, span.end}
 		action := kind.offer(fixes, anchor) or { continue }
-		if options.resolve_provider {
-			actions << action
-			continue
-		}
-		edit := s.action_edit(view, fixes)!
-		actions << CodeAction{ ...action, edit: edit, data: none }
+		mut item := action
+		if !deferred { item = editor.apply(action, fixes, none)! }
+		actions << item
 	}
 	return Payload.from(actions)
 }
 
-fn (mut s Session) resolve_action(request Call) !Payload {
+fn CodeActions.resolve(mut session Session, request Call) !Payload {
 	action := request.arguments[CodeAction]()!
 	invalid := Fault{.invalid_params, 'invalid code action'}
-	options := s.action_options
+	options := session.action_options
 	if !options.resolve_provider { return invalid }
 	if action.kind !in options.kinds { return invalid }
 	data := action.data or { return invalid }
-	mut d := &s.documents
+	mut d := &session.documents
 	view := d.snapshot(data.source)!
 	if view.version == none { return invalid }
 	span := Span{data.start, data.end}
 	view.text.range(span.start, span.end, .utf8) or { return invalid }
-	if action.kind.scope(span, view.text.content.len) != span { return invalid }
-	fixes := d.action_edits(view, action.kind, span)!
+	expected := action.kind.scope(span, view.text.content.len)
+	if expected != span { return invalid }
+	editor := CodeActions{view, d, session.versioned_edits}
+	fixes := editor.fixes(action.kind, span)!
 	offer := action.kind.offer(fixes, data) or { return invalid }
 	if offer.title != action.title { return invalid }
-	edit := s.action_edit(view, fixes)!
-	return Payload.from(CodeAction{ ...offer, edit: edit })
+	return Payload.from(editor.apply(offer, fixes, data)!)
 }
 
-fn (mut d Documents) action_edits(view View, kind lsp.ActionKind,
-	span Span) ![]Replacement {
-	if kind == lsp.organize_imports {
-		if d.files.imports(view)!.paths.len == 0 { return [] }
-		file := d.files.parse(view, .file)!
-		snapshot := d.project(view) or {
-			d.files.poll(0)!
-			return []
-		}
-		return snapshot.organize_imports(view.id, &file)
+fn (a &CodeActions) fixes(kind lsp.ActionKind, span Span) ![]Replacement {
+	mut d := a.documents
+	view := a.view
+	if kind != lsp.organize_imports {
+		return d.files.delimiter_fix(view, span)
 	}
-	return d.files.delimiter_fix(view, span)
+	if d.files.imports(view)!.paths.len == 0 { return [] }
+	file := d.files.parse(view, .file)!
+	snapshot := d.project(view) or {
+		d.files.poll(0)!
+		return []
+	}
+	return snapshot.organize_imports(view.id, &file)
 }
 
-fn (mut s Session) action_edit(view View,
-	fixes []Replacement) !WorkspaceEdit {
-	mut d := &s.documents
+fn (a &CodeActions) apply(action CodeAction, fixes []Replacement,
+	data ?ActionAnchor) !CodeAction {
+	mut d := a.documents
+	view := a.view
 	document := d.target(view, .editor)!
 	edits := TextEdit.replacements(view.text, fixes, d.encoding)!
-	mut workspace := WorkspaceEdit.new(s.versioned_edits)
+	mut workspace := WorkspaceEdit.new(a.versioned)
 	workspace.add(document, edits)
-	return workspace
+	return CodeAction{ ...action, edit: workspace, data: data }
+}
+
+fn (a &CodeActions) imports(selection Span) ![]CodeAction {
+	mut d := a.documents
+	view := a.view
+	source := d.files.source(view)!
+	queries := source.import_targets(selection, d.files.Control)
+	if queries.len == 0 { return [] }
+	snapshot := d.project(view) or {
+		d.files.poll(0)!
+		return []
+	}
+	mut actions := []CodeAction{}
+	for at in queries {
+		query := at.imports(snapshot, .exact) or { continue }
+		mut request := ExportRequest.open(mut d, view.uri) or { continue }
+		offers := request.candidates(query, completion_limit)!
+		for offer in offers { actions << a.import_action(query, offer)! }
+	}
+	d.files.poll(0)!
+	return actions
+}
+
+fn (a &CodeActions) import_action(query ImportQuery,
+	offer ImportCandidate) !CodeAction {
+	mut edits := []Replacement{cap: 2}
+	if edit := query.edit(offer) { edits << edit }
+	name := query.range.text(query.view.text.content)
+	if offer.spelling != name {
+		span := query.range
+		edits << Replacement{span.start, span.end, offer.spelling}
+	}
+	title := 'Import `${name}` from `${offer.path}`'
+	action := CodeAction{title, lsp.quickfix, none, none}
+	return a.apply(action, edits, none)
 }

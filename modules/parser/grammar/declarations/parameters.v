@@ -1,34 +1,6 @@
 module parser
 
-import modules.syntax { Kind, Marker }
-
-fn (mut p Parser) parameter_declaration() Dispatch {
-	node := Node{p.builder.start(), .parameter}
-	if p.current() == .ellipsis {
-		return p.wrap(node, TypeMode.normal)
-	}
-	sharing := p.current() in [.kw_shared, .kw_atomic]
-	modifier := p.current() == .kw_mut || (sharing && p.peek() == .identifier)
-	if modifier {
-		p.bump()
-	}
-	if p.current() == .identifier && p.peek() == .right_paren {
-		return p.wrap(node, TypeMode.normal)
-	}
-	name := p.builder.start()
-	if p.current() in [.kw_type, .kw_module, .kw_shared] {
-		p.bump()
-	} else {
-		p.expect(.identifier)
-	}
-	p.builder.complete(name, .parameter_name)
-	for p.take(.comma) {
-		next := p.builder.start()
-		p.expect(.identifier)
-		p.builder.complete(next, .parameter_name)
-	}
-	return p.wrap(node, TypeMode.normal)
-}
+import modules.syntax { Kind }
 
 fn (mut p Parser) function_parameters(node Node) Dispatch {
 	marker := p.builder.start()
@@ -49,23 +21,4 @@ fn (mut p Parser) generic_parameter() Dispatch {
 	p.expect(.identifier)
 	if p.line_break || !p.type_start() { return parameter.resume(mut p) }
 	return p.wrap(parameter, TypeMode.normal)
-}
-
-fn (mut p Parser) type_parameter() Dispatch {
-	marker := p.builder.start()
-	modifier := match p.current() {
-		.kw_mut { true }
-		.kw_shared, .kw_atomic { p.peek() == .identifier }
-		else { false }
-	}
-	if modifier {
-		p.bump()
-	}
-	mode := if p.current() == .identifier { TypeMode.parameter } else { .normal }
-	return p.wrap(Node{marker, .parameter}, mode)
-}
-
-fn (mut p Parser) parameter_type_follows() bool {
-	if !p.type_start() { return false }
-	return p.current() != .left_bracket || p.type_operand_at(p.cursor)
 }

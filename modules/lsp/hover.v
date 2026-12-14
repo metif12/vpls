@@ -10,6 +10,17 @@ pub:
 	range    Range
 }
 
+pub struct MarkupContent {
+pub:
+	kind  MarkupKind
+	value string
+}
+
+pub struct HoverCapabilities {
+pub:
+	content_format ?[]string @[json: 'contentFormat']
+}
+
 pub enum MarkupKind {
 	plaintext
 	markdown
@@ -24,9 +35,7 @@ pub fn MarkupKind.preferred(supported ?[]string) MarkupKind {
 }
 
 fn (kind MarkupKind) signature(value string) string {
-	if kind == .plaintext {
-		return value
-	}
+	if kind == .plaintext { return value }
 	mut width, mut run := 3, 0
 	for byte in value {
 		run = if byte == `\x60` { run + 1 } else { 0 }
@@ -34,43 +43,6 @@ fn (kind MarkupKind) signature(value string) string {
 	}
 	fence := '`'.repeat(width)
 	return '${fence}v\n${value}\n${fence}'
-}
-
-pub struct HoverCapabilities {
-pub:
-	content_format ?[]string @[json: 'contentFormat']
-}
-
-struct MarkdownFence {
-mut:
-	marker u8
-	width  int
-}
-
-fn (mut f MarkdownFence) prose(line string) bool {
-	mut start := 0
-	for start < line.len && line[start] == ` ` { start++ }
-	if start >= 4 || start == line.len || line[start] == `\t` { return false }
-	marker := line[start]
-	if marker !in [`\x60`, `~`] { return f.width == 0 && marker != `>` }
-	mut end := start + 1
-	for end < line.len && line[end] == marker { end++ }
-	width := end - start
-	if width < 3 { return f.width == 0 }
-	tail := line.substr_unsafe(end, line.len)
-	if f.width > 0 {
-		if marker == f.marker && width >= f.width && tail.is_blank() { f.width = 0 }
-		return false
-	}
-	if marker == `\x60` && tail.contains_u8(marker) { return true }
-	f.marker, f.width = marker, width
-	return false
-}
-
-pub struct MarkupContent {
-pub:
-	kind  MarkupKind
-	value string
 }
 
 pub fn (kind MarkupKind) describe(info Description,
@@ -81,7 +53,9 @@ pub fn (kind MarkupKind) describe(info Description,
 		'module ${module_path}\n\n${info.signature}'
 	}
 	header := kind.signature(signature)
-	docs := kind.documentation(info) or { return MarkupContent{kind, header} }
+	docs := kind.documentation(info) or {
+		return MarkupContent{kind, header}
+	}
 	return MarkupContent{kind, header + '\n\n' + docs.value}
 }
 
@@ -93,7 +67,7 @@ fn (kind MarkupKind) documentation(info Description) ?MarkupContent {
 		return if first == '' { none } else { MarkupContent{kind, first} }
 	}
 	if kind == .plaintext { return MarkupContent{kind, lines.join('\n')} }
-	mut out := strings.new_builder(first.len)
+	mut out := strings.new_builder(info.comments.len)
 	mut fence := MarkdownFence{}
 	mut previous := false
 	for i, line in lines {
@@ -104,4 +78,32 @@ fn (kind MarkupKind) documentation(info Description) ?MarkupContent {
 		previous = prose && !line.ends_with('  ') && !line.ends_with('\\')
 	}
 	return MarkupContent{kind, out.str()}
+}
+
+struct MarkdownFence {
+mut:
+	marker u8
+	width  int
+}
+
+fn (mut f MarkdownFence) prose(line string) bool {
+	mut start := 0
+	for start < line.len && line[start] == ` ` { start++ }
+	if start >= 4 || start == line.len { return false }
+	if line[start] == `\t` { return false }
+	marker := line[start]
+	if marker !in [`\x60`, `~`] { return f.width == 0 && marker != `>` }
+	mut end := start + 1
+	for end < line.len && line[end] == marker { end++ }
+	width := end - start
+	if width < 3 { return f.width == 0 }
+	tail := line.substr_unsafe(end, line.len)
+	if f.width > 0 {
+		closing := marker == f.marker && width >= f.width
+		if closing && tail.is_blank() { f.width = 0 }
+		return false
+	}
+	if marker == `\x60` && tail.contains_u8(marker) { return true }
+	f.marker, f.width = marker, width
+	return false
 }

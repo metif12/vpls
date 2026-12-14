@@ -1,26 +1,11 @@
 module analysis
 
-import modules.ast { Argument, Call, Invocation }
+import modules.ast { Argument, Invocation }
 import modules.hir { Occurrence, Origin, ParameterSite, Span, SymbolId }
-import modules.task { Control }
 import modules.sequence { sort_unique }
 import modules.text
 import modules.resolve { InferredType, TypeLabels }
 import modules.vfs { FileId, View }
-
-@[noinit]
-pub struct CallSite {
-	view     View
-	offset   int
-	argument int
-}
-
-pub fn (s Source) call(offset int, control Control) ?CallSite {
-	prepared := s.region(Span{offset, offset}, control) or { return none }
-	call := Call.at(prepared, offset)?
-	name := call.name()?
-	return CallSite{s.view, name.start, call.argument}
-}
 
 @[noinit]
 pub struct Signature {
@@ -30,13 +15,20 @@ pub:
 	active     ?u32
 }
 
-pub fn (mut p Project) signature(site CallSite) ?Signature {
-	input := p.source(site.view.id)?
+@[noinit]
+pub struct CallSite {
+	view     View
+	offset   int
+	argument int
+}
+
+pub fn (site CallSite) signature(project &Project) ?Signature {
+	input := project.source(site.view.id)?
 	if voidptr(input.view.text) != voidptr(site.view.text) {
 		return none
 	}
-	link := p.definition(site.view.id, site.offset)?
-	decl := p.declared(link.target.symbol)?
+	link := project.definition(site.view.id, site.offset)?
+	decl := project.declared(link.target.symbol)?
 	if !decl.item.is_function() { return none }
 	parameters := decl.origin.formals
 	description := decl.describe(.header)
@@ -55,21 +47,16 @@ pub:
 	slot     int
 }
 
-fn (d Declaration) argument_hint(arg Argument) ?ParameterHint {
-	site := d.origin.formals[arg.slot]
-	signature := d.origin.signature.text(d.source.view.text.content)
-	name := site.name.text(signature)
+fn ParameterHint.label_for(arg Argument, name string) ?string {
 	if name in ['', '_'] { return none }
 	mut value := arg.value
 	for value.kind in [.argument, .group_expression] {
 		value = value.children().only_node()?
 	}
 	if value.kind in [.error, .missing] { return none }
-	if value.kind == .name {
-		mut words := value.children()
-		if words.token()?.matches(name) { return none }
-	}
-	return ParameterHint{arg.value.start, name, d.symbol, arg.slot}
+	if value.kind != .name { return name }
+	token := value.children().first_token()?
+	return if token.matches(name) { none } else { name }
 }
 
 pub type Inlay = ParameterHint | resolve.InferredType
@@ -97,32 +84,17 @@ mut:
 	items []Inlay
 }
 
-pub fn (p &Project) inlay_hints(file FileId, range Span) ![]Inlay {
-	mut query := p.regions(file, range, .local_types)!
-	labels := p.world.type_labels(file) or { return error('missing source') }
-	mut hints := InlayHints{ types: labels }
-	for {
-		node := query.next() or { break }
-		if node.kind == .token { continue }
-		region := query.bind(node)!
-		hints.region(region)!
-	}
-	p.world.control.poll(0)!
-	hints.items.sort(a.offset < b.offset)
-	return hints.items
-}
-
 fn (mut h InlayHints) region(region &BoundRange) ! {
 	control := region.project.world.control
 	range := region.range
 	h.types.collect(&region.source, range, mut h.items)!
-	mut calls := SyntaxWindow{
-		range:   range
-		control: control
-		kind:    .call_expression
-		walk:    region.root.walk()
-	}
-	for node in calls {
+	mut walk := region.root.walk()
+	for step := 0; ; step++ {
+		control.poll(step)!
+		walk.skip_siblings(range.start)
+		node := walk.next() or { break }
+		if node.start >= range.end { break }
+		if node.kind != .call_expression { continue }
 		call := Invocation.cast(node) or { continue }
 		h.arguments(call, region)
 	}
@@ -132,18 +104,33 @@ fn (mut h InlayHints) region(region &BoundRange) ! {
 fn (mut h InlayHints) arguments(call Invocation, region &BoundRange) {
 	name := call.name() or { return }
 	site := region.source.names.symbol_at(name.start) or { return }
-	decl := region.project.declared(site.id) or { return }
-	count := decl.origin.formals.len
-	if count == 0 { return }
+	id := site.id
+	if id.kind != .declaration { return }
+	source := region.project.source(id.owner.file) or { return }
+	origin := source.index().origin(id.owner) or { return }
+	formals := origin.formals
+	if formals.len == 0 { return }
+	header := origin.signature.text(source.view.text.content)
 	range := region.range
 	for arg in call.inputs() {
 		child := arg.value
-		if child.start >= range.end || arg.slot >= count { break }
+		if child.start >= range.end { break }
 		if child.start < range.start { continue }
 		if child.kind in [.field_initializer, .token] { continue }
-		hint := decl.argument_hint(arg) or { continue }
-		h.items << hint
+		formal := formals[arg.slot] or { break }
+		word := formal.name.text(header)
+		label := ParameterHint.label_for(arg, word) or { continue }
+		h.items << ParameterHint{child.start, label, id, arg.slot}
 	}
+}
+
+fn (mut h InlayHints) finish() []Inlay {
+	for i in 1 .. h.items.len {
+		if h.items[i - 1].offset <= h.items[i].offset { continue }
+		h.items.sort(a.offset < b.offset)
+		break
+	}
+	return h.items
 }
 
 pub struct CallGroup {

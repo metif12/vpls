@@ -5,7 +5,6 @@ import modules.testkit.protocol { Client, DiagnosticModel }
 import modules.testkit.text as textkit { TextModel }
 import modules.text { Edit, Range }
 import json2
-import os
 import rand
 
 const diagnostic_edit_steps = 4
@@ -37,20 +36,4 @@ fn Campaign.diagnostic_edits() ! {
 		assert cached.kind == .unchanged
 		assert cached.result_id == report.result_id
 	}
-}
-
-fn (paths Corpus) diagnostics() ! {
-	mut client := Client.start('utf-16')!
-	mut count := 0
-	for path in paths {
-		source := os.read_file(path)!
-		client.store.set_disk('untitled:corpus', source)!
-		report := client.pull('untitled:corpus', none)!
-		model := DiagnosticModel{source, .utf16}
-		model.verify(report) or { return error('${path}: ${err}') }
-		items := report.items or { return error('expected diagnostics') }
-		count += items.len
-		println('file\t${path}\t${source.len}\t${items.len}')
-	}
-	println('files=${paths.len}; diagnostics=${count}')
 }

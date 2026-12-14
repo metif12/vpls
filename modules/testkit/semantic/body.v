@@ -1,10 +1,23 @@
 module semantic
 
-import modules.hir { Region, Span }
+import modules.vfs { FileId }
+import modules.hir { Region, Span, DefinitionLink }
 
 pub struct BodyModel {
 pub:
 	content string
+}
+
+pub fn BodyModel.bindings(marked string) !&hir.Body {
+	source := MarkedSource.parse(marked)
+	body := source.region(FileId(1))!.bodies[0]
+	lookup := fn [body] (point int) ?DefinitionLink {
+		link := body.definition_at(point)?.link
+		assert link.target.symbol.owner == body.owner
+		return link
+	}
+	source.verify(lookup, {})
+	return body
 }
 
 pub fn (m BodyModel) verify(source Region) int {

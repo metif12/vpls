@@ -6,13 +6,6 @@ import modules.syntax { Element, Walk }
 import modules.task { Control }
 
 @[noinit]
-pub struct TokenCursor {
-pub:
-	token  Element
-	offset int
-}
-
-@[noinit]
 pub struct FieldArgument {
 pub:
 	record     int
@@ -25,6 +18,13 @@ pub:
 	owner    int
 	used     SortedStrings
 	argument ?FieldArgument
+}
+
+@[noinit]
+pub struct TokenCursor {
+pub:
+	token  Element
+	offset int
 }
 
 pub fn TokenCursor.at(root Element, offset int) ?TokenCursor {
@@ -79,8 +79,7 @@ fn (c TokenCursor) labels(children Walk, control Control) ?SortedStrings {
 		if control.checkpoint(i) { return none }
 		child := entries.seek(.field_initializer) or { break }
 		if child.start == c.token.start && c.token.token.is_word() { continue }
-		mut key := child.children()
-		label := key.token()?
+		label := child.children().first_token()?
 		if !label.token.is_word() { continue }
 		name := label.borrowed_text()
 		if Identifier.unescape(name).starts_with(prefix) { used << name }

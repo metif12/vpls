@@ -4,23 +4,7 @@ import modules.ast { BuildGuard, RunMode }
 import v.pref { Target }
 import os
 
-@[noinit]
-pub struct BuildConfig {
-	target pref.Target @[required]
-}
-
-pub fn BuildConfig.from_platform(system string, machine string) !BuildConfig {
-	name := match system {
-		'android_outside_termux' { 'android' }
-		else { system }
-	}
-	platform := pref.target_from(name, machine) or {
-		if name != 'plan9' { return err }
-		base := pref.target_from('linux', machine)!
-		pref.Target{ ...base, os: name }
-	}
-	return BuildConfig{platform}
-}
+const define_suffixes = ['_notd_', '_d_']!
 
 pub type BuildConditions = map[string]bool
 
@@ -63,6 +47,24 @@ fn BuildConditions.flag(name string, options &pref.Preferences) ?bool {
 	return pref.comptime_flag_value(options, name)
 }
 
+@[noinit]
+pub struct BuildConfig {
+	target pref.Target @[required]
+}
+
+pub fn BuildConfig.from_platform(system string, arch string) !BuildConfig {
+	name := match system {
+		'android_outside_termux' { 'android' }
+		else { system }
+	}
+	platform := pref.target_from(name, arch) or {
+		if name != 'plan9' { return err }
+		base := pref.target_from('linux', arch)!
+		pref.Target{ ...base, os: name }
+	}
+	return BuildConfig{platform}
+}
+
 fn (c &BuildConfig) suffix(file string, start int, end int) ?(int, bool) {
 	for pos in start .. end {
 		if file[pos] !in [`_`, `.`] { continue }
@@ -84,8 +86,6 @@ fn (c &BuildConfig) os_matches(name string) ?bool {
 		else { c.target.os == pref.directive_target_os(name)? }
 	}
 }
-
-const define_suffixes = ['_notd_', '_d_']!
 
 fn (c &BuildConfig) accepts(file string) bool {
 	if !file.ends_with('.v') || file.contains('_test.') { return false }
@@ -134,25 +134,6 @@ fn (c &BuildConfig) select_defaults(mut files []EntryPath) {
 fn (c BuildConfig) test_file(path string) bool {
 	if !path.contains('_test.') { return false }
 	return pref.is_test_file_for_platform(path, 'c', c.target)
-}
-
-pub fn (source &Discovery) run_file(uri string) !RunFile {
-	c := source.config
-	path := LocalPath.from_uri(uri)!
-	file := os.file_name(path)
-	regular := c.accepts(file)
-	if regular && !file.contains('_default.') {
-		return RunFile{path, .program}
-	}
-	test := c.test_file(file)
-	if !test && !regular {
-		return error('file is excluded from the current build')
-	}
-	directory := DirectoryListing.read(source.fs, os.dir(path))!
-	selected := LocalPath.uri(path)! in directory.sources(c)!
-	if selected && !test { return RunFile{path, .program} }
-	if test && !selected { return RunFile{path, .test} }
-	return error('entry point is excluded from this module')
 }
 
 pub struct CompilerInvocation {

@@ -1,6 +1,6 @@
 module server
 
-import modules.formatting { Selection, TypedLine }
+import modules.formatting { Selection, TypedLine, DocumentFormatter }
 import modules.hir { Span }
 import modules.lsp {
 	FormattingParams,
@@ -9,7 +9,7 @@ import modules.lsp {
 	RangesFormattingParams,
 	WillSaveParams,
 }
-import modules.rpc { Fault, Payload, Response }
+import modules.rpc { Fault, Payload, Response, Id }
 import modules.text { Encoding }
 import modules.vfs { View }
 
@@ -17,7 +17,6 @@ type FormatHandler = fn (mut Session, Call) !Action
 
 const before_save_method = 'textDocument/willSaveWaitUntil'
 const save_disabled = Fault{.method_not_found, 'save formatting is disabled'}
-
 const external_formats = map[string]FormatHandler{
 	'textDocument/formatting':       DocumentJob.request[FormattingParams]
 	'textDocument/rangeFormatting':  DocumentJob.request[RangeFormattingParams]
@@ -25,22 +24,12 @@ const external_formats = map[string]FormatHandler{
 	before_save_method:              DocumentJob.request[WillSaveParams]
 }
 
-fn (mut s Session) on_type_formatting(request Call) !Payload {
-	params := request.arguments[lsp.OnTypeFormattingParams]()!
-	style := params.options.indentation()!
-	view := s.documents.view(params.text_document.uri)!
-	encoding := s.documents.encoding
-	offset := params.position.offset(view.text, encoding)!
-	if formatting.Document.path(view.uri) == none { return Payload{} }
-	control := request.Control
-	line := TypedLine.at(view.text, offset, params.ch, control) or {
-		return Payload{}
-	}
-	edit := s.documents.indent.edit(line, style, control) or {
-		return Payload{}
-	}
-	range := view.text.range(edit.start, edit.end, encoding)!
-	return Payload.from([lsp.TextEdit{range, edit.text}]!)
+struct DocumentJob {
+	Registration
+	id        Id
+	anchor    lsp.FileAnchor
+	formatter DocumentFormatter
+	ranges    ?[]InputRange
 }
 
 fn DocumentJob.request[T](mut session Session, call Call) !Action {
@@ -76,6 +65,40 @@ fn DocumentJob.request[T](mut session Session, call Call) !Action {
 	return Response{call.id, job.execute(view, d.encoding)!}
 }
 
+fn DocumentJob.on_type(mut s Session, request Call) !Payload {
+	params := request.arguments[lsp.OnTypeFormattingParams]()!
+	style := params.options.indentation()!
+	view := s.documents.view(params.text_document.uri)!
+	encoding := s.documents.encoding
+	offset := params.position.offset(view.text, encoding)!
+	if formatting.Document.path(view.uri) == none { return Payload{} }
+	control := request.Control
+	line := TypedLine.at(view.text, offset, params.ch, control) or {
+		return Payload{}
+	}
+	edit := s.documents.indent.edit(line, style, control) or {
+		return Payload{}
+	}
+	range := view.text.range(edit.start, edit.end, encoding)!
+	return Payload.from([lsp.TextEdit{range, edit.text}]!)
+}
+
+fn (job DocumentJob) validate(session &Session) ! {
+	if session.state != .running || job.checkpoint(0) {
+		return request_cancelled
+	}
+	session.documents.validate(job.anchor)!
+}
+
+fn (job DocumentJob) run(view View, encoding Encoding, mut inbox Mailbox) {
+	response := if data := job.execute(view, encoding) {
+		Response{job.id, data}
+	} else {
+		Response.failure(job.id, err)
+	}
+	inbox.put(response, 0)
+}
+
 fn (op DocumentJob) execute(view View, encoding Encoding) !Payload {
 	source := view.text
 	ranges := op.ranges or { []InputRange{} }
@@ -91,4 +114,19 @@ fn (op DocumentJob) execute(view View, encoding Encoding) !Payload {
 	}
 	edits := lsp.TextEdit.replacements(source, changes, encoding)!
 	return Payload.from(edits)
+}
+
+struct ActiveJob {
+	DocumentJob
+	worker thread
+mut:
+	failure ?IError
+}
+
+fn (mut job ActiveJob) check(session &Session) {
+	if job.failure != none { return }
+	job.validate(session) or {
+		job.failure = err
+		if mut token := job.token { token.cancel() }
+	}
 }

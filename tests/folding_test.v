@@ -1,6 +1,6 @@
 module main
 
-import modules.testkit.semantic
+import modules.analysis { File }
 import modules.testkit.io { Memory }
 import modules.project { BuildConfig, Discovery }
 import modules.server { Silent }
@@ -11,7 +11,7 @@ import modules.text { Encoding, Snapshot }
 
 fn test_folding_converts_columns_and_negotiates_line_only_output() {
 	source := 'fn f(){/*中😀*/ call(\n  value\n)\n}\n'
-	file := semantic.file(.file, Snapshot.new(source)!)!
+	file := File.parse(Snapshot.new(source)!, .file)!
 	folds := file.folds()!
 	params := '{"textDocument":{"uri":"untitled:x"}}'
 	for name, encoding in {
@@ -37,7 +37,7 @@ fn test_folding_converts_columns_and_negotiates_line_only_output() {
 
 fn test_folding_limits_keep_outer_regions_and_omit_unsupported_kinds() {
 	source := '// one\n// two\nfn f(){\n call(\n value\n)\n}\n'
-	file := semantic.file(.file, Snapshot.new(source)!)!
+	file := File.parse(Snapshot.new(source)!, .file)!
 	folds := file.folds()!
 	params := '{"textDocument":{"uri":"untitled:x"}}'
 	capabilities := '{"textDocument":{"foldingRange":{"rangeLimit":\${limit},' +

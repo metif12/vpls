@@ -1,6 +1,15 @@
 module hir
 
-import modules.ast { DeclarationKind, Name, StaticMethod }
+import modules.sequence { SortedStrings }
+import modules.lexer { Identifier }
+import modules.ast {
+	Children,
+	DeclarationKind,
+	Function,
+	ImportPath,
+	Name,
+	StaticMethod,
+}
 import modules.syntax { Element, Kind, Walk }
 
 enum SurfaceNode {
@@ -61,20 +70,27 @@ fn (mut s Scope) enter(node Element, role SurfaceNode, items []Item) ?Scope {
 	return Scope{s.parent, flags, node.children()}
 }
 
+struct Parameters {
+	generics ?&TypeParameters
+	formals  []Formal
+	sites    []ParameterSite
+}
+
 struct Lowering {
 	start int
 mut:
-	branches  ast.ImportBranches
-	templates TypeTemplates
-	items     []Item
-	origins   []Origin
-	spans     []Span
-	labels    []string
+	branches   ast.ImportBranches
+	templates  TypeTemplates
+	items      []Item
+	origins    []Origin
+	spans      []Span
+	labels     []string
+	formals    []Formal
+	parameters []ParameterSite
 }
 
 fn (mut l Lowering) walk(root Scope) {
-	mut scopes := []Scope{}
-	scopes << root
+	mut scopes := [root]
 	for scopes.len > 0 {
 		last := scopes.len - 1
 		child := scopes[last].walk.node()
@@ -85,43 +101,6 @@ fn (mut l Lowering) walk(root Scope) {
 		if role in [.region, .auxiliary] { l.declare(node, mut next) }
 		scopes << next
 	}
-}
-
-fn (mut l Lowering) relocate(tail []Origin, offset int) {
-	l.spans.ensure_cap(l.spans.len + tail.len)
-	l.origins.ensure_cap(l.origins.len + tail.len)
-	for row in tail {
-		first := l.spans.len
-		for site in row.sites { l.spans << site.shift(offset) }
-		spans := l.spans
-		l.origins << row.shifted(spans[first..], offset)
-	}
-}
-
-fn (o Origin) shifted(sites []Span, offset int) Origin {
-	header := o.signature
-	full := header.with_members + offset
-	signature := SignatureSpan{header.Span.shift(offset), full}
-	mut docs := o.documentation
-	if docs.end > 0 { docs = docs.shift(offset) }
-	return Origin{
-		...o
-		sites:         sites
-		range:         o.range.shift(offset)
-		signature:     signature
-		documentation: docs
-	}
-}
-
-fn (l &Lowering) revised[T](before []T, patch []T, stop int) []T {
-	if before[l.start..stop] == patch { return before }
-	if l.start == 0 && stop == before.len { return patch }
-	size := before.len - stop + l.start + patch.len
-	mut result := []T{cap: size}
-	result << before[..l.start]
-	result << patch
-	result << before[stop..]
-	return result
 }
 
 fn (mut l Lowering) declare(node Element, mut scope Scope) {
@@ -141,7 +120,7 @@ fn (mut l Lowering) declare(node Element, mut scope Scope) {
 	start, end := node.documentation()
 	docs := Span{start, end}
 	signature := SignatureSpan.read(node)
-	params := l.templates.signature(node, signature.start, mut l.spans)
+	params := l.signature(node, signature.start)
 	spans := l.spans
 	origin := Origin{
 		sites:         spans[first..]
@@ -190,4 +169,133 @@ fn (mut l Lowering) names(node Element, method ?StaticMethod) []string {
 		}
 	}
 	return l.labels[first..]
+}
+
+fn (mut l Lowering) signature(node Element, base int) Parameters {
+	first := l.spans.len
+	generics := l.generics(node)
+	if generics == none { l.spans.trim(first) }
+	function := Function.cast(node) or {
+		return Parameters{ generics: generics }
+	}
+	start := l.formals.len
+	for param in function.parameters() { l.parameter(param, base) }
+	formals, sites := l.formals, l.parameters
+	return Parameters{generics, formals[start..], sites[start..]}
+}
+
+fn (mut l Lowering) parameter(parameter ast.Parameter, base int) {
+	node := parameter.syntax
+	group := parameter.group()
+	typ := if t := group.typ { l.templates.template(t) } else { none }
+	formal := Formal{typ, group.passing}
+	whole := Span.trimmed(node).shift(-base)
+	first := l.formals.len
+	for child in node.children() {
+		if child.kind != .parameter_name { continue }
+		name := Span.trimmed(child).shift(-base)
+		label := if group.arity == 1 { whole } else { name }
+		l.parameters << ParameterSite{label, name}
+		l.formals << formal
+	}
+	if first != l.formals.len { return }
+	empty := Span{whole.start, whole.start}
+	l.parameters << ParameterSite{whole, empty}
+	l.formals << formal
+}
+
+fn (mut l Lowering) generics(node Element) ?&TypeParameters {
+	list := node.lookup(.generic_parameters) or { return empty_parameters }
+	for child in list.walk() {
+		if child.kind in [.missing, .error] { return none }
+	}
+	mut names := []string{}
+	mut declared := map[string]bool{}
+	mut bounds := []?&TypeHint{}
+	for parameter in Children.new[ast.GenericParameter](list) {
+		word := parameter.name
+		name := Identifier.unescape(word.text())
+		if name == '_' || name in declared { return none }
+		if TypeClass.builtin(name) != none { return none }
+		declared[name] = true
+		slot := names.len
+		names << name
+		l.spans << Span{word.start, word.end}
+		bound := parameter.bound or { continue }
+		for bounds.len < slot { bounds << none }
+		bounds << l.templates.template(bound)?
+	}
+	if names.len == 0 { return empty_parameters }
+	return &TypeParameters{names, bounds}
+}
+
+fn (mut l Lowering) facts(node Element, flags Modifiers,
+	direct ?StaticMethod, params Parameters) &ItemFacts {
+	if node.kind == .import_declaration {
+		edge := l.imported(node, flags) or { return empty_facts }
+		return &ItemFacts{ imported: edge }
+	}
+	method := if flags.has(.method) {
+		MethodHint.lower(node, direct)
+	} else {
+		none
+	}
+	choices := TypeArguments.alternatives(node)
+	contract := method != none || node.kind == .interface_method
+	plain := !contract && choices == none
+	generics := params.generics
+	formals := params.formals
+	generic := generics != ?&TypeParameters(empty_parameters)
+	if plain && !generic && formals.len == 0 { return empty_facts }
+	returns := if contract { ReturnForm.from(node) } else { .unverified }
+	return &ItemFacts{none, method, formals, returns, choices, generics}
+}
+
+fn (mut l Lowering) imported(node Element, flags Modifiers) ?&Import {
+	if flags.has(.scoped) || node.lookup(.missing) != none { return none }
+	spec := node.lookup(.import_spec)?
+	path := ImportPath.read(spec)?
+	binding := l.branches.bind(path, flags.has(.conditional))
+	alias := if named := spec.lookup(.import_alias) {
+		mut tokens := named.after(.kw_as)?
+		name := tokens.token()?
+		if name.token != .identifier { return none }
+		Identifier.unescape(name.text())
+	} else {
+		binding.path.all_after_last('.')
+	}
+	list := spec.lookup(.import_symbols) or {
+		return &Import{ BuildImport: binding, alias: alias }
+	}
+	mut symbols := SortedStrings{}
+	mut complete := true
+	for child in list.children() {
+		complete = complete && child.kind == .token
+		if child.kind != .token || !child.token.is_word() { continue }
+		symbols << Identifier.unescape(child.text())
+	}
+	symbols.sort()
+	return &Import{binding, alias, symbols, complete}
+}
+
+fn (mut l Lowering) relocate(tail []Origin, offset int) {
+	l.spans.ensure_cap(l.spans.len + tail.len)
+	l.origins.ensure_cap(l.origins.len + tail.len)
+	for row in tail {
+		first := l.spans.len
+		for site in row.sites { l.spans << site.shift(offset) }
+		spans := l.spans
+		l.origins << row.shifted(spans[first..], offset)
+	}
+}
+
+fn (l &Lowering) revised[T](before []T, patch []T, stop int) []T {
+	if before[l.start..stop] == patch { return before }
+	if l.start == 0 && stop == before.len { return patch }
+	size := before.len - stop + l.start + patch.len
+	mut result := []T{cap: size}
+	result << before[..l.start]
+	result << patch
+	result << before[stop..]
+	return result
 }

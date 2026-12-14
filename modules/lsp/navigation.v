@@ -167,6 +167,16 @@ pub:
 	context ReferenceContext @[required]
 }
 
+pub struct RenameCapabilities {
+pub:
+	prepare_support bool @[json: 'prepareSupport']
+}
+
+pub struct RenameOptions {
+pub:
+	prepare_provider bool @[json: 'prepareProvider']
+}
+
 pub struct RenameParams {
 	PositionParams
 pub:
@@ -179,16 +189,15 @@ pub:
 	placeholder string
 }
 
-pub struct TextEdit {
-pub:
-	range    Range
-	new_text string @[json: 'newText']
-}
-
 pub struct TextDocumentEdit {
 pub:
 	text_document DocumentVersion @[json: 'textDocument']
 	edits         []TextEdit
+}
+
+pub struct WorkspaceEditCapabilities {
+pub:
+	document_changes bool @[json: 'documentChanges']
 }
 
 pub struct WorkspaceEdit {
@@ -209,19 +218,4 @@ pub fn (mut w WorkspaceEdit) add(document DocumentVersion,
 		return
 	}
 	w.documents << TextDocumentEdit{document, edits}
-}
-
-pub struct WorkspaceEditCapabilities {
-pub:
-	document_changes bool @[json: 'documentChanges']
-}
-
-pub struct RenameCapabilities {
-pub:
-	prepare_support bool @[json: 'prepareSupport']
-}
-
-pub struct RenameOptions {
-pub:
-	prepare_provider bool @[json: 'prepareProvider']
 }

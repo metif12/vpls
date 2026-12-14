@@ -1,116 +1,107 @@
 module server
 
-import modules.analysis { File, Folding }
+import modules.text { Range }
+import modules.ast { ImportPath, Imports }
 import modules.lsp {
-	FoldingRange,
 	DocumentParams,
+	DocumentLink,
 	FileAnchor,
-	SymbolDocument,
-	SelectionRange,
+	InputRange,
 	SelectionRangeParams,
-	SelectionRanges,
 }
-import modules.rpc { ArrayOutput, Payload }
+import modules.rpc { Payload, ArrayOutput, Fault }
+
+const folding_method = 'textDocument/foldingRange'
 
 struct StructureReport {
-	anchor FileAnchor
+mut:
+	anchor ?FileAnchor
 	data   Payload
 }
 
 struct StructureReports {
 mut:
-	symbols ?StructureReport
-	folds   ?StructureReport
+	symbols StructureReport
+	folds   StructureReport
 }
 
-fn Session.structure[T](mut session Session, request Call) !Payload {
+fn StructureReports.serve(mut session Session, request Call) !Payload {
 	params := request.arguments[DocumentParams]()!
-	mut documents := &session.documents
-	view := documents.view(params.text_document.uri)!
+	mut d := &session.documents
+	view := d.view(params.text_document.uri)!
 	request.poll(0)!
-	mut cached := &documents.structure
-	$if T is lsp.FoldingRange {
-		anchor := FileAnchor{view.id, documents.files.changed_at(view)}
-		prior := cached.folds
-		if prior != none && prior.anchor == anchor { return prior.data }
-		file := documents.files.parse(view, .file)!
-		payload := session.folding_ranges(file)!
-		if view.version == none { return payload }
-		cached.folds = StructureReport{anchor, payload}
-		return payload
-	} $else {
-		outline := documents.files.symbols(view, .full)!
-		anchor := FileAnchor{view.id, outline.revision}
-		prior := cached.symbols
-		if prior != none && prior.anchor == anchor { return prior.data }
-		cursor := view.text.cursor(documents.encoding)
+	folding := request.method == folding_method
+	outline := if folding { none } else { d.files.symbols(view, .full)! }
+	revision := if rows := outline {
+		rows.revision
+	} else {
+		d.files.changed_at(view)
+	}
+	anchor := FileAnchor{view.id, revision}
+	mut cache := &d.structure
+	mut slot := if folding { &cache.folds } else { &cache.symbols }
+	if slot.anchor == ?FileAnchor(anchor) { return slot.data }
+	payload := if rows := outline {
+		cursor := view.text.cursor(d.encoding)
 		options := session.outline_options
-		mut output := SymbolDocument{options, outline.items, cursor}
-		payload := output.encode(view.uri)!
-		if view.version == none { return payload }
-		cached.symbols = StructureReport{anchor, payload}
-		return payload
+		mut output := lsp.SymbolDocument{options, rows.items, cursor}
+		output.encode(view.uri)!
+	} else {
+		file := d.files.parse(view, .file)!
+		session.fold_options.report(&file, d.encoding)!
 	}
+	if view.version == none { return payload }
+	slot.anchor = anchor
+	slot.data = payload
+	return payload
 }
 
-fn (mut s Session) analysis(uri string) !File {
-	view := s.documents.view(uri)!
-	return s.documents.files.parse(view, .file)
-}
-
-fn (s &Session) folding_ranges(file File) !Payload {
-	limit := s.fold_options.limit
-	mut output := ArrayOutput{}
-	if limit == ?int(0) { return output.finish() }
-	mut count := 0
-	mut pending := FoldingRange{}
-	for fold in file.folds()! {
-		item := s.folding_range(file, fold)!
-		if item.end_line <= item.start_line { continue }
-		same := count > 0 && pending.start_line == item.start_line
-		merge := same && s.fold_options.line_only
-		if merge && item.end_line <= pending.end_line { continue }
-		if !merge && limit == ?int(count) { break }
-		if !merge && count > 0 { output.write(pending) }
-		pending = item
-		count += int(!merge)
-	}
-	if count > 0 { output.write(pending) }
-	return output.finish()
-}
-
-fn (s &Session) folding_range(file &File, fold Folding) !FoldingRange {
-	encoding := s.documents.encoding
-	range := file.text.range(fold.start, fold.end, encoding)!
-	start, end := range.start, range.end
-	kind := s.fold_options.kind(fold.kind)
-	lines := s.fold_options.line_only
-	boundary := fold.kind == .region || end.character == 0
-	keep_last := lines && (boundary || !fold.ends_line(file.text.content))
-	start_column := if !lines { ?int(start.character) } else { none }
-	end_column := if !lines { ?int(end.character) } else { none }
-	return FoldingRange{
-		start_line:      start.line
-		end_line:        end.line - int(keep_last)
-		start_character: start_column
-		end_character:   end_column
-		kind:            kind
-	}
-}
-
-fn (mut s Session) selection_ranges(request Call) !Payload {
+fn StructureReports.selection(mut session Session, request Call) !Payload {
 	params := request.arguments[SelectionRangeParams]()!
-	file := s.analysis(params.text_document.uri)!
-	encoding := s.documents.encoding
-	mut offsets := []int{cap: params.positions.len}
-	for point in params.positions {
-		offsets << point.offset(file.text, encoding)!
+	file := session.analysis(params.text_document.uri)!
+	return params.report(&file, session.documents.encoding)
+}
+
+fn StructureReports.links(mut s Session, request Call) !Payload {
+	params := request.arguments[DocumentParams]()!
+	mut d := &s.documents
+	view := d.view(params.text_document.uri)!
+	tree := d.files.import_tree(view)!
+	anchor := FileAnchor{view.id, view.revision}
+	mut links := ArrayOutput{}
+	mut cursor := view.text.cursor(d.encoding)
+	for path in Imports.from(tree.root()) {
+		request.poll(0)!
+		range := cursor.range(path.start, path.last.end)!
+		links.write(DocumentLink[Range]{ range: range, data: anchor })
 	}
-	selected := file.selections(offsets)!
-	mut ranges := []SelectionRange{cap: selected.ranges.len}
-	for item in selected.ranges {
-		range := file.text.range(item.start, item.end, encoding)!
-		ranges << SelectionRange{range, item.parent}
+	return links.finish()
+}
+
+fn StructureReports.resolve_link(mut s Session, request Call) !Payload {
+	link := request.arguments[DocumentLink[InputRange]]()!
+	invalid := Fault{.invalid_params, 'invalid document link'}
+	range := link.range.range() or { return invalid }
+	if link.target != none { return request.params or { return invalid } }
+	anchor := link.data or { return invalid }
+	mut d := &s.documents
+	view := d.snapshot(anchor)!
+	encoding := d.encoding
+	start := view.text.offset(range.start, encoding) or { return invalid }
+	tree := d.files.import_tree(view)!
+	path := ImportPath.at(tree, start) or { return invalid }
+	expected := view.text.range(path.start, path.last.end, encoding)!
+	if range != expected { return invalid }
+	local := WorkspaceRead.local(mut d)
+	graph := if local.graph.membership(view.uri).context() != none {
+		local.graph.WorkspaceGraph
+	} else {
+		input := local.discover(view.uri)!
+		input.graph()
 	}
-	return Payload.from(SelectionRanges{ranges, selected.leaves})
+	target := graph.import_uri(view.uri, path.borrowed_text()) or {
+		return Fault{.request_failed, 'import target is unavailable'}
+	}
+	resolved := DocumentLink[Range]{range, target, anchor, link.tooltip}
+	return Payload.from(resolved)
 }

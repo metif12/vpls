@@ -1,7 +1,7 @@
 module resolve
 
 import modules.ast { FieldArgument }
-import modules.hir { ValueInput, Body, ReferenceId, Span, SymbolId }
+import modules.hir { Body, ReferenceId, Span, SymbolId }
 
 @[noinit]
 pub struct ReferenceCursor {
@@ -22,13 +22,6 @@ pub fn ReferenceCursor.call(body &Body, id ReferenceId,
 	return ReferenceCursor{body, id}
 }
 
-@[noinit]
-pub struct MemberSite {
-	ReferenceCursor
-pub:
-	selection Span
-}
-
 fn (s ReferenceCursor) binder(file FileScope, args ?&Substitution,
 	edit ?FieldArgument) BodyBinder {
 	query := &ReceiverQuery{ focus: s.id, edit: edit }
@@ -37,16 +30,12 @@ fn (s ReferenceCursor) binder(file FileScope, args ?&Substitution,
 	return binder.scoped()
 }
 
-pub fn (w &World) call(at ReferenceCursor, args ?&Substitution) ?Callable {
+pub fn (at ReferenceCursor) callable(world &World,
+	args ?&Substitution) ?Callable {
 	if at.body.reference(at.id).kind != .callee { return none }
 	at.body.actuals.get(at.id)?
-	file := w.scope(at.body.owner.file)?
+	file := world.scope(at.body.owner.file)?
 	return at.binder(file, args, none).value(at.id)?.callable()
-}
-
-pub fn (s MemberSite) symbol(world &World, args &Substitution) ?SymbolId {
-	file := world.scope(s.body.owner.file)?
-	return s.binder(file, args, none).symbol(s.id)
 }
 
 fn (s ReferenceCursor) parameter(entry hir.LocalEntry, name hir.TypeName,
@@ -60,20 +49,16 @@ fn (s ReferenceCursor) parameter(entry hir.LocalEntry, name hir.TypeName,
 	return ValueType.parameter(symbol, name.shape, env.substitution)
 }
 
-struct CallEvidence {
-	sources []ValueInput
-mut:
-	edit ?FieldArgument
+@[noinit]
+pub struct MemberSite {
+	ReferenceCursor
+pub:
+	selection Span
 }
 
-fn (e CallEvidence) at(slot int) ?ValueInput {
-	mut at := slot
-	if edit := e.edit {
-		if slot == edit.record { return none }
-		value := edit.positional or { edit.record }
-		if value != edit.record && slot >= value { at++ }
-	}
-	return e.sources[at] or { none }
+pub fn (s MemberSite) symbol(world &World, args &Substitution) ?SymbolId {
+	file := world.scope(s.body.owner.file)?
+	return s.binder(file, args, none).symbol(s.id)
 }
 
 struct ReceiverQuery {

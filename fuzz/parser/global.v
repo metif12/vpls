@@ -52,7 +52,7 @@ fn (mut s GlobalSample) declaration(group int, ending string) ! {
 	}
 }
 
-fn Campaign.global_declarations() !&Parse {
+fn GlobalSample.generate() !&Parse {
 	ending := rand.element(source_line_endings)!
 	groups := 1 + rand.intn(8)!
 	mut sample := GlobalSample{}

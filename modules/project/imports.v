@@ -69,16 +69,6 @@ mut:
 	safe map[string]bool
 }
 
-pub fn (env Discovery) imports(uri string,
-	inputs ImportInputs) !ImportLookup {
-	if !uri.starts_with('file:') { return ImportModules{} }
-	dir := os.dir(LocalPath.from_uri(uri)!)
-	mut capture := Capture.open(env, inputs.SourceInputs)!
-	capture.headers = inputs.headers
-	site := capture.site(dir)!
-	return &DirectoryImports{ ModuleSite: site }
-}
-
 fn (mut search DirectoryImports) binding(path string) !ModuleLayout {
 	caller := search.layout.base
 	dest := search.loader.resolve(caller, path)!
@@ -127,7 +117,7 @@ fn (search DirectoryImports) spellings() !SortedStrings {
 	mut capture := search.loader.capture
 	mut roots := search.loader.paths.clone()
 	mut ancestors := []string{}
-	mut dir := caller
+	mut dir := LocalPath(caller)
 	for {
 		listing := capture.known(dir) or { break }
 		ancestors << dir
@@ -135,9 +125,8 @@ fn (search DirectoryImports) spellings() !SortedStrings {
 			roots << ancestors
 			ancestors.clear()
 		}
-		parent := os.dir(dir)
-		if parent == dir || listing.entries.includes('.v.mod.stop') { break }
-		dir = parent
+		if listing.entries.includes('.v.mod.stop') { break }
+		dir = dir.parent() or { break }
 	}
 	if caller !in roots { roots << caller }
 	sort_unique(mut roots)
@@ -168,59 +157,6 @@ fn (mut search DirectoryImports) exports(names SortedStrings) !ExportPaths {
 		for uri in sources.files { files[uri] << path }
 	}
 	return ExportPaths{files}
-}
-
-fn (mut c Capture) import_paths(root SourceRoot, mut paths []string) ! {
-	for relative in c.directories_in(root, .imports)! {
-		parts := relative.split(os.path_separator)
-		if !parts.all(it.is_identifier()) { continue }
-		paths << parts.join('.')
-	}
-}
-
-enum DirectoryScope {
-	imports
-	workspace
-}
-
-fn (mut c Capture) directories_in(root SourceRoot,
-	scope DirectoryScope) ![]string {
-	mut dirs := c.import_directories(root, scope)!
-	for directory, _ in c.overlays {
-		if !root.contains(directory) { continue }
-		dirs << directory[root.len..].trim_left(os.path_separator)
-	}
-	return dirs
-}
-
-fn (mut c Capture) import_directories(root string,
-	scope DirectoryScope) ![]string {
-	control := c.inputs.control
-	if c.fs is Disk {
-		if paths := GitDirectories.read(root, control) { return paths }
-	}
-	mut directories := []string{}
-	mut seen := map[string]bool{}
-	mut pending := ['']
-	for pending.len > 0 {
-		control.poll(0)!
-		relative := pending.pop()
-		path := os.join_path(root, relative)
-		dir := c.listing(path) or { continue }
-		if dir.path in seen { continue }
-		seen[dir.path] = true
-		if dir.entries.any(it == 'v.mod' || it.ends_with('.v')) {
-			directories << relative
-		}
-		for name in dir.entries {
-			if name.starts_with('.') { continue }
-			if scope == .imports && !name.is_identifier() { continue }
-			entry := dir.entry(name) or { continue }
-			if entry.kind != .directory { continue }
-			pending << os.join_path(relative, name)
-		}
-	}
-	return directories
 }
 
 struct GitDirectories {
@@ -259,15 +195,4 @@ fn (mut found GitDirectories) collect(chunk string) {
 		found.dirs[dir] = true
 		rest = rest.substr_unsafe(end + 1, rest.len)
 	}
-}
-
-fn (path LocalPath) importable_from(caller string) bool {
-	mut dir := string(path)
-	for {
-		parent := SourceRoot(os.dir(dir))
-		if parent == dir || parent.contains(caller) { break }
-		if os.file_name(dir) == 'internal' { return false }
-		dir = parent
-	}
-	return true
 }

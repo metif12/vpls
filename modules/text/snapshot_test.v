@@ -1,6 +1,6 @@
 module text
 
-import modules.testkit.text { line_offsets }
+import modules.testkit.text { TextModel }
 import encoding.utf8
 
 fn test_unicode_positions_in_all_encodings() {
@@ -43,14 +43,14 @@ fn test_line_index_shares_unchanged_prefix_and_shifted_suffix() {
 	updated_buffer = updated_buffer.apply([Edit{last, '中'}], .utf16)!
 	updated := updated_buffer.snapshot()
 	assert updated.prefix.data == before.suffix.data
-	assert line_offsets(updated)! == before.suffix
-	assert line_offsets(updated)! == Snapshot.new(updated.content)!.suffix
+	assert TextModel.lines(updated)! == before.suffix
+	assert TextModel.lines(updated)! == Snapshot.new(updated.content)!.suffix
 	head := Range{Position{}, Position{}}
 	mut shifted_buffer := EditBuffer(updated)
 	shifted_buffer = shifted_buffer.apply([Edit{head, '// 中\n'}], .utf16)!
 	shifted := shifted_buffer.snapshot()
-	assert line_offsets(shifted)! != before.suffix
-	assert line_offsets(shifted)! == Snapshot.new(shifted.content)!.suffix
+	assert TextModel.lines(shifted)! != before.suffix
+	assert TextModel.lines(shifted)! == Snapshot.new(shifted.content)!.suffix
 	for row in 0 .. shifted.line_count() {
 		position := Position{row, 1}
 		offset := shifted.offset(position, .utf16)!
@@ -76,13 +76,13 @@ fn test_line_index_sparse_edits_match_an_independent_row_model() {
 		rows[row] = text + 'alue'
 		expected := rows.join('\n')
 		assert snapshot.content == expected
-		assert line_offsets(snapshot)! == Snapshot.new(expected)!.suffix
+		assert TextModel.lines(snapshot)! == Snapshot.new(expected)!.suffix
 		position := Position{row, 1}
 		offset := snapshot.offset(position, .utf16)!
 		assert snapshot.position(offset, .utf16)! == position
 	}
 	assert before.content == original
-	assert line_offsets(before)! == Snapshot.new(original)!.suffix
+	assert TextModel.lines(before)! == Snapshot.new(original)!.suffix
 }
 
 fn test_empty_lines_and_all_line_endings() {
@@ -134,13 +134,13 @@ fn test_sequential_edits_preserve_old_snapshots() {
 	updated := updated_buffer.snapshot()
 	assert original.content == 'abc\r\ndef'
 	assert updated.content == 'a😀\n中x\r\ndef'
-	assert line_offsets(updated)! == Snapshot.new(updated.content)!.suffix
+	assert TextModel.lines(updated)! == Snapshot.new(updated.content)!.suffix
 }
 
 fn test_reindex_handles_crlf_forming_and_splitting_at_edit_edges() {
 	for content in ['a\rb\nc', 'a\r\nb\nc', '\n\r\n', 'abc', ''] {
 		original := Snapshot.new(content)!
-		original.check_line_edge_edits()!
+		for row in 0 .. original.line_count() { original.check_edge(row)! }
 	}
 }
 
@@ -177,20 +177,6 @@ fn check_utf8(content string, valid bool) {
 	}
 	assert valid
 	assert source.content == content
-}
-
-fn (s &Snapshot) check_line_edge_edits() ! {
-	for row in 0 .. s.line_count() {
-		for inserted in ['', '\r', '\n', '\r\n', '😀\n\n'] {
-			position := Position{row, 0}
-			edit := Edit{Range{position, position}, inserted}
-			mut updated_buffer := EditBuffer(s)
-			updated_buffer = updated_buffer.apply([edit], .utf16)!
-			updated := updated_buffer.snapshot()
-			fresh := Snapshot.new(updated.content)!
-			assert line_offsets(updated)! == fresh.suffix
-		}
-	}
 }
 
 fn test_no_op_and_full_replacement() {
@@ -268,16 +254,7 @@ fn test_full_replacements_reuse_index_regions_without_splitting_scalars() {
 	]
 	for before in contents {
 		original := Snapshot.new(before)!
-		for after in contents {
-			mut buffer := EditBuffer(original)
-			replacement := Edit{ text: after }
-			buffer = buffer.apply([replacement], .utf16)!
-			updated := buffer.snapshot()
-			fresh := Snapshot.new(after)!
-			assert updated.content == after
-			assert line_offsets(updated)! == fresh.suffix
-			assert original.content == before
-		}
+		original.check_replacements(contents)!
 	}
 	original := Snapshot.new('prefix\n中😀\nsuffix')!
 	invalid := 'prefix\n' + [u8(0xf0), 0x9f, 0x98].bytestr() + '\nsuffix'
@@ -333,6 +310,32 @@ fn test_cursor_ranges_agree_after_shrinking_and_growing() {
 	}
 }
 
+fn (original &Snapshot) check_replacements(contents []string) ! {
+	before := original.content
+	for after in contents {
+		mut buffer := EditBuffer(original)
+		replacement := Edit{ text: after }
+		buffer = buffer.apply([replacement], .utf16)!
+		updated := buffer.snapshot()
+		fresh := Snapshot.new(after)!
+		assert updated.content == after
+		assert TextModel.lines(updated)! == fresh.suffix
+		assert original.content == before
+	}
+}
+
+fn (s &Snapshot) check_edge(row int) ! {
+	position := Position{row, 0}
+	range := Range{position, position}
+	for inserted in ['', '\r', '\n', '\r\n', '😀\n\n'] {
+		edit := Edit{range, inserted}
+		mut buffer := EditBuffer(s).apply([edit], .utf16)!
+		updated := buffer.snapshot()
+		fresh := Snapshot.new(updated.content)!
+		assert TextModel.lines(updated)! == fresh.suffix
+	}
+}
+
 fn (fresh &Snapshot) check_ranges(initial PositionCursor) ! {
 	outside := Position{-1, -1}
 	invalid := Range{outside, outside}
@@ -355,7 +358,7 @@ fn test_formatting_preserves_only_uniform_crlf() {
 	}
 	for source, expected in cases {
 		file := Snapshot.new(source)!
-		edit := file.formatted_edit(output)!
+		edit := FormattedEdit.between(file, output)!
 		actual := source[..edit.start] + edit.text + source[edit.end..]
 		assert actual == expected
 	}
@@ -364,11 +367,11 @@ fn test_formatting_preserves_only_uniform_crlf() {
 fn test_formatting_trims_equal_rows_before_encoding_the_edit() {
 	source := '前\r\n\r\n🌍🌏\r\n尾\r\n'
 	file := Snapshot.new(source)!
-	changed := file.formatted_edit('前\n\r\n🌍🌎\n尾\r\n')!
+	changed := FormattedEdit.between(file, '前\n\r\n🌍🌎\n尾\r\n')!
 	range := file.range(changed.start, changed.end, .utf16)!
 	assert range == Range{Position{2, 2}, Position{2, 4}}
 	assert changed.text == '🌎'
-	equal := file.formatted_edit('前\n\n🌍🌏\n尾\n')!
+	equal := FormattedEdit.between(file, '前\n\n🌍🌏\n尾\n')!
 	assert equal.start == equal.end && equal.text == ''
 }
 

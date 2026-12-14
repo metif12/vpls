@@ -1,6 +1,6 @@
 module hir
 
-import modules.syntax { Tree }
+import modules.syntax { Tree, Element }
 import modules.vfs { FileId }
 import modules.task { Control }
 
@@ -33,6 +33,35 @@ pub fn (a ItemId) < (other ItemId) bool {
 	return a.ordinal < other.ordinal
 }
 
+pub type BodyId = int
+
+@[noinit]
+pub struct RegionOwner {
+pub:
+	item ItemId
+	body BodyId
+}
+
+pub struct ItemChildren {
+	items   []Item
+	parent  int
+	control Control
+mut:
+	cursor int
+}
+
+pub fn (mut c ItemChildren) next() ?int {
+	for c.cursor < c.items.len {
+		slot := c.cursor
+		if c.control.checkpoint(slot) { return none }
+		parent := c.items[slot].parent
+		if parent < c.parent { return none }
+		c.cursor++
+		if parent == c.parent { return slot }
+	}
+	return none
+}
+
 @[heap; noinit]
 pub struct Index {
 	Generation
@@ -55,44 +84,17 @@ pub fn (i &Index) item(id ItemId) ?&Item {
 	return &i.surface.items[slot]
 }
 
-pub struct ItemChildren {
-	items   []Item
-	parent  int
-	control Control
-mut:
-	cursor int
+pub fn (i &Index) origin(id ItemId) ?&Origin {
+	slot := i.slot(id)?
+	return &i.surface.origins[slot]
 }
 
 pub fn (i &Index) children(parent int, control Control) ItemChildren {
 	return ItemChildren{i.surface.items, parent, control, parent + 1}
 }
 
-pub fn (mut c ItemChildren) next() ?int {
-	for c.cursor < c.items.len {
-		slot := c.cursor
-		if c.control.checkpoint(slot) { return none }
-		parent := c.items[slot].parent
-		if parent < c.parent { return none }
-		c.cursor++
-		if parent == c.parent { return slot }
-	}
-	return none
-}
-
-pub fn (i &Index) origin(id ItemId) ?&Origin {
-	slot := i.slot(id)?
-	return &i.surface.origins[slot]
-}
-
 pub fn (i &Index) same_declarations(other &Index) bool {
 	return voidptr(i.Generation) == voidptr(other.Generation)
-}
-
-@[noinit]
-pub struct RegionOwner {
-pub:
-	item ItemId
-	body BodyId
 }
 
 pub fn (i &Index) enclosing(region Span) ?ItemId {
@@ -118,22 +120,6 @@ pub fn (i &Index) owner(region Span) ?RegionOwner {
 	return owner
 }
 
-pub fn (i &Index) parameter(owner ItemId, slot int) ?SymbolId {
-	position := i.slot(owner)?
-	parameters := i.surface.items[position].parameters or { return none }
-	if slot < 0 || slot >= parameters.names.len {
-		return none
-	}
-	return SymbolId{.parameter, slot, owner}
-}
-
-@[inline]
-pub fn (i &Index) declaration(owner ItemId, slot int) ?SymbolId {
-	position := i.slot(owner)?
-	if slot < 0 || slot >= i.surface.items[position].names.len { return none }
-	return SymbolId{.declaration, slot, owner}
-}
-
 pub fn (i &Index) declaration_at(owner ItemId, point Span) ?DefinitionLink {
 	origin := i.origin(owner)?
 	item := i.item(owner)?
@@ -147,13 +133,31 @@ pub fn (i &Index) declaration_at(owner ItemId, point Span) ?DefinitionLink {
 	return none
 }
 
+@[inline]
+pub fn (i &Index) declaration(owner ItemId, slot int) ?SymbolId {
+	item := i.item(owner)?
+	if slot < 0 || slot >= item.names.len { return none }
+	return SymbolId{.declaration, slot, owner}
+}
+
 pub fn (i &Index) definition(symbol SymbolId) ?DefinitionTarget {
 	origin := i.origin(symbol.owner)?
 	selection := origin.selection(symbol.kind, symbol.slot)?
 	return DefinitionTarget{origin.range, symbol, selection}
 }
 
-pub type BodyId = int
+pub fn (i &Index) parameter(owner ItemId, slot int) ?SymbolId {
+	parameters := i.item(owner)?.parameters?
+	if slot < 0 || slot >= parameters.names.len { return none }
+	return SymbolId{.parameter, slot, owner}
+}
+
+pub fn (index &Index) header_refs(owner ItemId, tree &Tree) ?HeaderRefs {
+	slot := index.slot(owner)?
+	span := index.surface.origins[slot].range
+	node := span.exact(tree, index.surface.items[slot].kind)?
+	return HeaderRefs.lower(DeclarationHeader{node})
+}
 
 pub fn (index &Index) revise(before &Tree, after &Tree) &Index {
 	surface := index.surface.revise(before, after)
@@ -167,6 +171,57 @@ pub fn (index &Index) revise(before &Tree, after &Tree) &Index {
 	return &Index{index.Generation, surface}
 }
 
+pub fn (index &Index) lower(root Element, control Control) !Region {
+	mut work := BodyLowering{ control: control }
+	return work.region(index, root, {})
+}
+
+pub fn (index &Index) walk(root Element, control Control,
+	mut query DeclarationVisitor, span Span) !BodyId {
+	mut id := BodyId(0)
+	mut nodes := root.walk()
+	first := index.surface.first_at(span.start)
+	last := index.surface.first_at(span.end + int(span.end == root.end))
+	for slot in first .. last {
+		control.poll(0)!
+		range := index.surface.origins[slot].range
+		if range.end > root.end { continue }
+		kind := index.surface.items[slot].kind
+		whole := range == Span{root.start, root.end}
+		if whole && kind == root.kind { id = BodyId(slot + 1) }
+		node := nodes.at_offset(range.start, kind) or { continue }
+		query.visit(DeclarationHeader{node}, index.id(slot))!
+	}
+	if root.kind != .root && id == 0 {
+		return error('syntax region does not belong to declaration index')
+	}
+	control.poll(0)!
+	return id
+}
+
+pub fn (index &Index) fragment_body(root Element, start int, at int,
+	control Control) ?&Body {
+	mut buffer := BodyLowering{ control: control }
+	mut walk := root.walk()
+	for {
+		node := walk.enclosing(at, at)?
+		if SurfaceNode.of(node.kind) != .region { continue }
+		offset := start + node.start
+		slot := index.surface.first_at(offset)
+		origin := index.surface.origins[slot] or { continue }
+		if origin.range.start != offset { continue }
+		if index.surface.items[slot].kind != node.kind { continue }
+		if body := buffer.body(node, index.id(slot)) { return body }
+	}
+	return none
+}
+
+pub fn (index &Index) script(root Element, control Control) ?&Body {
+	mut lowering := BodyLowering{ control: control }
+	owner := ItemId{ Generation: index.Generation }
+	return lowering.body(root, owner)
+}
+
 @[heap; noinit]
 pub struct IndexRevision {
 	file FileId
@@ -177,8 +232,7 @@ mut:
 
 pub fn (mut v IndexRevision) candidate(kind syntax.Kind) ?&Index {
 	if ready := v.ready { return ready }
-	mut walk := v.tree.walk()
-	walk.seek(kind)?
+	if !v.tree.root().contains(kind) { return none }
 	return v.index()
 }
 

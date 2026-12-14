@@ -1,6 +1,6 @@
 module main
 
-import modules.testkit.semantic
+import modules.analysis { File }
 import modules.lsp { DiagnosticReport }
 import modules.rpc { Payload, Request }
 import modules.testkit.protocol { Client }
@@ -14,7 +14,7 @@ fn (b Benchmark) run_diagnostics() ! {
 	mut sampling := Sampling{ batch: batch }
 	mut checksum := 0
 	for sampling.next() {
-		file := semantic.file(.file, snapshot)!
+		file := File.parse(snapshot, .file)!
 		checksum += file.syntax.diagnostics.len
 	}
 	sampling.report('diagnostic/cold-analysis')

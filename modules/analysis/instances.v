@@ -1,9 +1,15 @@
 module analysis
 
-import modules.hir { Body, Item, ItemId, SymbolId }
-import modules.resolve { ReferenceCursor, Substitution, MemberSite }
+import modules.hir { Body, Item, SymbolId }
+import modules.resolve { ReferenceCursor, Substitution }
 
 type InstanceCache = map[&Item]&TemplateBindings
+
+pub struct MemberBinding {
+	external bool
+pub:
+	symbols []SymbolId
+}
 
 struct TemplateBindings {
 mut:
@@ -42,6 +48,28 @@ mut:
 	nodes []TemplateNode
 	slots map[&Item]int
 	work  []Expansion
+}
+
+fn InstanceGraph.bindings(project &Project,
+	decl Declaration) ?&TemplateBindings {
+	if found := project.instances[decl.item] { return found }
+	mut g := InstanceGraph{ project: project }
+	g.register(decl)
+	for slot := 0; slot < g.nodes.len; slot++ {
+		if project.world.control.checkpoint(0) { return none }
+		node := g.nodes[slot]
+		if node.item in project.instances { continue }
+		query := NamedRegions.of(project, node.Declaration)
+		query.visit(mut g, none)
+	}
+	for i := 0; i < g.work.len; i++ {
+		if project.world.control.checkpoint(0) { return none }
+		g.expand(i)?
+	}
+	if project.world.control.checkpoint(0) { return none }
+	mut cache := g.project
+	for node in g.nodes { cache.instances[node.item] = node.bindings }
+	return g.nodes[0].bindings
 }
 
 fn (mut g InstanceGraph) register(decl Declaration) int {
@@ -88,7 +116,7 @@ fn (mut g InstanceGraph) follow(edge InstanceCall, parent ?int) {
 		g.work << Expansion{ node: edge.callee }
 		return
 	}
-	call := g.project.world.call(edge.site, outer) or { return }
+	call := edge.site.callable(g.project.world, outer) or { return }
 	if call.owner != node.symbol.owner { return }
 	types := call.arguments or { return }
 	if binding.types.any(it.compare(types) == .compatible) { return }
@@ -115,16 +143,16 @@ fn (mut g InstanceGraph) calls(body &Body, target int, name string) {
 			g.follow(edge, none)
 			continue
 		}
-		call := p.world.call(site, none)
+		call := site.callable(p.world, none)
 		if call != none && call.owner != owner { continue }
 		slot := g.register(caller)
 		g.nodes[slot].calls << edge
 	}
 }
 
-fn (mut g InstanceGraph) region(query NamedRegions, region PreparedRegion) {
+fn (mut g InstanceGraph) region(query &NamedRegions, area PreparedRegion) {
 	target := g.slots[query.decl.item]
-	for body in region.region.bodies { g.calls(body, target, query.name) }
+	for body in area.region.bodies { g.calls(body, target, query.name) }
 }
 
 fn (mut g InstanceGraph) expand(index int) ? {
@@ -133,46 +161,4 @@ fn (mut g InstanceGraph) expand(index int) ? {
 		if g.project.world.control.checkpoint(0) { return none }
 		g.follow(edge, index)
 	}
-}
-
-fn (mut p Project) bindings(owner ItemId) ?&TemplateBindings {
-	decl := p.declared(owner.symbol())?
-	if found := p.instances[decl.item] { return found }
-	mut g := InstanceGraph{ project: p }
-	g.register(decl)
-	for slot := 0; slot < g.nodes.len; slot++ {
-		if p.world.control.checkpoint(0) { return none }
-		node := g.nodes[slot]
-		if node.item in p.instances { continue }
-		node.regions(p).visit(mut g, none)
-	}
-	for i := 0; i < g.work.len; i++ {
-		if p.world.control.checkpoint(0) { return none }
-		g.expand(i)?
-	}
-	if p.world.control.checkpoint(0) { return none }
-	for node in g.nodes { p.instances[node.item] = node.bindings }
-	return g.nodes[0].bindings
-}
-
-pub struct MemberBinding {
-	external bool
-pub:
-	symbols []SymbolId
-}
-
-pub fn (p &Project) members(member MemberSite) MemberBinding {
-	owner := member.body.owner
-	mut binding := p.bindings(owner) or { return MemberBinding{} }
-	at := member.selection.start
-	if cached := binding.members[at] { return cached }
-	mut hits := []SymbolId{}
-	for i, args in binding.types {
-		if p.world.control.checkpoint(i) { return MemberBinding{} }
-		symbol := member.symbol(p.world, args) or { continue }
-		if !hits.any(it == symbol) { hits << symbol }
-	}
-	result := MemberBinding{binding.external, hits}
-	if !p.world.control.checkpoint(0) { binding.members[at] = result }
-	return result
 }

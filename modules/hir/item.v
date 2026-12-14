@@ -1,15 +1,6 @@
 module hir
 
-import modules.ast {
-	BuildImport,
-	DeclarationKind,
-	Children,
-	GenericParameter,
-	Passing,
-	ImportPath,
-	RunMode,
-	StaticMethod,
-}
+import modules.ast { BuildImport, DeclarationKind, Passing }
 import modules.lexer { Identifier }
 import modules.syntax { Element, Kind, Tree, Walk }
 import modules.sequence { SortedStrings, partition_point }
@@ -48,8 +39,7 @@ pub fn Modifiers.read(node Element) Modifiers {
 			flags.set(.options)
 		}
 		if child.has_attribute('noreturn') { flags.set(.no_return) }
-		mut walk := child.walk()
-		if walk.seek(.attribute_condition) != none { flags.set(.conditional) }
+		if child.contains(.attribute_condition) { flags.set(.conditional) }
 	}
 	proof := flags.has(.method) || node.kind == .interface_method
 	checked := proof || node.kind == .interface_declaration
@@ -64,7 +54,7 @@ pub enum DeclarationRole as u8 {
 	test
 }
 
-pub fn DeclarationRole.entry(mode RunMode) DeclarationRole {
+pub fn DeclarationRole.entry(mode ast.RunMode) DeclarationRole {
 	return match mode {
 		.program { DeclarationRole.program }
 		.test { .test }
@@ -100,9 +90,39 @@ pub fn DeclarationRole.of(node Element, name string, direct bool) DeclarationRol
 	return .ordinary
 }
 
+pub struct Import {
+	BuildImport
+pub:
+	alias    string
+	symbols  SortedStrings
+	complete bool = true
+}
+
+@[heap; noinit]
+pub struct TypeParameters {
+pub:
+	names  []string
+	bounds []?&TypeHint
+}
+
+const empty_parameters = &TypeParameters{}
+
 type SharedItemFacts = &ItemFacts
 
 type DeclarationType = &ConstantType | &TypeHint | &ResultTypes
+
+@[heap]
+struct ItemFacts {
+pub:
+	imported   ?&Import
+	method     ?&MethodHint
+	formals    []Formal
+	returns    ReturnForm
+	choices    ?&TypeArguments
+	parameters ?&TypeParameters = ?&TypeParameters(empty_parameters)
+}
+
+const empty_facts = &ItemFacts{}
 
 pub struct Item {
 	SharedItemFacts = empty_facts
@@ -191,41 +211,6 @@ pub fn (i &Item) module_local() bool {
 	return i.parent < 0 && !i.modifiers.has(.exported)
 }
 
-const empty_facts = &ItemFacts{}
-
-@[heap]
-struct ItemFacts {
-pub:
-	imported   ?&Import
-	method     ?&MethodHint
-	formals    []Formal
-	returns    ReturnForm
-	choices    ?&TypeArguments
-	parameters ?&TypeParameters = ?&TypeParameters(empty_parameters)
-}
-
-fn (mut l Lowering) facts(node Element, flags Modifiers,
-	direct ?StaticMethod, params DeclarationParameters) &ItemFacts {
-	if node.kind == .import_declaration {
-		edge := l.imported(node, flags) or { return empty_facts }
-		return &ItemFacts{ imported: edge }
-	}
-	method := if flags.has(.method) {
-		MethodHint.lower(node, direct)
-	} else {
-		none
-	}
-	choices := TypeArguments.alternatives(node)
-	contract := method != none || node.kind == .interface_method
-	plain := !contract && choices == none
-	generics := params.generics
-	formals := params.formals
-	generic := generics != ?&TypeParameters(empty_parameters)
-	if plain && !generic && formals.len == 0 { return empty_facts }
-	returns := if contract { ReturnForm.from(node) } else { .unverified }
-	return &ItemFacts{none, method, formals, returns, choices, generics}
-}
-
 pub struct Span {
 pub:
 	start int
@@ -235,6 +220,10 @@ pub:
 pub fn (s Span) < (other Span) bool {
 	if s.start != other.start { return s.start < other.start }
 	return s.end < other.end
+}
+
+fn Span.trimmed(node Element) Span {
+	return Span{node.start, node.trimmed_end()}
 }
 
 pub fn (s Span) shift(offset int) Span {
@@ -300,14 +289,29 @@ pub:
 	formals       []ParameterSite
 }
 
-pub fn (o &Origin) mentions(source string, name string) bool {
-	if name == '' { return true }
-	text := o.range.text(source)
-	at := Identifier.find(text, name, 0) or { return false }
-	if o.name_count != 1 { return true }
-	start := o.range.start + at
-	if o.sites[0] != Span{start, start + name.len} { return true }
-	return Identifier.find(text, name, at + name.len) != none
+fn (o Origin) shifted(sites []Span, offset int) Origin {
+	header := o.signature
+	full := header.with_members + offset
+	signature := SignatureSpan{header.Span.shift(offset), full}
+	mut docs := o.documentation
+	if docs.end > 0 { docs = docs.shift(offset) }
+	return Origin{
+		...o
+		sites:         sites
+		range:         o.range.shift(offset)
+		signature:     signature
+		documentation: docs
+	}
+}
+
+pub fn (o &Origin) next_use(text string, name string, hit int) ?int {
+	if hit >= o.range.end { return hit }
+	start := o.range.start
+	at := if hit < start { Identifier.find(text, name, start)? } else { hit }
+	if o.name_count != 1 { return at }
+	site := Span{at, at + name.len}
+	if site != o.sites[0] { return at }
+	return Identifier.find(text, name, site.end)
 }
 
 fn (o &Origin) selections(kind SymbolKind) []Span {
@@ -410,12 +414,24 @@ fn (s &Surface) first_at(offset int) int {
 pub fn Surface.lower(tree &Tree) Surface {
 	element := tree.root()
 	children := element.children()
-	count := children.count_nodes()
+	mut count, mut parameters := 0, 0
+	for decl in children {
+		if decl.kind == .token { continue }
+		count++
+		if args := decl.lookup(.declaration_parameters) {
+			parameters += args.children().count_nodes()
+			continue
+		}
+		members := decl.lookup(.member_list) or { continue }
+		count += members.children().count_nodes()
+	}
 	mut lowering := Lowering{
-		items:   []Item{cap: count}
-		origins: []Origin{cap: count}
-		spans:   []Span{cap: count}
-		labels:  []string{cap: count}
+		items:      []Item{cap: count}
+		origins:    []Origin{cap: count}
+		spans:      []Span{cap: count}
+		labels:     []string{cap: count}
+		formals:    []Formal{cap: parameters}
+		parameters: []ParameterSite{cap: parameters}
 	}
 	root := Scope{ parent: -1, walk: children }
 	lowering.walk(root)
@@ -451,76 +467,4 @@ pub fn (s &Surface) revise(before &Tree, after &Tree) Surface {
 		return Surface{s.SharedDeclarations, origins}
 	}
 	return Surface{Declarations.from(name, items), origins}
-}
-
-@[heap; noinit]
-pub struct TypeParameters {
-pub:
-	names  []string
-	bounds []?&TypeHint
-}
-
-fn (mut t TypeTemplates) parameters(node Element, mut origins []Span) ?&TypeParameters {
-	list := node.lookup(.generic_parameters) or { return empty_parameters }
-	for child in list.walk() {
-		if child.kind in [.missing, .error] { return none }
-	}
-	mut names := []string{}
-	mut declared := map[string]bool{}
-	mut bounds := []?&TypeHint{}
-	for parameter in Children.new[GenericParameter](list) {
-		word := parameter.name
-		name := Identifier.unescape(word.text())
-		if name == '_' || name in declared { return none }
-		if TypeClass.builtin(name) != none { return none }
-		declared[name] = true
-		slot := names.len
-		names << name
-		origins << Span{word.start, word.end}
-		bound := parameter.bound or { continue }
-		for bounds.len < slot { bounds << none }
-		bounds << t.template(bound)?
-	}
-	if names.len == 0 { return empty_parameters }
-	return &TypeParameters{names, bounds}
-}
-
-const empty_parameters = &TypeParameters{}
-
-pub struct Import {
-	BuildImport
-pub:
-	alias    string
-	symbols  SortedStrings
-	complete bool = true
-}
-
-fn (mut l Lowering) imported(node Element, flags Modifiers) ?&Import {
-	if flags.has(.scoped) || node.lookup(.missing) != none { return none }
-	spec := node.lookup(.import_spec)?
-	path := ImportPath.read(spec)?
-	binding := l.branches.bind(path, flags.has(.conditional))
-	alias := if named := spec.lookup(.import_alias) {
-		mut tokens := named.after(.kw_as)?
-		name := tokens.token()?
-		if name.token != .identifier { return none }
-		Identifier.unescape(name.text())
-	} else {
-		binding.path.all_after_last('.')
-	}
-	list := spec.lookup(.import_symbols) or {
-		return &Import{ BuildImport: binding, alias: alias }
-	}
-	mut symbols := SortedStrings{}
-	mut complete := true
-	for child in list.children() {
-		if child.kind != .token {
-			complete = false
-			continue
-		}
-		if !child.token.is_word() { continue }
-		symbols << Identifier.unescape(child.text())
-	}
-	symbols.sort()
-	return &Import{binding, alias, symbols, complete}
 }

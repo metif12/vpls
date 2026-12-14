@@ -1,7 +1,6 @@
 module analysis
 
-import modules.testkit.tokens
-import modules.testkit.semantic
+import modules.testkit.tokens { Highlights }
 import modules.vfs { FileId, Store }
 import modules.project { Module, SourceSelection }
 import modules.parser { EntryPoint }
@@ -43,7 +42,7 @@ fn test_source_regions_preserve_complete_and_partial_parse_boundaries() {
 fn test_clean_file_has_no_diagnostics() {
 	source := 'module main\nfn main() { println("中😀") }'
 	snapshot := Snapshot.new(source)!
-	file := semantic.file(.file, snapshot)!
+	file := File.parse(snapshot, .file)!
 	assert file.text == snapshot
 	assert file.syntax.tree.root().text() == source
 	assert file.syntax.diagnostics.len + file.syntax.lexical.len == 0
@@ -112,12 +111,12 @@ fn test_import_tree_reuses_headers_and_reads_conditional_imports() {
 
 fn test_old_analysis_survives_text_replacement() {
 	snapshot := Snapshot.new('fn main() {')!
-	before := semantic.file(.file, snapshot)!
+	before := File.parse(snapshot, .file)!
 	issues := before.syntax.diagnostics
 	edits := [Edit{ text: 'fn main() {}' }]
 	mut buffer := EditBuffer(snapshot).apply(edits, .utf16)!
 	updated := buffer.snapshot()
-	after := semantic.file(.file, updated)!
+	after := File.parse(updated, .file)!
 	assert after.syntax.diagnostics.len == 0
 	assert before.syntax.diagnostics == issues
 	assert before.syntax.tree.root().text() == 'fn main() {'
@@ -155,7 +154,7 @@ fn test_snapshot_refresh_observes_changes_and_rejects_released_inputs() {
 	before := store.view(id)!
 	snapshot := projects.project(before)!
 	entry := projects.projects[id] or { panic('missing project') }
-	mut query := entry.value.query
+	mut query := entry.value.ProjectQuery
 	updated := Edit{ text: 'fn changed() {}' }
 	store.change(store.uri(other)!, 2, [updated], .utf16)!
 	assert voidptr(query.refresh(mut files)!) == voidptr(snapshot)
@@ -216,7 +215,7 @@ fn test_budget_evicts_prepared_bodies_before_binding() {
 fn test_body_budget_does_not_charge_shared_file_storage() {
 	unused := 'fn unused() {\n' + 'value := 0\n'.repeat(10000) + '}\n'
 	content := unused + 'fn f(seed int) { value := seed\nuse(value) }'
-	for entry in [EntryPoint.file, .declarations] {
+	for entry in [FileRead.file, .declarations] {
 		mut store := &Store{}
 		id := store.open('untitled:shared-storage', 1, content)!
 		mut files := Files.new(store)
@@ -428,7 +427,7 @@ fn test_budget_accounting_starts_when_a_reclaimable_query_is_published() {
 	mut projects := Projects.new(files)
 	mut snapshot := projects.project(store.view(id)!)!
 	projects.trim()
-	memo := files.files[id] or { panic('missing input') }
+	assert id in files.files
 	assert files.bodies.cost == 0 && files.recency.cost == 0
 	point := content.last_index('value')?
 	expected := snapshot.definition(id, point)?
@@ -482,8 +481,8 @@ fn test_whole_queries_replace_regions_and_preserve_old_snapshots() {
 	mut cold_projects := Projects.new(cold_files)
 	mut cold := cold_projects.project(store.view(id)!)!
 	range := Span{0, updated.len}
-	expected := tokens.highlights(cold, id, range)!
-	assert tokens.highlights(changed, id, range)! == expected
+	expected := Highlights.read(cold, id, range)!
+	assert Highlights.read(changed, id, range)! == expected
 }
 
 fn test_full_queries_adopt_only_bodies_from_the_current_complete_parse() {
@@ -584,7 +583,7 @@ fn test_syntax_queries_create_semantic_owners_only_when_needed() {
 	mut files := Files.new(store)
 	view := store.view(id)!
 	assert files.symbols(view, .full)!.items[0].name == 'first'
-	declarations := files.cached(id)?
+	assert files.cached(id)?.entry == .declarations
 	memo := files.files[id] or { panic('missing file cache') }
 	assert memo.value.queries == none
 	assert files.bodies.oldest == none

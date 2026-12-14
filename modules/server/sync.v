@@ -1,30 +1,29 @@
 module server
 
 import modules.formatting { IndentCursor }
-import modules.lsp {
-	DocumentVersion,
-	EntryFilesParams,
-	FileAnchor,
-	RenameFilesParams,
+import modules.lsp { DocumentVersion, FileAnchor, FileEvent }
+import modules.project {
+	LocalPath,
+	WorkspaceRoots,
+	EntryPaths,
+	WorkspaceInputs,
 }
-import modules.project { LocalPath, WorkspaceRoots }
-import modules.analysis { Files, Projects }
-import modules.rpc {
-	Fault,
-	Notification,
-	Payload,
-	RemoteError,
-	Request,
-	Response,
-}
+import modules.analysis { Files, Projects, Project }
+import modules.rpc { Fault, Payload }
 import modules.text { Encoding }
-import modules.vfs { FileId, UriAlias, View }
+import modules.vfs {
+	FileId,
+	UriAlias,
+	View,
+	ChangedUris,
+	DiskChanges,
+	UriFilter,
+}
 
 type SyncHandler = fn (mut Documents, Payload) !
 
-const entries_changed = Documents.paths[EntryFilesParams]
-const files_renamed = Documents.paths[RenameFilesParams]
-
+const entries_changed = Documents.paths[lsp.EntryFilesParams]
+const files_renamed = Documents.paths[lsp.RenameFilesParams]
 const sync_handlers = map[string]SyncHandler{
 	'workspace/didCreateFiles':            entries_changed
 	'workspace/didDeleteFiles':            entries_changed
@@ -35,6 +34,17 @@ const sync_handlers = map[string]SyncHandler{
 	'textDocument/didChange':              Documents.change
 	'textDocument/didSave':                Documents.save
 	'textDocument/didClose':               Documents.close
+}
+
+enum DocumentTarget {
+	editor
+	disk
+}
+
+const stale_target = Fault{.content_modified, 'document target has changed'}
+const lost_document = Fault{
+	kind:    .content_modified
+	message: 'document needs full synchronization'
 }
 
 struct Documents {
@@ -68,9 +78,7 @@ fn Documents.new(store &vfs.Store, source WorkspaceSource) Documents {
 }
 
 fn (d &Documents) uri(requested string) !string {
-	if id := d.store.id(requested) {
-		return d.store.uri(id)
-	}
+	if id := d.store.id(requested) { return d.store.uri(id) }
 	return d.canonical(requested)
 }
 
@@ -89,6 +97,17 @@ fn (mut d Documents) file(requested string) !FileId {
 
 fn (mut d Documents) view(requested string) !View {
 	return d.project_view(d.file(requested)!)
+}
+
+fn (d &Documents) project_view(id FileId) !View {
+	d.synchronized(id)!
+	return d.store.view(id) or {
+		return Fault{.content_modified, err.msg()}
+	}
+}
+
+fn (mut d Documents) project(view View) !&Project {
+	return WorkspaceRead.local(mut d).focus(view)
 }
 
 fn (mut d Documents) load_disk(uri string) !FileId {
@@ -111,11 +130,6 @@ fn (d &Documents) snapshot(anchor FileAnchor) !View {
 	}
 }
 
-enum DocumentTarget {
-	editor
-	disk
-}
-
 fn (mut d Documents) target(view View, backing DocumentTarget) !DocumentVersion {
 	uri := d.store.document_uri(view.id)!
 	source := d.workspace_source
@@ -132,18 +146,11 @@ fn (mut d Documents) target(view View, backing DocumentTarget) !DocumentVersion 
 	return Fault{.content_modified, 'document differs from the saved file'}
 }
 
-const stale_target = Fault{.content_modified, 'document target has changed'}
-
-const lost_document = Fault{
-	kind:    .content_modified
-	message: 'document needs full synchronization'
-}
-
 fn (d &Documents) synchronized(id FileId) ! {
 	if id in d.lost { return lost_document }
 }
 
-fn (mut d Documents) synchronize(note Notification) ! {
+fn (mut d Documents) synchronize(note rpc.Notification) ! {
 	handler := sync_handlers[note.method] or { return }
 	payload := note.params or { return error('missing synchronization data') }
 	return handler(mut d, payload)
@@ -229,7 +236,7 @@ fn (mut d Documents) close_file(uri string) ! {
 	d.projects.retain_open()
 	d.imports = ImportCatalog{}
 	d.store.reset()
-	version := d.workspace_version()
+	version := WorkspaceVersion.of(d)
 	if mut cached := d.graph { cached.version = version }
 	if mut cached := d.consumers { cached.version = version }
 }
@@ -273,41 +280,95 @@ fn (mut d Documents) reject_change(document lsp.VersionedDocument) {
 	d.lost[id] = last
 }
 
+fn (d &Documents) publications(at WorkspaceVersion) ?&DiagnosticPublisher {
+	p := d.publisher?
+	if p.checked == ?WorkspaceVersion(at) { return none }
+	if d.store.open_count() == 0 && p.withdrawn.len == 0 { return none }
+	return p
+}
+
 fn (mut d Documents) trim() {
 	for uri in d.projects.trim() { d.store.remove_disk(uri) }
 }
 
-fn (s &Session) watch_workspace() Action {
-	if !s.watch_files {
-		return Silent{}
-	}
-	watcher := lsp.FileSystemWatcher{'**/{*.v,v.mod,.v.mod.stop}'}
-	options := lsp.FileWatchOptions{[watcher]}
-	registration := lsp.Registration{
-		id:               'workspace-files'
-		method:           'workspace/didChangeWatchedFiles'
-		register_options: options
-	}
-	params := lsp.RegistrationParams{[registration]}
-	return Request{
-		id:     'workspace-files'
-		method: 'client/registerCapability'
-		params: Payload.from(params)
+fn (mut d Documents) change_folders(payload Payload) ! {
+	params := payload.decode[lsp.DidChangeWorkspaceFoldersParams]()!
+	added := params.event.added.map(it.uri)
+	removed := params.event.removed.map(it.uri)
+	change := d.folders.update(added, removed)!
+	if change.after == d.folders { return }
+	d.folders = change.after
+	d.invalidate_paths(change)
+}
+
+fn (d &Documents) workspace_inputs(files []string) WorkspaceInputs {
+	return WorkspaceInputs{
+		directories: d.folders.map(string(it.path))
+		files:       files
+		sources:     d.files.inputs()
 	}
 }
 
-fn (mut s Session) acknowledged(response Response) Action {
-	id := response.id or { return Silent{} }
-	if id !is string { return Silent{} }
-	if id != 'workspace-files' {
-		return s.refresh.acknowledge(id, response)
+fn (mut d Documents) invalidate_paths(scope UriFilter) {
+	d.store.retain_disk(scope)
+	d.symbols.retain(scope)
+	d.projects.retain_open()
+	d.imports.exports.retain(scope)
+	d.graph = none
+	d.invalidate_structure()
+}
+
+fn (mut d Documents) invalidate_structure() {
+	d.imports.scopes.clear()
+	d.consumers = none
+	d.projects.structure++
+}
+
+fn (mut d Documents) watched_files(payload Payload) ! {
+	params := payload.decode[lsp.DidChangeWatchedFilesParams]()!
+	d.refresh_workspace(params.changes)!
+}
+
+fn (mut d Documents) refresh_workspace(events []FileEvent) ! {
+	mut changes := DiskChanges{}
+	graph := d.graph or { &empty_workspace }
+	mut topology := false
+	for i := events.len - 1; i >= 0; i-- {
+		event := events[i]
+		path := LocalPath.from_uri(event.uri)!
+		discover := path.affects_discovery(event.kind != .changed)
+		if !discover && !path.ends_with('.v') { continue }
+		resolved := d.workspace_source.resolve_path(path)!
+		uri := LocalPath.uri(resolved)!
+		topology = topology || discover
+		if uri in changes { continue }
+		changes[uri] = none
+		if event.kind == .deleted { continue }
+		loaded := d.store.find(uri, .loaded) != none
+		if loaded { changes[uri] = d.workspace_source.read(uri)! }
+		topology = topology || (!loaded && uri in graph.files)
 	}
-	if response.outcome !is RemoteError {
-		return Silent{}
+	d.store.update_disk(changes)!
+	if changes.len > 0 { d.tests = TestMatches{} }
+	if topology { d.invalidate_structure() }
+	index := d.consumers or { &empty_workspace }
+	indexed := d.imports.revision > 0
+	for uri, content in changes {
+		d.symbols.remove(uri)
+		if indexed && uri.ends_with('.v') { d.imports.dirty[uri] = true }
+		if topology { continue }
+		if content == none && uri in index.files { d.consumers = none }
 	}
-	detail := response.outcome.message
-	message := lsp.LogMessage{
-		message: 'file watching registration failed: ${detail}'
+}
+
+fn Documents.paths[T](mut documents Documents, payload Payload) ! {
+	params := payload.decode[T]()!
+	mut entries := EntryPaths{ resolver: documents.workspace_source }
+	uris := $if T is lsp.RenameFilesParams {
+		moves := params.paths()!
+		entries.renamed(moves)!
+	} $else {
+		params.files.map(entries.resolve_uri(it.uri)!)
 	}
-	return Notification{'window/logMessage', Payload.from(message)}
+	if uris.len > 0 { documents.invalidate_paths(ChangedUris.from(uris)) }
 }

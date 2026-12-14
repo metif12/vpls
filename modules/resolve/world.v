@@ -1,7 +1,13 @@
 module resolve
 
 import modules.sequence { PageWrite, Pages }
-import modules.hir { Index }
+import modules.hir {
+	DefinitionLink,
+	HeaderReference,
+	Index,
+	ItemId,
+	SymbolId,
+}
 import modules.project { Module, ModulePath }
 import modules.task { Control }
 import modules.lexer { Identifier }
@@ -55,6 +61,26 @@ mut:
 	members         &MemberIndex = &MemberIndex{}
 }
 
+struct ModuleScope {
+	start int
+	end   int
+	path  ModulePath
+}
+
+fn (group ModuleScope) collect_globals(world &World, mut scope Scope) ? {
+	files := world.inputs
+	for slot in group.start .. group.end {
+		if world.control.checkpoint(0) { return none }
+		index := files.candidate(slot, .global_binding) or { continue }
+		scope.include_globals(index)
+	}
+}
+
+struct FileSlot {
+	input  int
+	module int
+}
+
 @[heap; noinit]
 pub struct World {
 pub:
@@ -94,6 +120,19 @@ pub fn (w &World) lookup(file FileId, name string, via ?string) Resolution {
 	return base.member(w, key)
 }
 
+pub fn (w &World) header_definition(ref HeaderReference) ?DefinitionLink {
+	index := ref.index
+	w.index_scope(index)?
+	context := TypeContext.from(index, ref.owner)?
+	target := context.target(w, ref.spelling)?
+	return DefinitionLink{ref.range, target}
+}
+
+pub fn (w &World) definition(symbol SymbolId) ?hir.DefinitionTarget {
+	file := w.scope(symbol.owner.file)?
+	return file.index.definition(symbol)
+}
+
 pub fn (w &World) file_ids(module_file ?FileId) []FileId {
 	file := module_file or { return w.ids }
 	slot := w.slots[file] or { return [] }
@@ -118,21 +157,16 @@ pub fn (w &World) contains(file FileId) bool {
 	return file in w.slots
 }
 
-struct ModuleScope {
-	start int
-	end   int
-	path  ModulePath
-}
-
-struct FileSlot {
-	input  int
-	module int
-}
-
 fn (w &World) scope(file FileId) ?FileScope {
 	slot := w.slots[file] or { return none }
 	input := w.inputs.index(slot.input)
 	return FileScope{w, slot.module, input}
+}
+
+fn (w &World) index_scope(index &Index) ?FileScope {
+	file := w.scope(index.file)?
+	if voidptr(file.index) != voidptr(index) { return none }
+	return file
 }
 
 pub fn (w &World) refresh[T](inputs []T) !&World {
@@ -255,4 +289,91 @@ fn (w &World) symbols(slot int) ?&Scope {
 	}
 	facts.names[slot] = scope
 	return scope
+}
+
+fn (w &World) globals(module_id int) ?&Scope {
+	resolved := w.modules[module_id].path is &project.ResolvedModule
+	key := if resolved { w.modules.len } else { module_id }
+	mut facts := w.facts
+	if cached := facts.globals[key] { return cached }
+	providers := if resolved {
+		w.imports.providers
+	} else {
+		w.indexed_links()?.linked(module_id)
+	}
+	mut scope := &Scope{}
+	for slot in providers { w.modules[slot].collect_globals(w, mut scope)? }
+	facts.globals[key] = scope
+	return scope
+}
+
+fn (w &World) indexed_links() ?&project.ModuleImports {
+	mut facts := w.facts
+	if graph := facts.indexed_links { return graph }
+	mut graph := project.ModuleImports.new(w.modules.len)
+	for slot in 0 .. w.modules.len { w.link_sources(slot, mut graph)? }
+	facts.indexed_links = &graph
+	return &graph
+}
+
+fn (w &World) link_sources(slot int, mut graph project.ModuleImports) ? {
+	group := w.modules[slot]
+	targets := w.imports.bindings[slot]
+	if builtin := targets['builtin'] { graph.connect(slot, builtin) }
+	mut provider := false
+	for input in group.start .. group.end {
+		if w.control.checkpoint(input) { return none }
+		file := FileScope{w, slot, w.inputs.index(input)}
+		provider = provider || file.index.surface.globals.len > 0
+		file.link(mut graph)
+	}
+	if provider { graph.providers << slot }
+}
+
+fn (w &World) type_scope(owner ItemId, args ?&Substitution,
+	mode BoundCheck) ?TypeEnvironment {
+	index := w.scope(owner.file)?.index
+	ctx := TypeContext.from(index, owner)?
+	return TypeEnvironment{
+		world:        w
+		context:      ctx
+		substitution: args
+		mode:         mode
+	}
+}
+
+fn (w &World) bound(symbol SymbolId) ?ValueType {
+	env := w.type_scope(symbol.owner, none, .template)?
+	params := env.context.item().parameters?
+	hint := params.bounds[symbol.slot] or { return none }
+	return env.instantiate(hint)
+}
+
+fn (w &World) type_fact(owner ItemId) ?&TypeFact {
+	file := w.scope(owner.file)?
+	index := file.index
+	item := index.item(owner)?
+	mut facts := w.facts
+	if known := facts.types[item] { return known }
+	value := if item.kind == .enum_variant {
+		nominal := Nominal{index.id(item.parent), .enumeration}
+		?ValueType(nominal.value())
+	} else if init := item.typ[hir.ConstantType]() {
+		file.constant_type(owner, init)
+	} else {
+		hint := item.typ[hir.TypeHint]()?
+		context := TypeContext.from(index, owner)?
+		env := TypeEnvironment{ world: w, context: context }
+		env.declared(hint)
+	}
+	if w.control.checkpoint(0) { return none }
+	fact := &TypeFact{ value: value }
+	facts.types[item] = fact
+	return fact
+}
+
+fn (w &World) value_type(owner ItemId, env ?&Substitution) ?ValueType {
+	if env == none { return w.type_fact(owner)?.value }
+	scope := w.type_scope(owner, env, .instance)?
+	return scope.declared(scope.context.item().typ[hir.TypeHint]()?)
 }

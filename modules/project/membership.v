@@ -1,5 +1,6 @@
 module project
 
+import os
 import modules.sequence { sort_unique }
 import modules.vfs { DiskChanges, FileId, Store }
 
@@ -10,10 +11,6 @@ pub:
 	selection SourceSelection
 	local     []string
 }
-
-type WorkspaceFiles = map[string]WorkspaceFile
-
-type ModuleOwners = map[string][]ModuleSlot
 
 pub fn (input &Workspace) graph() WorkspaceGraph {
 	mut files := WorkspaceFiles{ cap: input.files.len }
@@ -31,8 +28,24 @@ pub fn (input &Workspace) graph() WorkspaceGraph {
 	}
 	mut local := input.local.clone()
 	sort_unique(mut local)
-	return WorkspaceGraph{input.selection, input.groups, files, local}
+	return WorkspaceGraph{
+		SourceSelection: input.selection
+		contexts:        input.groups
+		files:           files
+		local:           local
+	}
 }
+
+type WorkspaceFiles = map[string]WorkspaceFile
+
+fn (mut files WorkspaceFiles) bind(uris []string, slots []ModuleSlot) {
+	for uri in uris {
+		file := files[uri] or { WorkspaceFile{} }
+		files[uri] = WorkspaceFile{file.imports, file.join(slots)}
+	}
+}
+
+type ModuleOwners = map[string][]ModuleSlot
 
 fn (mut owners ModuleOwners) index(modules ModuleSet, context int,
 	mut files WorkspaceFiles) {
@@ -42,46 +55,6 @@ fn (mut owners ModuleOwners) index(modules ModuleSet, context int,
 		if path is &ResolvedModule { owners[path.base] << slot }
 		if path is string { files.bind(group.files, [slot]) }
 	}
-}
-
-fn (mut files WorkspaceFiles) bind(uris []string, slots []ModuleSlot) {
-	for uri in uris {
-		file := files[uri] or { WorkspaceFile{} }
-		files[uri] = WorkspaceFile{file.imports, file.join(slots)}
-	}
-}
-
-fn (file WorkspaceFile) join(slots []ModuleSlot) []ModuleSlot {
-	if file.slots.len == 0 { return slots }
-	mut owners := map[int]ModuleSlot{}
-	for slot in file.slots { owners[slot.context] = slot }
-	for slot in slots {
-		prior := owners[slot.context]
-		if slot.index >= prior.index { owners[slot.context] = slot }
-	}
-	mut merged := owners.values()
-	merged.sort(a.context < b.context)
-	return merged
-}
-
-fn (modules ModuleSet) require_sources(store &Store, disk &DiskChanges) ! {
-	for group in modules {
-		for uri in group.files {
-			if uri in disk || store.find(uri, .loaded) != none { continue }
-			return error('missing workspace source: ${uri}')
-		}
-	}
-}
-
-pub fn (modules ModuleSet) inputs(store &Store) !ModuleInputs {
-	mut inputs := ModuleInputs{ cap: modules.len }
-	for group in modules {
-		ids := group.files.map(store.id(it) or {
-			return error('missing workspace source: ${it}')
-		})
-		inputs << Module[FileId]{group.path, ids}
-	}
-	return inputs
 }
 
 pub type ModuleInputs = []Module[vfs.FileId]
@@ -109,6 +82,50 @@ fn (mut owners SourceOwners) claim(files []FileId, context int) {
 	}
 }
 
+pub struct SourceSelection {
+	config      ?BuildConfig
+	directories SourceDirectories
+}
+
+pub fn (s &SourceSelection) admits(uri string, use WorkspaceScope) bool {
+	local := use == .dependencies
+	config := s.config or { return !local }
+	path := LocalPath.from_uri(uri) or { return !local }
+	if local && os.dir(path) !in s.directories { return false }
+	return config.accepts(os.file_name(path))
+}
+
+pub fn (s &SourceSelection) tests(uri string, opened []string) ![]string {
+	config := s.config or { return [] }
+	path := LocalPath.from_uri(uri) or { return [] }
+	if !config.accepts(os.file_name(path)) { return [] }
+	dir := s.directories[os.dir(path)] or { return [] }
+	mut tests := []string{}
+	for name in dir.entries {
+		if !config.test_file(name) { continue }
+		entry := dir.entry(name)!
+		if !entry.kind.has(.file) { continue }
+		tests << LocalPath.uri(entry.resolve(dir.fs)!)!
+	}
+	for overlay in opened {
+		if !config.test_file(overlay) { continue }
+		target := LocalPath.from_uri(overlay) or { continue }
+		if os.dir(target) == dir.path { tests << overlay }
+	}
+	sort_unique(mut tests)
+	return tests
+}
+
+pub fn (s SourceSelection) membership(groups []ModuleInputs) Membership {
+	mut owners := SourceOwners{}
+	for context, modules in groups {
+		for group in modules { owners.claim(group.files, context) }
+	}
+	return Membership{s, groups, owners}
+}
+
+pub const empty_membership = Membership{ groups: [], owners: {} }
+
 @[noinit]
 pub struct Membership {
 	SourceSelection
@@ -116,8 +133,6 @@ pub:
 	groups []ModuleInputs @[required]
 	owners SourceOwners   @[required]
 }
-
-pub const empty_membership = Membership{ groups: [], owners: {} }
 
 pub fn (m &Membership) same_module(first FileId, second FileId) bool {
 	if first == second { return true }
@@ -136,13 +151,5 @@ pub fn Membership.load(mut store Store, input &Workspace) !Membership {
 	}
 	for modules in input.groups { modules.require_sources(store, disk)! }
 	store.update_disk(disk)!
-	return input.selection.membership(input.groups.map(it.inputs(store)!))
-}
-
-pub fn (s SourceSelection) membership(groups []ModuleInputs) Membership {
-	mut owners := SourceOwners{}
-	for context, modules in groups {
-		for group in modules { owners.claim(group.files, context) }
-	}
-	return Membership{s, groups, owners}
+	return input.selection.membership(Builds(input.groups).inputs(store)!)
 }

@@ -3,9 +3,7 @@ module analysis
 import modules.syntax { Element }
 import modules.lexer { Kind }
 import modules.hir { Span }
-import modules.vfs { FileId }
-import modules.parser { Parse }
-import modules.resolve { Diagnostics }
+import modules.parser { Parse, EntryPoint }
 import modules.text { Snapshot }
 
 @[noinit]
@@ -15,6 +13,10 @@ pub:
 	syntax &Parse
 }
 
+pub fn File.parse(snapshot &Snapshot, entry EntryPoint) !File {
+	return File{snapshot, entry.source(snapshot.content)!}
+}
+
 pub fn File.from(snapshot &Snapshot, parsed &Parse) !File {
 	if snapshot.content != parsed.tree.source {
 		return error('syntax does not match document')
@@ -22,21 +24,12 @@ pub fn File.from(snapshot &Snapshot, parsed &Parse) !File {
 	return File{snapshot, parsed}
 }
 
-pub fn (p &Project) diagnostics(id FileId, file &File,
-	previous ?&Diagnostics) !&Diagnostics {
-	source := p.source(id) or { return error('diagnostic source missing') }
-	if voidptr(file.text) != voidptr(source.view.text) {
-		return error('diagnostic source changed')
-	}
-	return p.world.diagnostics(id, file.syntax, previous)
-}
-
 pub fn (f &File) folds() ![]Folding {
 	mut walk := f.syntax.tree.walk()
 	mut imports := Folding{ kind: .imports }
 	mut comments := Folding{ kind: .comment }
 	mut items := []Folding{}
-	mut next := 0
+	mut row, mut next := 0, 0
 	for {
 		node := walk.next() or { break }
 		if node.kind == .import_declaration {
@@ -49,7 +42,10 @@ pub fn (f &File) folds() ![]Folding {
 		}
 		plain := node.token !in [.block_comment, .raw_string]
 		if node.kind == .token && plain { continue }
-		if node.start >= next { next = f.text.next_line(node.start)! }
+		for node.start >= next {
+			row++
+			next = f.text.line_start(row) or { max_int }
+		}
 		single := node.end <= next
 		if single && !node.borrowed_text().contains_u8(`/`) {
 			walk.skip_children(node)
@@ -176,9 +172,8 @@ fn Folding.from(node Element) ?Folding {
 		opening = first.end
 		closing = .right_brace
 	}
-	mut tokens := node.children()
-	for {
-		child := tokens.token() or { return none }
+	for child in node.children() {
+		if !child.is_significant_token() { continue }
 		if opening != none && child.token == closing {
 			return Folding{opening, child.start, .region}
 		}

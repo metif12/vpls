@@ -1,7 +1,7 @@
 module main
 
 import modules.analysis { Project, Source }
-import modules.testkit.semantic
+import modules.testkit.semantic { ProjectModel }
 import modules.project { Module }
 import modules.vfs { Store }
 import rand
@@ -41,7 +41,7 @@ fn Campaign.type_definitions() ! {
 		content += 'local${slot})' + newline
 	}
 	content += '}'
-	snapshot, id := semantic.single_file(content)!
+	snapshot, id := ProjectModel.single(content)!
 	for point, target in expected {
 		link := snapshot.type_definition(id, point) or { panic(content) }
 		assert link.source.start == point, content
@@ -55,7 +55,7 @@ fn Campaign.type_definitions() ! {
 }
 
 fn Campaign.type_definition_mutation(content string) ! {
-	snapshot, id := semantic.single_file(content)!
+	snapshot, id := ProjectModel.single(content)!
 	for offset in 0 .. content.len {
 		link := snapshot.type_definition(id, offset) or { continue }
 		assert link.source.start <= offset
@@ -135,7 +135,7 @@ fn Campaign.interface_implementations() ! {
 		name := 'Impl${slot}'
 		content += 'struct ${name} {}\nfn (v ${name}) read() ${typ} {}\n'
 	}
-	snapshot, id := semantic.single_file(content)!
+	snapshot, id := ProjectModel.single(content)!
 	point := 'interface '.len
 	query := snapshot.implementation_at(id, point) or { panic(content) }
 	mut found := []int{}

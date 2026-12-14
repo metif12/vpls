@@ -1,8 +1,9 @@
 module lsp
 
 import json2
+import strings
 import modules.analysis { HighlightKind, HighlightModifiers }
-import modules.text { Snapshot, Encoding }
+import modules.text
 
 const token_types = {
 	HighlightKind.type_name: 'type'
@@ -79,8 +80,6 @@ struct SemanticRequests {
 	range ?string @[raw]
 }
 
-struct EmptyOptions {}
-
 fn (r SemanticRequests) ranged() !bool {
 	raw := r.range or { return false }
 	if raw.starts_with('{') {
@@ -89,6 +88,8 @@ fn (r SemanticRequests) ranged() !bool {
 	}
 	return json2.decode_standard[bool](raw, strict: true)
 }
+
+struct EmptyOptions {}
 
 pub struct SemanticFull {
 pub:
@@ -116,7 +117,8 @@ pub:
 	provider ?SemanticProvider
 }
 
-pub fn (o TokenOptions) encoder(snapshot &Snapshot, encoding Encoding) TokenEncoder {
-	cursor := snapshot.cursor(encoding)
-	return TokenEncoder{ options: o, cursor: cursor }
+pub fn (o TokenOptions) encoder(cursor text.PositionCursor,
+	bytes int) TokenEncoder {
+	writer := TokenWriter{ buffer: strings.new_builder(bytes) }
+	return TokenEncoder{writer, o, cursor, text.Position{}}
 }

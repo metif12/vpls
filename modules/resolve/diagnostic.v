@@ -3,19 +3,25 @@ module resolve
 import modules.ast { ImportPath }
 import modules.hir {
 	BodyLowering,
-	Compatibility,
 	DeclarationHeader,
-	HeaderRefs,
 	ItemId,
-	ReferenceId,
 	Span,
-	TypeCheck,
 	ArgumentSlot,
 }
 import modules.vfs { FileId }
 import modules.project { ResolvedModule }
 import modules.syntax { Element, Tree }
 import modules.lexer { Identifier }
+
+type InvalidImport = string
+
+struct MissingExport {
+	alias string
+}
+
+struct MissingMember {
+	owner string
+}
 
 pub enum DiagnosticCode {
 	type_mismatch
@@ -38,14 +44,31 @@ pub:
 	message string
 }
 
-struct DiagnosticQuery {
-	TypeLabels
-mut:
-	bodies   BodyLowering
-	covered  hir.BodyRanges
-	damaged  []Span
-	bindings BindingBuffer
-	issues   []SemanticDiagnostic
+fn SemanticDiagnostic.reference(b &BodyBinder,
+	id hir.ReferenceId) ?SemanticDiagnostic {
+	target := b.target(id)
+	ref := b.body.reference(id)
+	if target != none && target !is hir.SymbolId {
+		site := b.body.reference_sites.selection(id)?
+		return target.diagnostic(ref.name, site)
+	}
+	if ref.kind != .callee { return none }
+	callee := b.output(id)?.value?
+	range := b.body.reference_sites.selection(id)?
+	if callee is ValueType {
+		typ := b.world.representation(callee, .value)?
+		if typ.value_class() == .opaque { return none }
+		message := '`${ref.name}` is not callable'
+		return SemanticDiagnostic{range, .not_callable, message}
+	}
+	inputs := b.body.actuals.get(id)?
+	args := b.body.arguments(inputs.range)
+	count := args.len
+	expected := callee.arity_violation(b.world, count)?
+	if args.any(it is hir.InputKind && it == .spread) { return none }
+	bound := if count < expected { 'at least' } else { 'at most' }
+	message := 'expected ${bound} ${expected} arguments, got ${count}'
+	return SemanticDiagnostic{range, .argument_count, message}
 }
 
 @[heap; noinit]
@@ -103,6 +126,16 @@ pub fn (world &World) diagnostics[T](file FileId, parsed &T,
 	return &Diagnostics{key, file, tree, query.issues}
 }
 
+struct DiagnosticQuery {
+	TypeLabels
+mut:
+	bodies   BodyLowering
+	covered  hir.BodyRanges
+	damaged  []Span
+	bindings BindingBuffer
+	issues   []SemanticDiagnostic
+}
+
 fn (mut d DiagnosticQuery) visit(decl DeclarationHeader, owner ItemId) ! {
 	node := decl.syntax
 	if d.covered.covers(node.start) { return }
@@ -147,8 +180,8 @@ fn (mut d DiagnosticQuery) check_global_shadows(body &hir.Body) ! {
 fn (mut d DiagnosticQuery) header(header DeclarationHeader,
 	context TypeContext) {
 	source := header.syntax.tree.source
-	for site in HeaderRefs.lower(header).sites {
-		target := d.world.header_binding(context, site.id) or { continue }
+	for site in hir.HeaderRefs.lower(header).sites {
+		target := context.binding(d.world, site.id) or { continue }
 		if target is hir.SymbolId { continue }
 		name := Identifier.unescape(site.selection.text(source))
 		issue := target.diagnostic(name, site.selection) or { continue }
@@ -174,7 +207,7 @@ fn (mut d DiagnosticQuery) check(binder BodyBinder) ! {
 	body := binder.body
 	for id in body.uses() {
 		d.world.control.poll(id.index)!
-		issue := binder.issue(id) or { continue }
+		issue := SemanticDiagnostic.reference(binder, id) or { continue }
 		d.issues << issue
 	}
 	for slot, check in d.bodies.checks {
@@ -185,18 +218,24 @@ fn (mut d DiagnosticQuery) check(binder BodyBinder) ! {
 }
 
 fn (mut d DiagnosticQuery) assignment(binder &BodyBinder,
-	check TypeCheck) ?SemanticDiagnostic {
+	check hir.TypeCheck) ?SemanticDiagnostic {
 	expected := binder.expected_type(check.expected)?
 	actual := binder.instance(check.actual)?
 	hint := check.expected
 	direct := hint.source is ArgumentSlot && hint.elements == 0
 	mode := if direct { AssignmentMode.argument } else { .value }
-	pair := TypePair{expected, actual}
-	if pair.assign(binder.world, mode) != .mismatch { return none }
+	pair := TypePair{binder.world, expected, actual}
+	if pair.assign(mode) != .mismatch { return none }
 	want := d.format(expected)?
 	got := d.format(actual)?
 	message := 'expected `${want}`, got `${got}`'
 	return SemanticDiagnostic{check.range, .type_mismatch, message}
+}
+
+enum MissingName {
+	value
+	type_name
+	function
 }
 
 fn (missing MissingName) diagnostic(name string, range Span) SemanticDiagnostic {
@@ -207,6 +246,12 @@ fn (missing MissingName) diagnostic(name string, range Span) SemanticDiagnostic 
 	}
 	return SemanticDiagnostic{range, code, 'unknown ${noun} `${name}`'}
 }
+
+type ReferenceTarget = hir.SymbolId
+	| InvalidImport
+	| MissingExport
+	| MissingMember
+	| MissingName
 
 fn (target ReferenceTarget) diagnostic(name string,
 	range Span) ?SemanticDiagnostic {
@@ -226,133 +271,4 @@ fn (target ReferenceTarget) diagnostic(name string,
 		}
 		hir.SymbolId { return none }
 	}
-}
-
-fn (b &BodyBinder) issue(id ReferenceId) ?SemanticDiagnostic {
-	target := b.target(id)
-	ref := b.body.reference(id)
-	if target != none && target !is hir.SymbolId {
-		site := b.body.reference_sites.selection(id)?
-		return target.diagnostic(ref.name, site)
-	}
-	if ref.kind != .callee { return none }
-	callee := b.output(id)?.value?
-	range := b.body.reference_sites.selection(id)?
-	if callee is ValueType {
-		typ := b.world.representation(callee, .value)?
-		if typ.value_class() == .opaque { return none }
-		message := '`${ref.name}` is not callable'
-		return SemanticDiagnostic{range, .not_callable, message}
-	}
-	inputs := b.body.actuals.get(id)?
-	args := b.body.arguments(inputs.range)
-	count := args.len
-	expected := callee.arity_violation(b.world, count)?
-	if args.any(it is hir.InputKind && it == .spread) { return none }
-	bound := if count < expected { 'at least' } else { 'at most' }
-	message := 'expected ${bound} ${expected} arguments, got ${count}'
-	return SemanticDiagnostic{range, .argument_count, message}
-}
-
-fn (call MemberReceiver) arity_violation(world &World, count int) ?int {
-	if call is TypedCall {
-		input := call.input
-		if input == .unknown { return none }
-		optional := input == .comparison && count == 0
-		expected := int(input != .empty && !optional)
-		return if count == expected { none } else { expected }
-	}
-	if call !is Callable { return none }
-	params := call.parameters(world)?
-	item := params.context.item()
-	formals := item.formals
-	declared := formals.len + int(call.unbound)
-	if count == declared || item.modifiers.has(.incomplete) { return none }
-	if count > declared {
-		variadic := formals.len > 0 && formals.last().passing == .variadic
-		return if variadic { none } else { declared }
-	}
-	for end := declared; end > count; end-- {
-		formal := params.at(end - 1)?
-		presence := params.presence(formal) or { continue }
-		if presence == .required { return end }
-	}
-	return none
-}
-
-enum ParameterPresence {
-	required
-	optional
-}
-
-fn (e TypeEnvironment) presence(formal hir.Formal) ?ParameterPresence {
-	if formal.passing == .variadic { return .optional }
-	value := e.instantiate(formal.typ?)?
-	typ := e.world.representation(value, .value)?
-	match typ.shape.head() {
-		.optional { return .optional }
-		.nominal {}
-		else { return .required }
-	}
-	head := typ.nominal() or { return .required }
-	file := e.world.scope(head.owner.file)?
-	item := file.index.item(head.owner)?
-	return if item.modifiers.has(.options) { .optional } else { .required }
-}
-
-enum AssignmentMode {
-	value
-	argument
-	element
-}
-
-fn (p TypePair) assign(world &World, mode AssignmentMode) Compatibility {
-	mut want := p.left
-	mut got := p.right
-	mut use := mode
-	for {
-		want = world.representation(want, .value) or { return .unknown }
-		got = world.representation(got, .value) or { return .unknown }
-		layer := want.shape.head()
-		other := got.shape.head()
-		if layer == .nominal && other == .nominal { break }
-		fallible := layer == .fallible && other == .nominal
-		if fallible && got.head is Nominal { return .unknown }
-		wrapped := layer in [.optional, .fallible]
-		if use == .element && layer != other { break }
-		if wrapped && layer != other {
-			want = want.project(.unwrap) or { return .unknown }
-			continue
-		}
-		if layer == .array && other == .fixed_array {
-			got = got.project(.slice) or { return .unknown }
-			continue
-		}
-		if layer != other || layer == .reference { break }
-		mut left, mut right := want.shape, got.shape
-		fit := left.align(mut right)
-		if fit != .compatible { return fit }
-		want = ValueType{ ...want, shape: left }
-		got = ValueType{ ...got, shape: right }
-		if !wrapped { use = .element }
-	}
-	return TypePair{want, got}.classify(world, use)
-}
-
-fn (p TypePair) classify(world &World, mode AssignmentMode) Compatibility {
-	want, got := p.left, p.right
-	plain := want.shape.head() == .nominal && got.shape.head() == .nominal
-	if plain && want.head == got.head { return p.arguments() }
-	left, right := want.value_class(), got.value_class()
-	if left == .opaque || right == .opaque { return .unknown }
-	if mode == .argument && left == .aggregate {
-		return p.embedding(world)
-	}
-	numeric := match left {
-		.integer { right == .integer }
-		.floating { right in [.integer, .floating] }
-		else { false }
-	}
-	allowed := numeric && mode != .element
-	return if allowed { .compatible } else { .mismatch }
 }

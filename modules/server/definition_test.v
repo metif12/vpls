@@ -349,26 +349,12 @@ fn test_body_module_and_closure_type_links_use_negotiated_coordinates() {
 	inputs := [Module[FileId]{'lib', [lib]}, Module[FileId]{'app', [app]}]
 	session_workspace.groups = [inputs]
 	session.documents.projects.structure++
-	view := store.view(app)!
-	for encoding in [Encoding.utf8, .utf16, .utf32] {
-		session.documents.encoding = encoding
-		session.check_body_links(view, store.view(lib)!)!
-	}
-}
 
-fn (mut s Session) check_body_links(view View, target View) ! {
-	for word in ['make', 'Item'] {
-		offset := view.text.content.index(word) or { panic(word) }
-		point := view.text.position(offset, s.documents.encoding)!
-		response := definition_request.at(mut s, view.uri, point)
-		links := (response.outcome as Payload).decode[[]LocationLink]()!
-		assert links.len == 1
-		assert links[0].target_uri == target.uri
-		assert links[0].origin_selection_range.start == point
-		start := target.text.content.index(word) or { panic(word) }
-		expected := target.text.position(start, s.documents.encoding)!
-		assert links[0].target_selection_range.start == expected
-	}
+	cases := DefinitionCases({
+		'make': 'make'
+		'Item': 'Item'
+	})
+	cases.verify(mut session, store.view(app)!, store.view(lib)!)!
 }
 
 type DefinitionCases = map[string]string
@@ -380,28 +366,35 @@ fn (cases DefinitionCases) check(content string) ! {
 	session.state = .running
 	session.navigation = definition_links
 	view := store.view(id)!
+	cases.verify(mut session, view, view)!
+}
+
+fn (cases DefinitionCases) verify(mut session Session,
+	source View, target View) ! {
 	for encoding in [Encoding.utf8, .utf16, .utf32] {
 		session.documents.encoding = encoding
-		session.verify_links(view, cases)!
+		cases.links(mut session, source, target)!
 	}
 }
 
-fn (mut s Session) verify_links(view View, cases DefinitionCases) ! {
-	content := view.text.content
-	encoding := s.documents.encoding
+fn (cases DefinitionCases) links(mut session Session,
+	source View, target View) ! {
+	content := source.text.content
+	declared := target.text.content
+	encoding := session.documents.encoding
 	for query, declaration in cases {
 		at := content.index(query) or { return error(query) }
-		point := view.text.position(at, encoding)!
-		reply := definition_request.at(mut s, view.uri, point)
+		point := source.text.position(at, encoding)!
+		reply := definition_request.at(mut session, source.uri, point)
 		payload := reply.outcome as Payload
-		if declaration == '' {
-			assert payload.to_json() == 'null', query
-			continue
-		}
+		missing := declaration == ''
+		assert (payload.to_json() == 'null') == missing, query
+		if missing { continue }
 		links := payload.decode[[]LocationLink]()!
 		assert links.len == 1, query
-		target := content.index(declaration) or { return error(declaration) }
-		expected := view.text.position(target, encoding)!
+		assert links[0].target_uri == target.uri
+		start := declared.index(declaration) or { return error(query) }
+		expected := target.text.position(start, encoding)!
 		assert links[0].origin_selection_range.start == point
 		assert links[0].target_selection_range.start == expected
 	}

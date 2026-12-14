@@ -1,6 +1,6 @@
 module analysis
 
-import modules.testkit.semantic
+import modules.testkit.semantic { ProjectModel }
 import modules.project { Module }
 import modules.vfs { FileId, Store }
 
@@ -12,7 +12,7 @@ fn test_hover_projects_declarations_with_members_and_function_signatures() {
 		'enum Color { red }\ninterface Reader { read() int }\n' +
 		'fn (x Box[T]) get[T]() T { return x.value }\n' +
 		'fn C.poll() int\nstruct C.pollfd {}'
-	project, file := semantic.single_file(content)!
+	project, file := ProjectModel.single(content)!
 	expected := {
 		'identity[T]': 'pub fn identity[T](x T) T'
 		'Box[T] {':    'pub struct Box[T] {\n// Payload.\nvalue T\n}'
@@ -50,7 +50,7 @@ fn test_hover_locals_generics_shadowing_and_captures_use_resolved_identity() {
 		'local := x\n{ x := 1\nuse(x) }\n' +
 		'cb := fn [x] [U](y U) { use(x)\nuse(y)\ny as U }\n' +
 		'other := fn () { use(x) }\nreturn local as T }'
-	project, file := semantic.single_file(content)!
+	project, file := ProjectModel.single(content)!
 	expected := {
 		'T](mut':     'type parameter T'
 		'T }':        'type parameter T'
@@ -77,7 +77,7 @@ fn test_hover_documentation_obeys_trivia_boundaries_and_preserves_markdown() {
 		'/* Block\n// Not a line comment. */\nfn block() {}\n' +
 		'// First.\r\n//\r\n//     code\r\n// 中😀 **bold**\r\n' +
 		'fn documented() {}\n'
-	project, file := semantic.single_file(content)!
+	project, file := ProjectModel.single(content)!
 	for query in ['detached()', 'trailing()', 'block()'] {
 		assert project.hover(file, content.index(query)?)?.doc_lines().len == 0
 	}
@@ -94,7 +94,7 @@ fn test_hover_documentation_obeys_trivia_boundaries_and_preserves_markdown() {
 	}
 	for comments, expected in endings {
 		source := comments + '\nfn target() {}'
-		snapshot, id := semantic.single_file(source)!
+		snapshot, id := ProjectModel.single(source)!
 		last := snapshot.hover(id, source.index('target')?)?
 		assert last.doc_lines().join('\n') == expected, comments
 	}
@@ -136,7 +136,7 @@ fn test_hover_uses_frozen_dependency_documentation_and_signature() {
 
 fn test_hover_parameters_keep_grouping_and_ignore_discarded_names() {
 	content := 'fn f(_, a, b int, @type string) { use(a)\nuse(b)\nuse(@type) }'
-	project, file := semantic.single_file(content)!
+	project, file := ProjectModel.single(content)!
 	for query in ['a)', 'b)'] {
 		hover := project.hover(file, content.index(query)?)?
 		assert hover.signature == 'parameter _, a, b int'
@@ -151,7 +151,7 @@ fn test_hover_members_use_actual_declarations_and_preserve_aliases() {
 		'// Method.\nfn (b Base) read() int { return b.value }\n' +
 		'// Alias.\ntype Alias = Base\nstruct Box { Base }\n' +
 		'fn f(x Box, y Alias) { x.value\nx.read()\nx.Base\ny.value }'
-	project, file := semantic.single_file(content)!
+	project, file := ProjectModel.single(content)!
 	expected := {
 		'value\nx':  'value int'
 		'read()\nx': 'fn (b Base) read() int'
@@ -173,7 +173,7 @@ fn test_hover_body_lookup_uses_identity_instead_of_overlapping_owner_ranges() {
 		'cb fn(T) T = fn (p T) T { return p }\n' +
 		'}) { use(value) }\n' +
 		'__global cb = fn recovered int) { local := 1\nuse(local) }'
-	project, file := semantic.single_file(content)!
+	project, file := ProjectModel.single(content)!
 	parameter := project.hover(file, content.index('p }')?)?
 	assert parameter.signature == 'parameter p T'
 	outer := project.hover(file, content.index('value)')?)?

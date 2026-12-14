@@ -1,6 +1,6 @@
 module main
 
-import modules.testkit.semantic
+import modules.analysis { File }
 import modules.testkit.io { Memory }
 import modules.project { BuildConfig, Discovery }
 import modules.server { Silent }
@@ -12,7 +12,7 @@ import json2
 fn test_selection_requests_preserve_order_in_all_position_encodings() {
 	source := 'fn f(){/*中😀*/ foo(1+2)}\r\n'
 	snapshot := Snapshot.new(source)!
-	file := semantic.file(.file, snapshot)!
+	file := File.parse(snapshot, .file)!
 	model := SelectionModel{file.syntax.tree}
 	offsets := [source.index('foo')?, 0, source.len, source.index('2')?, 0]
 	for name, encoding in {
@@ -62,7 +62,7 @@ fn test_selection_lifecycle_recovers_after_full_sync_and_disk_fallback() {
 	assert (fresh.outcome as Payload).to_json() != previous
 	client.notify('textDocument/didClose', '{"textDocument":{"uri":"${uri}"}}')!
 	fallback := client.request('textDocument/selectionRange', params)!
-	file := semantic.file(.file, Snapshot.new('fn disk() {}')!)!
+	file := File.parse(Snapshot.new('fn disk() {}')!, .file)!
 	model := SelectionModel{file.syntax.tree}
 	model.report([3], fallback.outcome as Payload, .utf16)!
 }

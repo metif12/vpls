@@ -3,7 +3,7 @@ module server
 import modules.analysis { ExportFile }
 import modules.project { BuildConfig, Discovery }
 import modules.testkit.io { Memory }
-import modules.testkit.protocol { Client }
+import modules.testkit.protocol { SymbolModel, Client }
 import modules.vfs { Store }
 import modules.lsp { FileEvent, RenameFilesParams }
 import modules.rpc { Notification, Payload }
@@ -115,12 +115,12 @@ fn test_rename_batches_invalidate_both_trees_atomically() {
 	payload := fn (moves []lsp.FileRename) string {
 		return Payload.from(RenameFilesParams{moves}).to_json()
 	}
-	before := client.session.documents.workspace_version()
+	before := WorkspaceVersion.of(client.session.documents)
 	assert client.notify(method, payload([]))! is Silent
 	noop := lsp.FileRename{old, old}
 	assert client.notify(method, payload([noop]))! is Silent
 	assert client.notify(method, payload([move, conflict]))! is Notification
-	assert client.session.documents.workspace_version() == before
+	assert WorkspaceVersion.of(client.session.documents) == before
 	assert store.disk(child)?.content == 'old'
 	assert store.disk(target)?.content == 'previous'
 	swap := [move, lsp.FileRename{new, old}]
@@ -166,7 +166,7 @@ fn test_create_and_delete_validate_the_entire_batch_before_invalidation() {
 	id := store.set_disk(uri, 'cached')!
 	item := '{"uri":"${uri}"}'
 	methods := ['workspace/didCreateFiles', 'workspace/didDeleteFiles']
-	before := client.session.documents.workspace_version()
+	before := WorkspaceVersion.of(client.session.documents)
 	mixed := '{"files":[${item},{"uri":"untitled:foreign"}]}'
 	for method in methods {
 		assert client.notify(method, '{"files":[]}')! is Silent
@@ -178,7 +178,7 @@ fn test_create_and_delete_validate_the_entire_batch_before_invalidation() {
 		reply := client.notify(methods[0], params)! as Notification
 		assert reply.method == 'window/logMessage'
 	}
-	assert client.session.documents.workspace_version() == before
+	assert WorkspaceVersion.of(client.session.documents) == before
 	assert store.disk(id)?.content == 'cached'
 }
 
@@ -297,14 +297,14 @@ fn test_watched_changes_invalidate_only_affected_symbol_tables() {
 	files := uris.map(d.store.set_disk(it, 'module app')!)
 	client.modules([project.Module[vfs.FileId]{'app', files}])
 	client.open(uris[0], 1, 'module app')!
-	protocol.symbols(mut client.session, '')!
+	SymbolModel.search(mut client.session, '')!
 	assert d.symbols.entries.len == 3
 	events := [uris[3], uris[0], uris[2], 'file:///bb.v']
 	d.refresh_workspace(events.map(FileEvent{it, .changed}))!
 	assert d.symbols.entries.len == 1
 	assert uris[1] in d.symbols.entries
 	assert uris[2] !in d.symbols.entries
-	protocol.symbols(mut client.session, '')!
+	SymbolModel.search(mut client.session, '')!
 	assert d.symbols.entries.len == 3
 	assert uris[2] in d.symbols.entries
 }

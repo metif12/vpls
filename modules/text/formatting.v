@@ -25,12 +25,6 @@ pub enum LineEndings {
 	crlf
 }
 
-pub struct FormattedEdit {
-	Replacement
-pub:
-	endings LineEndings
-}
-
 pub fn (e LineEndings) replacement(old string, raw string,
 	start int) !Replacement {
 	if e == .verbatim { return Replacement.between(old, raw, start) }
@@ -47,7 +41,13 @@ pub fn (e LineEndings) replacement(old string, raw string,
 	return Replacement.between(old, out.str(), start)
 }
 
-pub fn (s &Snapshot) formatted_edit(output string) !FormattedEdit {
+pub struct FormattedEdit {
+	Replacement
+pub:
+	endings LineEndings
+}
+
+pub fn FormattedEdit.between(s &Snapshot, output string) !FormattedEdit {
 	if output == s.content {
 		return FormattedEdit{ Replacement: Replacement{0, 0, ''} }
 	}

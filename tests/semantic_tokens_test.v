@@ -1,7 +1,6 @@
 module main
 
-import modules.testkit.tokens { TokenDelta }
-import modules.testkit.semantic
+import modules.testkit.tokens { Highlights, TokenModel, TokenDelta }
 import json2
 import modules.analysis
 import modules.hir { Span }
@@ -24,41 +23,29 @@ fn test_semantic_tokens_retain_old_snapshots_and_match_cold_after_edits() {
 	mut store := &Store{}
 	id := store.open('untitled:tokens', 1, content)!
 	view := store.view(id)!
-	parsed := semantic.file(.file, view.text)!
 	mut files := analysis.Files.new(store)
-	source := files.source(view)!
 	inputs := [Module[FileId]{'app', [id]}]
 	before := files.snapshot(inputs, none)!
 	range := Span{0, content.len}
-	old := tokens.highlights(before, id, range)!
+	old := Highlights.read(before, id, range)!
 	changed := '// 中😀\r\n' + content.replace('value int', 'other int')
 	store.change(view.uri, 2, [Edit{ text: changed }], .utf16)!
 	current := store.view(id)!
-	file := semantic.file(.file, current.text)!
 	after := files.snapshot(inputs, none)!
 	mut fresh := analysis.Files.new(store)
 	cold := fresh.snapshot(inputs, none)!
 	span := Span{0, changed.len}
-	warm := tokens.highlights(after, id, span)!
-	assert warm == tokens.highlights(cold, id, span)!
-	assert old == tokens.highlights(before, id, range)!
+	warm := Highlights.read(after, id, span)!
+	assert warm == Highlights.read(cold, id, span)!
+	assert old == Highlights.read(before, id, range)!
 	for encoding in [Encoding.utf8, .utf16, .utf32] {
-		previous := tokens.encode(options, old, view.text, encoding)!
-		latest := tokens.encode(options, warm, current.text, encoding)!
-		before_tokens := tokens.data(previous)
-		after_tokens := tokens.data(latest)
-		payload := after_tokens.delta('second', before_tokens)
-		delta := payload.decode[TokenDelta]()!
-		mut rebuilt := previous.clone()
-		for edit in delta.edits {
-			rebuilt.delete_many(edit.start, edit.delete_count)
-			rebuilt.insert(edit.start, edit.data)
-		}
-		assert rebuilt == latest
+		previous := TokenModel{view.text, encoding}.encode(options, old)!
+		latest := TokenModel{current.text, encoding}.encode(options, warm)!
+		TokenDelta.check(previous, latest)!
 	}
-	if _ := tokens.highlights(before, id, span) {
+	if _ := Highlights.read(before, id, span) {
 		assert false
 	}
 	store.close(view.uri)!
-	assert tokens.highlights(before, id, range)! == old
+	assert Highlights.read(before, id, range)! == old
 }

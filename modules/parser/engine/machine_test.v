@@ -1,7 +1,6 @@
 module parser
 
 import modules.lexer { Lexed }
-import modules.syntax { Marker }
 
 fn test_reuse_discards_abandoned_frames_and_recovery_state() {
 	mut p := Parser{ entry: .expression }
@@ -10,8 +9,7 @@ fn test_reuse_discards_abandoned_frames_and_recovery_state() {
 	p.bump()
 	p.peek()
 	p.report(.expected_token, .right_paren)
-	receive := Rule[Marker](Parser.verify_received_name)
-	p.then(Expression{}, root, receive)
+	p.then(Expression{}, root, Parser.interpolation_end)
 	p.pending << Node{root, .root}
 	assert p.pending.len > 0
 	assert p.diagnostics.len > 0
@@ -21,13 +19,6 @@ fn test_reuse_discards_abandoned_frames_and_recovery_state() {
 	assert (parsed.tree).root().same_syntax((fresh.tree).root())
 	assert parsed.diagnostics == fresh.diagnostics
 	assert p.pending.len == 0
-}
-
-fn (mut p Parser) verify_received_name(marker Marker) Dispatch {
-	left := p.completed()
-	assert left.kind == .name
-	assert p.current() == .eof
-	return p.complete(marker, .group_expression)
 }
 
 fn test_parser_release_preserves_trees_and_resets_the_builder() {

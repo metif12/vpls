@@ -1,6 +1,6 @@
 module server
 
-import modules.testkit.protocol { DocumentMethod }
+import modules.testkit.protocol { SymbolModel, DocumentMethod }
 import os
 import modules.host { Toolchain }
 import modules.lsp { LinkSupport, NavigationCapabilities }
@@ -131,7 +131,7 @@ fn test_reference_target_switch_rechecks_excluded_homonym_projects() {
 	found := changed.references(.all)!
 	assert found.map(it.uri) == ['untitled:a', 'untitled:b', 'untitled:c']
 	mut primed := Session.new(store, workspace)
-	primed.documents.workspace(.consumers)!
+	WorkspaceRead.open(mut primed.documents, .consumers)!
 	subset := primed.documents.project(store.view(a)!)!
 	assert subset.source(b) != none
 	assert subset.source(c) == none
@@ -201,7 +201,7 @@ fn test_multi_root_references_preserve_contextual_imports_in_a_shared_module() {
 	mut session := Session.new(&Store{}, Toolchain.system()!.workspace)
 	session.state = .running
 	session.documents.folders = folders.map(LocalPath(it).workspace_root()!)
-	assert protocol.symbols(mut session, 'Item')!.len == 2
+	assert SymbolModel.search(mut session, 'Item')!.len == 2
 	for folder in folders {
 		uri := 'file://' + folder + '/dep/item.v'
 		result := references.at(mut session, uri, Position{1, 12})
@@ -325,6 +325,7 @@ fn test_rename_resolves_each_test_in_its_own_module() {
 	os.write_file(root + '/v.mod', 'Module {}')!
 	decl := 'module dep\npub fn read() {}'
 	os.write_file(base + 'item.v', decl)!
+	os.write_file(base + 'empty_test.v', '')!
 	external := 'import dep\nfn test_use() { dep.read() }'
 	internal := 'module dep\nfn test_use() { read() }'
 	shadow := 'module dep_test\nfn read() {}\nfn test_use() { read() }'

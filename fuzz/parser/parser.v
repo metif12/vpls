@@ -6,19 +6,6 @@ import modules.parser { EntryPoint, Parse }
 import modules.testkit.syntax { SyntaxModel }
 import rand
 
-fn Campaign.parse_source(input &Lexed) ! {
-	for entry in [EntryPoint.expression, .type_expression, .file]! {
-		model := SyntaxModel{ input: input, entry: entry }
-		parsed := model.check()!
-		if entry != .file { continue }
-		outline := EntryPoint.declarations.parse(input)!
-		revision := Revision{parsed, Surface.lower(parsed.tree)}
-		revision.inspect(outline) or {
-			return EditSequence.save(entry, [input.source], err)
-		}
-	}
-}
-
 type SyntaxGenerator = fn () !&Parse
 
 const syntax_generators = [
@@ -29,7 +16,7 @@ const syntax_generators = [
 	Campaign.effect_statements,
 	Campaign.handler_expression,
 	Campaign.function_expression,
-	Campaign.global_declarations,
+	GlobalSample.generate,
 	Campaign.attributed_declarations,
 	Campaign.member_attributes,
 	runtime_expressions.generate,
@@ -38,11 +25,15 @@ const syntax_generators = [
 	Campaign.repository_grammar,
 ]
 
-fn (mut f Fragments) generate() ! {
-	for generate in syntax_generators {
-		parsed := generate()!
-		source := f.edit(parsed.tree)!
-		Campaign.parse_source(Lexed.new(source))!
+fn Campaign.parse_source(input &Lexed) ! {
+	for entry in [EntryPoint.expression, .type_expression]! {
+		SyntaxModel{ input: input, entry: entry }.check()!
+	}
+	parsed := SyntaxModel{ input: input, entry: .file }.check()!
+	outline := EntryPoint.declarations.parse(input)!
+	revision := Revision{parsed, Surface.lower(parsed.tree)}
+	revision.inspect(outline) or {
+		return EditSequence.save(.file, [input.source], err)
 	}
 }
 

@@ -1,6 +1,6 @@
 module main
 
-import modules.testkit.tokens
+import modules.testkit.tokens { Highlights, TokenModel, SemanticTokens }
 import json2
 import modules.analysis { Project, Source }
 import modules.hir { Span }
@@ -37,25 +37,27 @@ fn (b Benchmark) token_size(size int) ! {
 		'"tokenModifiers":["declaration","readonly"],"formats":["relative"]}'
 	input := json2.decode_standard[SemanticCapabilities](capability)!
 	options := input.options()!
-	highlights := tokens.highlights(snapshot, id, range)!
-	data := tokens.encode(options, highlights, view.text, .utf16)!
+	highlights := Highlights.read(snapshot, id, range)!
+	model := TokenModel{view.text, .utf16}
+	data := model.encode(options, highlights)!
 	mut sampling := Sampling{ batch: b }
 	mut checksum := u64(0)
 	for sampling.next() {
-		checksum += u64(tokens.highlights(snapshot, id, range)!.len)
+		checksum += u64(Highlights.read(snapshot, id, range)!.len)
 	}
 	sampling.report('tokens/${size}/classify')
 	println('tokens/${size}/classify checksum=${checksum}')
 	sampling = Sampling{ batch: b }
 	for sampling.next() {
-		encoded := tokens.render(options, highlights, view.text, .utf16)!
+		encoded := model.render(options, highlights)!
 		checksum += u64(encoded.text.len)
 	}
 	sampling.report('tokens/${size}/encode-json')
 	println('tokens/${size}/encode-json checksum=${checksum}')
 	mut updated := data.clone()
 	updated[2]++
-	before, after := tokens.data(data), tokens.data(updated)
+	before := SemanticTokens.pack(data)
+	after := SemanticTokens.pack(updated)
 	sampling = Sampling{ batch: b }
 	for sampling.next() {
 		checksum += u64(after.delta('new', before).to_json().len)

@@ -18,6 +18,22 @@ pub:
 	shape TypeShape
 }
 
+fn ConstantType.read(declaration Element) ?&ConstantType {
+	mut values := declaration.after(.assign)?
+	mut tree := ConstantElements{}
+	first := tree.leaf(values.only_node()?)?
+	shape := TypeShape.from(tree.shape)
+	head := if literal := Literal.from(first) {
+		tree.uniform(literal)?
+	} else if selector := Selector.cast(first) {
+		ConstantHead(tree.members(selector)?)
+	} else {
+		shaped := ShapedType.constructed(first)?
+		tree.uniform(TypeHint.from(shaped)?)?
+	}
+	return &ConstantType{head, shape}
+}
+
 struct ConstantElements {
 mut:
 	path  []Walk
@@ -54,22 +70,6 @@ fn (mut c ConstantElements) sibling() ?Element {
 	return none
 }
 
-fn ConstantType.read(declaration Element) ?&ConstantType {
-	mut values := declaration.after(.assign)?
-	mut tree := ConstantElements{}
-	first := tree.leaf(values.only_node()?)?
-	shape := TypeShape.from(tree.shape)
-	head := if literal := Literal.from(first) {
-		tree.uniform(literal)?
-	} else if selector := Selector.cast(first) {
-		ConstantHead(tree.members(selector)?)
-	} else {
-		shaped := ShapedType.constructed(first)?
-		tree.uniform(TypeHint.from(shaped)?)?
-	}
-	return &ConstantType{head, shape}
-}
-
 fn (mut c ConstantElements) uniform[T](first T) ?ConstantHead {
 	for {
 		value := c.sibling() or { break }
@@ -81,13 +81,6 @@ fn (mut c ConstantElements) uniform[T](first T) ?ConstantHead {
 		}
 	}
 	return ConstantHead(first)
-}
-
-fn (expected TypeHint) matches_constructor(node Element) bool {
-	shaped := ShapedType.constructed(node) or { return false }
-	hint := TypeHint.from(shaped) or { return false }
-	if hint != expected || hint.shape.depth() == none { return false }
-	return hint.arguments.terms.all(it.shape.depth() != none)
 }
 
 fn (mut c ConstantElements) members(first Selector) ?EnumMembers {

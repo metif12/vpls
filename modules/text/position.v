@@ -50,7 +50,8 @@ mut:
 	line_end int
 }
 
-pub fn (mut s PositionCursor) advance(offset int) !Position {
+fn (s PositionCursor) at(offset int) !PositionCursor {
+	if offset == s.offset { return s }
 	if offset < s.offset { return error('position scan went backwards') }
 	mut origin := s.position
 	mut start := s.offset
@@ -62,30 +63,26 @@ pub fn (mut s PositionCursor) advance(offset int) !Position {
 		start = s.source.line(row)
 	}
 	next := s.source.advance(origin, start, offset, s.encoding)!
-	if next.line != s.position.line {
-		s.line_end = s.source.line_end(next.line)
-	}
-	s.position = next
-	s.offset = offset
-	return s.position
+	mut end := s.line_end
+	if next.line != s.position.line { end = s.source.line_end(next.line) }
+	return PositionCursor{s.source, s.encoding, offset, next, end}
+}
+
+pub fn (mut c PositionCursor) advance(offset int) !Position {
+	c = c.at(offset)!
+	return c.position
 }
 
 pub fn (mut c PositionCursor) range(start int, end int) !Range {
-	before := c
-	first := c.advance(start)!
-	last := c.advance(end) or {
-		c = before
-		return err
-	}
-	return Range{first, last}
+	if start < c.offset { return error('position scan went backwards') }
+	return c.range_at(start, end)
 }
 
 pub fn (mut c PositionCursor) range_at(start int, end int) !Range {
-	if start >= c.offset { return c.range(start, end) }
-	mut scan := c.source.cursor(c.encoding)
-	range := scan.range(start, end)!
-	c = scan
-	return range
+	from := if start < c.offset { c.source.cursor(c.encoding) } else { c }
+	first := from.at(start)!
+	c = first.at(end)!
+	return Range{first.position, c.position}
 }
 
 pub fn (mut c PositionCursor) segment(start int, end int) !(?Range, int) {
@@ -94,12 +91,11 @@ pub fn (mut c PositionCursor) segment(start int, end int) !(?Range, int) {
 		return error('invalid source range')
 	}
 	if start == end { return none, end }
-	mut cursor := c
-	first := cursor.advance(start + int(source.inside_crlf(start)))!
-	stop := int_min(end, cursor.line_end)
-	last := cursor.advance(stop)!
-	c = cursor
-	next := if stop == end { end } else { source.line(first.line + 1) }
-	if first == last { return none, next }
-	return Range{first, last}, next
+	first := c.at(start + int(source.inside_crlf(start)))!
+	stop := int_min(end, first.line_end)
+	c = first.at(stop)!
+	line := first.position.line
+	next := if stop == end { end } else { source.line(line + 1) }
+	if first.position == c.position { return none, next }
+	return Range{first.position, c.position}, next
 }

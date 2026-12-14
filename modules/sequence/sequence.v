@@ -52,24 +52,24 @@ pub type SortedStrings = []string
 
 pub fn (mut keys SortedStrings) load_keys[V](entries map[string]V) {
 	if keys.len > 0 || entries.len == 0 { return }
-	keys = SortedStrings(entries.keys())
+	keys = SortedStrings{ cap: entries.len }
+	for name, _ in entries { keys << name }
 	keys.sort()
 }
 
-pub fn lower_bound[T](values []T, value T) int {
-	if values.len == 0 || values.last() < value { return values.len }
-	before := fn (left T, right T) bool { return left < right }
-	return partition_point(values, value, before)
+fn (values SortedStrings) lower_bound(key string) int {
+	before := fn (word string, start string) bool { return word < start }
+	return partition_point(values, key, before)
 }
 
 pub fn (values SortedStrings) includes(value string) bool {
-	slot := lower_bound(values, value)
+	slot := values.lower_bound(value)
 	return slot < values.len && values[slot] == value
 }
 
 pub fn (values SortedStrings) prefixed(prefix string) []string {
 	if prefix == '' { return values }
-	tail := values[lower_bound(values, prefix)..]
+	tail := values[values.lower_bound(prefix)..]
 	end := partition_point(tail, prefix,
 		fn (name string, key string) bool { return name.starts_with(key) })
 	return tail[..end]

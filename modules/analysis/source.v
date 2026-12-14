@@ -1,18 +1,19 @@
 module analysis
 
+import modules.ast { Call, ImportSegment, TokenCursor }
 import modules.task { Control }
-import modules.hir {
-	BodyId,
-	Index,
-	Span,
-	ItemId,
-	NameSite,
-	HeaderReference,
-}
+import modules.hir { BodyId, Span, NameSite, HeaderReference }
 import modules.syntax { Element, Walk }
 import modules.text { Encoding, Range }
 import modules.vfs { FileId, View }
 import modules.resolve { World, SourceBindings }
+
+type RegionTarget = hir.BodyId | Span | syntax.Element
+
+pub interface LocalProjects {
+mut:
+	project(view View) !&Project
+}
 
 @[noinit]
 pub struct Source {
@@ -25,7 +26,7 @@ pub fn (s Source) file_id() FileId {
 	return s.view.id
 }
 
-pub fn (s Source) index() &Index {
+pub fn (s Source) index() &hir.Index {
 	mut revision := s.queries.revision
 	return revision.index()
 }
@@ -44,8 +45,6 @@ fn (s Source) revise(content string, control Control) !Source {
 	queries := &Regions{ syntax: parsed, revision: revision, parsing: buffer }
 	return Source{queries, view}
 }
-
-type RegionTarget = hir.BodyId | Span | syntax.Element
 
 fn (s Source) query_id(target RegionTarget) !BodyId {
 	if target is Element && target.kind == .root { return BodyId(0) }
@@ -91,8 +90,7 @@ fn (s Source) expand(node Element, control Control) !Element {
 	if outline.entry == .file || voidptr(node.tree) != voidptr(outline.tree) {
 		return node
 	}
-	mut pending := node.walk()
-	if pending.seek(.unparsed_body) == none { return node }
+	if !node.contains(.unparsed_body) { return node }
 	mut scratch := s.queries.parsing
 	source := s.view.text.content
 	if node.kind !in [.root, .unparsed_body] {
@@ -103,11 +101,6 @@ fn (s Source) expand(node Element, control Control) !Element {
 	mut queries := s.queries
 	queries.input(complete)
 	return complete.tree.root()
-}
-
-pub interface LocalProjects {
-mut:
-	project(view View) !&Project
 }
 
 pub fn (s Source) local(offset int, projects ?LocalProjects,
@@ -136,7 +129,7 @@ pub fn (s Source) range(span Span, encoding Encoding) !Range {
 	return s.view.text.range(span.start, span.end, encoding)
 }
 
-fn (s Source) header(owner ItemId, point Span) ?HeaderReference {
+fn (s Source) header(owner hir.ItemId, point Span) ?HeaderReference {
 	index := s.index()
 	origin := index.origin(owner)?
 	if !origin.signature.contains(point) { return none }
@@ -164,9 +157,9 @@ fn (s Source) prepare(site RegionTarget, check Control) !PreparedRegion {
 fn (s Source) prepare_body(id BodyId, mut walk Walk,
 	control Control) !PreparedRegion {
 	if cached := s.queries.prepared(id) { return cached }
-	surface := s.index().surface
+	index := s.index()
 	tree := s.queries.syntax.tree
-	node := surface.region_node(id, mut walk) or { tree.root() }
+	node := index.surface.region_node(id, mut walk) or { tree.root() }
 	return s.lower(s.expand(node, control)!, control)
 }
 
@@ -186,6 +179,7 @@ fn (s Source) lower(node Element, control Control) !PreparedRegion {
 	entry.value.epoch = epoch
 	entry.value.prepared = &region
 	entry.value.bound = none
+	entry.value.display = none
 	entry.changed()
 	if region.id == 0 && owner.slots.len > 1 { owner.discard(BodyId(0)) }
 	return PreparedRegion{&region, entry}
@@ -199,7 +193,84 @@ fn (source Source) bind(target RegionTarget, world &World) !SourceBindings {
 	}
 	bound := world.bind_source(prepared.region)!
 	world.control.poll(0)!
-	queries.value.bound = bound.BindingFacts
+	facts := bound.BindingFacts
+	queries.value.bound = &facts
+	queries.value.display = none
 	queries.changed()
 	return bound
+}
+
+pub fn (s Source) declaration(ordinal int, slot int) ?Declaration {
+	index := s.index()
+	if ordinal <= 0 || ordinal > index.surface.items.len { return none }
+	owner := index.id(ordinal - 1)
+	target := index.definition(index.declaration(owner, slot)?)?
+	return Declaration.from(s, target)
+}
+
+pub fn (s Source) declaration_at(offset int) ?Declaration {
+	point := Span{offset, offset}
+	index := s.index()
+	owner := index.enclosing(point)?
+	link := index.declaration_at(owner, point)?
+	return Declaration.from(s, link.target)
+}
+
+pub fn (s Source) call(offset int, control Control) ?CallSite {
+	prepared := s.region(Span{offset, offset}, control) or { return none }
+	call := Call.at(prepared, offset)?
+	name := call.name()?
+	return CallSite{s.view, name.start, call.argument}
+}
+
+pub fn (s Source) module_path_at(offset int) ?ImportSegment {
+	parsed := s.queries.syntax
+	mut node := parsed.tree.root()
+	for node.kind in [.root, .comptime_if, .comptime_block] {
+		mut children := node.children()
+		node = children.enclosing(offset - 1, offset)?
+	}
+	if node.kind != .import_declaration { return none }
+	broken := parsed.lexical.any(it.start < offset && offset <= it.end)
+	if broken { return none }
+	return ImportSegment.at(node, offset)
+}
+
+pub fn (s Source) completion(at int, control Control) ?CompletionQuery {
+	root := s.region(Span{at, at}, control) or { return none }
+	input := CompletionInput{s, root, control}
+	return input.at(at)
+}
+
+pub fn (source Source) completions(offset int, limit int,
+	control Control) !Completions {
+	control.poll(0)!
+	source.view.text.position(offset, .utf8)!
+	if limit <= 0 { return error('completion limit must be positive') }
+	query := source.completion(offset, control) or {
+		control.poll(0)!
+		span := Span{offset, offset}
+		site := CompletionSite{source.view, offset, span, false, .plain}
+		return Completions{ CompletionSite: site }
+	}
+	return query.complete(none, limit)
+}
+
+pub fn (s Source) import_targets(selection Span,
+	control Control) []CompletionQuery {
+	root := s.region(selection, control) or { return [] }
+	path := TokenCursor.at(root, selection.start) or { return [] }
+	word := path.token
+	if !word.token.is_word() || selection.end > word.end { return [] }
+	mut queries := []CompletionQuery{cap: 2}
+	input := CompletionInput{s, root, control}
+	if direct := input.at(word.end) { queries << direct }
+	mut rest := root.walk()
+	rest.skip_children(word)
+	dot := rest.token() or { return queries }
+	if dot.token != .dot { return queries }
+	member := rest.token() or { return queries }
+	if !member.token.is_word() { return queries }
+	if qualified := input.at(member.end) { queries << qualified }
+	return queries
 }

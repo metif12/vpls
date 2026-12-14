@@ -1,7 +1,6 @@
 module main
 
-import modules.testkit.semantic
-import modules.analysis
+import modules.analysis { File }
 import modules.hir { Surface }
 import modules.project { Module }
 import modules.text { Edit }
@@ -14,7 +13,7 @@ fn test_hover_documentation_edits_keep_semantic_facts_and_old_views() {
 	id := store.open('untitled:hover-edit', 1, content)!
 	mut files := analysis.Files.new(store)
 	view := store.view(id)!
-	original := semantic.file(.file, view.text)!
+	original := File.parse(view.text, .file)!
 	inputs := [Module[FileId]{'app', [id]}]
 	before := files.snapshot(inputs, none)!
 	point := content.last_index('read')?
@@ -24,7 +23,7 @@ fn test_hover_documentation_edits_keep_semantic_facts_and_old_views() {
 	changed := content.replace('// First.', '// Updated 中😀.\n// Second line.')
 	store.change(view.uri, 2, [Edit{ text: changed }], .utf16)!
 	current := store.view(id)!
-	parsed := semantic.file(.file, current.text)!
+	parsed := File.parse(current.text, .file)!
 	assert Surface.lower(parsed.syntax.tree).items == surface.items
 	after := files.snapshot(inputs, none)!
 	offset := changed.last_index('read')?

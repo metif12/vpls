@@ -1,15 +1,15 @@
 module main
 
+import encoding.utf8
 import json2
 import modules.project { Module }
-import modules.analysis { Project, Source }
+import modules.analysis { Project }
 import modules.lsp
 import modules.rpc { Payload, Response }
 import modules.testkit.protocol { Client }
 import modules.testkit.semantic { ProjectModel }
 import modules.text { Encoding, Range }
 import modules.vfs { FileId, Store, View }
-import os
 import rand
 
 struct DefinitionSample {
@@ -47,7 +47,7 @@ fn (s DefinitionSample) verify(response Response, source View,
 	assert link.origin_selection_range.start == origin
 }
 
-fn Campaign.project_definitions() ! {
+fn DefinitionSample.run() ! {
 	forms := {
 		'T':                        'T'
 		'api.Item':                 'Item'
@@ -91,13 +91,15 @@ fn Campaign.project_definitions() ! {
 	client.store.set_disk('file:///lib.v', prefix + 'struct Item {}')!
 	hidden := client.request('textDocument/definition', params)!
 	sample.verify(hidden, view, client.store.view(lib)!, encodings[label])
-	mutated := Campaign.mutate(content)!
-	if _ := client.store.set_disk('untitled:mutation', mutated) {
-		Campaign.project_text(mutated)!
-	}
+	DefinitionSample.mutate(content)!
 }
 
-fn Campaign.project_text(content string) !int {
+fn DefinitionSample.mutate(content string) ! {
+	mutated := Campaign.mutate(content)!
+	if utf8.validate_str(mutated) { DefinitionSample.inspect(mutated)! }
+}
+
+fn DefinitionSample.inspect(content string) !int {
 	mut store := &Store{}
 	id := store.open('untitled:corpus', 1, content)!
 	view := store.view(id)!
@@ -106,14 +108,4 @@ fn Campaign.project_text(content string) !int {
 	input := Module[analysis.Source]{'corpus', [source]}
 	snapshot := Project.new(view.revision, [input], none)!
 	return ProjectModel{snapshot}.verify(source)
-}
-
-fn (paths Corpus) projects() ! {
-	mut links := 0
-	for path in paths {
-		count := Campaign.project_text(os.read_file(path)!)!
-		links += count
-		println('file\t${path}\t${count}')
-	}
-	println('files=${paths.len}; links=${links}')
 }

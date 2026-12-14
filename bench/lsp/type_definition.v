@@ -1,7 +1,7 @@
 module main
 
 import modules.analysis { Project, Source }
-import modules.testkit.semantic
+import modules.testkit.semantic { ProjectModel }
 import modules.project { Module }
 import modules.vfs { Store }
 import strings
@@ -21,7 +21,7 @@ fn (b Benchmark) type_definition_size(size int) ! {
 	}
 	text.write_string('use(local${size - 1})\n}')
 	content := text.str()
-	snapshot, id := semantic.single_file(content)!
+	snapshot, id := ProjectModel.single(content)!
 	points := {
 		'type':      content.index('Row') or { panic('Row') }
 		'parameter': content.index('input Row') or { panic('input') }
@@ -99,7 +99,7 @@ fn (b Benchmark) type_definition_chain(size int) ! {
 	name := 'local${size - 1}'
 	lines << 'use(${name}) }'
 	content := lines.join('\n')
-	snapshot, id := semantic.single_file(content)!
+	snapshot, id := ProjectModel.single(content)!
 	point := content.last_index(name) or { panic('missing local') }
 	expected := content.index('Row') or { panic('missing type') }
 	mut sampling := Sampling{ batch: b }
@@ -122,7 +122,7 @@ fn (b Benchmark) interface_lookup(size int) ! {
 	}
 	expected := text.len + 'struct '.len
 	text.write_string('struct Value {}\nfn (v Value) read() int { return 1 }')
-	snapshot, id := semantic.single_file(text.str())!
+	snapshot, id := ProjectModel.single(text.str())!
 	point := 'interface '.len
 	label := 'implementation/${size}/indexed'
 	mut sampling := Sampling{ batch: b }

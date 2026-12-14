@@ -38,13 +38,3 @@ fn ResultList.read(typ TypeRef) ?ResultList {
 	}
 	return ResultList{layer, Children.new[TypeRef](node)}
 }
-
-fn (mut t TypeTemplates) returns(typ TypeRef) ?DeclarationType {
-	tuple := ResultList.read(typ) or {
-		hint := t.template(typ)?
-		return DeclarationType(hint)
-	}
-	mut hints := []?&TypeHint{}
-	for part in tuple.items { hints << t.template(part) }
-	return DeclarationType(&ResultTypes{tuple.layer, hints})
-}

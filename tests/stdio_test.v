@@ -26,6 +26,10 @@ import modules.lsp {
 	WorkspaceFoldersChangeEvent,
 }
 
+type ListedLens = lsp.DeferredLens[text.Range]
+
+type RunnableLens = lsp.CodeLens[lsp.RunnableAnchor]
+
 struct Client {
 mut:
 	process &os.Process
@@ -223,6 +227,20 @@ fn (mut c Client) folders(added []WorkspaceFolder, removed []WorkspaceFolder) {
 	event := WorkspaceFoldersChangeEvent{added, removed}
 	params := lsp.DidChangeWorkspaceFoldersParams{event}
 	c.notify('workspace/didChangeWorkspaceFolders', params)
+}
+
+fn (mut c Client) lens_locations(lens ListedLens, title string,
+	uri string) ![]Location {
+	method := 'codeLens/resolve'
+	reply := c.call(method, json2.encode(lens))!
+	raw := reply.json_str()
+	action := json2.decode[lsp.CodeLens[lsp.LensLocations]](raw)!
+	assert action.range == lens.range
+	assert action.command.command == 'client.locations'
+	assert action.command.title == title
+	targets := action.command.arguments[0]
+	assert targets.uri == uri && targets.position == lens.range.start
+	return targets.locations
 }
 
 fn (mut client Client) navigation_transcript(method string) ! {
@@ -900,12 +918,12 @@ struct WorkspaceReport {
 	items []lsp.WorkspaceDocumentReport
 }
 
-type DiagnosticFiles = map[string]lsp.WorkspaceDocumentReport
-
 struct DiagnosticProgress {
 	token Id
 	value WorkspaceReport
 }
+
+type DiagnosticFiles = map[string]lsp.WorkspaceDocumentReport
 
 fn (prior DiagnosticFiles) pull(token ?Id, mut client Client) !DiagnosticFiles {
 	mut ids := []lsp.PreviousResultId{cap: prior.len}
@@ -2148,23 +2166,6 @@ fn test_stdio_call_hierarchy_groups_direct_calls_across_files() {
 	doc.open(mut client)
 	assert client.call('callHierarchy/incomingCalls', params)! is json2.Null
 	client.shutdown()!
-}
-
-type ListedLens = lsp.DeferredLens[text.Range]
-
-type RunnableLens = lsp.CodeLens[lsp.RunnableAnchor]
-
-fn (mut c Client) lens_locations(lens ListedLens, title string,
-	uri string) ![]Location {
-	method := 'codeLens/resolve'
-	reply := c.call(method, json2.encode(lens))!
-	action := json2.decode[lsp.CodeLens[lsp.LensLocations]](reply.json_str())!
-	assert action.range == lens.range
-	assert action.command.command == 'client.locations'
-	assert action.command.title == title
-	targets := action.command.arguments[0]
-	assert targets.uri == uri && targets.position == lens.range.start
-	return targets.locations
 }
 
 fn test_stdio_selected_field_lenses_use_negotiated_positions() {

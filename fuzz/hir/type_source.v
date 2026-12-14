@@ -7,7 +7,6 @@ import modules.parser { EntryPoint }
 import modules.resolve { SourceBindings, World }
 import modules.testkit.semantic { TypeSourceModel }
 import modules.vfs { FileId }
-import os
 import rand
 
 const type_source_forms = [
@@ -94,7 +93,7 @@ fn TypeSourceSample.observe(refs hir.HeaderRefs, mut observed map[int]Span) {
 	}
 }
 
-fn Campaign.type_sources() ! {
+fn TypeSourceSample.run() ! {
 	mut sample := TypeSourceSample{}
 	for slot in 0 .. rand.intn(8)! + 1 {
 		sample.declaration(slot)!
@@ -123,17 +122,4 @@ fn Campaign.type_sources() ! {
 	mutated := Campaign.mutate(sample.content)!
 	recovered := EntryPoint.file.source(mutated)!
 	TypeSourceModel{recovered.tree}.verify(registry.source(recovered.tree)!)
-}
-
-fn (paths Corpus) type_sources() ! {
-	mut names := 0
-	for path in paths {
-		parsed := EntryPoint.file.source(os.read_file(path)!)!
-		mut registry := Registry{ file: FileId(1) }
-		source := registry.source(parsed.tree)!
-		count := TypeSourceModel{parsed.tree}.verify(source)
-		names += count
-		println('file\t${path}\t${count}')
-	}
-	println('files=${paths.len}; names=${names}')
 }

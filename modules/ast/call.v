@@ -12,35 +12,24 @@ pub:
 
 pub fn Invocation.cast(node Element) ?Invocation {
 	if node.kind != .call_expression { return none }
-	mut children := node.children()
-	callee := children.node()?
-	open := children.token()?
+	callee, rest := node.split_node()?
+	open := rest.first_token()?
 	if open.token != .left_paren { return none }
-	return Invocation{open.end, callee, children}
+	return Invocation{open.end, callee, node.following(open)}
 }
 
 pub fn (c Invocation) name() ?Element {
 	mut node := c.callee
 	for node.kind in [.group_expression, .bracket_application] {
-		mut children := node.children()
-		node = children.node()?
+		head, _ := node.split_node()?
+		node = head
 	}
 	if member := Selector.cast(node) {
 		if member.receiver == none { return none }
 		return member.name()
 	}
-	if node.kind != .name {
-		return none
-	}
-	mut tokens := node.children()
-	return tokens.token()
-}
-
-struct ArgumentSlots {
-mut:
-	count  int
-	record ?int
-	filled bool
+	if node.kind != .name { return none }
+	return node.children().first_token()
 }
 
 pub fn (c Invocation) allows_shorthand() bool {
@@ -51,6 +40,17 @@ pub fn (c Invocation) allows_shorthand() bool {
 		input = input.children().only_node() or { return false }
 	}
 	return input.kind !in [.function_expression, .lambda_expression]
+}
+
+pub fn (c Invocation) inputs() Arguments {
+	return Arguments{ nodes: c.arguments }
+}
+
+struct ArgumentSlots {
+mut:
+	count  int
+	record ?int
+	filled bool
 }
 
 fn (mut slots ArgumentSlots) claim(node Element) ?Argument {
@@ -72,20 +72,16 @@ fn (mut slots ArgumentSlots) claim(node Element) ?Argument {
 	return Argument{slot, node}
 }
 
-pub struct Arguments {
-	ArgumentSlots
-mut:
-	nodes Walk
-}
-
-pub fn (c Invocation) inputs() Arguments {
-	return Arguments{ nodes: c.arguments }
-}
-
 pub struct Argument {
 pub:
 	slot  int
 	value Element
+}
+
+pub struct Arguments {
+	ArgumentSlots
+mut:
+	nodes Walk
 }
 
 pub fn (mut args Arguments) next() ?Argument {

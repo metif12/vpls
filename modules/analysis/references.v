@@ -3,13 +3,7 @@ module analysis
 import modules.hir { BodyId, Occurrence, Occurrences, SymbolId }
 import modules.vfs { FileId }
 import modules.lexer { Identifier }
-import modules.resolve { BindingBuffer, BindingFacts, World }
-
-struct ReferenceMemo {
-	symbol  SymbolId
-	found   References
-	pending map[FileId]bool
-}
+import modules.resolve { BindingBuffer, BindingFacts }
 
 @[flag]
 enum MemberDispatch {
@@ -18,11 +12,21 @@ enum MemberDispatch {
 	shared
 }
 
-struct ReferenceSearch {
-mut:
-	bindings BindingBuffer = BindingBuffer{ detail: .names }
-	entries  []Occurrence
+@[noinit]
+pub struct References {
+	Occurrences
 	dispatch MemberDispatch
+}
+
+struct ReferenceMemo {
+	symbol  SymbolId
+	found   References
+	pending map[FileId]bool
+}
+
+enum ScanMode {
+	all
+	templates
 }
 
 struct NamedRegions {
@@ -31,20 +35,15 @@ struct NamedRegions {
 	name    string
 }
 
-fn (d Declaration) regions(project &Project) NamedRegions {
+fn NamedRegions.of(project &Project, d Declaration) NamedRegions {
 	name := d.name()
 	key := if name.is_identifier() { name } else { '' }
 	return NamedRegions{project, d, key}
 }
 
-enum ScanMode {
-	all
-	templates
-}
-
-fn (q NamedRegions) visit[T](mut visitor T, changed ?[]FileId) {
+fn (q &NamedRegions) visit[T](mut visitor T, changed ?[]FileId) {
 	world := q.project.world
-	direct := changed or { q.decl.reference_files(world) }
+	direct := changed or { q.files() }
 	for id in direct { q.scan(id, .all, mut visitor) }
 	if changed != none || !q.decl.is_member() { return }
 	if !q.decl.item.modifiers.has(.exported) { return }
@@ -57,13 +56,14 @@ fn (q NamedRegions) visit[T](mut visitor T, changed ?[]FileId) {
 	}
 }
 
-fn (q NamedRegions) scan[T](file FileId, mode ScanMode, mut visitor T) {
+fn (q &NamedRegions) scan[T](file FileId, mode ScanMode, mut visitor T) {
 	control := q.project.world.control
 	if control.checkpoint(0) { return }
 	source := q.project.source(file) or { return }
 	content := source.view.text.content
-	Identifier.find(content, q.name, 0) or { return }
-	surface := source.index().surface
+	mut hit := Identifier.find(content, q.name, 0) or { return }
+	index := source.index()
+	surface := &index.surface
 	slots := surface.templates
 	templates := mode == .templates
 	if templates && slots.len == 0 { return }
@@ -73,10 +73,12 @@ fn (q NamedRegions) scan[T](file FileId, mode ScanMode, mut visitor T) {
 	for i in 0 .. count {
 		if control.checkpoint(i) { return }
 		slot := if templates { slots[i] } else { i }
+		range := surface.origins[slot].range
+		if range.end <= hit || range.start < end { continue }
 		origin := surface.region_origin(slot) or { continue }
-		if origin.range.start < end { continue }
-		end = origin.range.end
-		if !origin.mentions(content, q.name) { continue }
+		end = range.end
+		hit = origin.next_use(content, q.name, hit) or { return }
+		if hit >= end { continue }
 		id := BodyId(slot + 1)
 		ready := source.prepare_body(id, mut walk, control) or { continue }
 		visitor.region(q, ready)
@@ -84,16 +86,30 @@ fn (q NamedRegions) scan[T](file FileId, mode ScanMode, mut visitor T) {
 	}
 }
 
-fn (mut r ReferenceSearch) candidates(query NamedRegions,
+fn (q &NamedRegions) files() []FileId {
+	world := q.project.world
+	file := q.decl.symbol.owner.file
+	if q.decl.item.module_local() { return world.file_ids(file) }
+	return world.consumers(file)
+}
+
+struct ReferenceSearch {
+mut:
+	bindings BindingBuffer
+	entries  []Occurrence
+	dispatch MemberDispatch
+}
+
+fn (mut r ReferenceSearch) candidates(query &NamedRegions,
 	area PreparedRegion) !BindingFacts {
 	world := query.project.world
 	if cached := area.entry.value.bound {
-		if cached.in_world(world) != none { return cached }
+		if cached.in_world(world) != none { return *cached }
 	}
 	return r.bindings.candidates(world, area.region, query.name)
 }
 
-fn (mut r ReferenceSearch) region(query NamedRegions, area PreparedRegion) {
+fn (mut r ReferenceSearch) region(query &NamedRegions, area PreparedRegion) {
 	p := query.project
 	facts := r.candidates(query, area) or { return }
 	file := facts.semantics.index.file
@@ -111,31 +127,4 @@ fn (mut r ReferenceSearch) region(query NamedRegions, area PreparedRegion) {
 		kind := use.occurrence(site.body)
 		r.entries << Occurrence{file, site.selection, kind}
 	}
-}
-
-fn (d Declaration) reference_files(world &World) []FileId {
-	file := d.symbol.owner.file
-	if d.item.module_local() { return world.file_ids(file) }
-	return world.consumers(file)
-}
-
-fn (d Declaration) is_member() bool {
-	return d.item.modifiers.has(.method) || d.item.parent >= 0
-}
-
-pub fn (d Declaration) local_search(project &Project) bool {
-	if !d.item.module_local() { return false }
-	if d.item.is_template() {
-		binding := project.bindings(d.symbol.owner) or { return false }
-		return !binding.external
-	}
-	if !d.is_member() { return true }
-	found := project.declaration_references(d.symbol)
-	return !found.dispatch.has(.external)
-}
-
-@[noinit]
-pub struct References {
-	Occurrences
-	dispatch MemberDispatch
 }

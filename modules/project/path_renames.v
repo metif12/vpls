@@ -62,6 +62,17 @@ pub fn (p &PathRenames) affects_modules() bool {
 	return false
 }
 
+fn (p PathRenames) preview(fs FileSystem) RenamedFiles {
+	mut preview := RenamedFiles{ FileSystem: fs, paths: p }
+	for from, to in p.forward {
+		if from == to { continue }
+		parent := p.forward.project(os.dir(from))
+		preview.listings[parent].removed[os.file_name(from)] = true
+		preview.attach(to)
+	}
+	return preview
+}
+
 struct ListingChanges {
 mut:
 	created bool
@@ -74,17 +85,6 @@ struct RenamedFiles {
 	paths PathRenames
 mut:
 	listings map[string]ListingChanges
-}
-
-fn (p PathRenames) preview(fs FileSystem) RenamedFiles {
-	mut preview := RenamedFiles{ FileSystem: fs, paths: p }
-	for from, to in p.forward {
-		if from == to { continue }
-		parent := p.forward.project(os.dir(from))
-		preview.listings[parent].removed[os.file_name(from)] = true
-		preview.attach(to)
-	}
-	return preview
 }
 
 fn (mut fs RenamedFiles) attach(path string) {

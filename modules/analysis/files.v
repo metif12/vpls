@@ -7,13 +7,15 @@ import modules.vfs { FileId, Store, View }
 import modules.parser { EntryPoint, Parse, ParseBuffer }
 import modules.ast { ImportSummary }
 import modules.syntax { Tree }
-import modules.project {
-	SourceCache,
-	SourceInputs,
-	CapturedSources,
-}
+import modules.project { SourceCache, SourceInputs, Module }
 import modules.text
 import modules.resolve { Diagnostics, SemanticDiagnostic }
+
+pub enum FileRead {
+	file
+	declarations
+	transient
+}
 
 type FileEntry = storage.CacheEntry[FileMemo]
 
@@ -57,6 +59,31 @@ fn (m &FileMemo) symbols(mode OutlineMode) ?Outline {
 	return outline
 }
 
+fn (mut m FileMemo) parse(mode FileRead, mut s OutlineScanner) !File {
+	s.poll(0)!
+	input := m.view.text
+	outline := mode == .declarations
+	entry := if outline { EntryPoint.declarations } else { .file }
+	previous := m.previous(entry)
+	parsed := if old := previous {
+		if old.tree.source == input.content { return File{input, old} }
+		s.parsing.revise(old, input.content, s.Control)!
+	} else {
+		s.parsing.source(input.content, entry, s.Control)!
+	}
+	s.poll(0)!
+	if mode != .transient || previous != none { m.publish(parsed) }
+	return File{input, parsed}
+}
+
+fn (m &FileMemo) previous(entry EntryPoint) ?&Parse {
+	if parsed := m.parsed {
+		if parsed.entry == .file || parsed.entry == entry { return parsed }
+	}
+	if entry == .file { return m.queries?.parsed() }
+	return none
+}
+
 fn (mut m FileMemo) publish(file &Parse) {
 	if mut owner := m.queries {
 		owner.input(file)
@@ -69,13 +96,10 @@ fn (mut m FileMemo) publish(file &Parse) {
 	m.parsed = file
 }
 
-fn (m &FileMemo) previous(entry EntryPoint) ?&Parse {
-	if parsed := m.parsed {
-		full := parsed.entry == .file && entry == .declarations
-		if full || parsed.entry == entry { return parsed }
-	}
-	if entry != .file { return none }
-	return m.queries?.parsed()
+pub struct CheckedFile {
+	File
+pub:
+	issues []SemanticDiagnostic
 }
 
 @[heap; noinit]
@@ -119,7 +143,7 @@ fn (mut d Files) input(view View) &FileEntry {
 	return memo
 }
 
-pub fn (mut d Files) seed(sources CapturedSources) {
+pub fn (mut d Files) seed(sources project.CapturedSources) {
 	for uri, file in sources {
 		parsed := file.syntax or { continue }
 		id := d.store.id(uri) or { continue }
@@ -134,9 +158,9 @@ pub fn (mut d Files) seed(sources CapturedSources) {
 	}
 }
 
-pub fn (mut d Files) parse(view View, entry EntryPoint) !File {
+pub fn (mut d Files) parse(view View, mode FileRead) !File {
 	mut memo := d.input(view)
-	return d.parse_cached(mut memo, entry)
+	return memo.value.parse(mode, mut d.OutlineScanner)
 }
 
 pub fn (d &Files) changed_at(view View) u64 {
@@ -145,22 +169,11 @@ pub fn (d &Files) changed_at(view View) u64 {
 	return entry.value.view.revision
 }
 
-pub struct CheckedFile {
-	File
-pub:
-	issues []SemanticDiagnostic
-}
-
 pub fn (mut d Files) check(view View, base ?&Project) !CheckedFile {
 	mut entry := d.input(view)
 	open := view.version != none
-	file := if open || entry.value.previous(.file) != none {
-		d.parse_cached(mut entry, .file)!
-	} else {
-		content := view.text.content
-		parsed := d.parsing.source(content, .file, d.Control)!
-		File{view.text, parsed}
-	}
+	mode := if open { FileRead.file } else { .transient }
+	file := entry.value.parse(mode, mut d.OutlineScanner)!
 	snapshot := base or { return CheckedFile{file, []} }
 	result := snapshot.diagnostics(view.id, file, entry.value.checked)!
 	keep := open && file.syntax.clean() && d.parsing.limit > 0
@@ -168,25 +181,9 @@ pub fn (mut d Files) check(view View, base ?&Project) !CheckedFile {
 	return CheckedFile{file, result.issues}
 }
 
-fn (mut d Files) parse_cached(mut memo FileEntry, entry EntryPoint) !File {
-	d.poll(0)!
-	view := memo.value.view
-	parsed := if previous := memo.value.previous(entry) {
-		if previous.tree.source == view.text.content {
-			return File{view.text, previous}
-		}
-		d.parsing.revise(previous, view.text.content, d.Control)!
-	} else {
-		d.parsing.source(view.text.content, entry, d.Control)!
-	}
-	d.poll(0)!
-	memo.value.publish(parsed)
-	return File{view.text, parsed}
-}
-
 pub fn (mut d Files) delimiter_fix(view View, range Span) !text.Replacements {
 	mut memo := d.input(view)
-	parsed := d.parse_cached(mut memo, .file)!.syntax
+	parsed := memo.value.parse(.file, mut d.OutlineScanner)!.syntax
 	slots := DiagnosticSlots.within(parsed.diagnostics, range)
 	if slots.first == slots.end { return no_delimiters.edits }
 	whole := DiagnosticSlots{0, parsed.diagnostics.len}
@@ -204,7 +201,7 @@ pub fn (mut d Files) source(view View) !Source {
 	mut memo := d.input(view)
 	d.poll(0)!
 	if owner := memo.value.queries { return Source{owner, view} }
-	file := d.parse_cached(mut memo, .declarations)!
+	file := memo.value.parse(.declarations, mut d.OutlineScanner)!
 	mut registry := memo.value.registry
 	revision := registry.capture(file.syntax.tree)
 	d.poll(0)!
@@ -251,30 +248,6 @@ fn (mut d Files) header(mut memo FileEntry) !&Tree {
 	return parsed.tree
 }
 
-pub fn (mut d Files) stamp(view View) text.ContentStamp {
-	mut memo := d.input(view)
-	if memo.value.stamp != '' { return memo.value.stamp }
-	memo.value.stamp = text.ContentStamp.new(view.text.content)
-	return memo.value.stamp
-}
-
-pub fn (mut d Files) symbols(view View, mode OutlineMode) !Outline {
-	mut memo := d.input(view)
-	prior := memo.value.symbols(mode)
-	old := memo.value.parsed
-	tree := d.parse_cached(mut memo, .declarations)!.syntax.tree
-	scan := SymbolScan{d.Control, mode, view.revision}
-	outline := if prior != none && old != none {
-		if voidptr(old.tree) == voidptr(tree) { return prior }
-		scan.revise(prior, old.tree, tree)!
-	} else {
-		scan.collect(tree)!
-	}
-	memo.value.outline = outline
-	memo.changed()
-	return outline
-}
-
 fn (mut d Files) imports_unchanged(previous Source, view View) !bool {
 	if voidptr(view.text) == voidptr(previous.view.text) { return true }
 	current := d.imports(view)!
@@ -303,6 +276,51 @@ pub fn (d &Files) summary(id ?FileId, content string) ?&ImportSummary {
 	file := value.parsed?
 	if file.tree.source != content { return none }
 	return ImportSummary.read(file.tree.root())
+}
+
+pub fn (mut d Files) stamp(view View) text.ContentStamp {
+	mut memo := d.input(view)
+	if memo.value.stamp != '' { return memo.value.stamp }
+	memo.value.stamp = text.ContentStamp.new(view.text.content)
+	return memo.value.stamp
+}
+
+pub fn (mut d Files) colors(view View, target ?ColorSelection) !ColorIndex {
+	mut memo := d.input(view)
+	if ready := memo.value.colors {
+		range := target or { return ready }
+		return ready.within(range)
+	}
+	mut index := ColorIndex{}
+	if view.text.content.contains_any('#({') {
+		file := memo.value.parse(.file, mut d.OutlineScanner)!
+		if range := target { return range.locate(file, d.Control) }
+		index = ColorIndex.read(&file, d.Control)!
+	}
+	memo.value.colors = index
+	memo.changed()
+	return index
+}
+
+pub fn (mut d Files) symbols(view View, mode OutlineMode) !Outline {
+	mut memo := d.input(view)
+	prior := memo.value.symbols(mode)
+	old := memo.value.parsed
+	if prior != none && old != none {
+		d.poll(0)!
+		if old.tree.source == view.text.content { return prior }
+	}
+	file := memo.value.parse(.declarations, mut d.OutlineScanner)!
+	tree := file.syntax.tree
+	scan := SymbolScan{d.Control, mode, view.revision}
+	outline := if prior != none && old != none {
+		scan.revise(prior, old.tree, tree)!
+	} else {
+		scan.collect(tree)!
+	}
+	memo.value.outline = outline
+	memo.changed()
+	return outline
 }
 
 pub fn (mut d Files) release(id FileId) {
@@ -381,14 +399,6 @@ fn (mut d Files) clear() {
 	d = Files{ store: d.store, OutlineScanner: d.OutlineScanner }
 }
 
-pub struct OutlineSource {
-	syntax ?&Parse
-	rows   ?Outline
-pub:
-	uri  string         @[required]
-	text &text.Snapshot @[required]
-}
-
 pub fn (d &Files) outline(uri string, snapshot &text.Snapshot,
 	parsed ?&Parse) OutlineSource {
 	input := OutlineSource{parsed, none, uri, snapshot}
@@ -397,6 +407,28 @@ pub fn (d &Files) outline(uri string, snapshot &text.Snapshot,
 	file := memo.value.parsed or { return input }
 	if file.tree.source != snapshot.content { return input }
 	return OutlineSource{file, memo.value.symbols(.full), uri, snapshot}
+}
+
+pub fn (mut f Files) snapshot(inputs project.ModuleInputs,
+	previous ?&Project) !&Project {
+	mut modules := []Module[Source]{cap: inputs.len}
+	for group in inputs {
+		sources := group.files.map(f.source(f.store.view(it)!)!)
+		modules << Module[Source]{group.path, sources}
+	}
+	revision := f.store.changes(0).revision
+	mut snapshot := Project.new(revision, modules, previous)!
+	f.poll(0)!
+	snapshot.world = snapshot.world.with_control(f.Control)
+	return snapshot
+}
+
+pub struct OutlineSource {
+	syntax ?&Parse
+	rows   ?Outline
+pub:
+	uri  string         @[required]
+	text &text.Snapshot @[required]
 }
 
 pub struct OutlineScanner {

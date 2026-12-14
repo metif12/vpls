@@ -2,6 +2,11 @@ module parser
 
 import modules.syntax { BodyMark, Marker, Kind }
 
+struct OutlineBody {
+	mark   BodyMark
+	issues int
+}
+
 struct FunctionName {
 	marker   Marker @[required]
 	receiver bool
@@ -76,42 +81,6 @@ fn (mut p Parser) function_body(node Node) Dispatch {
 	p.cursor = end
 	p.bump()
 	return p.complete(marker, .block)
-}
-
-struct OutlineBody {
-	mark   BodyMark
-	issues int
-}
-
-fn (mut p TokenCursor) body_boundary() bool {
-	return match p.current() {
-		.kw_else, .kw_asm, .kw_struct, .kw_union, .kw_fn { true }
-		.kw_or { p.peek() != .left_brace }
-		else { p.declaration_start() }
-	}
-}
-
-fn (mut p TokenCursor) body_end() ?int {
-	mut scan := *p
-	p.opens.clear()
-	kinds := p.input.kinds
-	for slot in p.cursor .. kinds.len {
-		if p.input.control.checkpoint(slot) { return none }
-		kind := kinds[slot]
-		if kind == .right_brace && p.opens.len == 0 { return slot }
-		scan.cursor = slot
-		if kind.is_keyword() && scan.body_boundary() { return none }
-		if kind == .attribute_start { return none }
-		if kind == .identifier && scan.sql_query() { return none }
-		opening := kind in [.left_brace, .left_paren] || kind.is_bracket()
-		if opening { p.opens << slot }
-		closing := kind in [.right_brace, .right_paren, .right_bracket]
-		if !closing { continue }
-		if p.opens.len == 0 { return none }
-		open := kinds[p.opens.pop()]
-		if open.closer()? != kind { return none }
-	}
-	return none
 }
 
 fn (mut p Parser) operator_name() bool {

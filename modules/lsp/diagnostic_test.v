@@ -1,7 +1,6 @@
 module lsp
 
-import modules.analysis { CheckedFile }
-import modules.testkit.semantic
+import modules.analysis { File, CheckedFile }
 import modules.text { Position, Range, Snapshot }
 import json2
 
@@ -40,7 +39,7 @@ fn test_reports_preserve_empty_items_and_omit_items_when_unchanged() {
 
 fn test_missing_delimiter_is_a_zero_width_diagnostic_at_eof() {
 	source := 'fn main() {'
-	file := semantic.file(.file, Snapshot.new(source)!)!
+	file := File.parse(Snapshot.new(source)!, .file)!
 	items := Diagnostic.collect(CheckedFile{file, []}, .utf16)!
 	point := Position{0, source.len}
 	expected := Diagnostic{
@@ -67,7 +66,7 @@ fn test_lexical_diagnostics_keep_codes_messages_and_byte_ranges() {
 		'unterminated_interpolation': 'unterminated string interpolation'
 	}
 	for source, expected in sources {
-		file := semantic.file(.file, Snapshot.new(source)!)!
+		file := File.parse(Snapshot.new(source)!, .file)!
 		items := Diagnostic.collect(CheckedFile{file, []}, .utf16)!
 		matches := items.filter(it.code == 'lexer.${expected}')
 		assert matches.len == 1, source

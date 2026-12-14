@@ -177,7 +177,7 @@ fn test_rename_rejects_incomplete_syntax_coverage() {
 	content := 'fn f(value int) { use(value) }'
 	model := LocalModel.new(content)!
 	source := model.project.source(model.id)?
-	outlined := semantic.file(.declarations, model.file.text)!
+	outlined := File.parse(model.file.text, .declarations)!
 	source.local(5, none)?.prepare_rename(outlined) or { return }
 	assert false
 }

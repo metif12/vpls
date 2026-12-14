@@ -2,6 +2,28 @@ module syntax
 
 import modules.task { Control }
 
+enum Comparison {
+	identity
+	content
+}
+
+enum ElementClass as u8 {
+	any
+	part
+	node
+	significant
+}
+
+@[inline]
+fn (f ElementClass) accepts(entry NativeEntry) bool {
+	return match f {
+		.any { true }
+		.part { entry.kind != .token || !entry.token.is_trivia() }
+		.node { entry.kind != .token }
+		.significant { entry.kind == .token && !entry.token.is_trivia() }
+	}
+}
+
 @[noinit]
 pub struct Walk {
 	tree &Tree
@@ -10,6 +32,17 @@ pub struct Walk {
 mut:
 	index  int
 	offset int
+}
+
+pub fn (w Walk) through_next(offset int) (Walk, ?Element) {
+	assert !w.deep
+	mut siblings := w
+	for node in siblings {
+		if node.start < offset || node.kind == .token { continue }
+		if node.end == w.tree.source.len { break }
+		return Walk{ ...w, end: node.limit }, node
+	}
+	return w, none
 }
 
 pub fn (w Walk) replace(source string, replacement Element) !&Tree {
@@ -79,11 +112,6 @@ pub fn (w Walk) replace(source string, replacement Element) !&Tree {
 	return Tree.compact(mut segments, source)
 }
 
-enum Comparison {
-	identity
-	content
-}
-
 fn (w Walk) common(other Walk, by Comparison) int {
 	count := int_min(w.end - w.index, other.end - other.index)
 	mut cursor := 0
@@ -122,6 +150,7 @@ pub fn (mut w Walk) skip_children(node Element) {
 }
 
 pub fn (mut w Walk) skip_siblings(offset int) {
+	if w.offset > offset { return }
 	for w.index < w.end {
 		entry := w.tree.entry(w.index)
 		end := w.offset + entry.width
@@ -143,13 +172,12 @@ pub fn (mut w Walk) skip_before(offset int) {
 
 pub fn (mut w Walk) at_offset(start int, kind Kind) ?Element {
 	w.skip_before(start)
-	mut scan := w
-	for scan.offset == start {
-		node := scan.next()?
-		if node.kind != kind { continue }
-		w = scan
-		return node
+	origin := w
+	for w.offset == start {
+		node := w.next() or { break }
+		if node.kind == kind { return node }
 	}
+	w = origin
 	return none
 }
 
@@ -159,23 +187,6 @@ pub fn (mut w Walk) enclosing(start int, end int) ?Element {
 	if start < node.start || end > node.end { return none }
 	w = node.children()
 	return node
-}
-
-enum ElementClass as u8 {
-	any
-	part
-	node
-	significant
-}
-
-@[inline]
-fn (f ElementClass) accepts(entry NativeEntry) bool {
-	return match f {
-		.any { true }
-		.part { entry.kind != .token || !entry.token.is_trivia() }
-		.node { entry.kind != .token }
-		.significant { entry.kind == .token && !entry.token.is_trivia() }
-	}
 }
 
 pub fn (mut w Walk) seek(kind Kind) ?Element {
@@ -191,9 +202,22 @@ pub fn (mut w Walk) node() ?Element {
 }
 
 pub fn (w Walk) only_node() ?Element {
-	mut walk := w
-	node := walk.node()?
-	return if walk.node() == none { node } else { none }
+	mut only := ?Element(none)
+	mut scan := w
+	for node in scan {
+		if node.kind == .token { continue }
+		if only != none { return none }
+		only = node
+	}
+	return only
+}
+
+pub fn (w Walk) first_token() ?Element {
+	mut scan := w
+	for element in scan {
+		if element.is_significant_token() { return element }
+	}
+	return none
 }
 
 pub fn (mut w Walk) token() ?Element {

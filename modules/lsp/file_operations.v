@@ -9,6 +9,16 @@ pub struct FileOperations[T] {
 	did_rename  T @[json: 'didRename']
 }
 
+fn (c FileOperations[bool]) provider() ?FileProviders {
+	if c == FileOperations[bool]{} { return none }
+	return FileProviders{
+		did_create:  if c.did_create { entry_changes } else { none }
+		did_delete:  if c.did_delete { entry_changes } else { none }
+		will_rename: if c.will_rename { module_moves } else { none }
+		did_rename:  if c.did_rename { local_entries } else { none }
+	}
+}
+
 struct FilePattern {
 	glob    string = '**'
 	matches ?string
@@ -30,19 +40,10 @@ const directories = FileFilter{ pattern: FilePattern{ matches: 'folder' } }
 const v_documents = FileFilter{
 	pattern: FilePattern{ glob: '**/{*.v,*.vv,*.vsh,v.mod,.v.mod.stop}' }
 }
+
 const entry_changes = FileRegistration{[v_documents, directories]}
 const module_moves = FileRegistration{[v_sources, directories]}
 const local_entries = FileRegistration{[FileFilter{}]}
-
-fn (c FileOperations[bool]) provider() ?FileProviders {
-	if c == FileOperations[bool]{} { return none }
-	return FileProviders{
-		did_create:  if c.did_create { entry_changes } else { none }
-		did_delete:  if c.did_delete { entry_changes } else { none }
-		will_rename: if c.will_rename { module_moves } else { none }
-		did_rename:  if c.did_rename { local_entries } else { none }
-	}
-}
 
 pub struct FileRename {
 pub:
@@ -56,6 +57,7 @@ pub:
 }
 
 pub type EntryFilesParams = FileOperationParams[DocumentIdentifier]
+
 pub type RenameFilesParams = FileOperationParams[FileRename]
 
 pub fn (params RenameFilesParams) paths() !PathRenames {

@@ -1,21 +1,11 @@
 module protocol
 
-import json2
 import modules.lsp { Diagnostic, DiagnosticReport }
 import modules.testkit.semantic { LocalModel }
 import modules.testkit.text as textkit { Coordinates, TextModel }
 import modules.text { Encoding }
 
 pub const pull_method = 'textDocument/diagnostic'
-
-pub fn (mut c Client) pull(uri string, prior ?string) !DiagnosticReport {
-	document := lsp.DocumentIdentifier{uri}
-	params := lsp.DiagnosticParams{
-		text_document:      document
-		previous_result_id: prior
-	}
-	return c.result[DiagnosticReport](pull_method, json2.encode(params))
-}
 
 pub struct DiagnosticModel {
 pub:

@@ -527,18 +527,22 @@ fn test_identifier_prefilter_rejects_longer_names_and_keeps_recovery_tokens() {
 
 fn test_identifier_prefilter_never_excludes_scanned_identifiers() {
 	inputs := ['7alue2', '1_foo', '1efoo', '1e2foo', '@find', 'name_0']
-	for source in inputs {
-		verify_identifier_prefilter(Lexed.new(source))
-	}
-}
-
-fn verify_identifier_prefilter(input &Lexed) {
-	source := input.source
+	source := inputs.join(' ')
+	input := Lexed.new(source)
 	for slot, kind in input.kinds {
 		if kind != .identifier { continue }
 		token := input.token(slot)
-		name := Identifier.unescape(source[token.start..token.end])
-		assert Identifier.find(source, name, 0) != none, name
+		text := source[token.start..token.end]
+		name := Identifier.unescape(text)
+		start := token.end - name.len
+		assert Identifier.find(source, name, token.start)? == start
+	}
+	word := 'middle_name'
+	for width in 0 .. 24 {
+		prefix := '中mxme middle_names ' + 'x'.repeat(width)
+		content := prefix + word + ' middle_noise '
+		assert Identifier.find(content, word, 1)? == prefix.len
+		assert Identifier.find(content, word, prefix.len + 1) == none
 	}
 }
 

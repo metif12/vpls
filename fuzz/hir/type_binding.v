@@ -6,7 +6,6 @@ import modules.parser { EntryPoint }
 import modules.resolve { World }
 import modules.testkit.semantic { TypeBindingModel }
 import modules.vfs { FileId }
-import os
 import rand
 
 fn Campaign.type_bindings() ! {
@@ -56,22 +55,4 @@ fn Campaign.type_bindings() ! {
 	}
 	changed := TypeBindingModel{revised, updated_sources}
 	changed.verify(updated) or { return error(@FN) }
-}
-
-fn (paths Corpus) type_bindings() ! {
-	mut total_names := 0
-	for path in paths {
-		text := os.read_file(path)!
-		parsed := EntryPoint.file.source(text)!
-		mut registry := Registry{ file: FileId(1) }
-		source := registry.source(parsed.tree)!
-		world := World.new([Module[&hir.Index]{'input', [source.index]}], none)!
-		model := TypeBindingModel{world, {
-			FileId(1): text
-		}}
-		names := model.verify(source) or { return error(@FN) }
-		total_names += names
-		println('file\t${path}\t${names}')
-	}
-	println('files=${paths.len}; names=${total_names}')
 }

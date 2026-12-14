@@ -169,6 +169,16 @@ pub enum Kind as u8 {
 	sum_type
 }
 
+@[noinit]
+pub struct Revision {
+pub:
+	start  int
+	before int
+	after  int
+	nodes  Walk
+	tail   ?Walk
+}
+
 @[heap; noinit]
 pub struct Tree {
 	base     int
@@ -221,16 +231,6 @@ pub fn (t &Tree) changed_children(previous &Tree) (Walk, int) {
 	prior_text := previous.source.substr_unsafe(start, end)
 	if shared != prior_text { return children, 0 }
 	return rest, end
-}
-
-@[noinit]
-pub struct Revision {
-pub:
-	start  int
-	before int
-	after  int
-	nodes  Walk
-	tail   ?Walk
 }
 
 pub fn (t &Tree) revision(previous &Tree) Revision {

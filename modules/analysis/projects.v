@@ -7,51 +7,37 @@ import modules.vfs { FileId, View }
 struct ProjectQuery {
 	modules ModuleInputs
 mut:
-	value       &Project
+	snapshot    &Project
 	verified_at u64
+}
+
+fn ProjectQuery.capture(mut files Files, inputs ModuleInputs,
+	base ?&Project) !ProjectQuery {
+	value := files.snapshot(inputs, base)!
+	return ProjectQuery{inputs, value, value.revision}
 }
 
 fn (mut q ProjectQuery) refresh(mut files Files) !&Project {
 	files.poll(0)!
 	changes := files.store.changes(q.verified_at)
 	if !changes.complete { return error('project inputs were released') }
-	q.value.world = q.value.world.with_control(files.Control)
-	if q.verified_at == changes.revision { return q.value }
+	q.snapshot.world = q.snapshot.world.with_control(files.Control)
+	if q.verified_at == changes.revision { return q.snapshot }
 	mut sources := []Source{}
 	for id in changes {
 		files.poll(0)!
-		previous := q.value.world.input[Source](id) or { continue }
+		previous := q.snapshot.world.input[Source](id) or { continue }
 		view := files.store.view(id)!
 		if voidptr(view.text) == voidptr(previous.view.text) { continue }
 		sources << files.source(view)!
 	}
 	if sources.len > 0 {
-		value := q.value.refresh(changes.revision, sources)!
+		value := q.snapshot.refresh(changes.revision, sources)!
 		files.poll(0)!
-		q.value = value
+		q.snapshot = value
 	}
 	q.verified_at = changes.revision
-	return q.value
-}
-
-fn (mut q ProjectQuery) retained_bytes(files &Files) uint {
-	mut bytes := uint(0)
-	if colors := q.value.file_colors {
-		bytes = uint(colors.items.cap) * sizeof(ColorLiteral)
-	}
-	changes := files.store.changes(q.verified_at)
-	if !changes.complete { return bytes + q.value.source_bytes() }
-	mut current := true
-	for id in changes {
-		source := q.value.world.input[Source](id) or { continue }
-		current = false
-		if cached := files.files[id] {
-			if cached.value.matches(source.view) { continue }
-		}
-		bytes += uint(source.view.text.content.len)
-	}
-	if current { q.verified_at = changes.revision }
-	return bytes
+	return q.snapshot
 }
 
 @[heap]
@@ -71,18 +57,38 @@ fn (s &DependencyScope) includes(store &vfs.Store, id FileId) !bool {
 type ProjectEntry = storage.CacheEntry[ProjectMemo]
 
 struct ProjectMemo {
+	ProjectQuery
 	root  FileId
 	scope &DependencyScope
-	query ProjectQuery
 }
 
 fn (m &ProjectMemo) cache_cost() uint {
-	world := m.query.value.world
+	world := m.snapshot.world
 	mut bytes := uint(world.file_ids().len) * sizeof(Source)
 	for id in world.file_ids(m.root) {
 		source := world.input[Source](id) or { continue }
 		bytes += source.queries.syntax.tree.packed_bytes()
 	}
+	return bytes
+}
+
+fn (mut m ProjectMemo) overhead(files &Files) ?uint {
+	changes := files.store.changes(m.verified_at)
+	if !changes.complete { return none }
+	mut bytes := uint(0)
+	if colors := m.snapshot.file_colors {
+		bytes = uint(colors.items.cap) * sizeof(ColorLiteral)
+	}
+	mut current := true
+	for id in changes {
+		source := m.snapshot.world.input[Source](id) or { continue }
+		current = false
+		if cached := files.files[id] {
+			if cached.value.matches(source.view) { continue }
+		}
+		bytes += uint(source.view.text.content.len)
+	}
+	if current { m.verified_at = changes.revision }
 	return bytes
 }
 
@@ -93,11 +99,56 @@ mut:
 	scope           &DependencyScope = &DependencyScope{}
 	workspace_query ?ProjectQuery
 	projects        map[FileId]&ProjectEntry
-	active          ?&ProjectEntry
-	resident        ?&ProjectEntry
 	cache           &Cache[ProjectMemo] = &Cache[ProjectMemo]{}
 pub mut:
 	structure u64
+}
+
+pub fn Projects.new(files &Files) &Projects {
+	return &Projects{ files: files }
+}
+
+pub fn (d &Projects) modules() Membership {
+	return d.scope.Membership
+}
+
+pub fn (mut d Projects) install(input Membership, file ?FileId) bool {
+	changed := d.scope.Membership != input
+	if changed { d.scope = &DependencyScope{ Membership: input } }
+	if file != none {
+		d.scope.file = file
+		d.scope.verified_at = d.files.store.changes(0).revision
+		d.scope.structure = d.structure
+	}
+	if changed && input.owners.len == 0 {
+		d.prune(d.cache.latest)
+		d.files.pin(d.owned_inputs())
+	}
+	return changed
+}
+
+pub fn (mut d Projects) needs_discovery(input FileId) !bool {
+	mut scope := d.scope_for(input) or { return true }
+	d.scope = scope
+	if scope.structure != d.structure { return true }
+	file := scope.file or { return true }
+	if file != input && !d.files.store.is_open(file) { return true }
+	store := d.files.store
+	changes := store.changes(scope.verified_at)
+	if scope.verified_at == changes.revision { return false }
+	owner := scope.owners[input] or { return true }
+	if !changes.complete { return true }
+	snapshot := d.cached(owner.root) or { return true }
+	for id in changes {
+		changed := store.open_state_changed_since(id, scope.verified_at)
+		if changed && scope.includes(store, id)! { return true }
+		if id !in scope.owners { continue }
+		source := snapshot.source(id) or { return true }
+		current := store.view(id) or { return true }
+		if !d.files.imports_unchanged(source, current)! { return true }
+	}
+	scope.verified_at = changes.revision
+	return false
 }
 
 fn (d &Projects) scope_for(id FileId) ?&DependencyScope {
@@ -113,147 +164,63 @@ fn (d &Projects) scope_for(id FileId) ?&DependencyScope {
 	return none
 }
 
-pub fn (mut d Projects) needs_discovery(input FileId) !bool {
-	mut scope := d.scope_for(input) or { return true }
-	d.scope = scope
-	if scope.structure != d.structure { return true }
-	file := scope.file or { return true }
-	if file != input && !d.files.store.is_open(file) { return true }
-	store := d.files.store
-	changes := store.changes(scope.verified_at)
-	if scope.verified_at == changes.revision { return false }
-	owner := scope.owners[input] or { return true }
-	memo := d.projects[owner.root] or { return true }
-	if !changes.complete { return true }
-	snapshot := memo.value.query.value
-	for id in changes {
-		changed := store.open_state_changed_since(id, scope.verified_at)
-		if changed && scope.includes(store, id)! { return true }
-		if id !in scope.owners { continue }
-		source := snapshot.source(id) or { return true }
-		current := store.view(id) or { return true }
-		if !d.files.imports_unchanged(source, current)! { return true }
-	}
-	scope.verified_at = changes.revision
-	return false
-}
-
-pub fn Projects.new(files &Files) &Projects {
-	return &Projects{ files: files }
-}
-
-pub fn (mut d Projects) install(input Membership, file ?FileId) bool {
-	changed := d.scope.Membership != input
-	if changed { d.scope = &DependencyScope{ Membership: input } }
-	if file != none {
-		d.scope.file = file
-		d.scope.verified_at = d.files.store.changes(0).revision
-		d.scope.structure = d.structure
-	}
-	if changed && input.owners.len == 0 {
-		d.prune(d.active)
-		d.files.pin(d.owned_inputs())
-	}
-	return changed
-}
-
-pub fn (d &Projects) modules() Membership {
-	return d.scope.Membership
-}
-
 pub fn (p &Projects) cached(root FileId) ?&Project {
 	memo := p.projects[root] or { return none }
-	return memo.value.query.value
+	return memo.value.snapshot
 }
 
 pub fn (mut d Projects) project(view View) !&Project {
 	d.files.poll(0)!
 	mut root := view.id
 	if owner := d.scope.owners[view.id] { root = owner.root }
-	mut previous := d.active
+	mut previous := d.cache.latest
 	if mut entry := d.projects[root] {
 		same := voidptr(entry.value.scope) == voidptr(d.scope)
 		if same { return d.refresh(mut entry) }
 		previous = entry
 	}
-	prior := if memo := previous { memo.value.query.value } else { none }
+	prior := if memo := previous { memo.value.snapshot } else { none }
 	inputs := if scope := d.scope.owners[view.id] {
 		d.scope.groups[scope.context]
 	} else {
 		ModuleInputs([Module[FileId]{view.uri, [view.id]}])
 	}
-	query := d.files.capture(inputs, prior)!
+	query := ProjectQuery.capture(mut d.files, inputs, prior)!
 	d.remove(root)
-	memo := ProjectMemo{root, d.scope, query}
-	mut entry := d.cache.insert(memo, .pinned)
-	d.projects[root] = entry
-	d.focus(mut entry)
-	d.prune(d.active)
+	memo := ProjectMemo{query, root, d.scope}
+	d.projects[root] = d.cache.insert(memo, .evictable)
+	d.prune(d.cache.latest)
 	d.files.pin(d.owned_inputs())
-	return query.value
+	return query.snapshot
+}
+
+pub fn (mut d Projects) workspace(inputs ModuleInputs,
+	base ?&Project) !&Project {
+	if mut query := d.workspace_query {
+		if query.modules == inputs { return query.refresh(mut d.files) }
+	}
+	if mut entry := d.cache.latest {
+		current := entry.value.modules
+		if current == inputs { return d.refresh(mut entry) }
+	}
+	query := ProjectQuery.capture(mut d.files, inputs, base)!
+	d.workspace_query = query
+	d.files.pin(d.owned_inputs())
+	return query.snapshot
 }
 
 fn (mut d Projects) refresh(mut entry ProjectEntry) !&Project {
-	mut query := &entry.value.query
-	revision := query.value.revision
-	value := query.refresh(mut d.files)!
+	revision := entry.value.snapshot.revision
+	value := entry.value.refresh(mut d.files)!
 	if value.revision != revision { entry.changed() }
-	d.focus(mut entry)
+	entry.touch()
 	return value
-}
-
-fn (mut d Projects) focus(mut entry ProjectEntry) {
-	d.active = &entry
-	root := entry.value.root
-	owner := d.resident
-	if owner != none && owner.value.root == root { return }
-	if owner != none && d.covers(owner.value, root) {
-		entry.retain(.evictable)
-		entry.touch()
-		return
-	}
-	d.promote(mut entry)
-}
-
-fn (d &Projects) covers(memo &ProjectMemo, root FileId) bool {
-	if memo.scope.structure != d.structure { return false }
-	world := memo.query.value.world
-	if !world.contains(root) { return false }
-	return world.file_ids(memo.root).any(d.files.store.is_open(it))
-}
-
-fn (mut d Projects) promote(mut entry ProjectEntry) {
-	if mut owner := d.resident { owner.retain(.evictable) }
-	entry.retain(.pinned)
-	d.resident = &entry
 }
 
 fn (mut d Projects) remove(key FileId) {
 	mut entry := d.projects[key] or { return }
-	active, resident := d.active, d.resident
-	if active != none && active.value.root == key { d.active = none }
-	if resident != none && resident.value.root == key { d.resident = none }
 	entry.remove()
 	d.projects.delete(key)
-}
-
-fn (mut f Files) capture(inputs ModuleInputs, base ?&Project) !ProjectQuery {
-	value := f.snapshot(inputs, base)!
-	return ProjectQuery{inputs, value, value.revision}
-}
-
-pub fn (mut f Files) snapshot(inputs ModuleInputs,
-	previous ?&Project) !&Project {
-	mut modules := []Module[Source]{cap: inputs.len}
-	for group in inputs {
-		sources := group.files.map(f.source(f.store.view(it)!)!)
-		modules << Module[Source]{group.path, sources}
-	}
-	revision := f.store.changes(0).revision
-	mut snapshot := Project.new(revision, modules, previous)!
-	f.poll(0)!
-	snapshot.world = snapshot.world.with_control(f.Control)
-	return snapshot
 }
 
 pub fn (mut d Projects) retain_open() {
@@ -264,9 +231,6 @@ pub fn (mut d Projects) retain_open() {
 	}
 	d.workspace_query = none
 	d.prune(none)
-	if mut active := d.active {
-		if d.resident == none { d.promote(mut active) }
-	}
 	d.files.retain(d.owned_inputs())
 }
 
@@ -291,7 +255,7 @@ fn (p &Projects) owned_inputs() map[FileId]bool {
 	mut retained := []bool{len: p.scope.groups.len}
 	for root, entry in p.projects {
 		memo := &entry.value
-		memo.query.modules.retain(mut inputs)
+		memo.modules.retain(mut inputs)
 		if voidptr(memo.scope) != voidptr(p.scope) { continue }
 		scope := p.scope.owners[root] or { continue }
 		retained[scope.context] = true
@@ -307,45 +271,16 @@ fn (p &Projects) owned_inputs() map[FileId]bool {
 	return inputs
 }
 
-pub fn (mut d Projects) workspace(inputs ModuleInputs,
-	base ?&Project) !&Project {
-	if mut query := d.workspace_query {
-		if query.modules == inputs { return query.refresh(mut d.files) }
-	}
-	if mut entry := d.active {
-		current := entry.value.query.modules
-		if current == inputs { return d.refresh(mut entry) }
-	}
-	query := d.files.capture(inputs, base)!
-	d.workspace_query = query
-	d.files.pin(d.owned_inputs())
-	return query.value
-}
-
 pub fn (mut p Projects) trim() []string {
-	if p.cache.cost == 0 { return p.files.trim() }
-	mut retained := uint(0)
-	active, resident := p.active, p.resident
-	for id, mut memo in p.projects {
-		current := active != none && active.value.root == id
-		pinned := resident != none && resident.value.root == id
-		if current && pinned { continue }
-		retained += memo.value.query.retained_bytes(p.files)
-	}
+	if p.projects.len < 2 { return p.files.trim() }
 	limit := p.files.parsing.limit
-	total := p.cache.cost + retained
-	if total <= limit { return p.files.trim() }
-	mut candidate := p.cache.oldest_fitting(total - limit)
-	for p.cache.cost + retained > limit {
-		mut entry := candidate or { break }
-		root := entry.value.root
-		retained -= entry.value.query.retained_bytes(p.files)
-		if active != none && active.value.root == root {
-			p.promote(mut entry)
-		} else {
-			p.remove(root)
-		}
-		candidate = p.cache.oldest
+	last := p.cache.cutoff(limit, p.files) or {
+		return p.files.trim()
+	}
+	for {
+		entry := p.cache.oldest or { break }
+		p.remove(entry.value.root)
+		if entry.value.root == last.value.root { break }
 	}
 	p.files.pin(p.owned_inputs())
 	return p.files.trim()

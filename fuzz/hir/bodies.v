@@ -6,14 +6,6 @@ import modules.testkit.semantic { BodyModel }
 import modules.vfs { FileId }
 import rand
 
-struct BodySample {
-mut:
-	content  string = 'fn f(seed int, err int) {\n'
-	expected map[int]int
-	visible  []map[string]int
-	declared []map[string]bool
-}
-
 type BodyStatement = fn (mut BodySample) !
 
 const body_statements = map[int]BodyStatement{
@@ -24,6 +16,14 @@ const body_statements = map[int]BodyStatement{
 	11: BodySample.locked
 	12: BodySample.assembly
 	13: BodySample.reflection
+}
+
+struct BodySample {
+mut:
+	content  string = 'fn f(seed int, err int) {\n'
+	expected map[int]int
+	visible  []map[string]int
+	declared []map[string]bool
 }
 
 fn (mut s BodySample) statement() ! {
@@ -312,7 +312,7 @@ fn (mut s BodySample) query() {
 	s.content += '\n}\n'
 }
 
-fn Campaign.bodies() ! {
+fn BodySample.run() ! {
 	mut sample := BodySample{
 		visible:  [{
 			'seed': 5

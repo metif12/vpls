@@ -3,7 +3,6 @@ module main
 import modules.ast { Children, Function, Parameter }
 import modules.parser { EntryPoint }
 import modules.testkit.syntax { AstModel }
-import os
 import rand
 
 fn Campaign.typed_views() ! {
@@ -52,16 +51,4 @@ fn Campaign.parameter(parameter Parameter, typ string, index int,
 	assert names.next()?.text() == 'x${index}'
 	assert names.next()?.text() == 'y${index}'
 	assert names.next() == none
-}
-
-fn (paths Corpus) ast() ! {
-	mut total := 0
-	for path in paths {
-		parsed := EntryPoint.file.source(os.read_file(path)!)!
-		model := AstModel{parsed.tree}
-		count := model.verify()
-		total += count
-		println('file\t${path}\t${count}')
-	}
-	println('files=${paths.len}; functions=${total}')
 }

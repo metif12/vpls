@@ -1,13 +1,36 @@
 module main
 
+import modules.lsp { Location }
 import modules.testkit.text as textkit { TextModel }
 import modules.lexer { Pattern }
-import modules.text { Edit, EditBuffer, Encoding, Range, Snapshot }
+import modules.text { Edit, Range, Snapshot, Position }
 import rand
 
 struct PositionEncoding {
 	wire  string
-	units Encoding
+	units text.Encoding
+}
+
+fn (e PositionEncoding) units_in(word string) int {
+	if e.units == .utf8 { return word.len }
+	mut count := 0
+	for byte in word {
+		if byte & 0xc0 == 0x80 { continue }
+		count += 1 + int(e.units == .utf16 && byte >= 0xf0)
+	}
+	return count
+}
+
+fn (e PositionEncoding) locate(uri string, source string,
+	name string) !Location {
+	offset := source.index(name) or { return error('missing ${name}') }
+	prefix := source.substr_unsafe(0, offset)
+	line := prefix.count('\n')
+	start := prefix.last_index_u8(`\n`) + 1
+	column := e.units_in(prefix.substr_unsafe(start, offset))
+	begin := Position{line, column}
+	end := Position{line, column + e.units_in(name)}
+	return Location{uri, Range{begin, end}}
 }
 
 const position_encodings = [
@@ -22,7 +45,7 @@ const text_edit_steps = 8
 fn Campaign.text_edits() ! {
 	mut model := TextModel{Campaign.string(64)!}
 	mut snapshot := Snapshot.new(model.content)!
-	mut buffer := EditBuffer(snapshot)
+	mut buffer := text.EditBuffer(snapshot)
 	for step in 0 .. text_edit_steps {
 		encoding := rand.element(position_encodings)!.units
 		boundaries := model.boundaries(encoding)

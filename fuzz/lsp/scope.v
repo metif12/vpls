@@ -17,6 +17,7 @@ const array_sources = [
 	'[1]ScopeBox{init: box}',
 	'[]ScopeBox{len: 1, init: box}',
 ]
+
 const array_steps = [
 	'[..]',
 	'[0..1]',
@@ -33,6 +34,7 @@ const array_steps = [
 	'.map(if it.score > 0 { it } else { box })',
 	'.repeat(2)',
 ]
+
 const array_reads = ['[0]', '[0] or { box }', '.first()', '.last()']
 
 enum ScopeBinding {
@@ -57,18 +59,41 @@ struct ScopeUse {
 	bind Expect
 }
 
+fn (r ScopeUse) verify(mut client Client, mut issues ProbeIssues) ! {
+	bind := r.bind
+	if bind is CallProbe {
+		return bind.initial.check(mut issues, r.site, bind.args)
+	}
+	if bind is ScopeBinding {
+		r.diagnose(bind, mut issues)!
+		if bind in [.predicate, .optional] { return }
+	}
+	mut targets := []Location{}
+	if bind is Range { targets << Location{scope_document, bind} }
+	site := Location{scope_document, r.site}
+	NavigationCheck.definition.verify(mut client, site, targets)!
+}
+
+fn (r ScopeUse) diagnose(kind ScopeBinding, mut issues ProbeIssues) ! {
+	name := r.name
+	if kind == .missing_member {
+		message := 'type `ScopeBox` has no member `${name}`'
+		return issues.expect(r.site, 'unknown_member', message)
+	}
+	code, message := match kind {
+		.predicate { 'type_mismatch', 'expected `bool`, got `int`' }
+		.optional { 'type_mismatch', optional_box_error }
+		.missing { 'unknown_name', 'unknown name `${name}`' }
+		else { return }
+	}
+	issues.expect(r.site, code, message)!
+}
+
 struct ScopeProgram {
 mut:
 	lines []string = ['module main']
 	uses  []ScopeUse
 	outer map[string]Expect
-}
-
-fn MutationSequence.pipeline() !MutationSequence {
-	count := 2 + rand.intn(5)!
-	mut slots := []int{cap: count}
-	for _ in 0 .. count { slots << rand.intn(array_steps.len)! }
-	return MutationSequence{slots, rand.u32()}
 }
 
 fn ScopeProgram.generate(plan MutationSequence) !ScopeProgram {
@@ -276,33 +301,4 @@ fn (p ScopeProgram) check(mut session SemanticSession) ! {
 	mut issues := ProbeIssues.from(report)!
 	for read in p.uses { read.verify(mut session.client, mut issues)! }
 	issues.finish()!
-}
-
-fn (r ScopeUse) verify(mut client Client, mut issues ProbeIssues) ! {
-	bind := r.bind
-	if bind is CallProbe {
-		return bind.initial.check(mut issues, r.site, bind.args)
-	}
-	if bind is ScopeBinding {
-		r.diagnose(bind, mut issues)!
-		if bind in [.predicate, .optional] { return }
-	}
-	mut targets := []Location{}
-	if bind is Range { targets << Location{scope_document, bind} }
-	site := Location{scope_document, r.site}
-	NavigationCheck.definition.verify(mut client, site, targets)!
-}
-
-fn (r ScopeUse) diagnose(kind ScopeBinding, mut issues ProbeIssues) ! {
-	name := r.name
-	code, message := match kind {
-		.implicit { return }
-		.predicate { 'type_mismatch', 'expected `bool`, got `int`' }
-		.optional { 'type_mismatch', optional_box_error }
-		.missing { 'unknown_name', 'unknown name `${name}`' }
-		.missing_member {
-			'unknown_member', 'type `ScopeBox` has no member `${name}`'
-		}
-	}
-	issues.expect(r.site, code, message)!
 }

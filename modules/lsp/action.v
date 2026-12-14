@@ -3,25 +3,9 @@ module lsp
 import modules.text { Replacement }
 import modules.hir { Span }
 
-pub type ActionKind = string
-
 pub const quickfix = ActionKind('quickfix')
 pub const organize_imports = ActionKind('source.organizeImports')
 pub const fix_all = ActionKind('source.fixAll.vpls')
-
-fn (kind ActionKind) matches(filters []string) bool {
-	for parent in filters {
-		if parent == '' || parent == kind { return true }
-		if !kind.starts_with(parent) { continue }
-		if kind[parent.len] == `.` { return true }
-	}
-	return false
-}
-
-pub fn (kind ActionKind) scope(selection Span, file_end int) Span {
-	if kind == quickfix { return selection }
-	return Span{0, file_end}
-}
 
 pub struct CodeActionCapabilities {
 	literals ?LiteralCapabilities @[json: 'codeActionLiteralSupport']
@@ -55,13 +39,13 @@ pub:
 	context CodeActionContext @[required]
 }
 
+struct ReportedDiagnostic {
+	range InputRange @[required]
+}
+
 pub struct CodeActionContext {
 	diagnostics []ReportedDiagnostic @[required]
 	only        ?[]string
-}
-
-struct ReportedDiagnostic {
-	range InputRange @[required]
 }
 
 pub fn (c CodeActionContext) requested(kinds []ActionKind) []ActionKind {
@@ -82,6 +66,22 @@ pub:
 	kind  ActionKind @[required]
 	edit  ?WorkspaceEdit
 	data  ?ActionAnchor
+}
+
+pub type ActionKind = string
+
+fn (kind ActionKind) matches(filters []string) bool {
+	for parent in filters {
+		if parent == '' || parent == kind { return true }
+		if !kind.starts_with(parent) { continue }
+		if kind[parent.len] == `.` { return true }
+	}
+	return false
+}
+
+pub fn (kind ActionKind) scope(selection Span, file_end int) Span {
+	if kind == quickfix { return selection }
+	return Span{0, file_end}
 }
 
 pub fn (kind ActionKind) offer(fixes []Replacement,

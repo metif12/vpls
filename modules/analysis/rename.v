@@ -1,9 +1,8 @@
 module analysis
 
-import modules.hir { TypeClass, Occurrence, Span, LocalRename, SymbolId }
-import strings
-import modules.sequence { sort_unique }
-import modules.task { Control }
+import modules.hir { Occurrence, Span, LocalRename }
+import modules.resolve { RenameCheck }
+import modules.sequence { partition_point, sort_unique }
 import modules.lexer { Identifier }
 import modules.syntax { Element }
 
@@ -13,25 +12,6 @@ pub struct RenameTarget {
 	region Element
 pub:
 	range Span
-}
-
-pub fn (r Resolved) prepare_rename(parsed &File,
-	control Control) !RenameTarget {
-	if voidptr(r.source.view.text) != voidptr(parsed.text) {
-		return error('rename snapshot mismatch')
-	}
-	if parsed.syntax.entry != .file {
-		return error('rename requires complete syntax')
-	}
-	site := r.site
-	origin := r.source.index().origin(site.source.owner) or {
-		return error('missing enclosing declaration')
-	}
-	region := parsed.rename_region(origin.range)!
-	local := LocalRename.new(site, control)!
-	target := RenameTarget{local, region, r.link.source}
-	target.coverage(local.name)!
-	return target
 }
 
 pub fn (t &RenameTarget) edits(name Identifier) ![]Span {
@@ -67,64 +47,32 @@ fn (t &RenameTarget) coverage(name string) ! {
 	}
 }
 
-pub fn (d Declaration) check_rename() ! {
-	item := d.item
-	Identifier.new(item.names[d.symbol.slot])!
-	if item.modifiers.has(.conditional) || item.modifiers.has(.incomplete) {
-		return error('ambiguous declaration')
-	}
-	match item.kind {
-		.foreign_function, .foreign_struct, .foreign_union, .embedded_type {
-			return error('rename requires an independent V declaration')
-		}
-		else {}
-	}
-	if item.parent < 0 { return }
-	if d.source.index().surface.items[item.parent].kind == .interface_declaration {
-		return error('interface contracts require coordinated renames')
-	}
-}
-
 struct RenamePreview {
-	original string
-	updated  string
+	NamedRegions
+	RenameCheck
 mut:
 	inputs   []Source
 	expected []Occurrence
 }
 
-pub fn (p &Project) rename(symbol SymbolId, name Identifier) !References {
-	decl := p.declared(symbol) or { return error('stale declaration') }
-	decl.check_rename()!
-	spelling := decl.item.names[symbol.slot]
-	if TypeClass.builtin(name.name) != none { return error('reserved type name') }
-	if spelling[0].is_capital() != name.name[0].is_capital() {
-		return error('rename must preserve V type and value naming')
-	}
-	p.world.check_contract_rename(symbol)!
-	found := p.declaration_references(symbol)
-	if found.dispatch.has(.shared) {
-		return error('generic member has multiple targets')
-	}
+fn (mut preview RenamePreview) verify(found References) ! {
+	p := preview.project
 	control := p.world.control
-	control.poll(0)!
-	if found.items.len == 0 { return error('no declaration occurrences') }
-	mut preview := RenamePreview{
-		original: spelling
-		updated:  name.text
-		expected: []Occurrence{cap: found.items.len}
+	symbol := preview.decl.symbol
+	name := preview.updated
+	mut files := preview.files()
+	if files.len != p.world.file_ids().len {
+		files = files.clone()
+		for group in found.by_file() { files << group[0].file }
+		sort_unique(mut files)
 	}
-	query := decl.regions(p)
-	mut files := decl.reference_files(p.world).clone()
-	for group in found.by_file() { files << group[0].file }
-	sort_unique(mut files)
 	for id in files {
 		control.poll(0)!
 		source := p.source(id) or { return error('missing rename input') }
-		p.world.check_rename_scope(id, symbol, name)!
+		preview.scope(id)!
 		sites := found.in_file(id).items
-		query.check_coverage(source, sites)!
-		preview.edit(source, sites, control)!
+		preview.check_coverage(source, sites)!
+		if sites.len > 0 { preview.edit(source, sites)! }
 	}
 	project := p.refresh(p.revision, preview.inputs)!
 	source := project.source(symbol.owner.file) or {
@@ -140,66 +88,73 @@ pub fn (p &Project) rename(symbol SymbolId, name Identifier) !References {
 	if spelling_changed || actual.items != preview.expected {
 		return error('rename would change name resolution')
 	}
-	return found
 }
 
-fn (q NamedRegions) check_coverage(source Source, sites []Occurrence) ! {
+fn (q &RenamePreview) check_coverage(source Source, sites []Occurrence) ! {
 	content := source.view.text.content
-	mut start := 0
+	mut hit := Identifier.find(content, q.name, 0) or { return }
 	for site in sites {
-		hit := Identifier.find(content, q.name, start) or { return }
 		if hit + q.name.len != site.range.end { break }
-		start = site.range.end
+		hit = Identifier.find(content, q.name, site.range.end) or { return }
 	}
-	Identifier.find(content, q.name, start) or { return }
-	p := q.project
-	symbol := q.decl.symbol
-	name := q.decl.item.names[symbol.slot]
-	control := p.world.control
+	control := q.project.world.control
 	root := source.region(Span{0, content.len}, control)!
 	mut walk := root.walk()
+	before := fn (site Occurrence, at int) bool {
+		return site.range.end <= at
+	}
 	mut slot := 0
-	file := source.view.id
 	for step := 0; ; step++ {
 		control.poll(step)!
+		walk.skip_siblings(hit)
 		node := walk.next() or { break }
 		if node.kind in [.import_declaration, .module_declaration] {
 			walk.skip_children(node)
 			continue
 		}
-		if !node.token.is_word() || !node.matches(name) { continue }
-		for slot < sites.len && sites[slot].range.end <= node.start { slot++ }
-		if slot < sites.len && sites[slot].range.start == node.start { continue }
-		link := p.definition(file, node.start) or {
-			return error('unresolved `${name}` in ${source.view.uri}')
-		}
-		other := link.target.symbol
-		if other == symbol { return error('incomplete declaration references') }
-		target := p.declared(other) or { continue }
-		if target.item.kind != .embedded_type { continue }
-		base := p.type_definition(file, node.start) or { continue }
-		if base.target.symbol == symbol {
-			return error('rename would change an embedded field selector')
-		}
+		if !node.token.is_word() || !node.matches(q.original) { continue }
+		at := node.start
+		stale := slot < sites.len && sites[slot].range.end <= at
+		if stale { slot += partition_point(sites[slot..], at, before) }
+		if slot < sites.len && sites[slot].range.start == at { continue }
+		q.check_unedited(source, at)!
 	}
 }
 
-fn (mut p RenamePreview) edit(source Source, sites []Occurrence, control Control) ! {
-	if sites.len == 0 { return }
+fn (q &RenamePreview) check_unedited(source Source, at int) ! {
+	p := q.project
+	file := source.view.id
+	symbol := q.decl.symbol
+	link := p.definition(file, at) or {
+		return error('unresolved `${q.original}` in ${source.view.uri}')
+	}
+	other := link.target.symbol
+	if other == symbol { return error('incomplete declaration references') }
+	target := p.declared(other) or { return }
+	if target.item.kind != .embedded_type { return }
+	base := p.type_definition(file, at) or { return }
+	if base.target.symbol == symbol {
+		return error('rename would change an embedded field selector')
+	}
+}
+
+fn (mut p RenamePreview) edit(source Source, sites []Occurrence) ! {
+	control := p.project.world.control
 	content := source.view.text.content
-	delta := p.updated.len - p.original.len
-	mut result := strings.new_builder(content.len + delta * sites.len)
+	delta := p.updated.text.len - p.original.len
+	mut parts := []string{cap: sites.len + 1}
 	mut end := 0
 	for slot, site in sites {
 		range := site.range
 		if range.start < end { return error('overlapping rename sites') }
-		if range.text(content) != p.original { return error('rename spelling changed') }
-		result.write_string2(content.substr_unsafe(end, range.start), p.updated)
+		written := range.text(content)
+		if written != p.original { return error('rename spelling changed') }
+		parts << content.substr_unsafe(end, range.start)
 		start := range.start + slot * delta
-		renamed := Span{start, start + p.updated.len}
+		renamed := Span{start, start + p.updated.text.len}
 		p.expected << Occurrence{source.view.id, renamed, site.kind}
 		end = range.end
 	}
-	result.write_string(content.substr_unsafe(end, content.len))
-	p.inputs << source.revise(result.str(), control)!
+	parts << content.substr_unsafe(end, content.len)
+	p.inputs << source.revise(parts.join(p.updated.text), control)!
 }

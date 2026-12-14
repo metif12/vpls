@@ -55,6 +55,18 @@ pub enum LocalKind as u8 {
 	contextual
 }
 
+fn (kind LocalKind) label() string {
+	return match kind {
+		.receive { 'receive binding' }
+		.reflection { 'reflection binding' }
+		.type_name { 'local type' }
+		.type_parameter { 'type parameter' }
+		.guard { 'guard binding' }
+		.implicit { 'implicit binding' }
+		else { kind.str() }
+	}
+}
+
 @[noinit]
 pub struct Local {
 pub:
@@ -123,6 +135,24 @@ pub:
 	types        SparseMap[LocalId, ValueOrigin]
 }
 
+pub enum ArgumentBinding as u8 {
+	unknown
+	array
+	ordinary
+}
+
+pub struct ArgumentSite {
+pub:
+	slot    int
+	binding ArgumentBinding
+}
+
+enum NameUse {
+	lookup
+	type_name
+	value
+}
+
 @[heap; noinit]
 pub struct Body {
 	BodyDetails
@@ -134,30 +164,6 @@ pub:
 	range           Span
 	inputs          BodyInputs
 	shorthand       []ReferenceId
-}
-
-fn (mut l BodyLowering) build(owner ItemId, range Span) &Body {
-	l.scopes.index_subtrees()
-	references := SiteRanges.indexed(mut l.reference_spans)
-	NameSite.order(mut l.argument_sites)
-	mut calls := []ReferenceId{cap: l.argument_sites.len}
-	for site in l.argument_sites {
-		call := references.at(site.selection.start) or { continue }
-		l.scopes[site.id.index].argument = calls.len
-		calls << call.id
-	}
-	mut body := Body{
-		shorthand:       calls
-		BodyDetails:     l.BodyDetails
-		local_sites:     SiteRanges.indexed(mut l.local_spans)
-		reference_sites: references
-		owner:           owner
-		range:           range
-		names:           LocalNames.from(l.locals)
-	}
-	body.bind_captures()
-	for guard in l.guards { l.apply(guard, mut body) }
-	return &Body{ ...body, inputs: l.required.resolve(&l.BodyDetails) }
 }
 
 fn (mut body Body) bind_captures() {
@@ -190,18 +196,6 @@ pub fn (b &Body) cache_cost() uint {
 		bytes += uint(entry.value.terms.cap) * sizeof(TypeArgument)
 	}
 	return bytes + b.local_sites.cost() + b.reference_sites.cost()
-}
-
-pub enum ArgumentBinding as u8 {
-	unknown
-	array
-	ordinary
-}
-
-pub struct ArgumentSite {
-pub:
-	slot    int
-	binding ArgumentBinding
 }
 
 pub fn (b &Body) argument_site(local Local) ?ArgumentSite {
@@ -269,20 +263,6 @@ pub fn (body &Body) original(id LocalId) ?LocalId {
 	return none
 }
 
-enum NameUse {
-	lookup
-	type_name
-	value
-}
-
-@[noinit]
-pub struct NameScope {
-	body  &Body
-	scope ScopeId
-	at    int
-	use   NameUse
-}
-
 pub fn (body &Body) names_at(id ReferenceId) NameScope {
 	ref := body.reference(id)
 	use := match ref.kind {
@@ -315,19 +295,6 @@ pub fn (body &Body) resolve(id ReferenceId) ?LocalId {
 	return names.binding(names.visible(ref.name)?)
 }
 
-pub fn (s NameScope) binding(first LocalEntry) ?LocalId {
-	if first.duplicate { return none }
-	local := s.body.local(first.id)
-	if local.kind in [.type_name, .type_parameter] { return first.id }
-	if s.use == .type_name { return none }
-	boundary := s.body.scopes[s.scope.index].boundary
-	return if local.scope.index < boundary.index { none } else { first.id }
-}
-
-pub fn (s NameScope) visible(name &string) ?LocalEntry {
-	return s.body.names.group(*name).visible(s)
-}
-
 pub fn (body &Body) definition_at(offset int) ?LocalMatch {
 	site := if declaration := body.local_sites.at(offset) {
 		declaration
@@ -340,6 +307,35 @@ pub fn (body &Body) definition_at(offset int) ?LocalMatch {
 	if body.local(original).kind == .pattern { return none }
 	local := LocalSource{body, original}
 	return local.at(site.selection)
+}
+
+pub fn (b &Body) arguments(range Span) []ValueInput {
+	return b.evidence[range.start..range.end]
+}
+
+pub fn (b &Body) annotation(id ReferenceId) TypeShape {
+	return b.annotations.get(id) or { nominal_shape }
+}
+
+@[noinit]
+pub struct NameScope {
+	body  &Body
+	scope ScopeId
+	at    int
+	use   NameUse
+}
+
+pub fn (s NameScope) binding(first LocalEntry) ?LocalId {
+	if first.duplicate { return none }
+	local := s.body.local(first.id)
+	if local.kind in [.type_name, .type_parameter] { return first.id }
+	if s.use == .type_name { return none }
+	boundary := s.body.scopes[s.scope.index].boundary
+	return if local.scope.index < boundary.index { none } else { first.id }
+}
+
+pub fn (s NameScope) visible(name &string) ?LocalEntry {
+	return s.body.names.group(*name).visible(s)
 }
 
 pub fn (s NameScope) completions(prefix string, limit int) Candidates {
@@ -365,14 +361,6 @@ pub fn (s NameScope) completions(prefix string, limit int) Candidates {
 		candidates << Candidate{ name: name, kind: .variable }
 	}
 	return Candidates{candidates, false}
-}
-
-pub fn (b &Body) arguments(range Span) []ValueInput {
-	return b.evidence[range.start..range.end]
-}
-
-pub fn (b &Body) annotation(id ReferenceId) TypeShape {
-	return b.annotations.get(id) or { nominal_shape }
 }
 
 @[noinit]
@@ -402,7 +390,7 @@ pub fn (s &SiteRanges[T]) selection(id T) ?Span {
 	return if site.id.index == id.index { site.selection } else { none }
 }
 
-pub fn (s &SiteRanges[T]) at(offset int) ?NameSite[T] {
+pub fn (s SiteRanges[T]) at(offset int) ?NameSite[T] {
 	return NameSite.at(s.ordered, offset)
 }
 

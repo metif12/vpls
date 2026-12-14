@@ -4,36 +4,22 @@ import encoding.utf8
 import hash { sum64_string }
 import modules.sequence { partition_point }
 
-@[noinit]
-pub struct Source {
-pub:
-	content string
-}
-
 pub type ContentStamp = string
 
 pub fn ContentStamp.new(content string) ContentStamp {
 	return ContentStamp(sum64_string(content, 0).hex())
 }
 
+@[noinit]
+pub struct Source {
+pub:
+	content string
+}
+
 fn (s Source) lines() []int {
-	mut rows := []int{}
 	content := s.content
-	if content.len >= piece_copy_bytes {
-		rows.ensure_cap(1 + content.count('\n'))
-	}
+	mut rows := []int{cap: 1 + content.count('\n')}
 	rows << 0
-	if !content.contains_u8(`\r`) {
-		mut start := 0
-		for start < content.len {
-			tail := content.substr_unsafe(start, content.len)
-			newline := tail.index_u8(`\n`)
-			if newline < 0 { break }
-			start += newline + 1
-			rows << start
-		}
-		return rows
-	}
 	for offset, byte in content {
 		next := offset + 1
 		if byte == `\n` { rows << next }
@@ -63,6 +49,11 @@ pub fn (s Source) indexed() &Snapshot {
 	return &Snapshot{s, s.lines(), []}
 }
 
+fn (s Source) splits_position(at int) bool {
+	if at == 0 || at >= s.content.len { return false }
+	return s.content[at] & 0xc0 == 0x80 || s.inside_crlf(at)
+}
+
 fn (s Source) inside_crlf(at int) bool {
 	if at <= 0 || at >= s.content.len { return false }
 	return s.content[at] == `\n` && s.content[at - 1] == `\r`
@@ -76,6 +67,13 @@ fn (s Source) advance(origin Position, start int, offset int,
 	}
 	span := s.content.substr_unsafe(start, offset)
 	return Position{origin.line, origin.character + encoding.count(span)}
+}
+
+pub struct Line {
+pub:
+	start int
+	end   int
+	next  int
 }
 
 @[heap; noinit]
@@ -154,13 +152,6 @@ fn (s &Snapshot) line_at(offset int) int {
 	return s.prefix.len + partition_point(s.suffix, offset, before) - 1
 }
 
-pub struct Line {
-pub:
-	start int
-	end   int
-	next  int
-}
-
 pub fn (s &Snapshot) line_containing(offset int) ?Line {
 	if offset < 0 || offset > s.content.len { return none }
 	row := s.line_at(offset)
@@ -169,13 +160,17 @@ pub fn (s &Snapshot) line_containing(offset int) ?Line {
 
 pub fn (s &Snapshot) next_line(start int) !int {
 	Source.boundary(s.content, start)!
-	next := s.line_at(start) + 1
-	return if next < s.line_count() { s.line(next) } else { max_int }
+	return s.line_start(s.line_at(start) + 1) or { max_int }
 }
 
+pub fn (s &Snapshot) line_start(row int) ?int {
+	if row < s.prefix.len { return s.prefix[row] or { none } }
+	return s.suffix[row - s.prefix.len] or { none }
+}
+
+@[inline]
 fn (s &Snapshot) line(row int) int {
-	if row < s.prefix.len { return s.prefix[row] }
-	return s.suffix[row - s.prefix.len] or { s.content.len }
+	return s.line_start(row) or { s.content.len }
 }
 
 fn (s &Snapshot) line_end(row int) int {

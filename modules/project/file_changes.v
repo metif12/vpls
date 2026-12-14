@@ -16,8 +16,7 @@ fn (mut paths EntryPaths) entry(path string) !LocalPath {
 		paths.parents[dir] = resolved
 		resolved
 	}
-	if dir == parent { return LocalPath(path) }
-	return LocalPath(os.join_path_single(parent, os.file_name(path)))
+	return LocalPath(path).rebase(dir, parent)
 }
 
 pub fn (mut paths EntryPaths) resolve_uri(uri string) !string {

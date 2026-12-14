@@ -7,6 +7,12 @@ mut:
 	values [page_size]T
 }
 
+pub struct PageWrite[T] {
+pub:
+	slot  int
+	value T
+}
+
 pub struct Pages[T] {
 	blocks []&Page[T]
 pub:
@@ -31,12 +37,6 @@ pub fn Pages.from[T](groups ...[]T) Pages[T] {
 pub fn (p &Pages[T]) at(index int) T {
 	assert index >= 0 && index < p.len
 	return p.blocks[index / page_size].values[index % page_size]
-}
-
-pub struct PageWrite[T] {
-pub:
-	slot  int
-	value T
 }
 
 pub fn (p &Pages[T]) update(mut writes []PageWrite[T]) !Pages[T] {

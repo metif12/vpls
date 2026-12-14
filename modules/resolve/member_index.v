@@ -17,19 +17,25 @@ struct MemberBase {
 	arguments ?&Substitution
 }
 
+struct MemberEntry {
+	definition Definition
+	previous   ?int
+}
+
 struct MemberNames {
 	base ?MemberBase
 mut:
-	entries  map[string][]Definition
+	entries  map[string]int
+	variants []MemberEntry
 	names    SortedStrings
 	complete bool = true
 }
 
 fn (mut s MemberNames) append(name string, definition Definition) {
 	key := definition.kind.member_name(name)
-	mut group := s.entries[key] or { []Definition{} }
-	group << definition
-	s.entries[key] = group
+	previous := if slot := s.entries[key] { ?int(slot) } else { none }
+	s.entries[key] = s.variants.len
+	s.variants << MemberEntry{definition, previous}
 }
 
 fn (mut names MemberNames) embedded(kind NominalKind, index &Index, slot int) {
@@ -47,13 +53,11 @@ fn (mut names MemberNames) method(world &World, owner ItemId, receiver ItemId) {
 	hint := item.method or { return }
 	context := TypeContext.from(index, owner) or { return }
 	receiver_type := hint.receiver.TypeName
-	declared_type := world.type_name(context, receiver_type)
+	declared_type := caller.type_name(context, receiver_type)
 	if declared_type !is Definition { return }
 	if declared_type.id.owner != receiver { return }
 	mut flags := item.modifiers
-	if hint.kind == .parameterized {
-		flags.set(.parameterized)
-	}
+	if hint.kind == .parameterized { flags.set(.parameterized) }
 	kind := if hint.kind == .static_function {
 		DeclarationKind.function
 	} else {
@@ -73,19 +77,6 @@ fn (mut s MemberNames) collect(prefixes [2]string, mut keys []string) {
 	}
 }
 
-fn (w &World) container_methods() ?&MemberNames {
-	mut members := w.facts.members
-	if cached := members.containers { return cached }
-	mut names := &MemberNames{}
-	for slot in 0 .. w.ids.len {
-		if w.control.checkpoint(0) { return none }
-		index := w.inputs.candidate(slot, .receiver) or { continue }
-		names.include_containers(index, w.control)?
-	}
-	members.containers = names
-	return names
-}
-
 fn (mut s MemberNames) include_containers(index &Index, control Control) ? {
 	for i, slot in index.surface.container_methods {
 		if control.checkpoint(i) { return none }
@@ -101,10 +92,15 @@ fn (s &MemberNames) select[T](query &T, world &World) MemberSelection {
 	restricted := query.access !in [.contract, .layout]
 	if !s.complete { return uncertain_member }
 	mut selected := MemberSelection{}
-	group := s.entries[query.name] or { return selected }
-	for slot, entry in group {
+	first := s.entries[query.name] or { return selected }
+	mut next := ?int(first)
+	for step := 0; ; step++ {
+		slot := next or { break }
+		if world.control.checkpoint(step) { return uncertain_member }
+		variant := s.variants[slot]
+		next = variant.previous
+		entry := variant.definition
 		if query.kind != entry.kind { continue }
-		if world.control.checkpoint(slot) { return uncertain_member }
 		fit := query.bind(world, entry) or { continue }
 		private := restricted && !entry.modifiers.has(.exported)
 		owner := entry.id.owner.file
@@ -115,6 +111,28 @@ fn (s &MemberNames) select[T](query &T, world &World) MemberSelection {
 		selected = selected.merge(MemberSelection{fit.rank, found})
 	}
 	return selected
+}
+
+enum Promotion {
+	fields
+	methods
+	names
+}
+
+@[flag]
+enum MemberVisit as u8 {
+	selected
+	expanded
+}
+
+struct MemberPlan {
+	root  int
+	slots []int
+}
+
+struct EmbeddedScope {
+	source int
+	target int
 }
 
 @[heap]
@@ -153,12 +171,6 @@ fn (mut m MemberIndex) validate_embeddings(first int) {
 	}
 }
 
-enum Promotion {
-	fields
-	methods
-	names
-}
-
 fn (mut m MemberIndex) promoted(root int, mode Promotion,
 	control Control) ?[]int {
 	if plan := m.plans[int(mode)] {
@@ -186,6 +198,19 @@ fn (mut m MemberIndex) promoted(root int, mode Promotion,
 	}
 	m.plans[int(mode)] = MemberPlan{root, slots}
 	return slots
+}
+
+fn (w &World) container_methods() ?&MemberNames {
+	mut members := w.facts.members
+	if cached := members.containers { return cached }
+	mut names := &MemberNames{}
+	for slot in 0 .. w.ids.len {
+		if w.control.checkpoint(0) { return none }
+		index := w.inputs.candidate(slot, .receiver) or { continue }
+		names.include_containers(index, w.control)?
+	}
+	members.containers = names
+	return names
 }
 
 fn (w &World) member_scope(owner ItemId) ?int {
@@ -233,7 +258,12 @@ fn (w &World) scope_names(slot int) ?&MemberNames {
 	owner := index.slot(scope.owner)?
 	receiver := &index.surface.items[owner]
 	base := file.base_scope(scope.Nominal)
-	mut names := &MemberNames{ base: base }
+	methods := w.symbols(file.module)?.receiver_methods(receiver)
+	mut names := &MemberNames{
+		base:     base
+		variants: []MemberEntry{cap: methods.len}
+	}
+	names.entries.reserve(u32(methods.len))
 	for i in index.children(owner, w.control) {
 		item := &index.surface.items[i]
 		if NominalKind.owner(item.kind) != none { continue }
@@ -243,37 +273,13 @@ fn (w &World) scope_names(slot int) ?&MemberNames {
 		}
 		Definition.collect(mut names, index, i)
 	}
-	for i, method in w.symbols(file.module)?.receiver_methods(receiver) {
+	for i, method in methods {
 		if w.control.checkpoint(i) { return none }
 		names.method(w, method, scope.owner)
 	}
 	if w.control.checkpoint(0) { return none }
 	members.scopes[slot].names = names
 	return names
-}
-
-fn (s FileScope) base_scope(nominal Nominal) ?MemberBase {
-	w := s.world
-	if nominal.kind != .alias { return none }
-	typ := w.alias_type(nominal.owner, .declared)?
-	base := s.member_owner(typ)?
-	return MemberBase{w.member_scope(base.owner)?, typ.arguments}
-}
-
-@[flag]
-enum MemberVisit as u8 {
-	selected
-	expanded
-}
-
-struct MemberPlan {
-	root  int
-	slots []int
-}
-
-struct EmbeddedScope {
-	source int
-	target int
 }
 
 fn (w &World) embeddings(scope MemberScope) ?[]EmbeddedScope {

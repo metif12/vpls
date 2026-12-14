@@ -9,7 +9,7 @@ import modules.project { Module }
 import modules.text { Encoding }
 import modules.vfs { Store }
 import rand
-import modules.testkit.tokens { TokenModel, TokenDelta }
+import modules.testkit.tokens { Highlights, TokenModel, TokenDelta }
 
 fn Campaign.semantic_tokens() ! {
 	mut content := '/* 中😀\r\n\r\ncomment */\nconst value = 7\n'
@@ -40,16 +40,16 @@ fn Campaign.semantic_tokens() ! {
 	source := registry.source(view)!
 	inputs := [Module[analysis.Source]{'app', [source]}]
 	snapshot := Project.new(view.revision, inputs, none)!
-	highlights := tokens.highlights(snapshot, id, Span{0, content.len})!
+	highlights := Highlights.read(snapshot, id, Span{0, content.len})!
 	for point in parameters {
-		selected := tokens.highlights(snapshot, id, Span{point, point + 1})!
+		selected := Highlights.read(snapshot, id, Span{point, point + 1})!
 		assert selected.len == 1
 		assert selected[0].kind == .parameter
 		assert selected[0].modifiers.has(.declaration)
 	}
 	for encoding in [Encoding.utf8, .utf16, .utf32] {
-		data := tokens.encode(options, highlights, view.text, encoding)!
 		model := TokenModel{view.text, encoding}
+		data := model.encode(options, highlights)!
 		kinds := model.verify(data)
 		provider := options.provider or { panic('missing provider') }
 		legend := provider.legend.token_types
@@ -70,18 +70,8 @@ fn Campaign.token_delta(data []u32) ! {
 	mutation := rand.intn(4)!
 	if mutation & 1 != 0 { changed.delete(index) }
 	if mutation & 2 != 0 { changed.insert(index, rand.u32()) }
-	before, after := tokens.data(data), tokens.data(changed)
-	delta := after.delta('new', before).decode[TokenDelta]()!
-	assert delta.edits.len == int(changed != data)
-	start, deleted, _ := tokens.changed_numbers(data, changed)
-	mut rebuilt := data.clone()
-	for edit in delta.edits {
-		assert edit.start == start
-		assert edit.delete_count == deleted
-		rebuilt.delete_many(edit.start, edit.delete_count)
-		rebuilt.insert(edit.start, edit.data)
-	}
-	assert rebuilt == changed
+
+	TokenDelta.check(data, changed)!
 }
 
 fn Campaign.token_text(content string, options lsp.TokenOptions) ! {
@@ -93,7 +83,7 @@ fn Campaign.token_text(content string, options lsp.TokenOptions) ! {
 	source := registry.source(view)!
 	inputs := [Module[analysis.Source]{'app', [source]}]
 	snapshot := Project.new(view.revision, inputs, none)!
-	highlights := tokens.highlights(snapshot, id, Span{0, content.len})!
-	data := tokens.encode(options, highlights, view.text, .utf16)!
-	TokenModel{view.text, .utf16}.verify(data)
+	highlights := Highlights.read(snapshot, id, Span{0, content.len})!
+	model := TokenModel{view.text, .utf16}
+	model.verify(model.encode(options, highlights)!)
 }

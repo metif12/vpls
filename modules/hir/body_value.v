@@ -1,6 +1,6 @@
 module hir
 
-import modules.ast { Children, NamePath, NominalHead, Selector }
+import modules.ast { NamePath, NominalHead, Selector }
 import modules.syntax { Element, Kind, Walk }
 
 pub enum ValueUse as u8 {
@@ -42,9 +42,7 @@ fn ValueUse.from(node Element) ?ValueUse {
 		else { return none }
 	}
 	prefix := use in [.address, .dereference]
-	if prefix != (node.kind == .prefix_expression) {
-		return none
-	}
+	if prefix != (node.kind == .prefix_expression) { return none }
 	return use
 }
 
@@ -54,19 +52,8 @@ fn (use ValueUse) indexed(arguments Walk) ?ValueUse {
 	argument := children.node()?
 	single := children.node() == none
 	indexable := single && ast.TypeRef.cast(argument) == none
-	if indexable {
-		return use
-	}
+	if indexable { return use }
 	return if use == .application { ValueUse.specialize } else { none }
-}
-
-pub enum Literal as u8 {
-	integer
-	floating
-	boolean
-	text
-	rune_value
-	c_string
 }
 
 pub struct Never {}
@@ -96,25 +83,13 @@ fn (o ValueOrigin) direct_reference() ?ReferenceId {
 	return o.reference()
 }
 
-fn (mut l BodyLowering) project(origin ValueOrigin,
-	use ValueUse) ValueOrigin {
-	if use == .identity { return origin }
-	last := origin.end - 1
-	previous := l.projections[last] or { ValueUse.invalid }
-	if previous == .checked_index && use == .option { return origin }
-	indexed := !origin.plain() && previous in [.index, .application]
-	indexed_use := match use {
-		.option { ValueUse.invalid }
-		.result, .unwrap { ValueUse.checked_index }
-		else { use }
-	}
-	if indexed && indexed_use != use {
-		l.projections[last] = indexed_use
-		return origin
-	}
-	start := if origin.plain() { l.projections.len } else { origin.start }
-	l.projections << use
-	return ValueOrigin{start, l.projections.len, origin.root}
+fn (callee ValueOrigin) call_target(state &BodyLowering) ?ReferenceId {
+	id := callee.reference()?
+	if state.references[id.index].kind != .callee { return none }
+	if callee.plain() { return id }
+	if callee.end - callee.start != 1 { return none }
+	use := state.projections[callee.start]
+	return if use in [.specialize, .application] { id } else { none }
 }
 
 pub struct ArgumentSlot {
@@ -125,32 +100,6 @@ pub:
 
 pub type TypeSource = ArgumentSlot | ResultSlot | ValueOrigin
 
-pub struct Expected[T] {
-pub:
-	source   T
-	elements int
-}
-
-pub type ExpectedType = Expected[TypeSource]
-
-type EnumSource = CallSlot | TypeSource
-
-type EnumContext = Expected[EnumSource]
-
-fn (hint EnumContext) member(token Element, scope ScopeId,
-	mut lowering BodyLowering) ValueInput {
-	source := hint.source
-	if source is CallSlot {
-		mut call := source.call
-		member := ArgumentMember{source.index, hint.elements, scope, token}
-		call.members << member
-		return InputKind.contextual
-	}
-	expected := ExpectedType{source as TypeSource, hint.elements}
-	use := lowering.member(.implicit_member, expected)
-	return ValueOrigin{ root: lowering.path_part(token, scope, use) }
-}
-
 fn (want TypeSource) input() ?ValueOrigin {
 	return match want {
 		ValueOrigin { want }
@@ -159,72 +108,47 @@ fn (want TypeSource) input() ?ValueOrigin {
 	}
 }
 
+pub struct Expected[T] {
+pub:
+	source   T
+	elements int
+}
+
+pub type ExpectedType = Expected[TypeSource]
+
+fn (hint ExpectedType) in_scope(scope ScopeId,
+	mut body BodyLowering) ?ExpectedType {
+	source := hint.source
+	if source !is ResultSlot { return hint }
+	return ExpectedType{body.result_type(source, scope)?, hint.elements}
+}
+
+type EnumSource = CallSlot | TypeSource
+
+type EnumContext = Expected[EnumSource]
+
+fn (hint EnumContext) nested(layers int) EnumContext {
+	return EnumContext{hint.source, hint.elements + layers}
+}
+
+fn (hint EnumContext) member(token Element, scope ScopeId,
+	mut lowering BodyLowering) ValueInput {
+	source := hint.source
+	if source is CallSlot {
+		member := ArgumentMember{source.index, hint.elements, scope, token}
+		lowering.calls[source.call].members << member
+		return InputKind.contextual
+	}
+	expected := ExpectedType{source as TypeSource, hint.elements}
+	use := lowering.member(.implicit_member, expected)
+	return ValueOrigin{ root: lowering.path_part(token, scope, use) }
+}
+
 pub struct TypeCheck {
 pub:
 	range    Span
 	expected ExpectedType
 	actual   ValueOrigin
-}
-
-const contextual_values = [
-	Kind.match_expression,
-	.if_expression,
-	.group_expression,
-	.array_literal,
-	.fixed_array_literal,
-	.map_expression,
-]!
-
-fn (l &BodyLowering) write_target(hint ExpectedType) ?ReferenceId {
-	if l.guards.len == 0 || hint.elements > 0 { return none }
-	source := hint.source
-	if source !is ValueOrigin { return none }
-	origin := source as ValueOrigin
-	id := origin.direct_reference()?
-	return if l.references[id.index].kind == .write { id } else { none }
-}
-
-fn (mut l BodyLowering) check(sink ExpectedValue, value ValueInput) {
-	if value !is ValueOrigin { return }
-	actual := value as ValueOrigin
-	if l.check_types {
-		l.checks << TypeCheck{sink.range, sink.expected, actual}
-	}
-	if id := l.write_target(sink.expected) {
-		end := sink.range.end
-		proof := &Refinement{ value: actual }
-		l.writes[id.index] = AssignmentValue{end, proof}
-	} else if !l.check_types {
-		return
-	}
-	l.required.include(actual.root)
-}
-
-fn (mut l BodyLowering) expected_value(node Element, scope ScopeId,
-	hint ExpectedType) {
-	token := Selector.implicit(node)
-	plain := token == none && node.kind !in contextual_values
-	if plain && !l.check_types && l.write_target(hint) == none {
-		l.visit(node, scope, .value)
-		return
-	}
-	source := hint.source
-	mut expected := hint
-	if source is ResultSlot {
-		base := l.result_type(source, scope) or {
-			l.visit(node, scope, .value)
-			return
-		}
-		expected = ExpectedType{base, hint.elements}
-	}
-	if token != none {
-		use := l.member(.implicit_member, expected)
-		l.path_part(token, scope, use)
-		return
-	}
-	if input := expected.source.input() { l.required.include(input.root) }
-	range := Span{node.start, node.trimmed_end()}
-	l.value(node, scope, sink: ExpectedValue{range, expected})
 }
 
 pub enum InputKind as u8 {
@@ -235,17 +159,13 @@ pub enum InputKind as u8 {
 
 pub type ValueInput = ValueOrigin | InputKind
 
-fn (l &BodyLowering) same_witness(lhs ValueInput, rhs ValueInput) bool {
-	if lhs !is ValueOrigin { return false }
-	if rhs !is ValueOrigin { return false }
-	if !lhs.plain() || !rhs.plain() { return false }
-	left, right := lhs.root, rhs.root
-	if left is Literal { return right is Literal && left == right }
-	if left !is ReferenceId || right !is ReferenceId { return false }
-	ref := l.references[left.index]
-	if ref.kind != .implicit_member { return false }
-	other := l.references[right.index]
-	return ref.ReferenceUse == other.ReferenceUse && ref.name == other.name
+pub enum Literal as u8 {
+	integer
+	floating
+	boolean
+	text
+	rune_value
+	c_string
 }
 
 fn Literal.from(node Element) ?Literal {
@@ -259,8 +179,7 @@ fn Literal.from(node Element) ?Literal {
 		value = parts.only_node()?
 	}
 	if value.kind !in [.literal, .string_expression] { return none }
-	mut parts := value.children()
-	word := parts.token()?
+	word := value.children().first_token()?
 	if signed && word.token != .number { return none }
 	if value.kind == .string_expression {
 		return if word.end - word.start == 1 { Literal.text } else { none }
@@ -325,6 +244,18 @@ struct Operand {
 	needed bool = true
 }
 
+fn Operand.handles(kind syntax.Kind) bool {
+	return match kind {
+		.name, .group_expression, .member_expression { true }
+		.prefix_expression, .postfix_expression, .or_expression { true }
+		.call_expression, .bracket_application, .index_expression { true }
+		.array_initializer, .array_literal, .fixed_array_literal { true }
+		.map_expression, .struct_expression, .slice_expression { true }
+		.function_expression { true }
+		else { false }
+	}
+}
+
 struct MemberStep {
 	site Element
 	role ReferenceKind
@@ -346,7 +277,6 @@ type ValueStep = ScopeId
 	| MemberStep
 	| Specialization
 	| Operands
-	| &CallInputs
 	| Element
 	| InputSlot
 	| Formula
@@ -404,27 +334,14 @@ struct ValueRun {
 	target ?ValueTarget
 }
 
-fn (mut l BodyLowering) enum_context(run &ValueRun, depth int) ?EnumContext {
-	mut layers := depth
-	for i := l.value_steps.len - 1; i >= run.base; i-- {
-		step := l.value_steps[i]
-		if step is InputSlot {
-			hint := step.hint?
-			return EnumContext{hint.source, hint.elements + layers}
-		}
-		if step !is Operands { return none }
-		if step.op is Operator { return none }
-		layers++
-	}
-	mut target := run.target?
-	if mut target is &BranchResult {
-		hint := target.context(mut l)?
-		return EnumContext{hint.source, hint.elements + layers}
-	}
-	if target !is ExpectedValue { return none }
-	expected := target.expected
-	return EnumContext{expected.source, expected.elements + layers}
-}
+const contextual_values = [
+	Kind.match_expression,
+	.if_expression,
+	.group_expression,
+	.array_literal,
+	.fixed_array_literal,
+	.map_expression,
+]!
 
 fn (mut l BodyLowering) value(node Element, scope ScopeId,
 	request ValueRequest) {
@@ -454,16 +371,6 @@ fn (mut l BodyLowering) resume(run ValueRun, value ValueInput) {
 	if target := run.target { l.deliver(target, active.scope, origin) }
 }
 
-fn (mut l BodyLowering) formula(step Formula, scope ScopeId) ValueOrigin {
-	id := ReferenceId{l.references.len}
-	slot := l.operations.len
-	reference := Reference{ scope: scope, kind: .computed, slot: slot }
-	l.references << reference
-	l.actuals.append(id, InputRange{scope, step.range})
-	l.operations << step.op
-	return ValueOrigin{ root: id }
-}
-
 fn (mut l BodyLowering) evaluate(step ValueStep, run &ValueRun,
 	value ValueInput) ValueInput {
 	scope := run.scope
@@ -481,16 +388,16 @@ fn (mut l BodyLowering) evaluate(step ValueStep, run &ValueRun,
 		l.evidence[step.index] = value
 		return InputKind.unknown
 	}
+	if step is ValueUse && step == .call {
+		inputs := l.calls.pop()
+		if value is ValueOrigin { inputs.bind(value, mut l) }
+	}
 	if value !is ValueOrigin { return InputKind.unknown }
 	origin := value as ValueOrigin
 	if step is MemberStep {
 		use := l.member(step.role, source: origin)
 		id := l.path_part(step.site, scope, use)
 		return ValueOrigin{ root: id }
-	}
-	if step is &CallInputs {
-		l.bind_call(step, origin)
-		return l.project(origin, .call)
 	}
 	if step is Specialization {
 		if id := origin.direct_reference() { l.specialize(id, step.arguments) }
@@ -511,66 +418,6 @@ fn (mut l BodyLowering) deliver(target ValueTarget, scope ScopeId,
 		BindingSlot { l.binding_values[int(sink)] = value }
 		ResultBindings { sink.bind(value, scope, mut l) }
 		ExpectedValue { l.check(sink, value) }
-	}
-}
-
-fn (mut l BodyLowering) projection(input Operand, scope ScopeId) ?Operand {
-	node := input.node
-	if node.kind in [.group_expression, .expression_list] {
-		return Operand{ ...input, node: node.children().only_node()? }
-	}
-	if node.kind == .or_expression {
-		return l.handler(node, scope)
-	}
-	mut use := ValueUse.from(node)?
-	mut children := node.children()
-	child := children.node()?
-	if use in [.index, .application, .slice] {
-		use = use.indexed(children)?
-		l.frames << BodyFrame{ scope: scope, walk: children }
-	}
-	if use in [.application, .specialize] {
-		l.value_steps << Specialization{children, use}
-		role := input.role
-		return Operand{ node: child, role: role }
-	}
-	l.value_steps << use
-	return Operand{ node: child }
-}
-
-fn (mut l BodyLowering) expression(input Operand, scope ScopeId) bool {
-	node := input.node
-	if node.kind == .if_expression {
-		if !input.needed { return false }
-		l.value_steps << node
-		return true
-	}
-	if node.kind == .match_expression {
-		if !input.needed { return false }
-		inputs := ast.MatchInputs.cast(node) or { return false }
-		l.value_steps << inputs.pattern
-		l.value_steps << Operand{ node: inputs.subject }
-		return true
-	}
-	mut inputs := input.operands() or { return false }
-	first := inputs.items.node() or { return true }
-	value := l.element_value(first, scope)
-	l.value_steps << inputs
-	l.value_steps << Operand{ node: value }
-	return true
-}
-
-fn Operand.handles(kind syntax.Kind) bool {
-	return match kind {
-		.name, .group_expression, .member_expression,
-		.prefix_expression, .postfix_expression, .or_expression,
-		.call_expression, .bracket_application, .index_expression,
-		.array_initializer, .array_literal, .fixed_array_literal,
-		.map_expression, .struct_expression, .slice_expression,
-		.function_expression {
-			true
-		}
-		else { false }
 	}
 }
 
@@ -628,6 +475,28 @@ fn (mut l BodyLowering) operand(input Operand, run &ValueRun) ValueInput {
 	return unknown
 }
 
+fn (mut l BodyLowering) expression(input Operand, scope ScopeId) bool {
+	node := input.node
+	if node.kind == .if_expression {
+		if !input.needed { return false }
+		l.value_steps << node
+		return true
+	}
+	if node.kind == .match_expression {
+		if !input.needed { return false }
+		inputs := ast.MatchInputs.cast(node) or { return false }
+		l.value_steps << inputs.pattern
+		l.value_steps << Operand{ node: inputs.subject }
+		return true
+	}
+	mut inputs := Operands.from(input) or { return false }
+	first := inputs.items.node() or { return true }
+	value := l.element_value(first, scope)
+	l.value_steps << inputs
+	l.value_steps << Operand{ node: value }
+	return true
+}
+
 fn (mut l BodyLowering) atom(node Element, scope ScopeId,
 	role ReferenceKind) ?ValueOrigin {
 	if node.kind in [.name, .named_type, .qualified_type] {
@@ -639,10 +508,139 @@ fn (mut l BodyLowering) atom(node Element, scope ScopeId,
 	return ValueOrigin{ root: literal }
 }
 
+fn (mut l BodyLowering) projection(input Operand, scope ScopeId) ?Operand {
+	node := input.node
+	if node.kind in [.group_expression, .expression_list] {
+		return Operand{ ...input, node: node.children().only_node()? }
+	}
+	if node.kind == .or_expression { return l.handler(node, scope) }
+	mut use := ValueUse.from(node)?
+	child, children := node.split_node()?
+	if use in [.index, .application, .slice] {
+		use = use.indexed(children)?
+		l.frames << BodyFrame{ scope: scope, walk: children }
+	}
+	if use in [.application, .specialize] {
+		l.value_steps << Specialization{children, use}
+		role := input.role
+		return Operand{ node: child, role: role }
+	}
+	l.value_steps << use
+	return Operand{ node: child }
+}
+
+fn (mut l BodyLowering) project(origin ValueOrigin,
+	use ValueUse) ValueOrigin {
+	if use == .identity { return origin }
+	last := origin.end - 1
+	previous := l.projections[last] or { ValueUse.invalid }
+	if previous == .checked_index && use == .option { return origin }
+	indexed := !origin.plain() && previous in [.index, .application]
+	indexed_use := match use {
+		.option { ValueUse.invalid }
+		.result, .unwrap { ValueUse.checked_index }
+		else { use }
+	}
+	if indexed && indexed_use != use {
+		l.projections[last] = indexed_use
+		return origin
+	}
+	start := if origin.plain() { l.projections.len } else { origin.start }
+	l.projections << use
+	return ValueOrigin{start, l.projections.len, origin.root}
+}
+
+fn (l &BodyLowering) write_target(hint ExpectedType) ?ReferenceId {
+	if l.guards.len == 0 || hint.elements > 0 { return none }
+	source := hint.source
+	if source !is ValueOrigin { return none }
+	origin := source as ValueOrigin
+	id := origin.direct_reference()?
+	return if l.references[id.index].kind == .write { id } else { none }
+}
+
+fn (mut l BodyLowering) check(sink ExpectedValue, value ValueInput) {
+	if value !is ValueOrigin { return }
+	actual := value as ValueOrigin
+	if l.check_types {
+		l.checks << TypeCheck{sink.range, sink.expected, actual}
+	}
+	if id := l.write_target(sink.expected) {
+		end := sink.range.end
+		proof := &Refinement{ value: actual }
+		l.writes[id.index] = AssignmentValue{end, proof}
+	} else if !l.check_types {
+		return
+	}
+	l.required.include(actual.root)
+}
+
+fn (mut l BodyLowering) expected_value(node Element, scope ScopeId,
+	hint ExpectedType) {
+	token := Selector.implicit(node)
+	plain := token == none && node.kind !in contextual_values
+	if plain && !l.check_types && l.write_target(hint) == none {
+		l.visit(node, scope, .value)
+		return
+	}
+	expected := hint.in_scope(scope, mut l) or {
+		l.visit(node, scope, .value)
+		return
+	}
+	if token != none {
+		use := l.member(.implicit_member, expected)
+		l.path_part(token, scope, use)
+		return
+	}
+	if input := expected.source.input() { l.required.include(input.root) }
+	range := Span.trimmed(node)
+	l.value(node, scope, sink: ExpectedValue{range, expected})
+}
+
+fn (l &BodyLowering) same_witness(lhs ValueInput, rhs ValueInput) bool {
+	if lhs !is ValueOrigin { return false }
+	if rhs !is ValueOrigin { return false }
+	if !lhs.plain() || !rhs.plain() { return false }
+	left, right := lhs.root, rhs.root
+	if left is Literal { return right is Literal && left == right }
+	if left !is ReferenceId || right !is ReferenceId { return false }
+	ref := l.references[left.index]
+	if ref.kind != .implicit_member { return false }
+	other := l.references[right.index]
+	return ref.ReferenceUse == other.ReferenceUse && ref.name == other.name
+}
+
+fn (mut l BodyLowering) enum_context(run &ValueRun, depth int) ?EnumContext {
+	mut layers := depth
+	for i := l.value_steps.len - 1; i >= run.base; i-- {
+		step := l.value_steps[i]
+		if step is InputSlot { return step.hint?.nested(layers) }
+		if step !is Operands { return none }
+		if step.op is Operator { return none }
+		layers++
+	}
+	mut target := run.target?
+	if mut target is &BranchResult {
+		return target.context(mut l)?.nested(layers)
+	}
+	if target !is ExpectedValue { return none }
+	expected := target.expected
+	return EnumContext{expected.source, expected.elements + layers}
+}
+
+fn (mut l BodyLowering) formula(step Formula, scope ScopeId) ValueOrigin {
+	id := ReferenceId{l.references.len}
+	slot := l.operations.len
+	reference := Reference{ scope: scope, kind: .computed, slot: slot }
+	l.references << reference
+	l.actuals.append(id, InputRange{scope, step.range})
+	l.operations << step.op
+	return ValueOrigin{ root: id }
+}
+
 fn (mut l BodyLowering) construction(node Element,
 	scope ScopeId) ?ValueOrigin {
-	mut walk := node.children()
-	name := walk.node()?
+	name, walk := node.split_node()?
 	head := NominalHead.cast(name) or {
 		l.frames << BodyFrame{ scope: scope, walk: walk }
 		typ := BodyFrame{

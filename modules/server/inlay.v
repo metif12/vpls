@@ -1,48 +1,56 @@
 module server
 
 import modules.hir { Span }
-import modules.lsp { FileAnchor, HintFields, HintFormat, InlayHint, LinkedHint }
+import modules.analysis { Inlay }
+import modules.lsp { FileAnchor, HintFormat, InlayHint, LinkedHint }
 import modules.vfs { View }
 import modules.rpc { ArrayOutput, Fault, Payload }
 
-fn (mut s Session) hint_format(view View, fields HintFields) !HintFormat {
+struct InlayQuery {
+	hints []Inlay
+mut:
+	format HintFormat
+}
+
+fn InlayQuery.read(mut s Session, view View, span Span) !InlayQuery {
 	project := s.documents.project(view)!
-	return HintFormat{
+	hints := project.inlay_hints(view.id, span)!
+	format := HintFormat{
 		project:  project
 		encoding: s.documents.encoding
 		markup:   s.hover_format
-		fields:   fields
+		fields:   s.inlay_fields
 	}
+	return InlayQuery{hints, format}
 }
 
-fn (mut s Session) inlay_hints(request Call) !Payload {
+fn InlayQuery.list(mut s Session, request Call) !Payload {
 	params := request.arguments[lsp.DocumentRangeParams]()!
 	mut d := &s.documents
 	view := d.view(params.text_document.uri)!
 	span := params.range.span(view.text, d.encoding)!
 	mut result := ArrayOutput{}
 	if span.start == span.end { return result.finish() }
-	fields := s.inlay_fields
-	mut format := s.hint_format(view, fields)!
-	hints := format.project.inlay_hints(view.id, span)!
-	s.refresh.observe(hint_refresh, .document)
+	mut query := InlayQuery.read(mut s, view, span)!
 	anchor := FileAnchor{view.id, view.revision}
+	fields := s.inlay_fields
 	data := if fields.deferred() { ?FileAnchor(anchor) } else { none }
+	s.refresh.observe(hint_refresh, .document)
 	mut cursor := view.text.cursor(d.encoding)
-	result.reserve[InlayHint](hints.len)
-	for i, hint in hints {
+	result.reserve[InlayHint](query.hints.len)
+	for i, hint in query.hints {
 		request.poll(i)!
 		at := cursor.advance(hint.offset)!
 		if !fields.has(.parts) {
 			result.write(InlayHint.at(hint, at))
 			continue
 		}
-		result.write(format.linked(hint, at, data)!)
+		result.write(query.format.linked(hint, at, data)!)
 	}
 	return result.finish()
 }
 
-fn (mut s Session) resolve_inlay(request Call) !Payload {
+fn InlayQuery.resolve(mut s Session, request Call) !Payload {
 	invalid := Fault{.invalid_params, 'invalid inlay hint'}
 	payload := request.params or { return invalid }
 	prior := payload.decode[LinkedHint]() or { return invalid }
@@ -50,14 +58,15 @@ fn (mut s Session) resolve_inlay(request Call) !Payload {
 	if !s.inlay_fields.deferred() { return invalid }
 	mut d := &s.documents
 	view := d.snapshot(anchor)!
-	offset := view.text.offset(prior.position, d.encoding) or { return invalid }
+	point := prior.position
+	offset := view.text.offset(point, d.encoding) or { return invalid }
 	if offset == view.text.content.len { return invalid }
-	position := view.text.position(offset, d.encoding)!
-	if position != prior.position { return invalid }
-	mut format := s.hint_format(view, lsp.complete_hint)!
+	if view.text.position(offset, d.encoding)! != point { return invalid }
 	span := Span{offset, offset + 1}
-	for hint in format.project.inlay_hints(view.id, span)! {
-		item := format.linked(hint, position, anchor)!
+	query := InlayQuery.read(mut s, view, span)!
+	mut format := HintFormat{ ...query.format, fields: lsp.complete_hint }
+	for hint in query.hints {
+		item := format.linked(hint, point, anchor)!
 		if item.data == none || !prior.accepts(item) { continue }
 		return Payload.from(item)
 	}

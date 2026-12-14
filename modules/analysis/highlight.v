@@ -1,7 +1,6 @@
 module analysis
 
-import modules.hir { Item, LocalKind, Region, Span, SymbolReference }
-import modules.vfs { FileId }
+import modules.hir { Item, LocalKind, Index, Span, SymbolReference }
 import modules.lexer
 import modules.syntax { Element }
 import modules.resolve { BindingSites }
@@ -52,9 +51,7 @@ fn HighlightKind.item(item &Item) HighlightKind {
 }
 
 fn HighlightKind.lexical(kind lexer.Kind) HighlightKind {
-	if kind.is_keyword() {
-		return .keyword
-	}
+	if kind.is_keyword() { return .keyword }
 	return match kind {
 		.line_comment, .block_comment, .shebang { .comment }
 		.string_start, .string_text, .string_end { .string_literal }
@@ -83,44 +80,10 @@ pub:
 @[noinit]
 struct HighlightQuery {
 	project &Project
-	source  &Region
+	index   &Index
 	names   BindingSites
 mut:
 	next int
-}
-
-pub fn (p &Project) highlights[T](file FileId, range Span, mut output T) ! {
-	mut query := p.regions(file, range, .names)!
-	for {
-		node := query.next() or { return p.world.control.poll(0) }
-		if node.kind != .token {
-			region := query.bind(node)!
-			region.highlight(mut output)!
-			continue
-		}
-		kind := HighlightKind.lexical(node.token)
-		if kind == .none { continue }
-		span := Span{node.start, node.end}
-		output.write(Highlight{ range: span, kind: kind })!
-	}
-}
-
-fn (region BoundRange) highlight[T](mut output T) ! {
-	range := region.range
-	source := region.source
-	names := source.names.within(range)
-	mut query := HighlightQuery{region.project, source.semantics, names, 0}
-	mut walk := region.root.walk()
-	walk.skip_before(range.start)
-	control := region.project.world.control
-	for step := 0; ; step++ {
-		control.poll(step)!
-		token := walk.seek(.token) or { break }
-		if token.start >= range.end { break }
-		if token.end <= range.start { continue }
-		highlight := query.highlight(token)
-		if highlight.kind != .none { output.write(highlight)! }
-	}
 }
 
 fn (mut q HighlightQuery) highlight(token Element) Highlight {
@@ -154,11 +117,10 @@ fn (q &HighlightQuery) classify(site SymbolReference, range Span) Highlight {
 		return Highlight{range, .type_parameter, modifiers}
 	}
 	if symbol.kind == .local {
-		local := q.source.local(symbol) or { return unknown }
-		kind := HighlightKind.local(local.source.local(local.id).kind)
+		kind := HighlightKind.local(site.local)
 		return Highlight{range, kind, modifiers}
 	}
-	mut index := q.source.index
+	mut index := q.index
 	if index.file != symbol.owner.file {
 		source := q.project.source(symbol.owner.file) or { return unknown }
 		index = source.index()

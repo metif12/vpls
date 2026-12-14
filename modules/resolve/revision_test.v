@@ -152,15 +152,15 @@ fn test_module_revision_preserves_unrelated_scopes_and_rechecks_imports() {
 	assert refreshed.bind_source(other)!.names == other_names
 	assert retained.BindingFacts.in_world(refreshed) == none
 	assert voidptr(refreshed.symbols(2)?) == voidptr(world.symbols(2)?)
-	assert revised.type_snapshot(FileId(1)).len == 0
-	assert world.type_snapshot(FileId(1)).len > 0
+	assert TypeResult.collect(revised, FileId(1)).len == 0
+	assert TypeResult.collect(world, FileId(1)).len > 0
 	assert voidptr(revised.symbols(0)?) == voidptr(world.symbols(2)?)
-	original_types := world.type_snapshot(FileId(3))
-	assert revised.type_snapshot(FileId(3)) == original_types
+	original_types := TypeResult.collect(world, FileId(3))
+	assert TypeResult.collect(revised, FileId(3)) == original_types
 	removed := [Module[&hir.Index]{'app', []}, changed[1], inputs[2]]
 	after_removal := World.new(removed, revised)!
 	assert !after_removal.contains(FileId(1))
-	assert after_removal.type_snapshot(FileId(1)).len == 0
+	assert TypeResult.collect(after_removal, FileId(1)).len == 0
 	assert after_removal.symbols(0)?.entries.len == 0
 	assert world.lookup(FileId(1), 'read') is Definition
 }
@@ -236,7 +236,7 @@ fn test_resolved_import_retargeting_invalidates_module_inputs() {
 	left := store.id('file:///app/left/item.v')?
 	original := world.lookup(app, 'Item', 'dep')
 	assert (original as Definition).id.owner.file == left
-	types := world.type_snapshot(app)
+	types := TypeResult.collect(world, app)
 	assert types.len == 1
 	owner := types[0].owner
 	initial := world.alias_type(owner, .resolved)?
@@ -252,7 +252,7 @@ fn test_resolved_import_retargeting_invalidates_module_inputs() {
 	actual := revised.lookup(app, 'Item', 'dep')
 	assert actual == expected
 	assert (actual as Definition).id.owner.file == right
-	assert revised.type_snapshot(app) != types
+	assert TypeResult.collect(revised, app) != types
 	updated := revised.alias_type(owner, .resolved)?
 	assert updated.nominal()?.owner.file == right
 	assert world.lookup(app, 'Item', 'dep') == original
@@ -338,14 +338,14 @@ fn test_value_queries_validate_module_reads_and_stay_lazy() {
 	world := World.new(inputs, none)!
 	assert world.facts.types.len == 0
 	assert world.facts.members.scopes.len == 0
-	assert world.type_snapshot(FileId(1)).len == 1
+	assert TypeResult.collect(world, FileId(1)).len == 1
 	assert world.facts.types.len == 1
 	assert world.facts.members.scopes.len == 0
 	updated_parse := EntryPoint.file.source('struct Row {}')!
 	updated := lib_registry.source(updated_parse.tree)!
 	revised := world.refresh([updated.index])!
-	assert revised.type_snapshot(FileId(1)).len == 0
-	assert world.type_snapshot(FileId(1)).len == 1
+	assert TypeResult.collect(revised, FileId(1)).len == 0
+	assert TypeResult.collect(world, FileId(1)).len == 1
 	assert revised.facts.types.values().all(it.alias == unchecked_alias)
 	assert revised.facts.members.scopes.len == 0
 }
@@ -477,7 +477,8 @@ fn test_receiver_inference_reads_only_arguments_used_by_the_signature() {
 	source := registry.source(parsed.tree)!
 	world := World.new([Module[&Index]{'app', [source.index]}], none)!
 	index := content.last_index('.x')? + 1
-	lookup := world.member_at(&source, index)?
+	file := world.index_scope(source.index)?
+	lookup := file.member_at(&source, index)?
 	assert lookup.select('x', .resolve).member != none
 	assert world.facts.members.scopes.len == 1
 }
@@ -494,20 +495,20 @@ fn test_namespace_changes_recheck_missing_import_targets() {
 	inputs := [app_module, lib_module]
 	before := World.new(inputs, none)!
 	bindings := before.bind_source(app)!
-	types := before.type_snapshot(FileId(1))
+	types := TypeResult.collect(before, FileId(1))
 	assert types.len == 1
 	mut expanded := inputs.clone()
 	expanded << Module[&hir.Index]{'zz_unread', []}
 	after := World.new(expanded, before)!
 	assert bindings.BindingFacts.in_world(after) == none
-	assert after.type_snapshot(FileId(1)) == types
+	assert TypeResult.collect(after, FileId(1)) == types
 	missing := World.new([app_module], after)!
 	assert bindings.BindingFacts.in_world(missing) == none
-	assert missing.type_snapshot(FileId(1)).len == 0
+	assert TypeResult.collect(missing, FileId(1)).len == 0
 	unresolved := missing.bind_source(app)!
 	restored := World.new(inputs, missing)!
 	assert unresolved.BindingFacts.in_world(restored) == none
-	assert restored.type_snapshot(FileId(1)) == types
+	assert TypeResult.collect(restored, FileId(1)) == types
 	assert (restored.bind_source(app)!).names == bindings.names
 }
 
@@ -539,7 +540,7 @@ fn test_binding_retains_only_the_declaration_generation() {
 	source := registry.source(parsed.tree)!
 	world := World.new([Module[&hir.Index]{'app', [source.index]}], none)!
 	bindings := world.bind_source(source)!
-	types := world.type_snapshot(FileId(1))
+	types := TypeResult.collect(world, FileId(1))
 	assert voidptr(bindings.declarations) == voidptr(world.facts.declarations)
 	assert types.len > 0
 }
@@ -551,17 +552,17 @@ fn test_type_results_survive_equal_outputs_and_change_with_nominal_targets() {
 	parsed := EntryPoint.file.source(content)!
 	source := registry.source(parsed.tree)!
 	world := World.new([Module[&hir.Index]{'app', [source.index]}], none)!
-	before := world.type_snapshot(FileId(1))
+	before := TypeResult.collect(world, FileId(1))
 	text := content.replace('int {}', 'int { return 1 }')
 	updated := registry.source(EntryPoint.file.source(text)!.tree)!
 	revised := world.refresh([updated.index])!
 	assert source.index.same_declarations(updated.index)
-	assert revised.type_snapshot(FileId(1)) == before
+	assert TypeResult.collect(revised, FileId(1)) == before
 	changed := text.replace('make() Row', 'make() Other')
 	last := registry.source(EntryPoint.file.source(changed)!.tree)!
 	after := revised.refresh([last.index])!
-	assert after.type_snapshot(FileId(1)) != before
-	assert world.type_snapshot(FileId(1)) == before
+	assert TypeResult.collect(after, FileId(1)) != before
+	assert TypeResult.collect(world, FileId(1)) == before
 }
 
 fn test_module_dependencies_follow_modeled_declaration_changes() {
@@ -614,11 +615,13 @@ fn test_member_recomputation_keeps_old_definitions_valid() {
 	assert revised.member_scope(owner) == none
 	after_slot := revised.member_scope(updated.index.id(0))?
 	assert before.scopes[before_slot].names == none
-	old := world.scope_names(before_slot)?.entries
-	current := revised.scope_names(after_slot)?.entries
-	assert current.keys() == old.keys()
-	old_field := old['value']![0].id.owner
-	new_field := current['value']![0].id.owner
+	old := world.scope_names(before_slot)?
+	current := revised.scope_names(after_slot)?
+	assert current.entries.keys() == old.entries.keys()
+	old_value := old.variants[old.entries['value']!]
+	old_field := old_value.definition.id.owner
+	new_value := current.variants[current.entries['value']!]
+	new_field := new_value.definition.id.owner
 	assert world.value_type(old_field, none)?.head == TypeHead('int')
 	assert revised.value_type(new_field, none)?.head == TypeHead('string')
 	renamed := changed.replace('value string', 'other string')
@@ -626,7 +629,7 @@ fn test_member_recomputation_keeps_old_definitions_valid() {
 	replaced := registry.source(replaced_parse.tree)!
 	latest := revised.refresh([replaced.index])!
 	assert latest.facts.members.scopes != before.scopes
-	assert before.scopes[before_slot].names?.entries == old
+	assert before.scopes[before_slot].names?.variants == old.variants
 }
 
 fn test_member_recomputation_includes_embedding_targets() {
@@ -647,16 +650,16 @@ fn test_member_recomputation_includes_embedding_targets() {
 	current_owner := (revised.lookup(FileId(1), 'Box') as Definition).id.owner
 	after_slot := revised.member_scope(current_owner)?
 	assert before.scopes[before_slot].names == none
-	old := world.scope_names(before_slot)?.entries
-	current := revised.scope_names(after_slot)?.entries
-	assert current != old
-	assert current.keys() == old.keys()
+	old := world.scope_names(before_slot)?
+	current := revised.scope_names(after_slot)?
+	assert current.variants != old.variants
+	assert current.entries.keys() == old.entries.keys()
 	after_edge := after.scopes[after_slot].parents?[0]
 	before_edge := before.scopes[before_slot].parents?[0]
 	old_owner := before.scopes[before_edge.target].owner
 	new_owner := after.scopes[after_edge.target].owner
 	assert old_owner != new_owner
-	assert before.scopes[before_slot].names?.entries == old
+	assert before.scopes[before_slot].names?.variants == old.variants
 }
 
 fn test_alias_misses_track_an_absent_owner_file() {
@@ -705,12 +708,12 @@ struct TypeResult {
 	typ   ValueType
 }
 
-fn (w &World) type_snapshot(id FileId) []TypeResult {
-	file := w.scope(id) or { return [] }
+fn TypeResult.collect(world &World, id FileId) []TypeResult {
+	file := world.scope(id) or { return [] }
 	mut results := []TypeResult{}
 	for slot in 0 .. file.index.surface.items.len {
 		owner := file.index.id(slot)
-		typ := w.value_type(owner, none) or { continue }
+		typ := world.value_type(owner, none) or { continue }
 		results << TypeResult{owner, typ}
 	}
 	results.sort(a.owner < b.owner)
@@ -832,7 +835,7 @@ fn test_name_query_keeps_receiver_dependencies_and_full_bindings() {
 	last := text.index('.value +')? + 1
 	target := complete.definition_at(last)?.target.symbol
 	assert target.kind == .declaration
-	mut query := BindingBuffer{ detail: .names }
+	mut query := BindingBuffer{}
 	sites := query.candidates(world, &region, 'value')!.names
 	mut offsets := []int{}
 	for site in sites.values {

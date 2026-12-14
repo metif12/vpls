@@ -1,5 +1,6 @@
 module resolve
 
+import modules.lexer { Identifier }
 import modules.ast { DeclarationKind }
 import modules.hir {
 	Body,
@@ -75,6 +76,46 @@ fn (c TypeContext) receiver_parameter(name string) bool {
 	return receiver.arguments.terms.any(it.qualifier == '' && it.name == name)
 }
 
+fn (context TypeContext) target(world &World,
+	spelling string) ?DefinitionTarget {
+	binding := context.binding(world, spelling)?
+	if binding is SymbolId { return world.definition(binding) }
+	return none
+}
+
+fn (context TypeContext) binding(world &World,
+	spelling string) ?ReferenceTarget {
+	file := world.scope(context.index.file)?
+	item := context.item()
+	if item.kind == .import_declaration {
+		edge := item.imported?
+		target := file.module_for(edge)
+		if target !is ModuleName { return none }
+		name := Identifier.unescape(spelling)
+		found := target.member(world, name)
+		if found is Definition && found.importable() { return found.id }
+		if !edge.complete { return none }
+		if found is Definition { return InvalidImport(edge.alias) }
+		if found == missing_name { return MissingExport{edge.path} }
+		return none
+	}
+	hint := hir.TypeName.named(spelling)?
+	name := hint.name
+	if hint.qualifier == '' {
+		if symbol := context.parameter(name) { return symbol }
+		if hir.TypeClass.builtin(name) != none { return none }
+	}
+	found := file.type_name(context, hint)
+	if found is Definition {
+		if found.is_type() { return found.id }
+		return none
+	}
+	if found != missing_name { return none }
+	if hint.qualifier != '' { return MissingExport{hint.qualifier} }
+	if context.receiver_parameter(name) { return none }
+	return MissingName.type_name
+}
+
 @[noinit]
 pub struct BindingSites {
 	values []NameSite[SymbolReference]
@@ -109,11 +150,29 @@ struct TypedLocal {
 }
 
 @[noinit]
-pub struct BindingFacts {
+pub struct RangeBindings {
 	declarations &DeclarationKey
 	inferred     []NameSite[TypedLocal]
 pub:
-	names     BindingSites
+	names BindingSites
+}
+
+pub fn (b &RangeBindings) cache_cost() uint {
+	width := sizeof(NameSite[SymbolReference])
+	names := uint(b.names.values.cap) * width
+	types := uint(b.inferred.cap) * sizeof(NameSite[TypedLocal])
+	return names + types
+}
+
+pub fn (b &RangeBindings) valid(world &World) bool {
+	key := world.facts.declarations
+	return voidptr(b.declarations) == voidptr(key)
+}
+
+@[noinit]
+pub struct BindingFacts {
+	RangeBindings
+pub:
 	dependent []MemberSite
 	semantics &Region @[required]
 }
@@ -127,17 +186,13 @@ pub fn (b BindingFacts) occurrences(symbol SymbolId, mut uses []Occurrence) {
 }
 
 pub fn (b BindingFacts) cache_cost() uint {
-	names := uint(b.names.values.cap) * sizeof(NameSite[SymbolReference])
-	types := uint(b.inferred.cap) * sizeof(NameSite[TypedLocal])
 	members := uint(b.dependent.cap) * sizeof(MemberSite)
-	return names + types + members
+	return b.RangeBindings.cache_cost() + members
 }
 
 pub fn (b BindingFacts) in_world(world &World) ?SourceBindings {
-	if voidptr(b.declarations) != voidptr(world.facts.declarations) {
-		return none
-	}
-	world.source_scope(b.semantics)?
+	if !b.valid(world) { return none }
+	world.index_scope(b.semantics.index)?
 	return SourceBindings{b, world}
 }
 
@@ -149,8 +204,15 @@ pub struct SourceBindings {
 
 pub fn (b &SourceBindings) definition_at(offset int) ?DefinitionLink {
 	site := b.names.symbol_at(offset)?
-	target := b.world.source_target(b.semantics, site.id)?
+	target := b.target(site.id)?
 	return DefinitionLink{site.selection, target}
+}
+
+fn (b &SourceBindings) target(symbol SymbolId) ?DefinitionTarget {
+	if symbol.kind != .local { return b.world.definition(symbol) }
+	local := b.semantics.local(symbol)?
+	selection := local.source.local_sites.selection(local.id)?
+	return DefinitionTarget{selection, symbol, selection}
 }
 
 pub fn (b &SourceBindings) local_type(target DefinitionTarget) ?DefinitionTarget {
@@ -164,18 +226,33 @@ pub fn (b &SourceBindings) local_type(target DefinitionTarget) ?DefinitionTarget
 	return b.world.definition(site.id.typ.head.symbol()?)
 }
 
-pub fn (b &SourceBindings) local_label(target DefinitionTarget) ?string {
-	local := b.semantics.local(target.symbol)?
-	if local.has_explicit_type() { return none }
-	site := NameSite.at(b.inferred, target.selection.start)?
+pub fn (b SourceBindings) local_label(local hir.LocalMatch) ?string {
+	if local.site.has_explicit_type() { return none }
+	site := NameSite.at(b.inferred, local.link.target.selection.start)?
 	mut labels := b.world.type_labels(b.semantics.index.file)?
 	return labels.format(site.id.typ)
+}
+
+pub fn (w &World) bind_source(source &Region) !SourceBindings {
+	mut buffer := BindingBuffer{}
+	return buffer.bind(w, source)
+}
+
+pub struct BindingBuffer {
+mut:
+	receivers ReceiverSlots
+}
+
+pub fn (mut buffer BindingBuffer) bind(world &World,
+	source &Region) !SourceBindings {
+	facts := buffer.candidates(world, source, '')!
+	return SourceBindings{facts, world}
 }
 
 pub fn (mut scratch BindingBuffer) candidates(world &World,
 	source &Region, name string) !BindingFacts {
 	control := world.control
-	file := world.source_scope(source) or {
+	file := world.index_scope(source.index) or {
 		return error('body source belongs to a different world snapshot')
 	}
 	start, end := source.slots()
@@ -211,36 +288,22 @@ pub fn (mut scratch BindingBuffer) candidates(world &World,
 		NameSite.order(mut binder.inferred)
 		NameSite.order(mut binder.dependent)
 	}
-	return BindingFacts{
-		declarations: world.facts.declarations
-		semantics:    source
-		names:        BindingSites{binder.sites}
-		dependent:    binder.dependent
-		inferred:     binder.inferred
+	names := BindingSites{binder.sites}
+	key := world.facts.declarations
+	facts := RangeBindings{key, binder.inferred, names}
+	return BindingFacts{facts, binder.dependent, source}
+}
+
+fn (mut buffer BindingBuffer) binder(file FileScope, body &Body,
+	context ?TypeContext) BodyBinder {
+	count := body.inputs.len
+	if count > buffer.receivers.len {
+		buffer.receivers = ReceiverSlots{ len: count }
+	} else {
+		for i in 0 .. count { buffer.receivers[i].value = none }
 	}
-}
-
-pub fn (w &World) bind_source(source &Region) !SourceBindings {
-	mut buffer := BindingBuffer{}
-	return buffer.bind(w, source)
-}
-
-pub enum BindingDetail as u8 {
-	names
-	local_types
-}
-
-pub struct BindingBuffer {
-pub:
-	detail BindingDetail = .local_types
-mut:
-	receivers ReceiverSlots
-}
-
-pub fn (mut buffer BindingBuffer) bind(world &World,
-	source &Region) !SourceBindings {
-	facts := buffer.candidates(world, source, '')!
-	return SourceBindings{facts, world}
+	binder := BodyBinder{file, body, context, buffer.receivers, none, []}
+	return binder.scoped()
 }
 
 struct SourceBinder {
@@ -254,18 +317,6 @@ mut:
 	body      int
 	fragment  int
 	sites     []NameSite[SymbolReference]
-}
-
-fn (mut buffer BindingBuffer) binder(file FileScope, body &Body,
-	context ?TypeContext) BodyBinder {
-	count := body.inputs.len
-	if count > buffer.receivers.len {
-		buffer.receivers = ReceiverSlots{ len: count }
-	} else {
-		for i in 0 .. count { buffer.receivers[i].value = none }
-	}
-	binder := BodyBinder{file, body, context, buffer.receivers, none, []}
-	return binder.scoped()
 }
 
 fn (mut b SourceBinder) collect(slot int) {
@@ -314,18 +365,11 @@ fn (mut b SourceBinder) declare(slot int) {
 	}
 }
 
-fn (w &World) source_scope(source &Region) ?FileScope {
-	file := w.scope(source.index.file) or { return none }
-	if voidptr(file.index) != voidptr(source.index) {
-		return none
-	}
-	return file
-}
-
-fn (mut b SourceBinder) type_sites(references hir.HeaderRefs, context TypeContext) {
+fn (mut b SourceBinder) type_sites(references hir.HeaderRefs,
+	context TypeContext) {
 	for site in references.sites {
 		if !site.id.ends_with(b.name) { continue }
-		target := b.world.header_name(context, site.id) or { continue }
+		target := context.target(b.world, site.id) or { continue }
 		b.sites << target.binding(site.selection, b.index.file)
 	}
 }

@@ -6,19 +6,19 @@ import modules.text { Position, Range }
 
 pub const resolve_runnable = 'vpls.resolveRunnable'
 
+pub struct LensSettings {
+pub:
+	implementations bool = true
+	references      bool = true
+	reference_kinds ?[]DeclarationKind @[json: 'referenceKinds']
+}
+
 pub struct LensOptions {
 pub:
 	run       string       @[json: 'runnableCommand']
 	debug     string       @[json: 'debugCommand']
 	locations string       @[json: 'showReferencesCommand']
 	display   LensSettings @[json: 'codeLens']
-}
-
-pub struct LensSettings {
-pub:
-	implementations bool = true
-	references      bool = true
-	reference_kinds ?[]DeclarationKind @[json: 'referenceKinds']
 }
 
 pub fn (o LensOptions) references_to(kind DeclarationKind) bool {
@@ -72,21 +72,6 @@ pub fn CodeLens.new[T](at Range, title string, id string, arg T) CodeLens[T] {
 	return CodeLens[T]{at, action}
 }
 
-pub struct LensLocations {
-pub:
-	uri       string
-	position  Position
-	locations []Location
-}
-
-pub fn (targets LensLocations) lens(command string, kind LensKind,
-	range Range) CodeLens[LensLocations] {
-	count := targets.locations.len
-	suffix := if count == 1 { '' } else { 's' }
-	title := '${count} ${kind}${suffix}'
-	return CodeLens.new(range, title, command, targets)
-}
-
 pub struct ExecuteCommandOptions {
 pub:
 	commands []string = [resolve_runnable]
@@ -109,4 +94,19 @@ pub struct RunPlan {
 	CompilerInvocation
 pub:
 	document DocumentVersion @[json: 'textDocument']
+}
+
+pub struct LensLocations {
+pub:
+	uri       string
+	position  Position
+	locations []Location
+}
+
+pub fn (targets LensLocations) lens(command string, kind LensKind,
+	range Range) CodeLens[LensLocations] {
+	count := targets.locations.len
+	suffix := if count == 1 { '' } else { 's' }
+	title := '${count} ${kind}${suffix}'
+	return CodeLens.new(range, title, command, targets)
 }

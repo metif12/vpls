@@ -29,29 +29,24 @@ mut:
 	data    JsonValue
 }
 
+const string_block = 16
+
+enum CodeUnit {
+	scalar
+	high
+	low
+}
+
 struct Document {
-	text      string
-	max_depth int
+	Codec
+	text string
 mut:
 	position int
 	fields   Envelope
 	unknown  ?map[string]bool
 }
 
-fn (mut d Document) parse() !Envelope {
-	if d.max_depth <= 0 {
-		return error('invalid JSON depth limit')
-	}
-	d.value(0)!
-	d.whitespace()
-	if d.position != d.text.len {
-		return error('trailing JSON data')
-	}
-	return d.fields
-}
-
 fn (mut d Document) value(depth int) ! {
-	d.whitespace()
 	match d.peek() {
 		`{`, `[` { d.container(depth)! }
 		`"` { d.string()! }
@@ -78,26 +73,19 @@ fn (mut d Document) container(depth int) ! {
 		}
 		d.whitespace()
 		if d.take(end) { return }
-		d.expect(`,`)!
+		d.separator(`,`)!
 	}
 }
 
 fn (mut d Document) member(depth int) ! {
-	start := d.string()!
-	key := if depth == 0 {
-		raw := JsonValue(d.text.substr_unsafe(start, d.position))
-		raw.decode_string()!
-	} else {
-		''
-	}
-	d.expect(`:`)!
+	name := d.string()!
 	d.whitespace()
-	value_start := d.position
+	d.separator(`:`)!
+	value := d.position
 	d.value(depth + 1)!
-	if depth != 0 {
-		return
-	}
-	raw := JsonValue(d.text.substr_unsafe(value_start, d.position))
+	if depth != 0 { return }
+	key := name.decode_string()!
+	raw := JsonValue(d.text.substr_unsafe(value, d.position))
 	$for field in Envelope.fields {
 		known := key == field.name
 		if known && d.fields.$(field.name) != '' {
@@ -118,80 +106,93 @@ fn (mut d Document) member(depth int) ! {
 	}
 }
 
-@[direct_array_access]
-fn (mut d Document) string() !int {
-	d.expect(`"`)!
-	start := d.position - 1
-	for d.position < d.text.len {
-		mut at := json2.next_string_escape(d.text, d.position, true)
-		if at == d.text.len { break }
-		if d.text[at] >= 0x80 {
-			end := json2.next_string_escape(d.text, at, false)
-			run := d.text.substr_unsafe(at, end)
-			if !utf8.validate_str(run) { return error('invalid UTF-8') }
-			if end == d.text.len { break }
-			at = end
-		}
-		ch := d.text[at]
-		d.position = at + 1
-		if ch == `"` { return start }
-		if ch != `\\` { break }
-		escape := d.peek()
-		d.position++
-		match escape {
-			`u` { d.unicode_escape()! }
-			`"`, `\\`, `/`, `b`, `f`, `n`, `r`, `t` {}
-			else { return error('invalid JSON escape') }
-		}
+fn (mut d Document) string() !JsonValue {
+	start := d.position
+	if !d.take(`"`) { return error('expected a JSON string') }
+	for {
+		d.string_run()!
+		if d.take(`"`) { break }
+		if !d.take(`\\`) { return error('invalid JSON string') }
+		d.escape()!
 	}
-	return error('unterminated JSON string')
+	return JsonValue(d.text.substr_unsafe(start, d.position))
 }
 
-fn (mut d Document) unicode_escape() ! {
-	first := d.surrogate()!
-	if first in [`c`, `d`, `e`, `f`] { return error('unpaired low surrogate') }
-	if first !in [`8`, `9`, `a`, `b`] { return }
-	d.literal('\\u')!
-	if d.surrogate()! !in [`c`, `d`, `e`, `f`] {
+@[direct_array_access; inline]
+fn (mut d Document) string_run() ! {
+	mut end := d.position
+	mut bytes := u8(0)
+	for end <= d.text.len - string_block {
+		mut special, mut block := u8(0), u8(0)
+		for i in 0 .. string_block {
+			ch := d.text[end + i]
+			special |= u8(ch < 0x20) | u8(ch == `"`) | u8(ch == `\\`)
+			block |= ch
+		}
+		if special != 0 { break }
+		bytes |= block
+		end += string_block
+	}
+	for end < d.text.len {
+		ch := d.text[end]
+		if ch < 0x20 || ch == `"` || ch == `\\` { break }
+		bytes |= ch
+		end++
+	}
+	if bytes >= 0x80 {
+		run := d.text.substr_unsafe(d.position, end)
+		if !utf8.validate_str(run) { return error('invalid UTF-8') }
+	}
+	d.position = end
+}
+
+fn (mut d Document) escape() ! {
+	code := d.text[d.position] or { return error('truncated escape') }
+	d.position++
+	match code {
+		`"`, `\\`, `/`, `b`, `f`, `n`, `r`, `t` { return }
+		`u` {}
+		else { return error('invalid JSON escape') }
+	}
+	match d.code_unit()! {
+		.scalar { return }
+		.low { return error('unpaired low surrogate') }
+		.high { d.literal(r'\u')! }
+	}
+	if d.code_unit()! != .low {
 		return error('unpaired high surrogate')
 	}
 }
 
-fn (mut d Document) surrogate() !u8 {
-	end := d.position + 4
-	if end > d.text.len { return error('truncated Unicode escape') }
-	quad := d.text.substr_unsafe(d.position, end)
+fn (mut d Document) code_unit() !CodeUnit {
+	if d.text.len - d.position < 4 { return error('short hex escape') }
+	quad := d.text.substr_unsafe(d.position, d.position + 4)
 	for digit in quad {
-		if !digit.is_hex_digit() {
-			return error('invalid Unicode escape')
-		}
+		if !digit.is_hex_digit() { return error('invalid hex digit') }
 	}
-	d.position = end
-	return if quad[0] | 32 == `d` { quad[1] | 32 } else { u8(0) }
+	d.position += 4
+	if quad[0] !in [`d`, `D`] { return .scalar }
+	return match quad[1] {
+		`8`, `9`, `a`, `b`, `A`, `B` { .high }
+		`c`...`f`, `C`...`F` { .low }
+		else { .scalar }
+	}
 }
 
 fn (mut d Document) number() ! {
 	d.take(`-`)
 	if !d.take(`0`) { d.digits()! }
 	if d.take(`.`) { d.digits()! }
-	if d.peek() !in [`e`, `E`] {
-		return
-	}
+	if d.peek() !in [`e`, `E`] { return }
 	d.position++
-	if d.peek() in [`+`, `-`] {
-		d.position++
-	}
+	if d.peek() in [`+`, `-`] { d.position++ }
 	d.digits()!
 }
 
 fn (mut d Document) digits() ! {
 	start := d.position
-	for d.peek().is_digit() {
-		d.position++
-	}
-	if start == d.position {
-		return error('expected JSON digit')
-	}
+	for d.peek().is_digit() { d.position++ }
+	if start == d.position { return error('expected JSON digit') }
 }
 
 fn (mut d Document) literal(value string) ! {
@@ -202,11 +203,9 @@ fn (mut d Document) literal(value string) ! {
 	d.position = end
 }
 
-fn (mut d Document) expect(ch u8) ! {
+fn (mut d Document) separator(ch u8) ! {
+	if !d.take(ch) { return error('unexpected JSON token') }
 	d.whitespace()
-	if !d.take(ch) {
-		return error('unexpected JSON token')
-	}
 }
 
 fn (mut d Document) take(ch u8) bool {

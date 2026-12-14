@@ -8,11 +8,7 @@ pub:
 }
 
 pub fn (c Codec) decode(text string) !Message {
-	mut document := Document{
-		text:      text
-		max_depth: c.max_depth
-	}
-	fields := document.parse() or {
+	fields := c.envelope(text) or {
 		return Fault{.parse_error, err.msg()}
 	}
 	version := fields.jsonrpc.decode_string() or { '' }
@@ -23,6 +19,16 @@ pub fn (c Codec) decode(text string) !Message {
 		return Codec.call(fields)
 	}
 	return c.response(fields)
+}
+
+fn (c Codec) envelope(text string) !Envelope {
+	if c.max_depth <= 0 { return error('invalid JSON depth limit') }
+	mut d := Document{ Codec: c, text: text }
+	d.whitespace()
+	d.value(0)!
+	d.whitespace()
+	if d.position != text.len { return error('trailing JSON data') }
+	return d.fields
 }
 
 fn Codec.call(fields Envelope) !Message {
@@ -61,11 +67,7 @@ fn (c Codec) response(fields Envelope) !Message {
 		return Fault{.invalid_request, 'successful response needs an id'}
 	}
 	if success { return Response{id, Payload{string(fields.result)}} }
-	mut document := Document{
-		text:      fields.error
-		max_depth: c.max_depth
-	}
-	data := document.parse() or {
+	data := c.envelope(fields.error) or {
 		return Fault{.invalid_request, 'invalid response error'}
 	}
 	code := Codec.integer(data.code)!

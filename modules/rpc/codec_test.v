@@ -23,17 +23,33 @@ fn test_encoded_payload_preserves_completed_output_without_copying() {
 	assert plain.to_json() != text
 }
 
-fn test_decoding_bounds_escapes_and_surrogate_pairs() {
-	input := r'["line\nnext","tail\\slash","quotes\"","plain"]'
-	expected := ['line\nnext', 'tail\\slash', 'quotes"', 'plain']
-	assert decode[[]string](input, strict: true)! == expected
-	invalid := [r'"\ud800\ue000"', r'"\udbff\uffff"']
-	for source in invalid {
-		decode[string](source, strict: true) or { continue }
-		assert false, source
+fn test_codec_validates_surrogates_before_decoding_payloads() {
+	codec := Codec{}
+	head := '{"jsonrpc":"2.0","method":"x","params":'
+	invalid := [
+		r'\ud800\ud7ff',
+		r'\ud800\udbff',
+		r'\ud800\ue000',
+		r'\udbff\uffff',
+		r'\uDC00',
+		r'\uD800',
+		r'\uD800\u0041',
+		r'\ud800x\udc00',
+		r'\uD800\uDFFg',
+	]
+	for pair in invalid {
+		text := head + '["${pair}"]}'
+		codec.assert_rejected(text, .parse_error)
 	}
-	assert decode[string](r'"\ud800\udc00"')! == rune(0x10000).str()
-	assert decode[string](r'"\udbff\udfff"')! == rune(0x10FFFF).str()
+	values := r'["\ud7ff","\ud800\udc00","\uDBff\uDFff","\ue000"]'
+	note := codec.decode(head + values + '}')! as Notification
+	expected := [
+		rune(0xd7ff).str(),
+		rune(0x10000).str(),
+		rune(0x10ffff).str(),
+		rune(0xe000).str(),
+	]
+	assert note.params?.decode[[]string]()! == expected
 }
 
 fn test_integer_encoding_preserves_signed_unsigned_and_alias_limits() {
@@ -171,46 +187,36 @@ fn test_envelope_validates_utf8_across_long_string_boundaries() {
 		response := codec.decode(valid.encode())! as Response
 		payload := response.outcome as Payload
 		assert payload.decode[string]()! == prefix + '😀'
-		invalid := '{"jsonrpc":"2.0","method":"x","params":["' +
-			prefix + '\xf0\x9f"]}'
-		codec.assert_rejected(invalid, .parse_error)
+		head := '{"jsonrpc":"2.0","method":"x","params":["' + prefix
+		codec.assert_rejected(head + '\xf0\x9f"]}', .parse_error)
+		codec.assert_rejected(head + '\xed\xa0\x80"]}', .parse_error)
 	}
 }
 
-fn test_shared_json_scanner_preserves_escapes_at_word_boundaries() {
-	forms := {
-		r'\n':                 '\n'
-		r'\"':                 '"'
-		r'\\':                 '\\'
-		r'\u0000':             '\x00'
-		r'\u4e2d\ud83d\ude00': '中😀'
-	}
-	for spelling, expected in forms {
-		verify_scanned_string(spelling, expected)!
-	}
-}
-
-fn verify_scanned_string(spelling string, expected string) ! {
+fn test_codec_preserves_escapes_across_string_boundaries() {
 	codec := Codec{}
+	wire := r'\u0000\b\t\n\f\r\"\\\/\u4e2d\ud83d\ude00'
+	decoded := '\x00\b\t\n\f\r"\\/中😀'
 	for offset in 0 .. 32 {
 		prefix := 'x'.repeat(offset)
 		suffix := 'z'.repeat(31 - offset)
-		value := '"${prefix}${spelling}${suffix}"'
-		payload := Payload{value}
-		decoded := prefix + expected + suffix
-		assert payload.decode[string]()! == decoded
-		text := '{"jsonrpc":"2.0","method":"x","params":[${value}]}'
-		message := codec.decode(text)! as Notification
-		params := message.params or { return error('missing test payload') }
-		assert params.decode[[]string]()! == [decoded]
+		value := '"${prefix}${wire}${suffix}"'
+		method := '{"jsonrpc":"2.0","method":${value}'
+		text := method + ',"params":[${value}]}'
+		note := codec.decode(text)! as Notification
+		expected := prefix + decoded + suffix
+		assert note.method == expected
+		assert note.params?.decode[[]string]()! == [expected]
 	}
 }
 
-fn test_shared_json_scanner_keeps_protocol_control_characters_invalid() {
+fn test_codec_rejects_raw_control_bytes_at_every_offset() {
 	codec := Codec{}
+	head := '{"jsonrpc":"2.0","method":"x","params":["'
 	for offset in 0 .. 32 {
-		prefix := 'x'.repeat(offset)
-		text := '{"jsonrpc":"2.0","method":"x","params":["${prefix}\n"]}'
+		prefix := head + 'x'.repeat(offset)
+		control := u8(offset).ascii_str()
+		text := prefix + control + ' '.repeat(32) + '"]}'
 		codec.assert_rejected(text, .parse_error)
 	}
 }
@@ -243,9 +249,6 @@ fn test_json_grammar_is_checked_before_envelopes() {
 		'"line\nfeed"',
 		'"\\x"',
 		'"\\u12"',
-		'"\\uDC00"',
-		'"\\uD800"',
-		'"\\uD800\\u0041"',
 		'{"jsonrpc":"2.0","jsonrpc":"2.0"}',
 		'{"id":1,"\\u0069d":2}',
 	]
@@ -441,21 +444,6 @@ fn (c Codec) assert_rejected(text string, expected Code) {
 		return
 	}
 	assert false, text
-}
-
-fn test_envelope_checks_string_markers_at_each_word_boundary() {
-	for offset in 0 .. 17 {
-		prefix := 'x'.repeat(offset)
-		value := prefix + '\x00\b\t\n\"\\中😀' + prefix
-		wire := '{"jsonrpc":"2.0","method":' + json2.encode(value) + '}'
-		note := Codec{}.decode(wire)! as Notification
-		assert note.method == value
-		invalid := '"' + prefix + '\x1f' + ' '.repeat(16) + '"'
-		mut document := Document{ text: invalid, max_depth: 1 }
-		if _ := document.parse() {
-			assert false
-		}
-	}
 }
 
 fn test_array_output_owns_completed_fragments_across_reuse() {

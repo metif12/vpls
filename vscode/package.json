@@ -1,0 +1,219 @@
+{
+  "name": "v",
+  "displayName": "V",
+  "description": "V language support powered by vpls.",
+  "version": "0.2.2",
+  "publisher": "wendster",
+  "license": "MIT",
+  "engines": { "vscode": "^1.91.0" },
+  "categories": ["Programming Languages"],
+  "keywords": ["v", "vlang", "vpls", "lsp"],
+  "main": "./dist/extension.cjs",
+  "extensionKind": ["workspace"],
+  "activationEvents": ["onDebugResolve:v"],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": false },
+    "virtualWorkspaces": { "supported": false }
+  },
+  "scripts": {
+    "check": "tsc && biome check .",
+    "format": "biome format --write .",
+    "build": "bun run check && bun scripts/build.mjs",
+    "package": "bun run build && bun --bun vsce package"
+  },
+  "files": [
+    "dist/extension.cjs",
+    "dist/LICENSE.txt",
+    "language-configuration.json",
+    "syntaxes/**"
+  ],
+  "vsce": {
+    "dependencies": false,
+    "allowMissingRepository": true,
+    "skipLicense": true,
+    "packagePath": "dist/v.vsix"
+  },
+  "dependencies": {
+    "vscode-languageclient": "10.1.2"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.15",
+    "@types/node": "22.20.5",
+    "@types/vscode": "1.91.0",
+    "@vscode/vsce": "4.0.0",
+    "typescript": "7.0.2"
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "v",
+        "aliases": ["V", "v"],
+        "extensions": [".v", ".vsh", ".vv"],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "vmod",
+        "aliases": ["V Module"],
+        "filenames": ["v.mod"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "v",
+        "scopeName": "source.v",
+        "path": "./syntaxes/v.tmLanguage.json"
+      },
+      {
+        "language": "vmod",
+        "scopeName": "source.vmod",
+        "path": "./syntaxes/vmod.tmLanguage.json"
+      }
+    ],
+    "semanticTokenModifiers": [
+      {
+        "id": "mutable",
+        "description": "A mutable V binding or field."
+      },
+      {
+        "id": "global",
+        "description": "A V global variable."
+      }
+    ],
+    "semanticTokenScopes": [
+      {
+        "language": "v",
+        "scopes": {
+          "*.mutable": ["markup.underline"],
+          "variable.global": ["markup.bold"]
+        }
+      }
+    ],
+    "configurationDefaults": {
+      "editor.semanticTokenColorCustomizations": {
+        "rules": {
+          "variable.global:v": { "bold": true },
+          "*.mutable:v": { "underline": true }
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "v.restartServer",
+        "title": "Restart Server",
+        "category": "V"
+      },
+      {
+        "command": "v.showOutput",
+        "title": "Show Output",
+        "category": "V"
+      }
+    ],
+    "breakpoints": [{ "language": "v" }],
+    "debuggers": [
+      {
+        "type": "v",
+        "label": "V (LLDB)",
+        "languages": ["v"],
+        "configurationAttributes": {
+          "launch": {
+            "required": ["program"],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "Executable built with V debug symbols."
+              },
+              "cwd": {
+                "type": "string",
+                "description": "Working directory for the program."
+              }
+            }
+          }
+        }
+      }
+    ],
+    "configuration": {
+      "title": "V",
+      "properties": {
+        "v.server.path": {
+          "type": "string",
+          "default": "vpls",
+          "minLength": 1,
+          "scope": "window",
+          "ignoreSync": true,
+          "description": "Absolute path or command on PATH for the vpls server."
+        },
+        "v.compiler.path": {
+          "type": "string",
+          "default": "",
+          "scope": "window",
+          "ignoreSync": true,
+          "description": "V executable for vpls, formatting, Run and Debug. Defaults to VPLS_VEXE or v on PATH."
+        },
+        "v.debugger.path": {
+          "type": "string",
+          "default": "lldb-dap",
+          "minLength": 1,
+          "scope": "machine-overridable",
+          "description": "LLDB debug adapter executable on the extension host."
+        },
+        "v.trace.server": {
+          "type": "string",
+          "enum": ["messages", "verbose"],
+          "default": "messages",
+          "scope": "window",
+          "description": "Protocol detail when the V output log level is Trace."
+        },
+        "v.codeLens.references": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "Show reference counts above V declarations."
+        },
+        "v.codeLens.referenceKinds": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "string",
+            "enum": [
+              "function",
+              "method",
+              "structure",
+              "union_type",
+              "enumeration",
+              "interface_type",
+              "type_alias",
+              "field",
+              "enum_member",
+              "constant",
+              "global",
+              "sum_type",
+              "variant"
+            ]
+          },
+          "uniqueItems": true,
+          "default": null,
+          "scope": "window",
+          "description": "Limit reference counts to these declaration kinds. Leave unset to use the vpls default."
+        },
+        "v.codeLens.implementations": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "Show implementation counts above V interfaces."
+        },
+        "v.inlayHints.variableTypes": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Show inferred types beside local variable declarations."
+        },
+        "v.inlayHints.parameterNames": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Show parameter names beside arguments in function calls."
+        }
+      }
+    }
+  }
+}

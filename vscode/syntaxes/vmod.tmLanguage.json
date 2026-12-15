@@ -1,0 +1,5 @@
+{
+  "name": "V Module",
+  "scopeName": "source.vmod",
+  "patterns": [{ "include": "source.v" }]
+}

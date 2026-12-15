@@ -1,4 +1,4 @@
-V ?= $(HOME)/Build/v/v
+V ?= v
 VFLAGS ?= -cc clang
 BUILD := $(CURDIR)/build
 export TMPDIR := $(BUILD)/tmp

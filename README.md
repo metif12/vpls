@@ -1,0 +1,64 @@
+# vpls
+
+vpls is V's Performant Language Server. It works with any editor that supports
+the Language Server Protocol (LSP) over stdio.
+
+The V toolchain is optional at runtime. vpls reads `vlib` to resolve standard
+library symbols and invokes `v` only for formatting.
+
+## Usage
+
+With V and Clang installed, run `make` from the repository root. This creates
+the `build/vpls` executable.
+
+vpls finds `v` on `PATH` and uses its `vlib`. Override the compiler path with
+`VPLS_VEXE` or the standard library directory with `VLIB`.
+
+### VS Code and VSCodium
+
+See the [VS Code extension README](vscode/README.md).
+
+### Zed
+
+Install [V (Vlang)](https://github.com/lv37/zed-v) from Zed's extensions
+panel. In `settings.json`, set the server path to your vpls executable.
+
+```json
+{
+  "lsp": {
+    "v": {
+      "binary": { "path": "/absolute/path/to/vpls" }
+    }
+  }
+}
+```
+
+### Neovim 0.11+
+
+Add this to `init.lua` to enable Neovim's built-in LSP client for V files.
+
+```lua
+vim.lsp.config('vpls', {
+  cmd = { 'vpls' },
+  filetypes = { 'v' },
+  root_markers = { 'v.mod', '.git' },
+})
+vim.lsp.enable('vpls')
+```
+
+## Development
+
+To select a specific V compiler, run `make V=/path/to/v`.
+
+- `make test` — Run unit and integration tests
+- `make unit` — Run unit tests only
+- `make integration` — Build the server and run integration tests
+- `make fuzz` — Build and run the fuzzer
+- `make check` — Run the tests and the fuzzer
+- `make bench` — Build and run benchmarks
+- `make fmt` — Format V sources in place
+- `make clean` — Remove the entire `build/` directory
+
+## License
+
+vpls and its VS Code extension are licensed under the [MIT License](LICENSE).

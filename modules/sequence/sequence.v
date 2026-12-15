@@ -42,7 +42,6 @@ pub fn coalesce[T](mut parts []T, value T) T {
 	for parts.len > 0 {
 		last := parts.len - 1
 		next = parts[last].join(next) or { break }
-		parts[last] = T{}
 		parts.delete_last()
 	}
 	return next
